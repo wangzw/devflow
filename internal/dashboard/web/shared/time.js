@@ -1,5 +1,5 @@
 /**
- * Parses a strict RFC 3339 timestamp into milliseconds plus its literal local
+ * Parses a strict RFC 3339 timestamp into milliseconds plus its literal input
  * text, or returns null for non-strings, malformed values and invalid calendar
  * dates.
  */
@@ -64,12 +64,7 @@ export function formatLocalTime(value, fallback = "Time unknown") {
   if (Number.isNaN(date.getTime())) {
     return fallback;
   }
-  const offsetMinutes = -date.getTimezoneOffset();
-  const sign = offsetMinutes < 0 ? "-" : "+";
-  const absolute = Math.abs(offsetMinutes);
-  const zone = `UTC${sign}${pad2(Math.floor(absolute / 60))}:${pad2(absolute % 60)}`;
-  return `${String(date.getFullYear()).padStart(4, "0")}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ` +
-    `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())} ${zone}`;
+  return formatLocalDateTime(date);
 }
 
 /**
@@ -93,6 +88,10 @@ export function absTime(value) {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
+  return formatLocalDateTime(date);
+}
+
+function formatLocalDateTime(date) {
   const offsetMinutes = -date.getTimezoneOffset();
   const sign = offsetMinutes < 0 ? "-" : "+";
   const absolute = Math.abs(offsetMinutes);
