@@ -153,7 +153,7 @@ func checkRedesignScripts(t *testing.T) {
 		content := strings.ToLower(readSharedWebFile(t, name))
 		for _, forbidden := range []string{
 			"proto-bar", "prototype-config", "devflow.prototype", "sample.js", "stress.js",
-			"server.py", "data-theme", "components.css", "shared/ui.js", "shared/charts.js",
+			"server.py", "data-theme", "shared/ui.js", "shared/charts.js",
 			"charts.js", "model.js", "patch.js", "kernel.js", "views.js",
 		} {
 			if strings.Contains(content, forbidden) {
@@ -259,7 +259,7 @@ func TestRedesignShell(t *testing.T) {
 				t.Errorf("unexpected link rel=%q href=%q", rel, href)
 			}
 		}
-		wantStyles := []string{"/shared/tokens.css", "/shared/base.css", "./style.css"}
+		wantStyles := []string{"/shared/tokens.css", "/shared/base.css", "/shared/components.css", "./style.css"}
 		if !slices.Equal(styles, wantStyles) {
 			t.Errorf("redesign stylesheets = %v, want %v", styles, wantStyles)
 		}
