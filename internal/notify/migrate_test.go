@@ -1,0 +1,406 @@
+package notify
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/vislake/speed/pkg/config"
+	cfgjson "github.com/vislake/speed/pkg/config/format/json"
+	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/db"
+	"github.com/vislake/speed/pkg/db/sqlite"
+	speedhttp "github.com/vislake/speed/pkg/http"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+type migrateMark struct {
+	ProjectID int64 `gorm:"column:project_id"`
+	Issue     int64 `gorm:"column:issue"`
+	Seq       int64 `gorm:"column:seq"`
+}
+
+type commentedIssuesCall struct {
+	through int64
+	handle  *gorm.DB
+}
+
+type migrateExternal struct {
+	external.Service
+
+	mu    sync.Mutex
+	refs  []external.IssueRef
+	err   error
+	calls []commentedIssuesCall
+}
+
+func (f *migrateExternal) CommentedIssues(tx *gorm.DB, through int64) ([]external.IssueRef, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, commentedIssuesCall{through: through, handle: tx})
+	if f.err != nil {
+		return nil, f.err
+	}
+	return append([]external.IssueRef(nil), f.refs...), nil
+}
+
+func (f *migrateExternal) callsSnapshot() []commentedIssuesCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]commentedIssuesCall(nil), f.calls...)
+}
+
+func (f *migrateExternal) setError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func readIssueMarks(t *testing.T, db *gorm.DB) []migrateMark {
+	t.Helper()
+	var rows []migrateMark
+	if err := db.Raw("SELECT project_id, issue, seq FROM notify_issue_marks ORDER BY project_id, issue").Scan(&rows).Error; err != nil {
+		t.Fatalf("read notify_issue_marks: %v", err)
+	}
+	return rows
+}
+
+func setIssueMarkUpgradeSeq(t *testing.T, db *gorm.DB, seq int64) {
+	t.Helper()
+	if err := db.Exec("UPDATE notify_issue_marks SET seq = ? WHERE project_id = 0 AND issue = 0", seq).Error; err != nil {
+		t.Fatalf("set issue mark upgrade seq: %v", err)
+	}
+}
+
+func execSQL(t *testing.T, db *gorm.DB, query string, args ...any) {
+	t.Helper()
+	if err := db.Exec(query, args...).Error; err != nil {
+		t.Fatalf("exec %q: %v", query, err)
+	}
+}
+
+func TestNotifyMigrateBackfillsIssueMarksAndKeepsExisting(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	setIssueMarkUpgradeSeq(t, db, 100)
+	execSQL(t, db, "INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)", 1, 41, 50)
+
+	ext := &migrateExternal{refs: []external.IssueRef{
+		{ProjectID: 1, Issue: 41},
+		{ProjectID: 1, Issue: 42},
+		{ProjectID: 2, Issue: 7},
+	}}
+	m := &module{db: db, external: ext}
+
+	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	calls := ext.callsSnapshot()
+	if len(calls) != 1 {
+		t.Fatalf("CommentedIssues calls = %d, want 1", len(calls))
+	}
+	if calls[0].through != 100 {
+		t.Errorf("CommentedIssues through = %d, want 100", calls[0].through)
+	}
+	if calls[0].handle == nil || calls[0].handle == db {
+		t.Errorf("CommentedIssues handle = %p, want the migration transaction", calls[0].handle)
+	}
+
+	want := []migrateMark{
+		{ProjectID: 1, Issue: 41, Seq: 50},
+		{ProjectID: 1, Issue: 42, Seq: 100},
+		{ProjectID: 2, Issue: 7, Seq: 100},
+	}
+	if got := readIssueMarks(t, db); !slices.Equal(got, want) {
+		t.Fatalf("notify_issue_marks = %+v, want %+v", got, want)
+	}
+
+	if err := m.migrate(t.Context()); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	if got := len(ext.callsSnapshot()); got != 1 {
+		t.Errorf("CommentedIssues calls after second Migrate = %d, want 1", got)
+	}
+	if got := readIssueMarks(t, db); !slices.Equal(got, want) {
+		t.Errorf("notify_issue_marks after second Migrate = %+v, want %+v", got, want)
+	}
+}
+
+func TestNotifyMigrateZeroSeqDeletesMarkerOnly(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)", 1, 41, 50)
+	ext := &migrateExternal{}
+	m := &module{db: db, external: ext}
+
+	if err := m.migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	calls := ext.callsSnapshot()
+	if len(calls) != 1 || calls[0].through != 0 {
+		t.Fatalf("CommentedIssues calls = %+v, want one call with through 0", calls)
+	}
+	want := []migrateMark{{ProjectID: 1, Issue: 41, Seq: 50}}
+	if got := readIssueMarks(t, db); !slices.Equal(got, want) {
+		t.Fatalf("notify_issue_marks = %+v, want %+v", got, want)
+	}
+}
+
+func TestNotifyMigrateNoMarkerIsNoOp(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
+	ext := &migrateExternal{refs: []external.IssueRef{{ProjectID: 1, Issue: 41}}}
+	m := &module{db: db, external: ext}
+	before := dbtest.Dump(t, db)
+
+	if err := m.migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if got := len(ext.callsSnapshot()); got != 0 {
+		t.Errorf("CommentedIssues calls without marker = %d, want 0", got)
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Errorf("database changed without marker\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestNotifyMigrateSQLOnlyKeepsMarkerThenBackfills(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openNotifyMigrationsAt(t, path, notifyMigrationsThrough(t, "0002_notify_positions_shelved.sql"))
+	if err := old.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "external", 42).Error; err != nil {
+		t.Fatalf("seed external position: %v", err)
+	}
+	closeOld()
+
+	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
+	if got, want := notifyMigrationsBeforeReads(appliedNotifyMigrations(t, db)), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql"}; !slices.Equal(got, want) {
+		t.Fatalf("applied notify migrations = %v, want %v", got, want)
+	}
+	if got, want := readIssueMarks(t, db), []migrateMark{{ProjectID: 0, Issue: 0, Seq: 42}}; !slices.Equal(got, want) {
+		t.Fatalf("marker after SQL migrations = %+v, want %+v", got, want)
+	}
+
+	ext := &migrateExternal{refs: []external.IssueRef{{ProjectID: 1, Issue: 41}}}
+	m := &module{db: db, external: ext}
+	if err := m.migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	want := []migrateMark{{ProjectID: 1, Issue: 41, Seq: 42}}
+	if got := readIssueMarks(t, db); !slices.Equal(got, want) {
+		t.Fatalf("notify_issue_marks after Migrate = %+v, want %+v", got, want)
+	}
+}
+
+func TestNotifyMigrateRequiresIssueMarksTable(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, _ := openNotifyMigrationsAt(t, path, notifyMigrationsThrough(t, "0002_notify_positions_shelved.sql"))
+	ext := &migrateExternal{refs: []external.IssueRef{{ProjectID: 1, Issue: 41}}}
+	m := &module{db: db, external: ext}
+
+	err := m.migrate(t.Context())
+	if err == nil {
+		t.Fatal("Migrate without notify_issue_marks table returned nil error")
+	}
+	if !strings.Contains(err.Error(), "notify_issue_marks") {
+		t.Errorf("Migrate error = %q, want mention of notify_issue_marks", err)
+	}
+	if got := len(ext.callsSnapshot()); got != 0 {
+		t.Errorf("CommentedIssues calls without table = %d, want 0", got)
+	}
+}
+
+func TestNotifyMigrateRollsBackEachWriteAndRetries(t *testing.T) {
+	t.Parallel()
+	fault := dbtest.NewWriteFault()
+	faultModule := core.Module{
+		Name:      "test-notify-migrate-fault",
+		Resources: []any{fault.Plugin()},
+	}
+	db := dbtest.Open(t, Module(Options{}), faultModule)
+	setIssueMarkUpgradeSeq(t, db, 100)
+	execSQL(t, db, "INSERT INTO notify_issue_marks (project_id, issue, seq) VALUES (?, ?, ?)", 1, 41, 50)
+
+	ext := &migrateExternal{refs: []external.IssueRef{
+		{ProjectID: 1, Issue: 41},
+		{ProjectID: 1, Issue: 42},
+		{ProjectID: 2, Issue: 7},
+	}}
+	m := &module{db: db, external: ext}
+	dbtest.FailEachWrite(t, db, fault, func() error {
+		return m.migrate(t.Context())
+	})
+
+	want := []migrateMark{
+		{ProjectID: 1, Issue: 41, Seq: 50},
+		{ProjectID: 1, Issue: 42, Seq: 100},
+		{ProjectID: 2, Issue: 7, Seq: 100},
+	}
+	if got := readIssueMarks(t, db); !slices.Equal(got, want) {
+		t.Fatalf("notify_issue_marks after write failures = %+v, want %+v", got, want)
+	}
+}
+
+func TestNotifyMigrateQueryErrorRollsBackThenRetries(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	setIssueMarkUpgradeSeq(t, db, 100)
+	failure := errors.New("comment query failed")
+	ext := &migrateExternal{err: failure, refs: []external.IssueRef{{ProjectID: 1, Issue: 41}}}
+	m := &module{db: db, external: ext}
+	before := dbtest.Dump(t, db)
+
+	err := m.migrate(t.Context())
+	if !errors.Is(err, failure) {
+		t.Fatalf("Migrate error = %v, want %v", err, failure)
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Errorf("database changed after query error\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if got, want := readIssueMarks(t, db), []migrateMark{{ProjectID: 0, Issue: 0, Seq: 100}}; !slices.Equal(got, want) {
+		t.Fatalf("notify_issue_marks after query error = %+v, want %+v", got, want)
+	}
+
+	ext.setError(nil)
+	if err := m.migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate retry: %v", err)
+	}
+	want := []migrateMark{{ProjectID: 1, Issue: 41, Seq: 100}}
+	if got := readIssueMarks(t, db); !slices.Equal(got, want) {
+		t.Fatalf("notify_issue_marks after retry = %+v, want %+v", got, want)
+	}
+}
+
+func externalMigrationsThrough(t *testing.T, last string) core.Module {
+	t.Helper()
+	dir := filepath.Join("..", "external", "migrations", "sqlite")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading external migrations: %v", err)
+	}
+	files := fstest.MapFS{}
+	included := false
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Name() > last {
+			continue
+		}
+		body, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if readErr != nil {
+			t.Fatalf("reading external migration %s: %v", entry.Name(), readErr)
+		}
+		files["sqlite/"+entry.Name()] = &fstest.MapFile{Data: body}
+		if entry.Name() == last {
+			included = true
+		}
+	}
+	if !included {
+		t.Fatalf("external migration %s not found", last)
+	}
+	return core.Module{
+		Name:      external.ModuleName,
+		Resources: []any{db.Migrations{FS: files}},
+	}
+}
+
+func TestNotifyMigrateRunsAfterExternalMigrationsInDrive(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	clk := testclock.New(at)
+	path := filepath.Join(t.TempDir(), "state.db")
+
+	oldExt, closeExt := openNotifyMigrationsAt(t, path, externalMigrationsThrough(t, "0003_issue_metadata.sql"))
+	execSQL(t, oldExt, `INSERT INTO projects (id, repo_id, name, target, baseline, clone, registered_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		1, 101, "example/one", "main", "", "", at)
+	execSQL(t, oldExt, `INSERT INTO projects (id, repo_id, name, target, baseline, clone, registered_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		2, 102, "example/two", "main", "", "", at)
+	for _, row := range []struct {
+		seq       int64
+		projectID int64
+		issue     int
+		commentID int
+	}{
+		{seq: 5, projectID: 1, issue: 41, commentID: 1},
+		{seq: 8, projectID: 1, issue: 42, commentID: 2},
+		{seq: 10, projectID: 2, issue: 7, commentID: 3},
+		{seq: 15, projectID: 1, issue: 43, commentID: 4},
+	} {
+		data := `{"comment_id":` + strconv.Itoa(row.commentID) + `,"issue":` + strconv.Itoa(row.issue) + `}`
+		execSQL(t, oldExt, `INSERT INTO external_changes (seq, project_id, kind, at, data) VALUES (?, ?, ?, ?, ?)`,
+			row.seq, row.projectID, "issue-comment", at.Format(time.RFC3339), data)
+	}
+	closeExt()
+
+	oldNotify, closeNotify := openNotifyMigrationsAt(t, path, notifyMigrationsThrough(t, "0002_notify_positions_shelved.sql"))
+	execSQL(t, oldNotify, "INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "external", 10)
+	closeNotify()
+
+	dsn := dbtx.DSN(path)
+	reg := core.New()
+	reg.Register(config.Module())
+	reg.Register(cfgjson.Module())
+	reg.Register(sqlite.Module())
+	reg.Register(speedhttp.Module())
+	reg.Register(testDefaultsModule(t, dsn))
+	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
+	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
+	reg.Register(external.Module(external.Options{Clock: clk, PollInterval: time.Hour}))
+	reg.Register(Module(Options{Clock: clk, Retention: time.Hour}))
+
+	reader, err := config.Load(t.Context(), reg, nil)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	reg.Supply(reader, config.ModuleName)
+
+	err = reg.Drive(t.Context(), core.Drive{
+		Depth: core.StageMigrate,
+		Participants: []string{
+			sqlite.ModuleName, speedhttp.ModuleName, external.ModuleName, ModuleName,
+			"test-session", "test-ledger",
+		},
+		Action: func(_ context.Context, r *core.Registry) error {
+			database, resolveErr := core.Resolve[db.Database](r)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			handle := database.DB()
+			var comments int64
+			if scanErr := handle.Raw("SELECT COUNT(*) FROM external_issue_comments").Scan(&comments).Error; scanErr != nil {
+				return fmt.Errorf("count external_issue_comments: %w", scanErr)
+			}
+			if comments != 4 {
+				t.Errorf("external_issue_comments rows = %d, want 4", comments)
+			}
+			want := []migrateMark{
+				{ProjectID: 1, Issue: 41, Seq: 10},
+				{ProjectID: 1, Issue: 42, Seq: 10},
+				{ProjectID: 2, Issue: 7, Seq: 10},
+			}
+			if got := readIssueMarks(t, handle); !slices.Equal(got, want) {
+				t.Errorf("notify_issue_marks after Drive = %+v, want %+v", got, want)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Drive: %v", err)
+	}
+}

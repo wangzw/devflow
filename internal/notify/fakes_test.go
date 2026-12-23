@@ -165,6 +165,10 @@ func (f *fakeExternal) Changes(handle *gorm.DB, after int64, limit int) ([]exter
 	return out, nil
 }
 
+func (f *fakeExternal) CommentedIssues(*gorm.DB, int64) ([]external.IssueRef, error) {
+	return nil, nil
+}
+
 func (f *fakeExternal) Subscribe() <-chan struct{} {
 	f.mu.Lock()
 	defer f.mu.Unlock()

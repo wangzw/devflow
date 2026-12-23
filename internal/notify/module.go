@@ -73,6 +73,13 @@ func Module(o Options) core.Module {
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			return newModule(o, reg)
 		},
+		Migrate: func(ctx context.Context, _ *core.Registry, instance any) error {
+			m, ok := instance.(*module)
+			if !ok || m == nil {
+				return fmt.Errorf("notify: Migrate received %T, want a notify module", instance)
+			}
+			return m.migrate(ctx)
+		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {
 			m, ok := instance.(*module)
 			if !ok || m == nil {
