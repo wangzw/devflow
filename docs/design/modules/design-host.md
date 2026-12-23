@@ -129,6 +129,8 @@ http:
 
 `host` 在每个端点的防护阶段登记一层中间件：`Host` 请求头是 IP 地址、`localhost` 或本机主机名的请求通过，其余返回 403，端口不限。MCP 的工具调用转成进程内的请求时沿用原来的 `Host`，同样通过。
 
+`otel` 端点上的失败，包括 `host` 的 guard 返回的 403、未匹配路径或方法返回的 404 和 405，以及处理请求时的错误，都由唯一的 `ErrorResponder` 写成 OTLP Status（`google.rpc.Status` 的 protobuf，`Content-Type` 为 `application/x-protobuf`）；其他端点的错误仍是 `application/problem+json`。`otel` 端点的 `max-body-bytes` 仍是 0，请求体上限和判定顺序由遥测处理函数执行，见 [telemetry](design-telemetry.md#接收地址)。
+
 | 时限 | 值 | 说明 |
 |---|---|---|
 | 读请求头、读请求 | 10 秒、30 秒 | speed 的缺省值，只限制请求的读取，不会打断已经读完、正在处理的调用 |
