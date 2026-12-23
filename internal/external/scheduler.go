@@ -157,6 +157,10 @@ func (m *module) startScheduler(ctx context.Context, reg *core.Registry) error {
 		if listErr != nil {
 			return listErr
 		}
+		now := m.clock.Now()
+		if baselineErr := ensureCIBaselines(tx, list, now, logger); baselineErr != nil {
+			return baselineErr
+		}
 		projects = list
 		return nil
 	})
