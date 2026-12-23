@@ -417,7 +417,7 @@ stateDiagram-v2
 | `external_ci_carried` | 从现有的库升级时还没有结束的一轮 CI | `project_id`、`commit`（两者一起唯一）、`created_at`（这一轮最早的 run 的创建时间）、`announced`（这一轮已经追加过 `target-ci-finished` 的最大 `attempt`，是这一轮的权威记录：迁移时取升级之前的值，之后每追加一次就在同一个事务里改成这次的 `attempt`）、`listing`（按提交列举的结果：为空表示还没有列全，`done` 是已经列全，`truncated` 是超过 10 页、列不全）、`list_failed_at` 和 `list_failures`（上一次按提交列举失败的时刻和连续失败的次数，没有失败过的为空和 0）；行由迁移建立，这一轮结束之后删除，见[从现有的库升级](#从现有的库升级) |
 | `external_outages` | 一段读不到的时段 | `project_id`、`source`、`detail`、`started_at`、`ended_at` |
 | `external_changes` | 一条外部变化 | `seq`、`project_id`、`kind`、`at`、`data` |
-| `external_positions` | 一个项目的一个来源读到哪里 | `read_at`（最近读成功的那一轮开始的时刻）、`failures` 和 `first_failure_at`（连续失败的次数和第一次失败的时刻）、`target_head`（目标分支的末端）、`ci_failing` 和 `ci_failing_since`（CI 是否正在失败和从何时开始），以及 `positions` 里的键：issue 增量读取的起点和类型、提出时间是否已经补齐，评论的 `comments.since` 和 `comments.baseline`，CI 的 `ci.since`（位置）、`ci.baseline`（历史基线）、`ci.window`（收小之后的时间段终点）、`ci.recheck`（定基线之后还没有按快照判断过当前状态时为 `pending`）和 `ci.judged`（上一次判断过的那一轮的次序；判断过而没有有结论的一轮时是 `-`） |
+| `external_positions` | 一个项目的一个来源读到哪里 | `read_at`（最近读成功的那一轮开始的时刻）、`failures` 和 `first_failure_at`（连续失败的次数和第一次失败的时刻）、`target_head`（目标分支的末端）、`ci_failing` 和 `ci_failing_since`（CI 是否正在失败和从何时开始），以及 `positions` 里的键：issue 增量读取的起点和类型、提出时间是否已经补齐，评论的 `comments.since`（位置）、`comments.baseline`（历史基线）和 `comments.cursor`（同更新时间块跨轮续读时下一请求的起点和页码，JSON 文本 `{"since":"<RFC3339>","page":<页码>}`，只在未读完的轮次保存、读完清除），CI 的 `ci.since`（位置）、`ci.baseline`（历史基线）、`ci.window`（收小之后的时间段终点）、`ci.recheck`（定基线之后还没有按快照判断过当前状态时为 `pending`）和 `ci.judged`（上一次判断过的那一轮的次序；判断过而没有有结论的一轮时是 `-`） |
 
 `external_issue_comments` 长期保留，改目标分支时不清空。`external_ci_attempts` 长期保留，每次尝试一行，不按时间清理：一个 run 被重跑时，要靠它认出哪些尝试已经处理过；同一个提交后列到的 run 重新得出那一轮的状态时，也读得到先处理过的 run 的行。它的增长与目标分支上 run 的尝试次数成正比，这一点接受。`external_ci_carried` 的一行在那一轮结束之后删除，`listing` 是 `truncated` 的留着。改目标分支时，`external_ci_attempts`、`external_ci_tracked`、`external_ci_carried`、`ci.` 开头的键、`ci_failing` 和 `ci_failing_since` 与 CI 的快照一起清空，再在同一个事务里按[按历史增量读取](#按历史增量读取)CI 的第 1 步以这一刻定基线。
 
@@ -500,14 +500,14 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 ### 按历史增量读取
 
-评论和目标分支的 CI 不比较前后两次快照，而是从各自的位置读 GitHub 记下的历史。两类的位置和[历史基线](#术语表)都是时刻，分别保存在 `external_positions.positions` 里：评论是 `comments.since` 和 `comments.baseline`，CI 是 `ci.since` 和 `ci.baseline`。CI 另有 `ci.recheck`，见下面 CI 的第 1 步，和 `ci.window`，见第 4 步。
+评论和目标分支的 CI 不比较前后两次快照，而是从各自的位置读 GitHub 记下的历史。两类的位置和[历史基线](#术语表)都是时刻，分别保存在 `external_positions.positions` 里：评论是 `comments.since` 和 `comments.baseline`，CI 是 `ci.since` 和 `ci.baseline`。评论另有 `comments.cursor`，记同更新时间块超过一轮上限时下一请求的起点和页码，见下面评论的第 4 步。CI 另有 `ci.recheck`，见下面 CI 的第 1 步，和 `ci.window`，见第 4 步。
 
 评论：
 
 1. 项目登记时，位置和历史基线都定在登记的时刻，之前的评论不回放：没有 `comments.since` 的，位置取项目登记的时刻；没有 `comments.baseline` 的，历史基线取位置，在这一轮写入时保存。再次登记同一个项目不改变它们。
 2. 每一轮按更新时间从早到晚，用 `since` 读取整个仓库在位置之后更新过的 issue 评论。位置本身已经往回退了 5 分钟的重叠，见第 4 步。
 3. 新评论是编号不在 `external_issue_comments` 里、创建时间不早于历史基线、`issue_url` 指向本仓库的 issue 评论，PR 上的评论除外。新评论追加一条 `issue-comment`，连同这条变化的序号记进 `external_issue_comments`。编号已经记下的，是编辑过的评论或重叠部分再次读到的，不产生变化。第一次读到之前就编辑过的评论，更新时间晚于创建时间，按编号仍认得出是新的。
-4. 这一轮读完、没有更多评论时，位置前进到这一轮开始读取的时刻减去 5 分钟的重叠，不停在最后一条评论上；读不完的，位置前进到已经处理的评论里最晚的更新时间减去 5 分钟，不早于这一轮开始之前的位置。所以安静的仓库，位置也随轮次前进。
+4. 这一轮读完、没有更多评论时，位置前进到这一轮开始读取的时刻减去 5 分钟的重叠，不停在最后一条评论上；读不完的，位置前进到已经处理的评论里最晚的更新时间减去 5 分钟，不早于这一轮开始之前的位置。所以安静的仓库，位置也随轮次前进。同一更新时间块的评论超过一轮的上限、这一轮没读完时，还把下一请求的起点记进 `comments.cursor`，值为 JSON 文本 `{"since":"<RFC3339>","page":<从 1 开始的页码>}`：各页更新时间相同、一路翻页中断的，记下这一块的更新时间和下一页页码，下一轮直接从那里接着读；满页把基准推进到更晚的 `updated_at` 的，仍按原有规则从新时间第 1 页重读，在重读第 1 页之前到达上限的，`comments.cursor` 记这个时间和第 1 页。这一轮读完（不足一页、没有下一页或确认整页结束）时清除 `comments.cursor`。`comments.cursor` 不是合法的 JSON、页码小于 1 或时间无法解析时，日志写一条带项目和键名的警告，删去这个键，从 `comments.since` 按没有 cursor 的路径继续；`comments.since` 或 `comments.baseline` 无法解析时按两类共同的规则重定位置和历史基线并清除 `comments.cursor`。`comments.cursor` 在重新登记和改目标分支时保留，升级迁移不写它。
 
 目标分支的 CI 用位置和[跟踪表](#术语表)两样东西保证 run 都读得到。位置是创建时间：按创建时间往后列出目标分支上的 run，位置前进到已经列过的 run 里最晚的创建时间；列出时还没有结束的 run 记进跟踪表，以后每一轮按 run 编号再读，直到结束。位置不因为有还没结束的 run 而停住，一个长时间不结束的 run 挡不住它后面的 run。位置和跟踪表合起来覆盖的是位置之后创建、并且实际列到的 run；定基线时位置取历史基线之前 35 天，范围从那时开始。读不到的只有本节末尾接受的几种情形。一个 run 的每次尝试各算一个结果。
 

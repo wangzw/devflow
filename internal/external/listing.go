@@ -37,12 +37,17 @@ func (b *listBudget) take() bool {
 	return true
 }
 
+type listContinue struct {
+	since time.Time
+	page  int
+}
+
 func listUpdated[T any](ctx context.Context, c pageReader, path string, query url.Values, since time.Time, updated func(T) time.Time) ([]T, error) {
-	items, _, err := listUpdatedBounded[T](ctx, c, path, query, since, updated, nil)
+	items, _, _, err := listUpdatedBounded[T](ctx, c, path, query, since, updated, nil, 1)
 	return items, err
 }
 
-func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, query url.Values, since time.Time, updated func(T) time.Time, budget *listBudget) ([]T, bool, error) {
+func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, query url.Values, since time.Time, updated func(T) time.Time, budget *listBudget, startPage int) ([]T, bool, listContinue, error) {
 	base := cloneQuery(query)
 	base.Set("per_page", strconv.Itoa(listPageSize))
 	base.Set("sort", "updated")
@@ -50,22 +55,29 @@ func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, q
 	base.Del("page")
 
 	currentSince := since.UTC().Truncate(time.Second)
+	outerPage := startPage
+	if outerPage < 1 {
+		outerPage = 1
+	}
 	out := make([]T, 0)
 	for {
 		pageQuery := cloneQuery(base)
 		pageQuery.Set("since", currentSince.Format(time.RFC3339))
+		if outerPage > 1 {
+			pageQuery.Set("page", strconv.Itoa(outerPage))
+		}
 		if !budget.take() {
 			sortByUpdated(out, updated)
-			return out, false, nil
+			return out, false, listContinue{since: currentSince, page: outerPage}, nil
 		}
 		items, page, err := readListPage[T](ctx, c, path, pageQuery)
 		if err != nil {
-			return nil, false, err
+			return nil, false, listContinue{}, err
 		}
 		out = append(out, items...)
 		if len(items) < listPageSize {
 			sortByUpdated(out, updated)
-			return out, true, nil
+			return out, true, listContinue{}, nil
 		}
 		if uniformAt, uniform := uniformUpdated(items, updated); uniform {
 			if uniformAt.After(currentSince) {
@@ -74,40 +86,44 @@ func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, q
 			}
 		} else if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
 			currentSince = nextSince
+			outerPage = 1
 			continue
 		}
 
 		currentPath := path
 		currentQuery := pageQuery
+		currentPage := outerPage
 		for {
 			if page.Next != "" {
 				currentPath = page.Next
 				currentQuery = nil
+				currentPage = requestPage(currentPath, nil, currentPage)
 			} else if page.Modified || len(items) != listPageSize || hasCursorQuery(currentPath, currentQuery) {
 				sortByUpdated(out, updated)
-				return out, true, nil
+				return out, true, listContinue{}, nil
 			} else {
 				// A 304 may come without Link even though a page was added, so a
 				// cached full page without Next is followed by a read of the next page.
 				nextPath, nextQuery, ok := followingPageRequest(currentPath, currentQuery)
 				if !ok {
 					sortByUpdated(out, updated)
-					return out, true, nil
+					return out, true, listContinue{}, nil
 				}
 				currentPath, currentQuery = nextPath, nextQuery
+				currentPage = requestPage(currentPath, currentQuery, currentPage)
 			}
 			if !budget.take() {
 				sortByUpdated(out, updated)
-				return out, false, nil
+				return out, false, listContinue{since: currentSince, page: currentPage}, nil
 			}
 			items, page, err = readListPage[T](ctx, c, currentPath, currentQuery)
 			if err != nil {
-				return nil, false, err
+				return nil, false, listContinue{}, err
 			}
 			out = append(out, items...)
 			if len(items) < listPageSize {
 				sortByUpdated(out, updated)
-				return out, true, nil
+				return out, true, listContinue{}, nil
 			}
 			if uniformAt, uniform := uniformUpdated(items, updated); uniform {
 				if uniformAt.After(currentSince) {
@@ -117,6 +133,7 @@ func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, q
 			}
 			if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
 				currentSince = nextSince
+				outerPage = 1
 				break
 			}
 		}
@@ -230,6 +247,26 @@ func pageNumber(query url.Values) int {
 		return 1
 	}
 	return n
+}
+
+func requestPage(path string, query url.Values, current int) int {
+	if query != nil {
+		if query.Has("page") {
+			return pageNumber(query)
+		}
+		return current + 1
+	}
+	if strings.HasPrefix(path, "/") {
+		return current + 1
+	}
+	u, err := url.Parse(path)
+	if err != nil {
+		return current + 1
+	}
+	if q := u.Query(); q.Has("page") {
+		return pageNumber(q)
+	}
+	return current + 1
 }
 
 func cloneQuery(query url.Values) url.Values {

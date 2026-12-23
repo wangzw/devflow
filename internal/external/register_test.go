@@ -2121,6 +2121,21 @@ func TestRegisterTargetBaselineComments(t *testing.T) {
 		t.Errorf("comment positions = since %q baseline %q, want both %q",
 			positions[commentsSinceKey], positions[commentsBaselineKey], want)
 	}
+	if got, ok := positions[commentsCursorKey]; ok {
+		t.Errorf("comment cursor after registration = %q, want absent", got)
+	}
+	cursor := `{"since":"2026-06-01T10:00:00Z","page":3}`
+	positions[commentsCursorKey] = cursor
+	encoded, err := encodePositions(positions)
+	if err != nil {
+		t.Fatalf("encode positions with cursor: %v", err)
+	}
+	if err = f.DB.Exec(
+		`UPDATE external_positions SET positions = ? WHERE project_id = ? AND source = ?`,
+		encoded, first.ID, string(SourceGitHub),
+	).Error; err != nil {
+		t.Fatalf("insert comment cursor: %v", err)
+	}
 	if err = f.DB.Exec(
 		`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq) VALUES (?, ?, ?, ?, ?)`,
 		first.ID, 77, 7, timeText(first.RegisteredAt), 1,
@@ -2140,6 +2155,9 @@ func TestRegisterTargetBaselineComments(t *testing.T) {
 		if positions[commentsSinceKey] != want || positions[commentsBaselineKey] != want {
 			t.Errorf("%s comment positions = since %q baseline %q, want both %q",
 				label, positions[commentsSinceKey], positions[commentsBaselineKey], want)
+		}
+		if got := positions[commentsCursorKey]; got != cursor {
+			t.Errorf("%s comment cursor = %q, want preserved %q", label, got, cursor)
 		}
 		if got := readIssueCommentRows(t, f.DB); !reflect.DeepEqual(got, wantRows) {
 			t.Errorf("%s external_issue_comments = %+v, want %+v", label, got, wantRows)
