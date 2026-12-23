@@ -14,9 +14,10 @@ import (
 func TestEventHelpers(t *testing.T) {
 	for _, eventType := range []string{
 		"segment_accepted", "segment_retry_requested", "run_started", "run_finished",
-		"segment_failed", "segment_passed", "segment_voided", "segment_landed",
-		"target_breakage_opened", "target_breakage_closed", "target_paused",
-		"target_resumed", "target_changed_externally", "target_missing",
+		"segment_failed", "segment_passed", "segment_voided", "segment_blocked",
+		"segment_landed", "target_breakage_opened", "target_breakage_closed",
+		"target_paused", "target_resumed", "target_changed_externally",
+		"target_missing", "target_capacity_available",
 	} {
 		if !documentedEventType(eventType) {
 			t.Errorf("documentedEventType(%q) = false, want true", eventType)
@@ -172,6 +173,7 @@ func TestEventDocumentedZeroValues(t *testing.T) {
 		event       Event
 		payloadKeys []string
 		zeroValues  map[string]any
+		absentKeys  []string
 	}{
 		{
 			name:        "segment_accepted normal",
@@ -230,6 +232,13 @@ func TestEventDocumentedZeroValues(t *testing.T) {
 			zeroValues:  map[string]any{"branch": "", "head": "", "reason": "", "reason_detail": "", "by": "", "next_base": ""},
 		},
 		{
+			name:        "segment_blocked",
+			event:       Event{ID: 16, Type: "segment_blocked", At: at, Target: "main", SchemaVersion: 1, SegmentID: 20},
+			payloadKeys: []string{"segment_id", "blocked_by", "detail"},
+			zeroValues:  map[string]any{"blocked_by": "", "detail": ""},
+			absentKeys:  []string{"open", "capacity", "branch", "base", "head"},
+		},
+		{
 			name:        "segment_landed",
 			event:       Event{ID: 9, Type: "segment_landed", At: at, Target: "main", SchemaVersion: 1, SegmentID: 19},
 			payloadKeys: []string{"segment_id", "base", "head", "landed_at", "duration_seconds"},
@@ -271,6 +280,13 @@ func TestEventDocumentedZeroValues(t *testing.T) {
 			payloadKeys: []string{"last_head", "voided_segments"},
 			zeroValues:  map[string]any{"last_head": "", "voided_segments": []any{}},
 		},
+		{
+			name:        "target_capacity_available",
+			event:       Event{ID: 17, Type: "target_capacity_available", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"open", "capacity"},
+			zeroValues:  map[string]any{"open": float64(0), "capacity": float64(0)},
+			absentKeys:  []string{"segment_id", "branch", "base", "head", "blocked_by", "detail"},
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -292,6 +308,16 @@ func TestEventDocumentedZeroValues(t *testing.T) {
 				}
 				if !reflect.DeepEqual(got, want) {
 					t.Errorf("Event JSON %s = %#v, want %#v: %s", field, got, want, encoded)
+				}
+			}
+			for _, absent := range testCase.absentKeys {
+				if _, ok := flat[absent]; ok {
+					t.Errorf("Event JSON includes absent field %q: %s", absent, encoded)
+				}
+			}
+			for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
+				if _, ok := flat[internal]; ok {
+					t.Errorf("Event JSON includes internal field %q: %s", internal, encoded)
 				}
 			}
 		})
@@ -353,6 +379,58 @@ func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 	}
 	if !slices.Equal(decoded.FailedJobs, []string{"unit"}) || !slices.Equal(decoded.FailedTests, []string{"TestA"}) {
 		t.Errorf("Event failed lists decoded as jobs %v tests %v", decoded.FailedJobs, decoded.FailedTests)
+	}
+
+	blockedRaw := []byte(`{
+		"id":21,"type":"segment_blocked","at":"2026-12-14T09:42:10Z","target":"main","schema_version":1,
+		"segment_id":42,"blocked_by":"branch_protected","detail":"rejected",
+		"segment_branch":"train/main/custom","segment_head":"f3a9b0c","segment_session_id":7,"actor_session_id":8
+	}`)
+	var blocked Event
+	if err := json.Unmarshal(blockedRaw, &blocked); err != nil {
+		t.Fatalf("unmarshalling segment_blocked Event: %v", err)
+	}
+	if blocked.SegmentID != 42 || blocked.BlockedBy != "branch_protected" || blocked.Detail != "rejected" {
+		t.Errorf("segment_blocked Event decoded as %+v", blocked)
+	}
+	blockedEncoded, err := json.Marshal(blocked)
+	if err != nil {
+		t.Fatalf("remarshalling segment_blocked Event: %v", err)
+	}
+	blockedFlat := wi1Decode(t, blockedEncoded)
+	if got, want := wi1MapKeys(blockedFlat), []string{"at", "blocked_by", "detail", "id", "schema_version", "segment_id", "target", "type"}; !slices.Equal(got, want) {
+		t.Errorf("segment_blocked Event JSON keys = %v, want %v: %s", got, want, blockedEncoded)
+	}
+	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
+		if _, ok := blockedFlat[internal]; ok {
+			t.Errorf("segment_blocked Event JSON includes internal field %q: %s", internal, blockedEncoded)
+		}
+	}
+
+	capacityRaw := []byte(`{
+		"id":22,"type":"target_capacity_available","at":"2026-12-14T09:42:10Z","target":"main","schema_version":1,
+		"open":2,"capacity":3,
+		"segment_branch":"train/main/custom","segment_head":"f3a9b0c","segment_session_id":7,"actor_session_id":8
+	}`)
+	var capacity Event
+	if err := json.Unmarshal(capacityRaw, &capacity); err != nil {
+		t.Fatalf("unmarshalling target_capacity_available Event: %v", err)
+	}
+	if capacity.Open != 2 || capacity.Capacity != 3 {
+		t.Errorf("target_capacity_available Event decoded as %+v", capacity)
+	}
+	capacityEncoded, err := json.Marshal(capacity)
+	if err != nil {
+		t.Fatalf("remarshalling target_capacity_available Event: %v", err)
+	}
+	capacityFlat := wi1Decode(t, capacityEncoded)
+	if got, want := wi1MapKeys(capacityFlat), []string{"at", "capacity", "id", "open", "schema_version", "target", "type"}; !slices.Equal(got, want) {
+		t.Errorf("target_capacity_available Event JSON keys = %v, want %v: %s", got, want, capacityEncoded)
+	}
+	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
+		if _, ok := capacityFlat[internal]; ok {
+			t.Errorf("target_capacity_available Event JSON includes internal field %q: %s", internal, capacityEncoded)
+		}
 	}
 }
 

@@ -742,6 +742,14 @@ type Event struct {
 	NewHead string `json:"new_head,omitempty" description:"Target head after an external change."`
 	// LastHead is the last known target head when the target became missing.
 	LastHead string `json:"last_head,omitempty" description:"Last known target head when the target became missing."`
+	// BlockedBy is what blocked a segment.
+	BlockedBy string `json:"blocked_by,omitempty" description:"What blocked the segment."`
+	// Detail is the blocker detail.
+	Detail string `json:"detail,omitempty" description:"Blocker detail."`
+	// Open is the number of open segments when capacity was checked.
+	Open int `json:"open,omitempty" description:"Open segments when capacity was checked."`
+	// Capacity is the effective train capacity when checked.
+	Capacity int `json:"capacity,omitempty" description:"Effective train capacity when checked."`
 }
 
 // EventDraft is an event to append. Payload's JSON fields are flattened into
@@ -834,6 +842,10 @@ func (e Event) MarshalJSON() ([]byte, error) {
 		add("reason_detail", e.ReasonDetail)
 		add("by", e.By)
 		add("next_base", e.NextBase)
+	case eventTypeSegmentBlocked:
+		add("segment_id", e.SegmentID)
+		add("blocked_by", e.BlockedBy)
+		add("detail", e.Detail)
 	case "segment_landed":
 		add("segment_id", e.SegmentID)
 		add("base", e.Base)
@@ -870,16 +882,19 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	case "target_missing":
 		add("last_head", e.LastHead)
 		add("voided_segments", eventInt64Array(e.VoidedSegments))
+	case eventTypeTargetCapacityAvailable:
+		add("open", e.Open)
+		add("capacity", e.Capacity)
 	}
 	return json.Marshal(fields)
 }
 
 func documentedEventType(eventType string) bool {
 	switch eventType {
-	case "segment_accepted", "segment_retry_requested", "run_started", "run_finished",
-		"segment_failed", "segment_passed", "segment_voided", "segment_landed",
-		"target_breakage_opened", "target_breakage_closed", "target_paused",
-		"target_resumed", "target_changed_externally", "target_missing":
+	case eventTypeSegmentAccepted, eventTypeSegmentRetryRequested, eventTypeRunStarted, eventTypeRunFinished,
+		eventTypeSegmentFailed, eventTypeSegmentPassed, eventTypeSegmentVoided, eventTypeSegmentBlocked,
+		eventTypeSegmentLanded, eventTypeTargetBreakageOpened, eventTypeTargetBreakageClosed, eventTypeTargetPaused,
+		eventTypeTargetResumed, eventTypeTargetChangedExternally, eventTypeTargetMissing, eventTypeTargetCapacityAvailable:
 		return true
 	}
 	return false
