@@ -1,6 +1,7 @@
 package host_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	statuspb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
@@ -29,13 +33,17 @@ func telemetryContractSend(t *testing.T, client *http.Client, method, url string
 	t.Helper()
 	var reader io.Reader
 	if body != nil {
-		reader = strings.NewReader(string(body))
+		reader = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(t.Context(), method, url, reader)
 	if err != nil {
 		t.Fatalf("building %s %s: %v", method, url, err)
 	}
 	for name, value := range headers {
+		if strings.EqualFold(name, "Host") {
+			req.Host = value
+			continue
+		}
 		req.Header.Set(name, value)
 	}
 	resp, err := client.Do(req)
@@ -113,19 +121,40 @@ func telemetryEndpointChains(t *testing.T, dataDir string) map[string]string {
 	return chains
 }
 
-// TestTelemetryHostContract checks the OTLP endpoint's host contract: only
-// POST is accepted, the session middleware is absent from the otel endpoint,
-// the routes stay out of OpenAPI and MCP, and they do not disturb the other
-// endpoint routes.
+func telemetryContractOTLPStatus(t *testing.T, status int, header http.Header, body []byte, wantStatus int, wantMessage string) *statuspb.Status {
+	t.Helper()
+	if status != wantStatus {
+		t.Fatalf("status = %d, want %d; body %x", status, wantStatus, body)
+	}
+	if got := header.Get("Content-Type"); got != "application/x-protobuf" {
+		t.Errorf("Content-Type = %q, want application/x-protobuf; body %x", got, body)
+	}
+	var decoded statuspb.Status
+	if err := proto.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("body is not a google.rpc.Status protobuf: %v; body %x", err, body)
+	}
+	if decoded.GetCode() != 0 {
+		t.Errorf("Status.code = %d, want 0", decoded.GetCode())
+	}
+	if len(decoded.GetDetails()) != 0 {
+		t.Errorf("Status.details = %v, want empty", decoded.GetDetails())
+	}
+	if wantMessage != "" && decoded.GetMessage() != wantMessage {
+		t.Errorf("Status.message = %q, want %q", decoded.GetMessage(), wantMessage)
+	}
+	return &decoded
+}
+
+// TestTelemetryHostContract checks the OTLP endpoint's host contract: host guard,
+// OTLP Status error bodies, no session middleware, absence from OpenAPI and MCP,
+// and other routes undisturbed.
 func TestTelemetryHostContract(t *testing.T) {
 	h := telemetryContractHarness(t)
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	for _, path := range []string{"/otel/v1/logs", "/otel/v1/metrics"} {
-		status, _, body := telemetryContractSend(t, client, http.MethodGet, h.URL()+path, nil, nil)
-		if status != http.StatusMethodNotAllowed {
-			t.Errorf("GET %s answered %d, want 405; body %s", path, status, body)
-		}
+		status, header, body := telemetryContractSend(t, client, http.MethodGet, h.URL()+path, nil, nil)
+		telemetryContractOTLPStatus(t, status, header, body, http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed))
 	}
 
 	status, _, body := telemetryContractSend(t, client, http.MethodGet, h.URL()+"/openapi.json", nil, nil)
@@ -159,12 +188,38 @@ func TestTelemetryHostContract(t *testing.T) {
 	}
 
 	for _, path := range []string{"/otel/v1/logs", "/otel/v1/metrics"} {
-		postStatus, _, postBody := telemetryContractSend(t, client, http.MethodPost, h.URL()+path,
+		postStatus, postHeader, postBody := telemetryContractSend(t, client, http.MethodPost, h.URL()+path,
 			map[string]string{"Content-Type": "application/json"}, []byte("{}"))
-		if postStatus != http.StatusUnsupportedMediaType {
-			t.Errorf("POST %s with wrong content type answered %d, want 415; body %s", path, postStatus, postBody)
-		}
+		telemetryContractOTLPStatus(t, postStatus, postHeader, postBody, http.StatusUnsupportedMediaType, "unsupported Content-Type")
 	}
+
+	status, header, body := telemetryContractSend(t, client, http.MethodPost, h.URL()+"/otel/v1/logs",
+		map[string]string{"Content-Type": "application/x-protobuf"}, []byte{0xff, 0xff, 0xff})
+	telemetryContractOTLPStatus(t, status, header, body, http.StatusBadRequest, "invalid request payload")
+
+	status, header, body = telemetryContractSend(t, client, http.MethodPost, h.URL()+"/otel/v1/logs",
+		map[string]string{"Content-Type": "application/x-protobuf"}, make([]byte, (4<<20)+1))
+	telemetryContractOTLPStatus(t, status, header, body, http.StatusRequestEntityTooLarge, "request body too large")
+
+	status, header, body = telemetryContractSend(t, client, http.MethodGet, h.URL()+"/otel/v1/missing", nil, nil)
+	telemetryContractOTLPStatus(t, status, header, body, http.StatusNotFound, http.StatusText(http.StatusNotFound))
+
+	status, header, body = telemetryContractSend(t, client, http.MethodPost, h.URL()+"/otel/v1/logs",
+		map[string]string{"Content-Type": "application/x-protobuf", "Host": "remote.example"}, nil)
+	decoded := telemetryContractOTLPStatus(t, status, header, body, http.StatusForbidden, "")
+	if !strings.HasPrefix(decoded.GetMessage(), `Host "remote.example" is not allowed: `) ||
+		!strings.Contains(decoded.GetMessage(), "only IP addresses") {
+		t.Errorf("403 Status.message = %q, want host guard refusal", decoded.GetMessage())
+	}
+
+	apiStatus, apiHeader, apiBody := telemetryContractSend(t, client, http.MethodGet, h.URL()+"/api/telemetry-contract-missing", nil, nil)
+	if apiStatus != http.StatusNotFound {
+		t.Errorf("GET /api/telemetry-contract-missing answered %d, want 404; body %s", apiStatus, apiBody)
+	}
+	if got := apiHeader.Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("api error Content-Type = %q, want application/problem+json; body %s", got, apiBody)
+	}
+
 	status, _, body = telemetryContractSend(t, client, http.MethodGet, h.URL()+"/", nil, nil)
 	if status != http.StatusOK {
 		t.Errorf("GET / after telemetry routes registered answered %d, want 200; body %s", status, body)

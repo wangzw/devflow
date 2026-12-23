@@ -48,6 +48,8 @@
 
 请求和应答都是二进制的 protobuf，`Content-Type` 为 `application/x-protobuf`；请求体可以用 gzip 压缩，写明 `Content-Encoding: gzip`（[REF-otlp](../../references.md)）。两个地址在 `host` 的 `otel` 端点上，不经过 `session` 的中间件，不要求 `Devflow-Session` 请求头，不导出为 MCP 工具，也不列进 `/openapi.json`。会话标识由请求体里的资源属性带来。
 
+所有 4xx 和 5xx 应答的响应体都是 `google.rpc.Status` 的 protobuf，`Content-Type` 为 `application/x-protobuf`；只填 `message`，不设置 `code` 和 `details`。`otel` 端点上的 403、404 和 405 也由同一个响应器写成这种结构。接收处理返回的固定英文 `message` 是：415 为 `unsupported Content-Type`，413 为 `request body too large`，400 为 `invalid request payload`，500 为 `internal service error`，503 为 `the service is stopping`；里面没有会话标识或内部原因。服务只支持 protobuf，因此即使客户端用 `application/json` 发请求，415 的应答体仍是 protobuf 的 `Status`。
+
 | 情况 | 应答 |
 |---|---|
 | `Content-Type` 不是 `application/x-protobuf` | 415 |
