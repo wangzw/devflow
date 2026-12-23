@@ -86,6 +86,7 @@ func (s *service) register(tx *gorm.DB, name string, c claim) (claimed, error) {
 			Project:      project.ID,
 			Directory:    c.Directory,
 			RegisteredAt: now.UTC(),
+			PeersAddress: reportedPeersAddress(id.Session.PeersAddress, c.PeersAddress),
 		}
 		return claimed{Session: session, Project: project}, nil
 
@@ -130,6 +131,7 @@ func (s *service) register(tx *gorm.DB, name string, c claim) (claimed, error) {
 			Project:      project.ID,
 			Directory:    c.Directory,
 			RegisteredAt: now.UTC(),
+			PeersAddress: c.PeersAddress,
 		}
 		return claimed{
 			Session:   session,
@@ -206,8 +208,8 @@ func (s *service) findSessionRow(tx *gorm.DB, name string) (sessionRow, bool, er
 
 func (s *service) createSessionRow(tx *gorm.DB, name string, c claim, project external.Project, now time.Time) (Session, error) {
 	if err := tx.Exec(
-		`INSERT INTO sessions (name, "key", project_id, directory, registered_at) VALUES (?, ?, ?, ?, ?)`,
-		name, c.Key, nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(),
+		`INSERT INTO sessions (name, "key", project_id, directory, registered_at, peers_address) VALUES (?, ?, ?, ?, ?, ?)`,
+		name, c.Key, nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(), nullablePeersAddress(c.PeersAddress),
 	).Error; err != nil {
 		return Session{}, apperr.Wrap(apperr.Internal, err, "")
 	}
@@ -224,13 +226,14 @@ func (s *service) createSessionRow(tx *gorm.DB, name string, c claim, project ex
 		Project:      project.ID,
 		Directory:    c.Directory,
 		RegisteredAt: now.UTC(),
+		PeersAddress: c.PeersAddress,
 	}, nil
 }
 
 func (s *service) updateCurrentSession(tx *gorm.DB, id SessionID, c claim, project external.Project, now time.Time) error {
 	if err := tx.Exec(
-		`UPDATE sessions SET project_id = ?, directory = ?, registered_at = ? WHERE id = ?`,
-		nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(), int64(id),
+		`UPDATE sessions SET project_id = ?, directory = ?, registered_at = ?, peers_address = COALESCE(?, peers_address) WHERE id = ?`,
+		nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(), nullablePeersAddress(c.PeersAddress), int64(id),
 	).Error; err != nil {
 		return apperr.Wrap(apperr.Internal, err, "")
 	}
@@ -242,8 +245,8 @@ func (s *service) reconnectSessionRow(tx *gorm.DB, old sessionRow, name string, 
 		return err
 	}
 	if err := tx.Exec(
-		`UPDATE sessions SET name = ?, "key" = ?, project_id = ?, directory = ?, registered_at = ? WHERE id = ?`,
-		name, c.Key, nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(), int64(old.ID),
+		`UPDATE sessions SET name = ?, "key" = ?, project_id = ?, directory = ?, registered_at = ?, peers_address = ? WHERE id = ?`,
+		name, c.Key, nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(), nullablePeersAddress(c.PeersAddress), int64(old.ID),
 	).Error; err != nil {
 		return apperr.Wrap(apperr.Internal, err, "")
 	}
@@ -255,8 +258,21 @@ func (s *service) reconnectSessionRow(tx *gorm.DB, old sessionRow, name string, 
 	return nil
 }
 
-func (s *service) renameSessionRow(tx *gorm.DB, id SessionID, name string) error {
-	if err := tx.Exec(`UPDATE sessions SET name = ? WHERE id = ?`, name, int64(id)).Error; err != nil {
+func (s *service) renameSessionRow(tx *gorm.DB, id SessionID, name, peersAddress string) error {
+	if err := tx.Exec(
+		`UPDATE sessions SET name = ?, peers_address = COALESCE(?, peers_address) WHERE id = ?`,
+		name, nullablePeersAddress(peersAddress), int64(id),
+	).Error; err != nil {
+		return apperr.Wrap(apperr.Internal, err, "")
+	}
+	return nil
+}
+
+func (s *service) updatePeersAddress(tx *gorm.DB, id SessionID, peersAddress string) error {
+	if err := tx.Exec(
+		`UPDATE sessions SET peers_address = ? WHERE id = ?`,
+		nullablePeersAddress(peersAddress), int64(id),
+	).Error; err != nil {
 		return apperr.Wrap(apperr.Internal, err, "")
 	}
 	return nil
@@ -308,6 +324,20 @@ func nullableDirectory(directory string) any {
 		return nil
 	}
 	return directory
+}
+
+func nullablePeersAddress(address string) any {
+	if address == "" {
+		return nil
+	}
+	return address
+}
+
+func reportedPeersAddress(current, reported string) string {
+	if reported != "" {
+		return reported
+	}
+	return current
 }
 
 func errAlreadyRegisteredCurrent(currentName string) error {

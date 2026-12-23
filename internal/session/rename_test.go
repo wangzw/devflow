@@ -723,3 +723,307 @@ func TestRenameRegisteredAt(t *testing.T) {
 		})
 	})
 }
+
+// TestPeersAddressWriteRenameRules checks peers_address writes and preservation
+// across every successful rename path and failure path.
+func TestPeersAddressWriteRenameRules(t *testing.T) {
+	t.Parallel()
+
+	const (
+		oldAddress = "old@alias#old"
+		newAddress = "new@alias#new"
+	)
+
+	t.Run("normal rename overwrites reported address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		project := f.ext.addProject("acme/app")
+		id := insertSession(t, f.db, sessionSeed{
+			name: "engineer-1", key: "cur-key", project: project.ID, directory: "/old", registeredAt: claimSeedAt,
+		})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		res, err := commitRename(context.Background(), f.svc, "engineer-9", "", claim{
+			Key: "cur-key", PeersAddress: newAddress,
+		})
+		if err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if res.Session != (Session{
+			ID: 1, Name: "engineer-9", Project: project.ID, Directory: "/old", RegisteredAt: claimSeedAt, PeersAddress: newAddress,
+		}) {
+			t.Fatalf("session = %+v", res.Session)
+		}
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-9", Key: "cur-key", Project: project.ID, Directory: "/old", RegisteredAt: claimSeedAt, PeersAddress: newAddress,
+		})
+	})
+
+	t.Run("normal rename without address preserves address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		project := f.ext.addProject("acme/app")
+		id := insertSession(t, f.db, sessionSeed{
+			name: "engineer-1", key: "cur-key", project: project.ID, directory: "/old", registeredAt: claimSeedAt,
+		})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		res, err := commitRename(context.Background(), f.svc, "engineer-9", "", claim{Key: "cur-key"})
+		if err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if res.Session != (Session{
+			ID: 1, Name: "engineer-9", Project: project.ID, Directory: "/old", RegisteredAt: claimSeedAt, PeersAddress: oldAddress,
+		}) {
+			t.Fatalf("session = %+v", res.Session)
+		}
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-9", Key: "cur-key", Project: project.ID, Directory: "/old", RegisteredAt: claimSeedAt, PeersAddress: oldAddress,
+		})
+	})
+
+	for _, noop := range []struct {
+		name string
+		from string
+	}{
+		{name: "no from", from: ""},
+		{name: "from current name", from: "engineer-1"},
+		{name: "from missing name", from: "missing-from"},
+	} {
+		for _, addressCase := range []struct {
+			name     string
+			reported string
+			want     string
+		}{
+			{name: "overwrites reported address", reported: newAddress, want: newAddress},
+			{name: "without address leaves database unchanged", reported: "", want: oldAddress},
+		} {
+			t.Run("no-op rename "+noop.name+" "+addressCase.name, func(t *testing.T) {
+				f := newClaimFixture(t, claimTestStart)
+				project := f.ext.addProject("acme/app")
+				id := insertSession(t, f.db, sessionSeed{
+					name: "engineer-1", key: "cur-key", project: project.ID, directory: "/old", registeredAt: claimSeedAt,
+				})
+				updateSessionPeersAddress(t, f.db, id, oldAddress)
+				f.svc.noteCall("cur-key")
+				f.clock.Advance(10 * time.Minute)
+				beforeDump := dbtest.Dump(t, f.db)
+				beforeCalls := snapshotCalls(f.svc, "cur-key")
+				res, err := commitRename(context.Background(), f.svc, "engineer-1", noop.from, claim{
+					Key: "cur-key", PeersAddress: addressCase.reported,
+				})
+				if err != nil {
+					t.Fatalf("rename: %v", err)
+				}
+				if res.Session != (Session{
+					ID: 1, Name: "engineer-1", Project: project.ID, Directory: "/old", RegisteredAt: claimSeedAt, PeersAddress: addressCase.want,
+				}) {
+					t.Fatalf("session = %+v", res.Session)
+				}
+				if res.Project != project || res.Noted != "" || res.Displaced != "" {
+					t.Fatalf("claimed = %+v", res)
+				}
+				assertStoredSessions(t, f.db, wantSessionRow{
+					ID: 1, Name: "engineer-1", Key: "cur-key", Project: project.ID, Directory: "/old", RegisteredAt: claimSeedAt, PeersAddress: addressCase.want,
+				})
+				if addressCase.reported == "" {
+					if after := dbtest.Dump(t, f.db); after != beforeDump {
+						t.Fatalf("database changed on unchanged rename without address")
+					}
+				}
+				assertCallSnapshot(t, f.svc, beforeCalls)
+				if clones := f.ext.addCloneCalls(); len(clones) != 0 {
+					t.Fatalf("AddClone calls = %+v, want none", clones)
+				}
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		displaced bool
+		reported  string
+		want      string
+	}{
+		{name: "fresh key saves reported address", displaced: false, reported: newAddress, want: newAddress},
+		{name: "fresh key without address clears stored address", displaced: false, reported: "", want: ""},
+		{name: "displaced key saves reported address", displaced: true, reported: newAddress, want: newAddress},
+		{name: "displaced key without address clears stored address", displaced: true, reported: "", want: ""},
+	} {
+		t.Run("rename with from reconnect "+tc.name, func(t *testing.T) {
+			f := newClaimFixture(t, claimTestStart)
+			id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "f-key", registeredAt: claimSeedAt})
+			updateSessionPeersAddress(t, f.db, id, oldAddress)
+			if tc.displaced {
+				insertDisplacedKey(t, f.db, "new-key", id, claimSeedAt)
+			}
+			res, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{
+				Key: "new-key", PeersAddress: tc.reported,
+			})
+			if err != nil {
+				t.Fatalf("rename: %v", err)
+			}
+			if res.Session.PeersAddress != tc.want {
+				t.Fatalf("session peers address = %q, want %q", res.Session.PeersAddress, tc.want)
+			}
+			assertStoredSessions(t, f.db, wantSessionRow{
+				ID: 1, Name: "engineer-9", Key: "new-key", RegisteredAt: claimTestStart, PeersAddress: tc.want,
+			})
+			assertDisplacedRows(t, f.db, displacedDBRow{Key: "f-key", SessionID: 1, At: claimTestStart})
+		})
+	}
+
+	t.Run("rename with from reconnect to same name saves reported address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "f-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		res, err := commitRename(context.Background(), f.svc, "engineer-1", "engineer-1", claim{
+			Key: "new-key", PeersAddress: newAddress,
+		})
+		if err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if res.Session.PeersAddress != newAddress {
+			t.Fatalf("session peers address = %q, want %q", res.Session.PeersAddress, newAddress)
+		}
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "new-key", RegisteredAt: claimTestStart, PeersAddress: newAddress,
+		})
+		assertDisplacedRows(t, f.db, displacedDBRow{Key: "f-key", SessionID: 1, At: claimTestStart})
+	})
+
+	t.Run("invalid argument preserves address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "cur-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		ctx, _ := withCall(context.Background(), "cur-key")
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, "cur-key")
+		_, err := f.svc.handleRename(ctx, sessionRenameRequest{To: "engineer-9", PeersAddress: "secret\naddress"})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.InvalidArgument,
+			[]string{"peers_address"}, []string{"secret"})
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "cur-key", RegisteredAt: claimSeedAt, PeersAddress: oldAddress,
+		})
+	})
+
+	t.Run("name in use preserves address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "cur-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		insertSession(t, f.db, sessionSeed{name: "engineer-9", key: "t-key", registeredAt: claimSeedAt})
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, "cur-key", "t-key")
+		_, err := commitRename(context.Background(), f.svc, "engineer-9", "", claim{
+			Key: "cur-key", PeersAddress: newAddress,
+		})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.NameInUse,
+			[]string{"engineer-9", "already has a record"}, nil)
+		assertStoredSessions(t, f.db,
+			wantSessionRow{ID: 1, Name: "engineer-1", Key: "cur-key", RegisteredAt: claimSeedAt, PeersAddress: oldAddress},
+			wantSessionRow{ID: 2, Name: "engineer-9", Key: "t-key", RegisteredAt: claimSeedAt},
+		)
+	})
+
+	t.Run("already registered preserves address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "cur-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		insertSession(t, f.db, sessionSeed{name: "engineer-2", key: "f-key", registeredAt: claimSeedAt})
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, "cur-key", "f-key")
+		_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-2", claim{
+			Key: "cur-key", PeersAddress: newAddress,
+		})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.AlreadyRegistered,
+			[]string{"engineer-1", "engineer-2"}, nil)
+		assertStoredSessions(t, f.db,
+			wantSessionRow{ID: 1, Name: "engineer-1", Key: "cur-key", RegisteredAt: claimSeedAt, PeersAddress: oldAddress},
+			wantSessionRow{ID: 2, Name: "engineer-2", Key: "f-key", RegisteredAt: claimSeedAt},
+		)
+	})
+
+	t.Run("unknown session preserves address and creates no session", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "a-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, "fresh-key", "a-key")
+		_, err := commitRename(context.Background(), f.svc, "engineer-9", "missing-from", claim{
+			Key: "fresh-key", PeersAddress: newAddress,
+		})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.UnknownSession,
+			[]string{"engineer-1"}, nil)
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "a-key", RegisteredAt: claimSeedAt, PeersAddress: oldAddress,
+		})
+		assertDisplacedRows(t, f.db)
+	})
+
+	t.Run("project mismatch preserves address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		first := f.ext.addProject("acme/app")
+		second := f.ext.addProject("acme/other")
+		id := insertSession(t, f.db, sessionSeed{
+			name: "engineer-1", key: "f-key", project: second.ID, registeredAt: claimSeedAt,
+		})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, "f-key", "new-key")
+		_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{
+			Key: "new-key", Project: first.Name, Directory: "/work", Clone: "/clone", PeersAddress: newAddress,
+		})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.ProjectMismatch,
+			[]string{"engineer-1", second.Name, first.Name}, nil)
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "f-key", Project: second.ID, RegisteredAt: claimSeedAt, PeersAddress: oldAddress,
+		})
+	})
+
+	t.Run("unknown project preserves address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "f-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, "f-key", "new-key")
+		_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{
+			Key: "new-key", Project: "acme/missing", Directory: "/work", Clone: "/clone", PeersAddress: newAddress,
+		})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.UnknownProject,
+			[]string{"not registered"}, nil)
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "f-key", RegisteredAt: claimSeedAt, PeersAddress: oldAddress,
+		})
+	})
+
+	t.Run("taken over key preserves address", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "current-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		insertDisplacedKey(t, f.db, "old-key", id, claimSeedAt)
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, "old-key", "current-key")
+		_, err := commitRename(context.Background(), f.svc, "engineer-9", "", claim{
+			Key: "old-key", PeersAddress: newAddress,
+		})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.TakenOver,
+			[]string{"engineer-1"}, nil)
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "current-key", RegisteredAt: claimSeedAt, PeersAddress: oldAddress,
+		})
+		assertDisplacedRows(t, f.db, displacedDBRow{Key: "old-key", SessionID: 1, At: claimSeedAt})
+	})
+
+	t.Run("not registered preserves address and creates no session", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "existing-key", registeredAt: claimSeedAt})
+		updateSessionPeersAddress(t, f.db, id, oldAddress)
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, "fresh-key", "existing-key")
+		_, err := commitRename(context.Background(), f.svc, "engineer-9", "", claim{
+			Key: "fresh-key", PeersAddress: newAddress,
+		})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.NotRegistered,
+			[]string{"register first"}, nil)
+		assertStoredSessions(t, f.db, wantSessionRow{
+			ID: 1, Name: "engineer-1", Key: "existing-key", RegisteredAt: claimSeedAt, PeersAddress: oldAddress,
+		})
+		assertDisplacedRows(t, f.db)
+	})
+}
