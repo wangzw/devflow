@@ -115,7 +115,7 @@ func TestNotifyOutageCIRecovery(t *testing.T) {
 	targetHead := h.Repo(project).RemoteHeads()["main"]
 	start := h.Clock().Now().UTC()
 	failureEnd := start.Add(5 * time.Second)
-	h.GitHub().SetRun(project, workflowRun(1, "unit", targetHead, "completed", "failure", 1,
+	setWorkflowAttempt(h, workflowRun(1, "unit", targetHead, "completed", "failure", 1,
 		start, start, failureEnd, completedJob("unit", "failure", start, failureEnd)))
 	h.Elapse(time.Minute)
 
@@ -134,7 +134,7 @@ func TestNotifyOutageCIRecovery(t *testing.T) {
 	h.Stop()
 	h.Clock().Advance(10 * time.Minute)
 	recoveredAt := h.Clock().Now().UTC()
-	h.GitHub().SetRun(project, workflowRun(1, "unit", targetHead, "completed", "success", 2,
+	setWorkflowAttempt(h, workflowRun(1, "unit", targetHead, "completed", "success", 2,
 		start, recoveredAt, recoveredAt, completedJob("unit", "success", recoveredAt, recoveredAt)))
 	h.Restart()
 
@@ -159,9 +159,10 @@ func TestNotifyOutageCIRecovery(t *testing.T) {
 	assertUniqueAscendingNumbers(t, all)
 }
 
-// TestNotifyOutageFailureAndRecoveryNoNotice checks the outage case of
-// REQ-operations-017 where CI fails and recovers while stopped: failure and
-// recovery notify live but produce no notice after the stop.
+// TestNotifyOutageFailureAndRecoveryNoNotice keeps its historical name while
+// checking the outage case of REQ-operations-017 where CI fails and recovers
+// while stopped: failure and recovery notify live, and CI history reads also
+// process the outage failure and recovery in finish order after restart.
 func TestNotifyOutageFailureAndRecoveryNoNotice(t *testing.T) {
 	h := startHarness(t, testkit.UpTo(notify.ModuleName))
 	architect, engineer := newSessions(t, h)
@@ -174,7 +175,7 @@ func TestNotifyOutageFailureAndRecoveryNoNotice(t *testing.T) {
 	start := h.Clock().Now().UTC()
 
 	failureEnd := start.Add(5 * time.Second)
-	h.GitHub().SetRun(project, workflowRun(1, "unit", targetHead, "completed", "failure", 1,
+	setWorkflowAttempt(h, workflowRun(1, "unit", targetHead, "completed", "failure", 1,
 		start, start, failureEnd, completedJob("unit", "failure", start, failureEnd)))
 	h.Elapse(time.Minute)
 	liveFailure := scene.Received(t, h, architect, 0)
@@ -183,7 +184,7 @@ func TestNotifyOutageFailureAndRecoveryNoNotice(t *testing.T) {
 	}
 
 	liveRecoveryAt := h.Clock().Now().UTC()
-	h.GitHub().SetRun(project, workflowRun(1, "unit", targetHead, "completed", "success", 2,
+	setWorkflowAttempt(h, workflowRun(1, "unit", targetHead, "completed", "success", 2,
 		start, liveRecoveryAt, liveRecoveryAt, completedJob("unit", "success", liveRecoveryAt, liveRecoveryAt)))
 	h.Elapse(time.Minute)
 	liveRecovery := scene.Received(t, h, architect, liveFailure[0].Number)
@@ -201,16 +202,23 @@ func TestNotifyOutageFailureAndRecoveryNoNotice(t *testing.T) {
 	}
 	failedWhileStopped := stoppedAt.Add(-4 * time.Minute)
 	recoveredWhileStopped := stoppedAt.Add(-time.Minute)
-	h.GitHub().SetRun(project, workflowRun(2, "unit", secondHead, "completed", "failure", 1,
+	setWorkflowAttempt(h, workflowRun(2, "unit", secondHead, "completed", "failure", 1,
 		failedWhileStopped, failedWhileStopped, failedWhileStopped.Add(5*time.Second),
 		completedJob("unit", "failure", failedWhileStopped, failedWhileStopped.Add(5*time.Second))))
-	h.GitHub().SetRun(project, workflowRun(2, "unit", secondHead, "completed", "success", 2,
+	setWorkflowAttempt(h, workflowRun(2, "unit", secondHead, "completed", "success", 2,
 		failedWhileStopped, recoveredWhileStopped, recoveredWhileStopped,
 		completedJob("unit", "success", recoveredWhileStopped, recoveredWhileStopped)))
 	h.Restart()
 
-	if later := scene.Received(t, h, architect, cursor); len(later) != 0 {
-		t.Fatalf("architect received %s after restart, want none for an outage failure and recovery", describeNotifications(later))
+	later := scene.Received(t, h, architect, cursor)
+	if len(later) != 2 || later[0].Event != recipients.EventTargetCIFailed || later[1].Event != recipients.EventTargetCIRecovered {
+		t.Fatalf("architect received %s after restart, want %s then %s for an outage failure and recovery",
+			describeNotifications(later), recipients.EventTargetCIFailed, recipients.EventTargetCIRecovered)
+	}
+	assertUniqueAscendingNumbers(t, later)
+	for _, notice := range later {
+		assertItem(t, notice, "")
+		assertRecipients(t, notice, "architect-a")
 	}
 	if got := scene.Received(t, h, engineer, 0); len(got) != 0 {
 		t.Fatalf("engineer received %s after restart, want none", describeNotifications(got))
@@ -228,6 +236,8 @@ func TestNotifyOutageFailureAndRecoveryNoNotice(t *testing.T) {
 	}
 
 	all := scene.Received(t, h, architect, 0)
-	assertEvents(t, all, recipients.EventTargetCIFailed, recipients.EventTargetCIRecovered)
+	assertEvents(t, all,
+		recipients.EventTargetCIFailed, recipients.EventTargetCIRecovered,
+		recipients.EventTargetCIFailed, recipients.EventTargetCIRecovered)
 	assertUniqueAscendingNumbers(t, all)
 }

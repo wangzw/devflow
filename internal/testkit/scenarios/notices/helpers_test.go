@@ -215,6 +215,11 @@ func workflowRun(id int64, name, commit, status, conclusion string, attempt int,
 	}
 }
 
+func setWorkflowAttempt(h *testkit.Harness, run fakegithub.WorkflowRun) {
+	h.GitHub().SetRunAttempt(project, run.ID, run.Attempt, run)
+	h.GitHub().SetRun(project, run)
+}
+
 func completedJob(name, conclusion string, started, completed time.Time) fakegithub.Job {
 	return fakegithub.Job{
 		Name:        name,

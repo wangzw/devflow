@@ -58,15 +58,27 @@ func TestNotifyTargetCIFailureWithWaitingDeployment(t *testing.T) {
 	if facts.CI.Commit != targetHead || facts.CI.Attempt != 1 || len(facts.CI.Failed) != 1 || facts.CI.Failed[0] != "unit" {
 		t.Fatalf("external CI facts = %+v, want failed unit check for %s attempt 1", *facts.CI, targetHead)
 	}
-	waitingJobsPath := "/repos/" + project + "/actions/runs/20/jobs"
+	h.Elapse(5 * time.Minute)
+	waitingJobsPath := "/repos/" + project + "/actions/runs/20/attempts/1/jobs"
+	legacyJobsPath := "/repos/" + project + "/actions/runs/20/jobs"
 	waitingJobReads := 0
+	legacyJobReads := 0
 	for _, request := range h.GitHub().Requests() {
-		if request.Path == waitingJobsPath {
+		switch request.Path {
+		case waitingJobsPath:
 			waitingJobReads++
+		case legacyJobsPath:
+			legacyJobReads++
 		}
 	}
 	if waitingJobReads == 0 {
-		t.Fatalf("FakeGitHub saw no request for %s, want the waiting workflow's jobs read", waitingJobsPath)
+		t.Fatalf("FakeGitHub saw no request for %s, want the waiting workflow's attempt jobs read", waitingJobsPath)
+	}
+	if legacyJobReads != 0 {
+		t.Fatalf("FakeGitHub saw %d requests for legacy %s, want attempt-level jobs only", legacyJobReads, legacyJobsPath)
+	}
+	if later := scene.Received(t, h, architect, failure.Number); len(later) != 0 {
+		t.Fatalf("architect received %s after the waiting attempt read, want none", describeNotifications(later))
 	}
 
 	h.Elapse(10 * time.Minute)
