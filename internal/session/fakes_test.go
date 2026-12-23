@@ -185,6 +185,49 @@ func (f *fakeExternal) setAddCloneFn(fn func(tx *gorm.DB, id external.ProjectID,
 	f.mu.Unlock()
 }
 
+type fakeTopicSource struct {
+	mu    sync.Mutex
+	topic string
+	calls int
+	fn    func() string
+}
+
+var _ topicSource = (*fakeTopicSource)(nil)
+
+func newFakeTopicSource(topic string) *fakeTopicSource {
+	return &fakeTopicSource{topic: topic}
+}
+
+func (f *fakeTopicSource) Topic() string {
+	f.mu.Lock()
+	f.calls++
+	fn := f.fn
+	topic := f.topic
+	f.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return topic
+}
+
+func (f *fakeTopicSource) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *fakeTopicSource) setTopic(topic string) {
+	f.mu.Lock()
+	f.topic = topic
+	f.mu.Unlock()
+}
+
+func (f *fakeTopicSource) setFunc(fn func() string) {
+	f.mu.Lock()
+	f.fn = fn
+	f.mu.Unlock()
+}
+
 type fakeDatabase struct {
 	handle *gorm.DB
 }

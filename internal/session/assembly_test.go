@@ -1332,6 +1332,37 @@ func TestAssemblySessionToolsRegistration(t *testing.T) {
 	})
 }
 
+// TestAssemblySessionToolsPeersTopic checks peers_topic in MCP responses when
+// a topic source is attached, and omission when it returns an empty topic.
+func TestAssemblySessionToolsPeersTopic(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		const topic = "devflow-0123456789abcdef"
+		src := newFakeTopicSource(topic)
+		env.svc.topicSource = src
+
+		text, isError := env.callTool("session.register", bodyArgs(map[string]any{
+			"name": "engineer-1", "peers_address": "peer address",
+		}), "key-peer-1")
+		env.check(!isError, "register engineer-1 failed: %s", text)
+		out, raw := env.decodeSessionOut(text)
+		env.check(out.PeersTopic != nil && *out.PeersTopic == topic,
+			"register peers_topic = %v, want %q", out.PeersTopic, topic)
+		if _, ok := raw["peers_topic"]; !ok {
+			env.check(false, "register response is missing peers_topic: %v", raw)
+		}
+		env.check(src.callCount() == 1, "Topic calls after register = %d, want 1", src.callCount())
+
+		src.setTopic("")
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9"}), "key-peer-1")
+		env.check(!isError, "rename failed: %s", text)
+		out, raw = env.decodeSessionOut(text)
+		env.check(out.PeersTopic == nil, "rename peers_topic = %v, want omitted", out.PeersTopic)
+		env.checkAbsentField(raw, "peers_topic")
+		env.check(src.callCount() == 2, "Topic calls after rename = %d, want 2", src.callCount())
+	})
+}
+
 // TestAssemblySessionOnlineRules checks name-in-use timing, the 30-minute
 // boundary, takeover and registration after the online window through MCP.
 func TestAssemblySessionOnlineRules(t *testing.T) {
