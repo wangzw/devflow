@@ -171,6 +171,7 @@ func validNotificationEvent(event string) bool {
 		recipients.EventTaskUnitsEnded,
 		recipients.EventUnitEnded,
 		recipients.EventIssueComment,
+		recipients.EventIssueCommentsBefore,
 		recipients.EventPendingResolved,
 		recipients.EventTargetCIFailed,
 		recipients.EventTargetCIRecovered,

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 )
@@ -585,6 +587,67 @@ func TestTextNewlinesInTitle_REQNotice020(t *testing.T) {
 		Project:      project,
 	})
 	checkText(t, got, "Unit 15 (example/app#41 waiting title): dependencies blocking start are all satisfied\nCause: Unit 12 (example/app#40 cause title) Landed")
+}
+
+// TestTextIssueCommentsBefore checks the summary body first line, singular and
+// plural counts, and local RFC3339 time formatting.
+func TestTextIssueCommentsBefore(t *testing.T) {
+	t.Parallel()
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	item := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
+	latest := time.Date(2026, 12, 16, 6, 20, 0, 0, time.UTC)
+	latestText := clock.Local(latest).Format(time.RFC3339)
+	offsetLatest := time.Date(2026, 12, 16, 14, 20, 0, 0, time.FixedZone("CST", 8*3600))
+	offsetText := clock.Local(offsetLatest).Format(time.RFC3339)
+	cases := []struct {
+		name   string
+		count  int
+		latest time.Time
+		want   string
+	}{
+		{
+			name:   "single",
+			count:  1,
+			latest: latest,
+			want: "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+				"1 comment, latest at " + latestText,
+		},
+		{
+			name:   "plural",
+			count:  3,
+			latest: latest,
+			want: "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+				"3 comments, latest at " + latestText,
+		},
+		{
+			name:   "offset time converted to local",
+			count:  2,
+			latest: offsetLatest,
+			want: "Unit 12 (example/app#41 Use default on truncation) has earlier issue comments\n" +
+				"2 comments, latest at " + offsetText,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := text(EventIssueCommentsBefore, payload{Earlier: &commentSummary{Count: tc.count, Latest: tc.latest}},
+				Facts{Item: item, Project: project})
+			checkText(t, got, tc.want)
+		})
+	}
+}
+
+// TestTextIssueCommentsBeforeMissingSummaryPanics checks the summary body
+// panics when the comment summary fact is missing.
+func TestTextIssueCommentsBeforeMissingSummaryPanics(t *testing.T) {
+	t.Parallel()
+	item := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("text(EventIssueCommentsBefore) without summary did not panic")
+		}
+	}()
+	_ = text(EventIssueCommentsBefore, payload{}, Facts{Item: item})
 }
 
 // TestTextUnknownEventPanics checks that text panics for an empty or unrecognized event name.

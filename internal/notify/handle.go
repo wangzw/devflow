@@ -7,7 +7,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
@@ -29,18 +28,75 @@ func newHandler(m *module) handler {
 }
 
 func (h *changeHandler) ledgerChange(tx *gorm.DB, c ledger.Change) error {
+	var err error
 	switch c.Kind {
 	case ledger.ChangeEvent:
-		return h.handleEvent(tx, c)
+		err = h.handleEvent(tx, c)
 	case ledger.ChangeDependencyMet, ledger.ChangeDependencyUnmet:
-		return h.handleDependency(tx, c)
+		err = h.handleDependency(tx, c)
 	case ledger.ChangeChildrenEnded:
-		return h.handleChildrenEnded(tx, c)
+		err = h.handleChildrenEnded(tx, c)
 	case ledger.ChangePendingResolved:
-		return h.handlePendingResolved(tx, c)
+		err = h.handlePendingResolved(tx, c)
+	case ledger.ChangeItemUpdated:
 	default:
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	if c.Kind != ledger.ChangeEvent && c.Kind != ledger.ChangeItemUpdated {
+		return nil
+	}
+	return h.handleIssueBinding(tx, c)
+}
+
+// handleIssueBinding summarizes earlier comments when a ledger change brings
+// an issue onto an item.
+func (h *changeHandler) handleIssueBinding(tx *gorm.DB, c ledger.Change) error {
+	binding, ok, err := issueBindingOf(c)
+	if err != nil || !ok {
+		return err
+	}
+	item, err := h.m.ledger.Get(tx, c.Item)
+	if err != nil {
+		return err
+	}
+	after, _, err := readIssueMark(tx, int64(binding.Project), binding.Issue)
+	if err != nil {
+		return fmt.Errorf("notify: read issue mark for project %d issue %d: %w", binding.Project, binding.Issue, err)
+	}
+	positions, err := readPositions(tx)
+	if err != nil {
+		return err
+	}
+	through := positions[streamExternal]
+	shelved, err := readShelved(tx)
+	if err != nil {
+		return err
+	}
+	except := make([]int64, 0, len(shelved))
+	for _, row := range shelved {
+		if row.Source == streamExternal {
+			except = append(except, row.Seq)
+		}
+	}
+	counts, err := h.m.external.IssueComments(tx, binding.Project, binding.Issue, after, through, except)
+	if err != nil {
+		return fmt.Errorf("notify: issue comments for project %d issue %d: %w", binding.Project, binding.Issue, err)
+	}
+	if counts.Count > 0 {
+		project, err := h.m.external.Get(tx, binding.Project)
+		if err != nil {
+			return err
+		}
+		facts := recipients.Facts{Item: &item, Project: project}
+		if err := h.publish(tx, binding.Project, c.Item, c.At,
+			recipients.FromIssueCommentsBefore(facts, counts.Count, counts.Latest)); err != nil {
+			return err
+		}
+	}
+	return advanceIssueMark(tx, h.m.external, binding.Project, binding.Issue, through, 0)
 }
 
 func (h *changeHandler) handleEvent(tx *gorm.DB, c ledger.Change) error {
@@ -172,28 +228,25 @@ func (h *changeHandler) externalChange(tx *gorm.DB, c external.Change) error {
 
 func (h *changeHandler) handleIssueComment(tx *gorm.DB, c external.Change) error {
 	data := decodeChangeData[external.IssueCommentData](c.Data, "issue-comment")
-	var item *ledger.Item
-	got, err := h.m.ledger.ByIssue(tx, c.ProjectID, data.Issue)
+	item, registered, err := issueRegistration(tx, h.m.ledger, c.ProjectID, data.Issue)
 	if err != nil {
-		if code, ok := apperr.CodeOf(err); !ok || code != apperr.NotRecorded {
-			return err
-		}
-	} else {
-		item = &got
+		return err
+	}
+	if !registered {
+		return nil
 	}
 	project, err := h.m.external.Get(tx, c.ProjectID)
 	if err != nil {
 		return err
 	}
 	facts := recipients.Facts{
-		Item:    item,
+		Item:    &item,
 		Project: project,
 	}
-	var itemID ledger.ItemID
-	if item != nil {
-		itemID = item.ID
+	if err := h.publish(tx, c.ProjectID, item.ID, c.At, recipients.FromExternal(c, facts)); err != nil {
+		return err
 	}
-	return h.publish(tx, c.ProjectID, itemID, c.At, recipients.FromExternal(c, facts))
+	return advanceIssueMark(tx, h.m.external, c.ProjectID, data.Issue, c.Seq, c.Seq)
 }
 
 func (h *changeHandler) handleTargetCIFailed(tx *gorm.DB, c external.Change) error {

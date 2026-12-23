@@ -17,6 +17,9 @@ const (
 	// EventIssueComment notifies about a comment on an issue that has a
 	// recorded item.
 	EventIssueComment = "issue-comment"
+	// EventIssueCommentsBefore notifies that an issue gained a recorded item
+	// after earlier comments on it were processed without notification.
+	EventIssueCommentsBefore = "issue-comments-before"
 	// EventPendingResolved notifies that a pending item has a resolution; both
 	// decisions and blockers count.
 	EventPendingResolved = "pending-resolved"
