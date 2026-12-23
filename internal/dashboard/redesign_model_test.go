@@ -1,0 +1,809 @@
+package dashboard
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/chromedp/chromedp"
+
+	"github.com/wangzw/devflow/internal/testkit/browser"
+)
+
+type redesignModelCheckResult struct {
+	Failures []string `json:"failures"`
+	Checks   int      `json:"checks"`
+}
+
+// openRedesignModelTestPage serves the embedded web files from a blank page so
+// model tests can import modules without creating view DOM or sending API
+// requests.
+func openRedesignModelTestPage(t *testing.T, timezone string) context.Context {
+	t.Helper()
+	files := http.FileServerFS(WebFS())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/blank" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, "<!doctype html><html lang=\"en\"><body></body></html>")
+			return
+		}
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	ctx := browser.New(t)
+	setHomepageBrowserTimezone(t, ctx, timezone)
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/blank")); err != nil {
+		t.Fatalf("failed to open blank model page: %v", err)
+	}
+	return ctx
+}
+
+func evaluateRedesignModelChecks(t *testing.T, ctx context.Context, body string) {
+	t.Helper()
+	const prefix = `(async () => {
+  const failures = [];
+  let checks = 0;
+  const check = (condition, message) => {
+    checks += 1;
+    if (!condition) failures.push(message);
+  };
+  const eq = (actual, expected, message) => {
+    checks += 1;
+    const a = JSON.stringify(actual);
+    const b = JSON.stringify(expected);
+    if (a !== b) failures.push(message + ": got " + a + ", expected " + b);
+  };
+  const mod = await import("/redesign/model.js");
+  const trainsMod = await import("/trains.js");
+  const i18n = await import("/shared/i18n.js");
+  i18n.setLocale("en");
+`
+	const suffix = `
+  return { failures: failures, checks: checks };
+})()`
+	got := homepageEval[redesignModelCheckResult](t, ctx, prefix+body+suffix)
+	if len(got.Failures) != 0 {
+		t.Errorf("model checks failed (%d of %d):\n%s", len(got.Failures), got.Checks, strings.Join(got.Failures, "\n"))
+	}
+	if got.Checks == 0 {
+		t.Error("model test evaluated zero checks")
+	}
+}
+
+const redesignModelFixtureJS = `
+const nowIso = "2026-12-20T12:00:00Z";
+const nowMs = Date.parse(nowIso);
+const iso = (seconds) => new Date(nowMs + seconds * 1000).toISOString();
+const mkItem = (id, kind, status, project) => ({
+  id: id,
+  kind: kind,
+  title: kind + " " + id,
+  issue: project + "#" + id,
+  status: status,
+});
+const mkUnit = (project, id, status, extra) => {
+  const x = extra || {};
+  return {
+    project: project,
+    item: mkItem(id, "unit", status, project),
+    session: x.session === undefined ? "engineer" : x.session,
+    session_role: x.role === undefined ? "assignee" : x.role,
+    status_at: x.status_at === undefined ? iso(-7200) : x.status_at,
+    usual_seconds: x.usual_seconds === undefined ? null : x.usual_seconds,
+    usual_count: x.usual_count === undefined ? 0 : x.usual_count,
+    blocked: x.blocked === undefined ? [] : x.blocked,
+    waits: x.waits === undefined ? [] : x.waits,
+  };
+};
+const mkDep = (project, id, status) => ({
+  kind: "dependency",
+  text: "waiting for Unit " + id,
+  item: mkItem(id, "unit", status || "In progress", project),
+});
+const mkPending = (text) => ({ kind: "pending", text: text, item: null });
+const taskItem1 = mkItem(1, "task", "In progress", "example/app");
+const u110 = mkUnit("example/app", 110, "Dispatched", { blocked: [mkDep("example/app", 111)] });
+const u111 = mkUnit("example/app", 111, "In progress");
+const u112 = mkUnit("example/app", 112, "Dispatched", { blocked: [mkDep("example/app", 110)] });
+const u113 = mkUnit("example/app", 113, "Dispatched", { blocked: [mkDep("example/app", 999)] });
+const u114 = mkUnit("example/app", 114, "Dispatched", { blocked: [mkDep("example/app", 115)] });
+const u115 = mkUnit("example/app", 115, "Dispatched", { blocked: [mkDep("example/app", 114)] });
+const u116 = mkUnit("example/app", 116, "Dispatched", { blocked: [mkDep("example/web", 201)] });
+const u105 = mkUnit("example/app", 105, "Landed", { status_at: iso(-10000) });
+const u106 = mkUnit("example/app", 106, "Completed", { status_at: iso(-20000) });
+const u107 = mkUnit("example/app", 107, "Withdrawn", { status_at: iso(-30000) });
+const taskAll = [u110, u111, u112, u113, u114, u115, u116, u105, u106, u107];
+const p2u201 = mkUnit("example/web", 201, "In progress", { session: "webber" });
+const waitP1 = {
+  project: "example/app", id: 7, kind: "answer", waited_session: "architect",
+  waited_item: null, reason: "which?", started_at: iso(-600), work_item: null,
+};
+const taskWait = {
+  project: "example/app", id: 8, kind: "answer", waited_session: "architect",
+  waited_item: null, reason: "task wait", started_at: iso(-900), work_item: null,
+};
+const task1 = {
+  project: "example/app",
+  item: taskItem1,
+  owner: "architect",
+  summary: "10 units",
+  waits: [taskWait],
+  units: [u110, u111, u112, u113, u114, u115, u116],
+  all_units: taskAll,
+  total_units: taskAll.length,
+  landed_units: 1,
+};
+const u102 = mkUnit("example/app", 102, "In progress", { usual_seconds: 60, usual_count: 5, status_at: iso(-300), session: "eng2" });
+const u103 = mkUnit("example/app", 103, "In progress", { usual_seconds: 60, usual_count: 5, status_at: iso(-299) });
+const u104 = mkUnit("example/app", 104, "In progress", { usual_seconds: 60, usual_count: 5, status_at: iso(-600), blocked: [mkPending("Waiting for a decision: x")] });
+const u117 = mkUnit("example/app", 117, "Dispatched");
+const u118 = mkUnit("example/app", 118, "Created", { blocked: [mkPending("Waiting for a decision: y")] });
+const u119 = mkUnit("example/app", 119, "Mystery", { status_at: iso(-50) });
+const u120 = mkUnit("example/app", 120, "Returned");
+const u121 = mkUnit("example/app", 121, "Unboarded");
+const u122 = mkUnit("example/app", 122, "In progress", { status_at: iso(-600) });
+const waiting1 = { project: "example/app", id: 1, kind: "decision", question: "q1", context: "c1", options: ["a"], recommendation: "r", raised_by: "eng", raised_at: iso(-7200), item: null };
+const waiting2 = { project: "example/app", id: 2, kind: "decision", question: "q2", context: "", options: [], recommendation: "", raised_by: "eng", raised_at: iso(-3600), item: null };
+const waiting3 = { project: "example/web", id: 3, kind: "blocker", question: "q3", context: "", options: [], recommendation: "", raised_by: "eng", raised_at: iso(-1800), item: null };
+const anomalySummary = {
+  active: 5,
+  windows: {
+    "7d": { raised: 1, cleared: 0, dismissed: 0, recurring: 0, by_kind: [], top_dismiss_reasons: [] },
+    "30d": { raised: 2, cleared: 0, dismissed: 0, recurring: 0, by_kind: [], top_dismiss_reasons: [] },
+  },
+  improvement_signals: [],
+  active_details: [
+    { id: 1, recurrence: 2, related_dismiss_reason: "why", related_dismiss_count: 1, improvement_reason: "", improvement_dismissed: 0 },
+    { id: 4, recurrence: 5, related_dismiss_reason: "", related_dismiss_count: 0, improvement_reason: "", improvement_dismissed: 0 },
+  ],
+};
+const anomalies = [
+  { project: "example/app", id: 1, kind: "issue-unrecorded", item: null, text: "a1", since: iso(-7200), recipients: ["z", "a", null] },
+  { project: "example/app", id: 2, kind: "issue-unrecorded", item: null, text: "a2", since: iso(-1800), recipients: ["a", "z"] },
+  { project: "example/app", id: 3, kind: "overdue", item: null, text: "a3", since: iso(-90000), recipients: [] },
+  { project: "example/app", id: 4, kind: "overdue", item: null, text: "a4", since: iso(-93600), recipients: ["bot"] },
+  { project: "example/app", id: 5, kind: "ref-left-behind", item: null, text: "a5", since: "bad", recipients: ["bot"] },
+  { project: "example/web", id: 6, kind: "issue-unrecorded", item: null, text: "a6", since: iso(-600), recipients: [] },
+];
+const mkDecision = (project, id, source, at, extra) => {
+  const x = extra || {};
+  const decision = {
+    project: project, id: id, source: source, question: "question " + id,
+    options: ["x"], choice: "yes", reason: "why", undo: "none",
+    by: "architect", at: at, corrected_at: null, item: null, dismiss_anomaly_ids: [],
+  };
+  for (const key of Object.keys(x)) decision[key] = x[key];
+  return decision;
+};
+const decisions = [
+  mkDecision("example/app", 1, "user", iso(-3000)),
+  mkDecision("example/app", 2, "agent", iso(-2400)),
+  mkDecision("example/web", 3, "agent", iso(-1800), { category: "anomaly_dismissal", dismiss_anomaly_ids: [1] }),
+  mkDecision("example/app", 4, "agent", iso(-1200), { category: "anomaly_dismissal", dismiss_anomaly_ids: [2] }),
+  mkDecision("example/app", 5, "user", iso(-600), { category: "bogus" }),
+];
+const stats = [
+  { project: "example/app", mark: "app", phases: [] },
+  { project: "example/web", mark: "web", phases: [] },
+];
+const finished = [
+  { project: "example/app", item: mkItem(2010, "unit", "Landed", "example/app"), ended_at: iso(-3600), task: taskItem1, session: "eng1" },
+  { project: "example/app", item: mkItem(2011, "unit", "Landed", "example/app"), ended_at: iso(-7200), task: null },
+  { project: "example/web", item: mkItem(2012, "unit", "Withdrawn", "example/web"), ended_at: iso(-1800), task: null },
+  { project: "example/app", item: mkItem(1, "task", "Completed", "example/app"), ended_at: iso(-10800), task: null },
+  { project: "example/app", item: mkItem(2013, "unit", "Landed", "example/app"), ended_at: "bad", task: null },
+];
+const brief = (project, item) => ({ project: project, item: item });
+const sessions = [
+  {
+    name: "engineer", owner_units: [brief("example/app", u117.item)],
+    assignee_units: [brief("example/app", u102.item), brief("example/web", p2u201.item)],
+    waits: [], last_recorded: null, registered_at: iso(-7200), last_received: iso(-60),
+    no_telemetry_received: false, last_queried_at: null, wake: "ineffective",
+  },
+  {
+    name: "architect", owner_units: [brief("example/app", u120.item)], assignee_units: [],
+    waits: [waitP1], last_recorded: iso(-600), registered_at: iso(-3600), last_received: null,
+    no_telemetry_received: true, last_queried_at: iso(-120), wake: "peers",
+  },
+  {
+    name: "quiet", owner_units: [], assignee_units: [], waits: [],
+    last_recorded: null, registered_at: iso(-3600), last_received: iso(-60),
+    no_telemetry_received: false,
+  },
+  {
+    name: "lazy", owner_units: [], assignee_units: [], waits: [],
+    last_recorded: null, registered_at: iso(-3600), last_received: iso(-60),
+    no_telemetry_received: false, last_queried_at: "not-a-time", wake: "none",
+  },
+  {
+    name: "weird", owner_units: [], assignee_units: [], waits: [],
+    last_recorded: null, registered_at: iso(-3600), last_received: iso(-60),
+    no_telemetry_received: false, last_queried_at: null, wake: "bogus",
+  },
+];
+const raw = {
+  now: nowIso,
+  projects: ["example/app", "example/web"],
+  waiting: [waiting1, waiting2, waiting3],
+  active: {
+    tasks: [task1],
+    units: [u102, u103, u104, u117, u118, u119, u120, u121, u122, p2u201],
+  },
+  anomalies: anomalies,
+  anomaly_summary: anomalySummary,
+  stats: stats,
+  finished: finished,
+  decisions: decisions,
+  sessions: sessions,
+};
+const observedAt = iso(-60);
+const fleetApp = trainsMod.normalizeFleetView({
+  schema: "devflow.observe.fleet/v1",
+  targets: [
+    { target: "main", source: "configured", phase: "running", cursor: 3, head: "h1", next_base: "b1", open_segments: 2, failed_segments: 1, broken: false, paused: false, observed_at: observedAt },
+    { target: "release/1", source: "configured", phase: "idle", cursor: 0, head: "", next_base: "", open_segments: 0, failed_segments: 0, broken: false, paused: false, observed_at: observedAt },
+    { target: "paused", source: "", phase: "", cursor: 0, head: "", next_base: "", open_segments: 0, failed_segments: 0, broken: true, paused: true, observed_at: "" },
+    { target: "broken", source: "", phase: "", cursor: 0, head: "", next_base: "", open_segments: 0, failed_segments: 3, broken: true, paused: false, observed_at: "" },
+    { target: "failed", source: "", phase: "failed", cursor: 0, head: "", next_base: "", open_segments: 0, failed_segments: 0, broken: false, paused: false, observed_at: "" },
+  ],
+});
+const landing = (segment, tag, secondsAgo, duration) => ({
+  segment_id: segment, tag: tag, base: "b", head: "h",
+  landed_at: iso(-secondsAgo), duration_seconds: duration,
+});
+const reportApp = trainsMod.normalizeReportView({
+  schema: "devflow.observe.report/v1", from: iso(-7200), to: nowIso,
+  targets: [
+    { target: "main", landed: [landing(1, "t1", 600, 10), landing(6, "t6", 60, 65), landing(2, "t2", 500, 20), landing(5, "t5", 120, 30), landing(3, "t3", 400, 40), landing(4, "t4", 200, 50)] },
+    { target: "release/1", landed: [landing(7, "t7", 900, 5)] },
+  ],
+  total: { landed: 7 },
+  errors: [{ target: "main", cause: "boom" }, { target: "release/1", cause: "" }],
+});
+const detailApp = trainsMod.normalizeTrainView({
+  schema: "devflow.observe.train/v1", target: "main", cursor: 3, observed_at: observedAt,
+  head: "h1", next_base: "b1", phase: "running",
+  segments: [{
+    id: 9, position: 1, kind: "fix", branch: "b", base: "ba", head: "h",
+    state: "queued", phase: "waiting", tag: "v1", requested_by: "eng",
+    accepted_at: iso(-120), age_seconds: 60,
+    blocker: { reason: "conflict", detail: { a: 1 } }, failure: null,
+  }],
+  breakage: null, paused: null,
+  resources: [{
+    pool: "p", kind: "k", online: 1, busy: 0, pending: 0,
+    max_concurrent_jobs: null, in_progress: 0, available: 2,
+  }],
+});
+const observe = {
+  "example/app": {
+    fleet: fleetApp, report: reportApp, details: { main: detailApp },
+    fleetError: "", reportError: "",
+    detailErrors: { "release/1": "Train details unavailable: boom" },
+    loading: { main: false, "release/1": true },
+    updatedAt: "2026-12-20T11:59:00Z", stale: true, unavailable: false,
+  },
+  "example/web": {
+    fleet: null, report: null, details: {}, fleetError: "Request timed out",
+    reportError: "Recent landings unavailable: unavailable", detailErrors: {},
+    loading: {}, updatedAt: "", stale: true, unavailable: false,
+  },
+};
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const byId = (entries, id) => entries.find((entry) => entry.item.id === id);
+`
+
+func TestRedesignModelCore(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModelTestPage(t, "UTC")
+	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
+eq(Object.keys(mod).sort(), ["ANOMALY_KIND_NAMES", "anomalyKindName", "buildModel", "compareUnits"], "module exports");
+check(Object.prototype.hasOwnProperty.call(mod.ANOMALY_KIND_NAMES, "notification-shelved"), "ANOMALY_KIND_NAMES has notification-shelved");
+eq(mod.ANOMALY_KIND_NAMES["notification-shelved"], "notification changes shelved", "shelved kind name");
+eq(mod.anomalyKindName("notification-shelved"), "notification changes shelved", "anomalyKindName known");
+eq(mod.anomalyKindName("issue-unrecorded"), "issue not recorded", "anomalyKindName mapped");
+eq(mod.anomalyKindName("custom-kind"), "custom-kind", "anomalyKindName unknown");
+eq(mod.anomalyKindName(""), "unknown", "anomalyKindName empty");
+
+const mkCmp = (stage, status, project, id) => ({ stage: stage, status: status, project: project, item: { id: id } });
+check(mod.compareUnits(mkCmp("queued", "Dispatched", "a", 5), mkCmp("queued", "Created", "a", 1)) < 0, "Dispatched before Created");
+check(mod.compareUnits(mkCmp("in-progress", "Returned", "a", 1), mkCmp("in-progress", "In progress", "a", 1)) < 0, "Returned before In progress");
+check(mod.compareUnits(mkCmp("done", "Landed", "a", 1), mkCmp("other", "Mystery", "a", 1)) < 0, "Other sorts last");
+check(mod.compareUnits(mkCmp("queued", "Dispatched", "a", 5), mkCmp("queued", "Dispatched", "a", 2)) > 0, "item id ascending");
+check(mod.compareUnits(mkCmp("queued", "Dispatched", "a", 1), mkCmp("queued", "Dispatched", "b", 1)) < 0, "project ascending");
+eq(mod.compareUnits(mkCmp("queued", "Dispatched", "a", 1), mkCmp("queued", "Dispatched", "a", 1)), 0, "equal units");
+
+const model = mod.buildModel(raw, "", {}, { now: 1 });
+const fields = ["now", "projects", "project", "ctx", "stageCounts", "units", "tasks", "rootUnits", "finished", "finishedUnits", "landedToday", "needs", "sessions", "anomalies", "anomalyGroups", "anomalySummary", "decisions", "stats", "trains", "shelved", "shelvedAvailable", "attention", "activity"];
+eq(Object.keys(model).sort(), fields.slice().sort(), "model fields");
+eq(model.now, nowMs, "raw.now wins over options.now");
+eq(model.projects, ["example/app", "example/web"], "projects full");
+eq(model.project, "", "project empty");
+eq(model.ctx, { single: false, now: nowMs }, "ctx all projects");
+eq(model.stageCounts, { queued: 8, "in-progress": 7, ready: 1, other: 1 }, "stageCounts");
+eq(model.shelved, [], "missing shelved_changes");
+eq(model.shelvedAvailable, false, "missing shelved_changes availability");
+eq(model.anomalySummary, anomalySummary, "anomalySummary preserved");
+
+for (let i = 1; i < model.units.length; i += 1) {
+  check(mod.compareUnits(model.units[i - 1], model.units[i]) <= 0, "units sorted at index " + i);
+}
+eq(model.units.length, 17, "unit count");
+eq(model.units[model.units.length - 1].item.id, 119, "other column unit last");
+const unitFields = ["key", "project", "item", "status", "stage", "session", "role", "at", "elapsed", "usual", "usualCount", "blocked", "waits", "task", "warn", "long", "deps", "pending", "dependents", "unblocks", "rank", "ready"];
+eq(Object.keys(byId(model.units, 102)).sort(), unitFields.slice().sort(), "unit field set");
+
+const found102 = byId(model.units, 102);
+eq([found102.long, found102.elapsed, found102.usual, found102.usualCount], [true, 300, 60, 5], "long exact boundary");
+eq(byId(model.units, 103).long, false, "just below long boundary");
+eq(byId(model.units, 104).long, false, "blocked unit not long");
+eq(byId(model.units, 122).long, false, "no usual duration not long");
+eq(byId(model.units, 120).warn, true, "Returned warns");
+eq(byId(model.units, 121).warn, true, "Unboarded warns");
+eq(byId(model.units, 119).stage, "other", "unknown status stage");
+eq([byId(model.units, 117).ready, byId(model.units, 117).rank], [true, 0], "queued unblocked ready");
+eq([byId(model.units, 118).ready, byId(model.units, 118).rank, byId(model.units, 118).pending.length], [false, 1, 1], "queued pending blocker");
+
+const found110 = byId(model.units, 110);
+const found111 = byId(model.units, 111);
+const found112 = byId(model.units, 112);
+const found113 = byId(model.units, 113);
+const found114 = byId(model.units, 114);
+const found115 = byId(model.units, 115);
+const found116 = byId(model.units, 116);
+const found201 = byId(model.units, 201);
+eq([found110.rank, found111.rank, found112.rank, found113.rank], [1, 0, 2, 1], "dependency ranks");
+check(found110.deps.length === 1 && found110.deps[0].unit === found111 && found110.deps[0].item.id === 111 && found110.deps[0].text === "waiting for Unit 111", "local dependency shape");
+eq([found111.unblocks, found111.dependents.length, found111.dependents[0].item.id], [1, 1, 110], "local unblocks");
+eq([found110.unblocks, found112.unblocks, found113.unblocks], [1, 0, 0], "unblocks direct only");
+check(found113.deps.length === 1 && found113.deps[0].unit === null, "missing dependency target");
+check(Number.isFinite(found114.rank) && found114.rank > 0 && Number.isFinite(found115.rank) && found115.rank > 0, "cycle ranks finite and positive");
+check(found114.deps[0].unit === found115 && found115.deps[0].unit === found114, "cycle links resolved");
+check(found116.deps[0].unit === found201 && found116.rank === 1, "cross-project dependency resolved by item id");
+eq(found201.unblocks, 1, "cross-project unblocks counted");
+
+eq(model.tasks.length, 1, "task count");
+const task = model.tasks[0];
+eq(Object.keys(task).sort(), ["key", "project", "item", "owner", "waits", "units", "all", "counts", "total", "landed", "stepsLeft"].sort(), "task field set");
+eq([task.key, task.project, task.item.id, task.owner, task.waits.length], ["task:example/app:1", "example/app", 1, "architect", 1], "task identity");
+eq([task.units.length, task.all.length, task.total, task.landed, task.stepsLeft], [7, 10, 10, 1, 2], "task counts");
+eq(task.counts, { queued: 6, "in-progress": 1, done: 2, withdrawn: 1 }, "task all-unit counts");
+eq(task.all.map((unit) => unit.status), ["Dispatched", "In progress", "Dispatched", "Dispatched", "Dispatched", "Dispatched", "Dispatched", "Landed", "Completed", "Withdrawn"], "task all includes ended units");
+check(task.units.every((unit) => unit.task && unit.task.project === "example/app" && unit.task.item.id === 1), "task units carry task ref");
+eq(model.rootUnits.length, 10, "root units");
+check(model.rootUnits.every((unit) => unit.task === null), "root units have no task");
+
+eq(model.finished.map((entry) => entry.item.id), [2012, 2010, 2011, 1, 2013], "finished newest first invalid last");
+eq(model.finishedUnits.map((entry) => entry.item.id), [2012, 2010, 2011, 2013], "finished units");
+eq(model.landedToday, 2, "landed today in UTC");
+const fin = model.finished.find((entry) => entry.item.id === 2010);
+eq([fin.project, fin.at, fin.task.id, fin.session, fin.ended_at], ["example/app", nowMs - 3600000, 1, "eng1", iso(-3600)], "finished fields and raw");
+const finTask = model.finished.find((entry) => entry.item.id === 1);
+eq(finTask.task, null, "finished task has no task");
+
+eq(model.needs.map((entry) => entry.id), [1, 2, 3], "needs ascending");
+eq(model.needs.map((entry) => entry.atMs), [nowMs - 7200000, nowMs - 3600000, nowMs - 1800000], "needs parsed times");
+eq(model.needs[0].question, "q1", "need raw field");
+
+eq(model.sessions.map((session) => session.name), ["architect", "engineer", "quiet", "lazy", "weird"], "flagged sessions first, order kept");
+const architect = model.sessions[0];
+const engineer = model.sessions[1];
+const quiet = model.sessions[2];
+const lazy = model.sessions[3];
+const weird = model.sessions[4];
+eq([architect.owner, architect.assignee, architect.waits.length], [1, 0, 1], "architect counts");
+eq(architect.statusCounts, [["Returned", 1]], "architect status counts");
+eq(architect.reasons, ["No telemetry received", "1 open wait", "1 returned or unboarded"], "architect reasons");
+eq([architect.flagged, architect.noTelemetry], [true, true], "architect flagged");
+check(Number.isNaN(architect.lastReceived), "missing lastReceived NaN");
+eq([architect.lastRecorded, architect.registeredAt, architect.lastQueried, architect.wake], [nowMs - 600000, nowMs - 3600000, nowMs - 120000, "peers"], "architect times and wake");
+eq([architect.registered_at, architect.waits[0].id], [iso(-3600), 7], "architect raw and filtered waits");
+eq([engineer.owner, engineer.assignee, engineer.flagged], [1, 2, false], "engineer counts");
+eq(engineer.statusCounts, [["In progress", 2]], "engineer status counts");
+eq([engineer.wake, engineer.reasons, engineer.flagged], ["ineffective", [], false], "engineer optional fields");
+check(engineer.lastQueried === null, "engineer null queried");
+check(Number.isNaN(engineer.lastRecorded) && engineer.lastReceived === nowMs - 60000, "engineer times");
+check(quiet.lastQueried === undefined && quiet.wake === undefined && quiet.flagged === false, "quiet optional fields missing");
+check(lazy.lastQueried === undefined && lazy.wake === "none" && lazy.flagged === false, "lazy invalid queried, valid wake");
+check(weird.lastQueried === null && weird.wake === undefined && weird.flagged === false, "weird null queried, invalid wake");
+
+eq(model.anomalies.map((anomaly) => anomaly.id), [1, 2, 3, 4, 5, 6], "anomaly order");
+eq(model.anomalies[0].recipients, ["a", "z"], "recipients sorted and cleaned");
+eq([model.anomalies[0].age, model.anomalies[2].age, model.anomalies[3].age, model.anomalies[4].age, model.anomalies[5].age], ["aging", "stalled", "stalled", "unknown", "fresh"], "anomaly ages");
+eq(model.anomalies[0].detail.recurrence, 2, "anomaly detail attached");
+eq(model.anomalies[3].detail.recurrence, 5, "anomaly detail second");
+eq(model.anomalies[2].detail, null, "anomaly detail absent");
+eq(model.anomalies[0].text, "a1", "anomaly raw text");
+eq(model.anomalyGroups.map((group) => group.key), [
+  "example/app|overdue|bot",
+  "example/app|overdue|unassigned",
+  "example/web|issue-unrecorded|unassigned",
+  "example/app|issue-unrecorded|a,z",
+  "example/app|ref-left-behind|bot",
+], "anomaly group ordering");
+const merged = model.anomalyGroups.find((group) => group.key === "example/app|issue-unrecorded|a,z");
+eq([merged.items.map((item) => item.id), merged.age, merged.oldest, merged.recipients], [[1, 2], "aging", nowMs - 7200000, ["a", "z"]], "anomaly group merge");
+const unknownGroup = model.anomalyGroups.find((group) => group.key === "example/app|ref-left-behind|bot");
+eq(unknownGroup.age, "unknown", "anomaly group unknown age");
+check(!Number.isFinite(unknownGroup.oldest), "anomaly group invalid oldest");
+
+eq(model.decisions.map((decision) => decision.id), [1, 2, 3, 4, 5], "decision input order");
+eq(model.decisions.map((decision) => decision.category), ["user", "agent", "anomaly_dismissal", "anomaly_dismissal", "user"], "decision categories");
+eq(model.decisions.map((decision) => decision.atMs), [nowMs - 3000000, nowMs - 2400000, nowMs - 1800000, nowMs - 1200000, nowMs - 600000], "decision atMs");
+eq(model.decisions[3].dismiss_anomaly_ids, [2], "decision raw dismissed ids");
+eq(model.stats.map((entry) => entry.mark), ["app", "web"], "stats raw items");
+eq(model.stats[0].phases, [], "stats raw nested field");
+
+eq(model.trains.map((group) => group.project), ["example/app", "example/web"], "empty observe groups projects");
+check(model.trains.every((group) => group.targets.length === 0 && group.landings.length === 0 && group.fleetError === "" && group.reportError === "" && group.stale === false && group.unavailable === false && group.updatedAt === ""), "missing observe cache treated empty");
+
+eq(model.attention.map((item) => item.key), ["needs", "returned", "unboarded", "long", "telemetry", "unassigned", "stalled"], "core attention keys");
+eq(model.attention.map((item) => item.count), [3, 1, 1, 1, 1, 2, 1], "core attention counts");
+eq(model.attention.map((item) => item.label), ["3 decisions need you", "1 unit returned", "1 unit unboarded", "1 unit running long", "1 session without telemetry", "2 anomalies unassigned", "1 anomaly open over a day"], "core attention labels");
+eq(model.attention.map((item) => item.tone), ["critical", "warn", "warn", "warn", "warn", "warn", "warn"], "core attention tones");
+eq(model.attention[0].target, { view: "now", anchor: "needs" }, "needs target");
+eq(model.attention[1].target, { view: "now", anchor: "flight" }, "flight target");
+eq(model.attention[4].target, { view: "now", anchor: "sessions" }, "sessions target");
+eq(model.attention[5].target, { view: "audit", anchor: "anomalies" }, "audit target");
+check(model.attention.every((item) => !("shelved" === item.key)), "missing shelved not in attention");
+`)
+}
+
+func TestRedesignModelProjectFilterAndOptional(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModelTestPage(t, "UTC")
+	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
+const filtered = mod.buildModel(raw, " example/app ", observe, {});
+eq([filtered.project, filtered.ctx.single, filtered.ctx.now], ["example/app", true, nowMs], "selected project context");
+eq(filtered.projects, ["example/app", "example/web"], "projects stay full when filtered");
+check(filtered.units.every((unit) => unit.project === "example/app"), "filtered units");
+eq(filtered.units.length, 16, "filtered unit count");
+eq(filtered.rootUnits.length, 9, "filtered root units");
+eq(byId(filtered.units, 116).deps[0].unit, null, "cross-project target absent after filter");
+eq(byId(filtered.units, 116).rank, 1, "filtered cross target rank");
+eq(filtered.tasks.length, 1, "filtered tasks");
+eq(filtered.finished.map((entry) => entry.item.id), [2010, 2011, 1, 2013], "filtered finished");
+eq(filtered.finishedUnits.map((entry) => entry.item.id), [2010, 2011, 2013], "filtered finished units");
+eq(filtered.landedToday, 2, "filtered landed today");
+eq(filtered.needs.map((entry) => entry.id), [1, 2], "filtered needs");
+eq(filtered.anomalies.map((anomaly) => anomaly.id), [1, 2, 3, 4, 5], "filtered anomalies");
+eq(filtered.anomalyGroups.map((group) => group.project), ["example/app", "example/app", "example/app", "example/app"], "filtered anomaly groups");
+eq(filtered.decisions.map((decision) => decision.id), [1, 2, 4, 5], "filtered decisions");
+eq(filtered.decisions.map((decision) => decision.category), ["user", "agent", "anomaly_dismissal", "user"], "filtered categories");
+eq(filtered.stats.map((entry) => entry.mark), ["app"], "filtered stats");
+eq(filtered.trains.map((group) => group.project), ["example/app"], "filtered trains");
+eq(filtered.trains[0].targets.length, 5, "filtered observe targets kept");
+
+eq(filtered.sessions.length, 5, "sessions all kept");
+const arch = filtered.sessions.find((session) => session.name === "architect");
+eq([arch.owner, arch.assignee, arch.waits.length, arch.statusCounts, arch.reasons, arch.flagged], [1, 0, 1, [["Returned", 1]], ["No telemetry received", "1 open wait", "1 returned or unboarded"], true], "filtered session keeps selected project relations");
+const eng = filtered.sessions.find((session) => session.name === "engineer");
+eq([eng.owner, eng.assignee, eng.statusCounts, eng.waits.length], [1, 1, [["In progress", 1]], 0], "filtered engineer relations");
+
+eq(filtered.attention.map((item) => [item.key, item.count]), [
+  ["needs", 2], ["train-down", 2], ["train-paused", 1], ["train-failed", 1],
+  ["returned", 1], ["unboarded", 1], ["long", 1], ["telemetry", 1], ["unassigned", 1], ["stalled", 1],
+], "filtered attention counts");
+
+const singleProject = clone(raw);
+singleProject.projects = ["example/app"];
+const oneProject = mod.buildModel(singleProject, "", {}, {});
+eq([oneProject.projects, oneProject.ctx.single], [["example/app"], true], "single registered project sets single");
+
+const noShelved = clone(raw);
+noShelved.shelved_changes = null;
+const nullShelved = mod.buildModel(noShelved, "", {}, {});
+eq([nullShelved.shelved, nullShelved.shelvedAvailable], [[], false], "null shelved_changes");
+noShelved.shelved_changes = "not-an-array";
+const badShelved = mod.buildModel(noShelved, "", {}, {});
+eq([badShelved.shelved, badShelved.shelvedAvailable], [[], false], "non-array shelved_changes");
+noShelved.shelved_changes = [];
+const emptyShelved = mod.buildModel(noShelved, "", {}, {});
+eq([emptyShelved.shelved, emptyShelved.shelvedAvailable], [[], true], "empty shelved_changes available");
+check(!emptyShelved.attention.some((item) => item.key === "shelved"), "empty shelved not in attention");
+
+const withShelved = clone(raw);
+withShelved.shelved_changes = [
+  { source: "ledger", sequence: 2, failures: 3, last_error: "boom", first_failed_at: "2026-12-20T10:00:00Z", last_failed_at: "2026-12-20T11:00:00Z" },
+  { source: "train", sequence: 1, failures: 1, last_error: null, first_failed_at: "bad", last_failed_at: null },
+  { source: "ledger", sequence: 1, failures: 2, last_error: "err1", first_failed_at: "2026-12-20T09:00:00Z", last_failed_at: "2026-12-20T10:30:00Z" },
+  null,
+];
+const shelvedModel = mod.buildModel(withShelved, "example/app", {}, {});
+eq([shelvedModel.shelvedAvailable, shelvedModel.shelved.length], [true, 3], "shelved normalized and not project filtered");
+eq(shelvedModel.shelved.map((change) => [change.source, change.sequence, change.failures, change.lastError]), [
+  ["ledger", 1, 2, "err1"],
+  ["ledger", 2, 3, "boom"],
+  ["train", 1, 1, ""],
+], "shelved sorted fields");
+eq([shelvedModel.shelved[0].firstFailedAt, shelvedModel.shelved[0].firstFailedAtMs, shelvedModel.shelved[0].lastFailedAt, shelvedModel.shelved[0].lastFailedAtMs], [
+  "2026-12-20T09:00:00Z", Date.parse("2026-12-20T09:00:00Z"), "2026-12-20T10:30:00Z", Date.parse("2026-12-20T10:30:00Z"),
+], "shelved times");
+check(Number.isNaN(shelvedModel.shelved[2].firstFailedAtMs) && Number.isNaN(shelvedModel.shelved[2].lastFailedAtMs), "shelved invalid times");
+check(shelvedModel.shelved[2].firstFailedAt === "bad" && shelvedModel.shelved[2].lastFailedAt === "", "shelved text fallback");
+eq(shelvedModel.attention.filter((item) => item.key === "shelved").map((item) => item.count), [3], "shelved attention when present");
+`)
+}
+
+func TestRedesignModelObserveAttentionAndActivity(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModelTestPage(t, "UTC")
+	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
+const observed = mod.buildModel(raw, "", observe, {});
+eq(observed.trains.map((group) => group.project), ["example/app", "example/web"], "train groups by project");
+const appGroup = observed.trains[0];
+const webGroup = observed.trains[1];
+eq(Object.keys(appGroup).sort(), ["project", "targets", "landings", "reportErrors", "fleetError", "reportError", "stale", "unavailable", "updatedAt"].sort(), "train group fields");
+eq([appGroup.fleetError, appGroup.reportError, appGroup.stale, appGroup.unavailable, appGroup.updatedAt], ["", "", true, false, "2026-12-20T11:59:00Z"], "train group state");
+eq(appGroup.targets.map((target) => target.target), ["main", "release/1", "paused", "broken", "failed"], "target order");
+const mainTarget = appGroup.targets[0];
+const releaseTarget = appGroup.targets[1];
+const pausedTarget = appGroup.targets[2];
+const brokenTarget = appGroup.targets[3];
+const failedTarget = appGroup.targets[4];
+eq(mainTarget.status, { key: "running", label: "Running", tone: "active" }, "running status");
+eq([mainTarget.busy, mainTarget.detailError, mainTarget.loading, mainTarget.head, mainTarget.next_base, mainTarget.open_segments, mainTarget.failed_segments], [true, "", false, "h1", "b1", 2, 1], "main target fields");
+eq(mainTarget.detail.segments[0].id, 9, "main detail attached");
+eq(releaseTarget.status, { key: "idle", label: "Idle", tone: "idle" }, "idle status");
+eq([releaseTarget.busy, releaseTarget.detail, releaseTarget.detailError, releaseTarget.loading], [false, null, "Train details unavailable: boom", true], "release target detail state");
+eq(pausedTarget.status, { key: "paused", label: "Paused", tone: "warn" }, "paused wins over broken");
+eq(brokenTarget.status, { key: "broken", label: "Broken", tone: "critical" }, "broken status");
+eq(failedTarget.status, { key: "failed", label: "Failed", tone: "critical" }, "failed status");
+eq([brokenTarget.busy, failedTarget.busy], [true, false], "busy flags");
+eq(appGroup.landings.length, 5, "recent landings capped at five");
+eq(appGroup.landings, trainsMod.collectRecentLandings(reportApp), "landings reuse trains.js");
+eq(appGroup.landings[0], { target: "main", segment_id: 6, tag: "t6", landed_at: iso(-60), duration_seconds: 65 }, "first landing");
+eq(appGroup.reportErrors, [{ target: "main", cause: "boom" }, { target: "release/1", cause: "" }], "report errors preserved");
+eq([webGroup.targets, webGroup.landings, webGroup.fleetError, webGroup.reportError, webGroup.stale, webGroup.unavailable, webGroup.updatedAt], [[], [], "Request timed out", "Recent landings unavailable: unavailable", true, false, ""], "failed project group");
+
+const failedFetch = clone(observe);
+failedFetch["example/app"].fleetError = "Train status unavailable: boom";
+failedFetch["example/app"].reportError = "Recent landings unavailable: bang";
+failedFetch["example/app"].detailErrors = { main: "Train details unavailable: lost" };
+failedFetch["example/app"].loading = { main: true };
+failedFetch["example/app"].updatedAt = "2026-12-20T11:00:00Z";
+const staleModel = mod.buildModel(raw, "", failedFetch, {});
+const staleApp = staleModel.trains[0];
+eq([staleApp.targets.length, staleApp.landings.length, staleApp.fleetError, staleApp.reportError, staleApp.stale], [5, 5, "Train status unavailable: boom", "Recent landings unavailable: bang", true], "fleet and report failures retain content");
+eq([staleApp.targets[0].detail.segments[0].id, staleApp.targets[0].detailError, staleApp.targets[0].loading], [9, "Train details unavailable: lost", true], "single detail failure keeps old detail");
+eq([staleApp.targets[1].detailError, staleApp.targets[1].loading], ["", false], "other detail state");
+
+const emptyObserve = {
+  "example/app": {
+    fleet: trainsMod.normalizeFleetView({ schema: "devflow.observe.fleet/v1", targets: [] }),
+    report: trainsMod.normalizeReportView({ schema: "devflow.observe.report/v1", targets: [], errors: [] }),
+    details: {}, fleetError: "", reportError: "", detailErrors: {}, loading: {},
+    updatedAt: "", stale: false, unavailable: true,
+  },
+};
+const emptyModel = mod.buildModel(raw, "example/app", emptyObserve, {});
+const emptyGroup = emptyModel.trains[0];
+eq([emptyGroup.targets, emptyGroup.landings, emptyGroup.reportErrors, emptyGroup.fleetError, emptyGroup.reportError, emptyGroup.stale, emptyGroup.unavailable], [[], [], [], "", "", false, true], "unavailable empty observe");
+check(!emptyModel.attention.some((item) => item.key.startsWith("train-")), "empty observe has no train attention");
+
+const attentionRaw = clone(raw);
+attentionRaw.shelved_changes = [
+  { source: "ledger", sequence: 2, failures: 3, last_error: "boom", first_failed_at: "2026-12-20T10:00:00Z", last_failed_at: "2026-12-20T11:00:00Z" },
+  { source: "train", sequence: 1, failures: 1, last_error: null, first_failed_at: "bad", last_failed_at: null },
+  { source: "ledger", sequence: 1, failures: 2, last_error: "err1", first_failed_at: "2026-12-20T09:00:00Z", last_failed_at: "2026-12-20T10:30:00Z" },
+  null,
+];
+const attentionObserve = {
+  "example/app": {
+    fleet: trainsMod.normalizeFleetView({
+      schema: "devflow.observe.fleet/v1",
+      targets: [
+        { target: "main", phase: "running", open_segments: 1, failed_segments: 2, broken: false, paused: false },
+        { target: "broken", phase: "idle", open_segments: 0, failed_segments: 0, broken: true, paused: false },
+        { target: "paused", phase: "running", open_segments: 0, failed_segments: 0, broken: true, paused: true },
+      ],
+    }),
+    report: null, details: {}, fleetError: "", reportError: "", detailErrors: {}, loading: {},
+    updatedAt: "", stale: false, unavailable: false,
+  },
+};
+const attentionModel = mod.buildModel(attentionRaw, "", attentionObserve, {});
+eq(attentionModel.attention.map((item) => item.key), ["needs", "train-down", "train-paused", "train-failed", "returned", "unboarded", "long", "telemetry", "unassigned", "stalled", "shelved"], "full attention order");
+eq(attentionModel.attention.map((item) => item.count), [3, 1, 1, 2, 1, 1, 1, 1, 2, 1, 3], "full attention counts");
+eq(attentionModel.attention.map((item) => item.label), [
+  "3 decisions need you",
+  "Train app broken: Broken",
+  "Train app paused: Paused",
+  "2 failed on train app main",
+  "1 unit returned",
+  "1 unit unboarded",
+  "1 unit running long",
+  "1 session without telemetry",
+  "2 anomalies unassigned",
+  "1 anomaly open over a day",
+  "3 shelved notification changes",
+], "full attention labels");
+eq(attentionModel.attention.map((item) => item.tone), ["critical", "critical", "warn", "warn", "warn", "warn", "warn", "warn", "warn", "warn", "warn"], "full attention tones");
+eq(attentionModel.attention[1].target, { view: "now", anchor: "trains" }, "train attention target");
+eq(attentionModel.attention[10].target, { view: "audit", anchor: "anomalies" }, "shelved attention target");
+
+const singleAttention = mod.buildModel(attentionRaw, "example/app", attentionObserve, {});
+const trainLabels = singleAttention.attention.filter((item) => item.key.startsWith("train-")).map((item) => item.label);
+eq(trainLabels, ["Train broken: Broken", "Train paused: Paused", "2 failed on train main"], "single project train names");
+
+const actRaw = {
+  now: nowIso,
+  projects: ["p"],
+  waiting: [{ project: "p", id: 1, kind: "decision", question: "q", raised_at: iso(-300) }],
+  active: {
+    tasks: [],
+    units: Array.from({ length: 9 }, (_, index) => mkUnit("p", 300 + index, "In progress", { status_at: index === 0 ? iso(-60) : iso(-(600 + (index - 1) * 60)) })),
+  },
+  anomalies: [{ project: "p", id: 1, kind: "overdue", text: "t", since: iso(-360), recipients: ["bot"] }],
+  anomaly_summary: { active: 1, windows: {}, improvement_signals: [], active_details: [] },
+  stats: [],
+  finished: [{ project: "p", item: mkItem(400, "unit", "Landed", "p"), ended_at: iso(-120), task: null }],
+  decisions: [
+    { project: "p", id: 1, source: "user", question: "q1", options: [], choice: "c", reason: "", undo: "", by: "a", at: iso(-180), corrected_at: null, item: null, category: "user", dismiss_anomaly_ids: [] },
+    { project: "p", id: 2, source: "agent", question: "q2", options: [], choice: "c", reason: "", undo: "", by: "a", at: iso(-240), corrected_at: null, item: null, category: "agent", dismiss_anomaly_ids: [] },
+    { project: "p", id: 3, source: "agent", question: "dismiss", options: [], choice: "Dismiss", reason: "", undo: "", by: "a", at: iso(-1), corrected_at: null, item: null, category: "anomaly_dismissal", dismiss_anomaly_ids: [1] },
+  ],
+  sessions: [],
+  shelved_changes: [],
+};
+const actModel = mod.buildModel(actRaw, "", {}, {});
+eq(actModel.ctx.single, true, "one project single");
+eq(actModel.activity.length, 12, "activity capped at twelve");
+eq(actModel.activity.map((event) => event.kind), ["unit", "finished", "decision", "decision", "needs", "anomaly", "unit", "unit", "unit", "unit", "unit", "unit"], "activity kinds newest first");
+eq(actModel.activity.map((event) => event.at), [iso(-60), iso(-120), iso(-180), iso(-240), iso(-300), iso(-360), iso(-600), iso(-660), iso(-720), iso(-780), iso(-840), iso(-900)].map((value) => Date.parse(value)), "activity times descending");
+check(actModel.activity.every((event) => event.kind !== "decision" || event.decision.category !== "anomaly_dismissal"), "activity excludes anomaly dismissals");
+check(!actModel.activity.some((event) => event.at === nowMs - 1000), "anomaly dismissal newest event excluded");
+eq(Object.keys(actModel.activity[0]).sort(), ["at", "kind", "unit"], "unit activity shape");
+eq(Object.keys(actModel.activity[1]).sort(), ["at", "entry", "kind"], "finished activity shape");
+eq(Object.keys(actModel.activity[2]).sort(), ["at", "decision", "kind"], "decision activity shape");
+eq(Object.keys(actModel.activity[4]).sort(), ["at", "kind", "pending"], "needs activity shape");
+eq(Object.keys(actModel.activity[5]).sort(), ["anomaly", "at", "kind"], "anomaly activity shape");
+eq(actModel.activity[0].unit.item.id, 300, "recent unit activity");
+eq(actModel.activity[1].entry.item.id, 400, "finished activity entry");
+eq(actModel.activity[4].pending.question, "q", "needs activity pending");
+eq(actModel.activity[5].anomaly.text, "t", "anomaly activity item");
+`)
+}
+
+func TestRedesignModelUnknownShapeAndImmutability(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModelTestPage(t, "UTC")
+	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
+const empty = mod.buildModel(null, "", undefined, undefined);
+eq([empty.projects, empty.project, empty.ctx.single, empty.units, empty.tasks, empty.rootUnits, empty.finished, empty.finishedUnits, empty.landedToday, empty.needs, empty.sessions, empty.anomalies, empty.anomalyGroups, empty.decisions, empty.stats, empty.trains, empty.shelved, empty.shelvedAvailable, empty.attention, empty.activity], [[], "", true, [], [], [], [], [], 0, [], [], [], [], [], [], [], [], false, [], []], "null raw model");
+check(Number.isFinite(empty.now) && empty.now > 0, "null raw now finite");
+eq(empty.stageCounts, {}, "null raw stage counts");
+eq(empty.anomalySummary, null, "null raw anomaly summary");
+
+const weird = mod.buildModel({
+  now: "bad",
+  projects: [1, "", "p"],
+  waiting: [null, 3, { project: "p" }],
+  active: {
+    tasks: [null, { project: "p", item: null, units: [null, { project: "p" }], all_units: "bad" }],
+    units: "bad",
+  },
+  anomalies: [null, { project: "p", recipients: "bad" }],
+  stats: [null, 1],
+  finished: [null, { project: "p", item: {} }],
+  decisions: [{ project: "p", source: "user" }],
+  sessions: [null, {
+    name: "", owner_units: [null], assignee_units: "bad", waits: [null],
+    last_queried_at: "bad", wake: "wat",
+  }],
+}, "p", null, { now: 1700000000000 });
+eq(weird.now, 1700000000000, "options.now fallback when raw.now invalid");
+eq(weird.projects, ["p"], "projects filter non-strings");
+eq([weird.tasks.length, weird.tasks[0].all.length, weird.tasks[0].total, weird.tasks[0].landed], [1, 0, 0, 0], "malformed task tolerated");
+eq([weird.rootUnits.length, weird.needs.length, weird.anomalies.length, weird.stats.length, weird.finished.length, weird.decisions.length], [0, 1, 1, 0, 1, 1], "malformed arrays tolerated");
+check(Number.isNaN(weird.needs[0].atMs) && Number.isNaN(weird.finished[0].at) && Number.isNaN(weird.decisions[0].atMs), "malformed times are NaN");
+eq([weird.anomalies[0].age, weird.anomalies[0].recipients, weird.decisions[0].category], ["unknown", [], "user"], "malformed values normalized");
+const weirdSession = weird.sessions.find((session) => session.name === "unnamed");
+eq([weirdSession.owner, weirdSession.assignee, weirdSession.statusCounts, weirdSession.waits, weirdSession.flagged], [0, 0, [], [], false], "malformed session tolerated");
+check(weirdSession.lastQueried === undefined && weirdSession.wake === undefined, "malformed optional fields undefined");
+eq(weird.trains.map((group) => group.project), ["p"], "missing cache yields empty group");
+
+const stringFallback = mod.buildModel({ now: "bad" }, "", {}, { now: nowIso });
+eq(stringFallback.now, nowMs, "options.now string fallback");
+const rawWins = mod.buildModel({ now: nowIso, projects: ["p"] }, "", {}, { now: 5 });
+eq(rawWins.now, nowMs, "raw now prevents options fallback");
+const dateFallback = mod.buildModel({ now: "bad" }, "", {}, { now: new Date(nowMs) });
+eq(dateFallback.now, nowMs, "options.now Date fallback");
+const invalidFallback = mod.buildModel({ now: "bad" }, "", {}, { now: "bad" });
+check(Number.isFinite(invalidFallback.now) && invalidFallback.now > 0, "infinite fallback now finite");
+
+const deepFreeze = (value) => {
+  if (value !== null && typeof value === "object") {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreeze(value[key]);
+  }
+  return value;
+};
+const frozenRaw = deepFreeze(clone(raw));
+const frozenObserve = deepFreeze(clone(observe));
+const beforeRaw = JSON.stringify(frozenRaw);
+const beforeObserve = JSON.stringify(frozenObserve);
+let froze = false;
+try {
+  mod.buildModel(frozenRaw, "", frozenObserve, Object.freeze({ now: 5 }));
+  mod.buildModel(frozenRaw, "example/app", frozenObserve, Object.freeze({}));
+} catch (error) {
+  froze = true;
+  failures.push("frozen input threw: " + error.message);
+}
+check(!froze, "frozen inputs accepted");
+eq(JSON.stringify(frozenRaw), beforeRaw, "raw input unchanged");
+eq(JSON.stringify(frozenObserve), beforeObserve, "observe input unchanged");
+`)
+}
+
+func TestRedesignModelLandedTodayLocalDate(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModelTestPage(t, "America/Los_Angeles")
+	evaluateRedesignModelChecks(t, ctx, `
+const raw = {
+  now: "2026-12-20T02:00:00Z",
+  projects: ["p"],
+  waiting: [],
+  active: { tasks: [], units: [] },
+  anomalies: [],
+  stats: [],
+  finished: [
+    { project: "p", item: { id: 1, kind: "unit", status: "Landed" }, ended_at: "2026-12-20T01:00:00Z", task: null },
+    { project: "p", item: { id: 2, kind: "unit", status: "Landed" }, ended_at: "2026-12-19T10:00:00Z", task: null },
+    { project: "p", item: { id: 3, kind: "unit", status: "Completed" }, ended_at: "2026-12-20T01:30:00Z", task: null },
+    { project: "p", item: { id: 4, kind: "unit", status: "Landed" }, ended_at: "bad", task: null },
+  ],
+  decisions: [],
+  sessions: [],
+};
+const model = mod.buildModel(raw, "", {}, {});
+eq(model.landedToday, 2, "local date counts both Los Angeles today units");
+eq(model.finished.map((entry) => entry.item.id), [3, 1, 2, 4], "finished sorted before local counting");
+`)
+}
+
+func TestRedesignModelSourceBoundaries(t *testing.T) {
+	t.Parallel()
+	source := readSharedWebFile(t, "redesign/model.js")
+	for _, forbidden := range []string{
+		"document", "window", "fetch(", "localStorage", "sessionStorage", "innerHTML",
+		"textContent", "createElement", "querySelector", "setTimeout", "setInterval",
+		"sample.js", "stress.js", "server.py", "prototype-config", "devflow.prototype",
+		"data-theme", "proto-bar", "/app.js", "render.js", "devflow.dashboard.locale",
+		"setLocale(", "onLocale(",
+	} {
+		if strings.Contains(source, forbidden) {
+			t.Errorf("redesign/model.js contains forbidden marker %q", forbidden)
+		}
+	}
+	for _, want := range []string{
+		`from "/shared/i18n.js"`,
+		`from "/shared/time.js"`,
+		`from "/trains.js"`,
+		`from "/shared/ui.js"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("redesign/model.js missing import %s", want)
+		}
+	}
+	imports := regexp.MustCompile(`(?m)^\s*import\s+.*$`).FindAllString(source, -1)
+	if len(imports) != 4 {
+		t.Errorf("redesign/model.js imports = %v, want four shared imports", imports)
+	}
+	for _, want := range []string{
+		"export function buildModel(raw, selectedProject, observeState = {}, options = {})",
+		"export const ANOMALY_KIND_NAMES",
+		"export function anomalyKindName(kind)",
+		"export function compareUnits(a, b)",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("redesign/model.js missing export %q", want)
+		}
+	}
+}

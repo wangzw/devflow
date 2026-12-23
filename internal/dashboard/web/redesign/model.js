@@ -1,0 +1,859 @@
+// Turns one /api/v1/dashboard response and the observe cache into the model
+// shared by the four views. It reads structured fields only, never the DOM,
+// storage, network or recorded text.
+
+import { t, tn } from "/shared/i18n.js";
+import { localDate, parseTime } from "/shared/time.js";
+import { collectRecentLandings, fleetStatus } from "/trains.js";
+import { STAGES, WARN_STATUSES, stageOf, statusRank } from "/shared/ui.js";
+
+const ACTIVITY_LIMIT = 12;
+const WAKE_STATES = new Set(["peers", "ineffective", "none"]);
+const DECISION_CATEGORIES = new Set(["user", "agent", "anomaly_dismissal"]);
+const TRAIN_TONES = {
+  paused: "warn",
+  broken: "critical",
+  failed: "critical",
+  running: "active",
+  idle: "idle",
+  unknown: "warn",
+};
+
+export const ANOMALY_KIND_NAMES = {
+  "issue-unrecorded": "issue not recorded",
+  "issue-closed-early": "issue closed early",
+  "issue-left-open": "issue left open",
+  "issue-reopened": "issue reopened",
+  "issue-state-mismatch": "issue state mismatch",
+  "ref-unrecorded": "branch or PR not recorded",
+  "ref-left-behind": "branch or PR still exists",
+  "commits-after-submit": "new commits after submission",
+  "branch-missing": "branch missing",
+  "landed-commit-missing": "landed commit not on target branch",
+  "target-commit-unrecorded": "unrecorded commit on target branch",
+  "dependency-never-met": "dependency can never be met",
+  "unit-start-dependency-gap": "unit start blocked by all work items",
+  "parallelism-imbalance": "low parallel throughput",
+  "shared-idle-prerequisite": "units waiting on idle prerequisite",
+  "task-closeout-gate": "units waiting on task closeout",
+  overdue: "overdue",
+  "previous-mismatch": "previous event mismatch",
+  "commit-mismatch": "commit mismatch",
+  "approval-content-changed": "approval content changed",
+  "condition-unmet": "condition not met",
+  "content-incorrect": "reported content incorrect",
+  "over-limit": "unit over the size limit",
+  "origin-conflict": "introduced-by conflicts with code trace",
+  "origin-unrecorded": "bug-fix unit has no introduced-by record",
+  "origin-unknown": "bug-fix unit submitted with unknown introduced-by",
+  "external-unreadable": "cannot read external system",
+  "rules-invalid": "invalid rules file",
+  "notification-shelved": "notification changes shelved",
+  "wait-conflict-ended": "waiting for a conflicting item that has ended",
+  "wait-load-idle": "waiting for machine load with nothing in progress",
+  "wait-overdue": "waiting longer than the time limit",
+};
+
+export function anomalyKindName(kind) {
+  const name = typeof kind === "string" ? kind : "";
+  return t(ANOMALY_KIND_NAMES[name] || name || "unknown");
+}
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function list(value) {
+  return Array.isArray(value) ? value.filter(isObject) : [];
+}
+
+function strings(value) {
+  return Array.isArray(value)
+    ? value.filter((entry) => typeof entry === "string" && entry !== "")
+    : [];
+}
+
+function text(value) {
+  return typeof value === "string" ? value : "";
+}
+
+function hasOwn(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+function finiteNumber(value) {
+  const number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function compareText(left, right) {
+  const a = text(left);
+  const b = text(right);
+  if (a === b) {
+    return 0;
+  }
+  return a < b ? -1 : 1;
+}
+
+function itemId(item) {
+  const raw = isObject(item) ? item.id : undefined;
+  const number = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function compareItemId(left, right) {
+  return itemId(left) - itemId(right);
+}
+
+function stageIndex(stage) {
+  const index = STAGES.findIndex((entry) => entry.key === stage);
+  return index === -1 ? STAGES.length : index;
+}
+
+export function compareUnits(a, b) {
+  const left = isObject(a) ? a : {};
+  const right = isObject(b) ? b : {};
+  const stageDelta = stageIndex(text(left.stage)) - stageIndex(text(right.stage));
+  if (stageDelta !== 0) {
+    return stageDelta;
+  }
+  const rankDelta = statusRank(text(left.status)) - statusRank(text(right.status));
+  if (rankDelta !== 0) {
+    return rankDelta;
+  }
+  const projectDelta = compareText(left.project, right.project);
+  if (projectDelta !== 0) {
+    return projectDelta;
+  }
+  return compareItemId(left.item, right.item);
+}
+
+function resolveNow(root, options) {
+  const parsed = parseTime(root.now);
+  if (Number.isFinite(parsed)) {
+    return parsed;
+  }
+  const fallback = isObject(options) ? options.now : undefined;
+  if (typeof fallback === "number" && Number.isFinite(fallback)) {
+    return fallback;
+  }
+  if (fallback instanceof Date && Number.isFinite(fallback.getTime())) {
+    return fallback.getTime();
+  }
+  const fallbackParsed = parseTime(fallback);
+  if (Number.isFinite(fallbackParsed)) {
+    return fallbackParsed;
+  }
+  return Date.now();
+}
+
+function ageGrade(sinceMs, now) {
+  if (!Number.isFinite(sinceMs)) {
+    return "unknown";
+  }
+  const hours = (now - sinceMs) / 3_600_000;
+  if (hours < 1) {
+    return "fresh";
+  }
+  return hours < 24 ? "aging" : "stalled";
+}
+
+function normUnit(entry, task, now) {
+  const item = isObject(entry.item) ? entry.item : {};
+  const project = text(entry.project) || (task && task.project) || "";
+  const status = text(item.status);
+  const stage = stageOf(status);
+  const at = parseTime(entry.status_at);
+  const elapsed = Number.isFinite(at) ? Math.max(0, (now - at) / 1000) : null;
+  const blocked = list(entry.blocked);
+  const waits = list(entry.waits);
+  const rawUsual =
+    entry.usual_seconds === null || entry.usual_seconds === undefined || entry.usual_seconds === ""
+      ? Number.NaN
+      : Number(entry.usual_seconds);
+  const usual = Number.isFinite(rawUsual) && rawUsual > 0 ? rawUsual : null;
+  const usualCount = finiteNumber(entry.usual_count);
+  const session =
+    typeof entry.session === "string" && entry.session !== "" ? entry.session : null;
+  const long =
+    stage !== "done" &&
+    blocked.length === 0 &&
+    usual !== null &&
+    elapsed !== null &&
+    elapsed >= 5 * usual;
+  return {
+    key: `${project}:${item.id}`,
+    project,
+    item,
+    status,
+    stage,
+    session,
+    role: text(entry.session_role),
+    at,
+    elapsed,
+    usual,
+    usualCount,
+    blocked,
+    waits,
+    task,
+    warn: WARN_STATUSES.has(status),
+    long,
+    deps: [],
+    pending: [],
+    dependents: [],
+    unblocks: 0,
+    rank: 0,
+    ready: false,
+  };
+}
+
+function resolveDependency(unit, target, byKey, byId) {
+  if (target.id === undefined || target.id === null) {
+    return null;
+  }
+  const targetProject = text(target.project);
+  if (targetProject !== "") {
+    return byKey.get(`${targetProject}:${target.id}`) || null;
+  }
+  const local = byKey.get(`${unit.project}:${target.id}`);
+  if (local) {
+    return local;
+  }
+  const candidates = byId.get(String(target.id));
+  return candidates !== undefined && candidates.length === 1 ? candidates[0] : null;
+}
+
+// rank 0: moving now or free to start; rank n: n dependency steps behind the
+// units that are moving now. Only unmet dependencies are known to the page.
+function rankUnits(units) {
+  const byKey = new Map();
+  const byId = new Map();
+  for (const unit of units) {
+    byKey.set(unit.key, unit);
+    const id = isObject(unit.item) ? unit.item.id : undefined;
+    if (id !== undefined && id !== null) {
+      const key = String(id);
+      if (!byId.has(key)) {
+        byId.set(key, []);
+      }
+      byId.get(key).push(unit);
+    }
+  }
+  for (const unit of units) {
+    for (const block of unit.blocked) {
+      const target = isObject(block.item) ? block.item : null;
+      if (block.kind === "dependency" && target) {
+        const dependency = resolveDependency(unit, target, byKey, byId);
+        unit.deps.push({ item: target, unit: dependency, text: text(block.text) });
+        if (dependency && !dependency.dependents.includes(unit)) {
+          dependency.dependents.push(unit);
+        }
+      } else {
+        unit.pending.push(block);
+      }
+    }
+  }
+  const memo = new Map();
+  const visiting = new Set();
+  const visit = (unit) => {
+    if (memo.has(unit)) {
+      return memo.get(unit);
+    }
+    if (visiting.has(unit)) {
+      return 0;
+    }
+    visiting.add(unit);
+    let rank = 0;
+    if (unit.stage === "queued" && unit.blocked.length > 0) {
+      rank = 1;
+      for (const dependency of unit.deps) {
+        if (dependency.unit) {
+          rank = Math.max(rank, 1 + visit(dependency.unit));
+        }
+      }
+    }
+    visiting.delete(unit);
+    memo.set(unit, rank);
+    return rank;
+  };
+  for (const unit of units) {
+    unit.rank = visit(unit);
+    unit.ready = unit.stage === "queued" && unit.blocked.length === 0;
+  }
+  for (const unit of units) {
+    unit.unblocks = unit.dependents.filter((dependent) => dependent.stage !== "done").length;
+  }
+}
+
+function countStages(entries) {
+  const counts = {};
+  for (const entry of entries) {
+    const status = text(entry.status);
+    const key = status === "Withdrawn" ? "withdrawn" : stageOf(status);
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return counts;
+}
+
+function compareFinished(left, right) {
+  const leftValid = Number.isFinite(left.at);
+  const rightValid = Number.isFinite(right.at);
+  if (leftValid !== rightValid) {
+    return leftValid ? -1 : 1;
+  }
+  if (leftValid && left.at !== right.at) {
+    return right.at - left.at;
+  }
+  const projectDelta = compareText(left.project, right.project);
+  if (projectDelta !== 0) {
+    return projectDelta;
+  }
+  return compareItemId(left.item, right.item);
+}
+
+function compareNeeds(left, right) {
+  const leftValid = Number.isFinite(left.atMs);
+  const rightValid = Number.isFinite(right.atMs);
+  if (leftValid !== rightValid) {
+    return leftValid ? -1 : 1;
+  }
+  if (leftValid && left.atMs !== right.atMs) {
+    return left.atMs - right.atMs;
+  }
+  return 0;
+}
+
+function sessionStatusOrder(status) {
+  const index = STAGES.findIndex((stage) => stage.statuses.includes(status));
+  const rank = statusRank(status);
+  return index === -1 ? STAGES.length * 10 + rank : index * 10 + rank;
+}
+
+function normSession(rawSession, matchesProject) {
+  const owner = list(rawSession.owner_units).filter(matchesProject);
+  const assignee = list(rawSession.assignee_units).filter(matchesProject);
+  const waits = list(rawSession.waits).filter(matchesProject);
+  const working = assignee.length ? assignee : owner;
+  const statusTally = new Map();
+  for (const entry of working) {
+    const item = isObject(entry.item) ? entry.item : {};
+    const status =
+      typeof item.status === "string" && item.status !== "" ? item.status : "Unknown";
+    statusTally.set(status, (statusTally.get(status) || 0) + 1);
+  }
+  const statusCounts = [...statusTally.entries()].sort(
+    (left, right) => sessionStatusOrder(left[0]) - sessionStatusOrder(right[0]),
+  );
+  const reasons = [];
+  if (rawSession.no_telemetry_received === true) {
+    reasons.push(t("No telemetry received"));
+  }
+  if (waits.length) {
+    reasons.push(tn(waits.length, "{n} open wait", "{n} open waits"));
+  }
+  const bounced = [...owner, ...assignee].filter(
+    (entry) => isObject(entry.item) && WARN_STATUSES.has(entry.item.status),
+  ).length;
+  if (bounced) {
+    reasons.push(t("{n} returned or unboarded", { n: bounced }));
+  }
+  let lastQueried;
+  if (hasOwn(rawSession, "last_queried_at")) {
+    if (rawSession.last_queried_at === null) {
+      lastQueried = null;
+    } else {
+      const parsed = parseTime(rawSession.last_queried_at);
+      lastQueried = Number.isFinite(parsed) ? parsed : undefined;
+    }
+  }
+  const wake = WAKE_STATES.has(rawSession.wake) ? rawSession.wake : undefined;
+  const name =
+    typeof rawSession.name === "string" && rawSession.name !== "" ? rawSession.name : "unnamed";
+  return {
+    ...rawSession,
+    name,
+    owner: owner.length,
+    assignee: assignee.length,
+    owner_units: owner,
+    assignee_units: assignee,
+    statusCounts,
+    waits,
+    lastRecorded: parseTime(rawSession.last_recorded),
+    registeredAt: parseTime(rawSession.registered_at),
+    lastReceived: parseTime(rawSession.last_received),
+    lastQueried,
+    wake,
+    noTelemetry: rawSession.no_telemetry_received === true,
+    reasons,
+    flagged: reasons.length > 0,
+  };
+}
+
+function compareAnomalyGroups(left, right) {
+  const leftPriority = left.recipients.length === 0 || left.age === "stalled" ? 0 : 1;
+  const rightPriority = right.recipients.length === 0 || right.age === "stalled" ? 0 : 1;
+  if (leftPriority !== rightPriority) {
+    return leftPriority - rightPriority;
+  }
+  const leftValid = Number.isFinite(left.oldest);
+  const rightValid = Number.isFinite(right.oldest);
+  if (leftValid !== rightValid) {
+    return leftValid ? -1 : 1;
+  }
+  if (leftValid && left.oldest !== right.oldest) {
+    return left.oldest - right.oldest;
+  }
+  return compareText(left.key, right.key);
+}
+
+function buildTrainGroups(projects, selectedProject, observeState) {
+  const requested = selectedProject !== "" ? [selectedProject] : projects;
+  const stateRoot = isObject(observeState) ? observeState : {};
+  return requested.map((project) => {
+    const entry = isObject(stateRoot[project]) ? stateRoot[project] : {};
+    const fleet = isObject(entry.fleet) ? entry.fleet : null;
+    const report = isObject(entry.report) ? entry.report : null;
+    const details = isObject(entry.details) ? entry.details : {};
+    const detailErrors = isObject(entry.detailErrors) ? entry.detailErrors : {};
+    const loading = isObject(entry.loading) ? entry.loading : {};
+    const targets = list(fleet && fleet.targets).map((target) => {
+      const base = fleetStatus(target);
+      const name = text(target.target);
+      const detail =
+        hasOwn(details, name) && details[name] !== null && details[name] !== undefined
+          ? details[name]
+          : null;
+      const detailError =
+        hasOwn(detailErrors, name) && typeof detailErrors[name] === "string"
+          ? detailErrors[name]
+          : "";
+      const busy = Number(target.open_segments) > 0 || Number(target.failed_segments) > 0;
+      return {
+        ...target,
+        status: {
+          key: base.key,
+          label: base.label,
+          tone: TRAIN_TONES[base.key] || "warn",
+        },
+        busy,
+        detail,
+        detailError,
+        loading: loading[name] === true,
+      };
+    });
+    const landings =
+      report !== null && Array.isArray(report.targets) ? collectRecentLandings(report) : [];
+    return {
+      project,
+      targets,
+      landings,
+      reportErrors: list(report && report.errors),
+      fleetError: typeof entry.fleetError === "string" ? entry.fleetError : "",
+      reportError: typeof entry.reportError === "string" ? entry.reportError : "",
+      stale: entry.stale === true,
+      unavailable: entry.unavailable === true,
+      updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : "",
+    };
+  });
+}
+
+function buildShelved(value) {
+  if (!Array.isArray(value)) {
+    return { shelved: [], shelvedAvailable: false };
+  }
+  const shelved = value.filter(isObject).map((change) => {
+    const firstFailedAt =
+      change.first_failed_at === null || change.first_failed_at === undefined
+        ? ""
+        : String(change.first_failed_at);
+    const lastFailedAt =
+      change.last_failed_at === null || change.last_failed_at === undefined
+        ? ""
+        : String(change.last_failed_at);
+    return {
+      source:
+        change.source === null || change.source === undefined ? "" : String(change.source),
+      sequence: finiteNumber(change.sequence),
+      failures: finiteNumber(change.failures),
+      lastError:
+        change.last_error === null || change.last_error === undefined
+          ? ""
+          : String(change.last_error),
+      firstFailedAt,
+      lastFailedAt,
+      firstFailedAtMs: parseTime(firstFailedAt),
+      lastFailedAtMs: parseTime(lastFailedAt),
+    };
+  });
+  shelved.sort(
+    (left, right) =>
+      compareText(left.source, right.source) || left.sequence - right.sequence,
+  );
+  return { shelved, shelvedAvailable: true };
+}
+
+// What deserves the supervisor's eyes, most urgent first. Blocked-by-dependency
+// is ordinary plan order and is deliberately not in this list. There is one
+// item per kind, however many projects and trains there are.
+function buildAttention(model) {
+  const items = [];
+  const add = (tone, key, count, one, many, target) => {
+    if (count > 0) {
+      items.push({ tone, key, count, label: tn(count, one, many), target });
+    }
+  };
+  add(
+    "critical",
+    "needs",
+    model.needs.length,
+    "{n} decision needs you",
+    "{n} decisions need you",
+    { view: "now", anchor: "needs" },
+  );
+
+  const where = { view: "now", anchor: "trains" };
+  const targets = model.trains.flatMap((group) =>
+    group.targets.map((target) => ({ target, project: group.project })),
+  );
+  const name = (entry) =>
+    model.ctx.single
+      ? entry.target.target
+      : `${String(entry.project).split("/").pop()} ${entry.target.target}`;
+  const down = targets.filter((entry) => entry.target.status.tone === "critical");
+  const paused = targets.filter((entry) => entry.target.status.key === "paused");
+  const failing = targets.filter(
+    (entry) =>
+      Number(entry.target.failed_segments) > 0 && entry.target.status.tone !== "critical",
+  );
+  if (down.length === 1) {
+    items.push({
+      tone: "critical",
+      key: "train-down",
+      count: 1,
+      label: t("Train {name}: {state}", {
+        name: name(down[0]),
+        state: t(down[0].target.status.label),
+      }),
+      target: where,
+    });
+  } else {
+    add(
+      "critical",
+      "train-down",
+      down.length,
+      "{n} train broken or failed",
+      "{n} trains broken or failed",
+      where,
+    );
+  }
+  if (paused.length === 1) {
+    items.push({
+      tone: "warn",
+      key: "train-paused",
+      count: 1,
+      label: t("Train {name}: {state}", { name: name(paused[0]), state: t("Paused") }),
+      target: where,
+    });
+  } else {
+    add("warn", "train-paused", paused.length, "{n} train paused", "{n} trains paused", where);
+  }
+  const failedSegments = failing.reduce(
+    (sum, entry) => sum + finiteNumber(entry.target.failed_segments),
+    0,
+  );
+  if (failing.length === 1) {
+    items.push({
+      tone: "warn",
+      key: "train-failed",
+      count: failedSegments,
+      label: t("{n} failed on train {name}", {
+        n: failedSegments,
+        name: name(failing[0]),
+      }),
+      target: where,
+    });
+  } else if (failing.length > 1) {
+    items.push({
+      tone: "warn",
+      key: "train-failed",
+      count: failedSegments,
+      label: t("{n} failed segments on {trains} trains", {
+        n: failedSegments,
+        trains: failing.length,
+      }),
+      target: where,
+    });
+  }
+
+  const flight = { view: "now", anchor: "flight" };
+  add(
+    "warn",
+    "returned",
+    model.units.filter((unit) => unit.status === "Returned").length,
+    "{n} unit returned",
+    "{n} units returned",
+    flight,
+  );
+  add(
+    "warn",
+    "unboarded",
+    model.units.filter((unit) => unit.status === "Unboarded").length,
+    "{n} unit unboarded",
+    "{n} units unboarded",
+    flight,
+  );
+  add(
+    "warn",
+    "long",
+    model.units.filter((unit) => unit.long).length,
+    "{n} unit running long",
+    "{n} units running long",
+    flight,
+  );
+  add(
+    "warn",
+    "telemetry",
+    model.sessions.filter((session) => session.noTelemetry).length,
+    "{n} session without telemetry",
+    "{n} sessions without telemetry",
+    { view: "now", anchor: "sessions" },
+  );
+  const audit = { view: "audit", anchor: "anomalies" };
+  add(
+    "warn",
+    "unassigned",
+    model.anomalies.filter((anomaly) => anomaly.recipients.length === 0).length,
+    "{n} anomaly unassigned",
+    "{n} anomalies unassigned",
+    audit,
+  );
+  add(
+    "warn",
+    "stalled",
+    model.anomalies.filter(
+      (anomaly) => anomaly.recipients.length > 0 && anomaly.age === "stalled",
+    ).length,
+    "{n} anomaly open over a day",
+    "{n} anomalies open over a day",
+    audit,
+  );
+  add(
+    "warn",
+    "shelved",
+    model.shelved.length,
+    "{n} shelved notification change",
+    "{n} shelved notification changes",
+    audit,
+  );
+  return items;
+}
+
+function buildActivity(model) {
+  const events = [];
+  for (const unit of model.units) {
+    if (unit.stage !== "done" && Number.isFinite(unit.at)) {
+      events.push({ at: unit.at, kind: "unit", unit });
+    }
+  }
+  for (const entry of model.finished) {
+    if (Number.isFinite(entry.at)) {
+      events.push({ at: entry.at, kind: "finished", entry });
+    }
+  }
+  for (const decision of model.decisions) {
+    if (decision.category !== "anomaly_dismissal" && Number.isFinite(decision.atMs)) {
+      events.push({ at: decision.atMs, kind: "decision", decision });
+    }
+  }
+  for (const pending of model.needs) {
+    if (Number.isFinite(pending.atMs)) {
+      events.push({ at: pending.atMs, kind: "needs", pending });
+    }
+  }
+  for (const anomaly of model.anomalies) {
+    if (Number.isFinite(anomaly.sinceMs)) {
+      events.push({ at: anomaly.sinceMs, kind: "anomaly", anomaly });
+    }
+  }
+  events.sort((left, right) => right.at - left.at);
+  return events.slice(0, ACTIVITY_LIMIT);
+}
+
+export function buildModel(raw, selectedProject, observeState = {}, options = {}) {
+  const root = isObject(raw) ? raw : {};
+  const project = typeof selectedProject === "string" ? selectedProject.trim() : "";
+  const now = resolveNow(root, options);
+  const projects = strings(root.projects);
+  const single = project !== "" || projects.length <= 1;
+  const matchesProject = (entry) => project === "" || text(entry.project) === project;
+  const active = isObject(root.active) ? root.active : {};
+
+  const tasks = list(active.tasks)
+    .filter(matchesProject)
+    .map((task) => {
+      const taskProject = text(task.project);
+      const taskItem = isObject(task.item) ? task.item : {};
+      const ref = { project: taskProject, item: taskItem };
+      const allRaw = list(task.all_units);
+      const all = allRaw.map((unit) => normUnit(unit, ref, now));
+      return {
+        key: `task:${taskProject}:${taskItem.id}`,
+        project: taskProject,
+        item: taskItem,
+        owner: task.owner || null,
+        waits: list(task.waits),
+        units: list(task.units).map((unit) => normUnit(unit, ref, now)),
+        all,
+        counts: countStages(all),
+        total: Number.isFinite(task.total_units) ? task.total_units : all.length,
+        landed: Number.isFinite(task.landed_units) ? task.landed_units : 0,
+        stepsLeft: 0,
+      };
+    });
+  const rootUnits = list(active.units)
+    .filter(matchesProject)
+    .map((unit) => normUnit(unit, null, now));
+  const units = [...tasks.flatMap((task) => task.units), ...rootUnits];
+  rankUnits(units);
+  for (const task of tasks) {
+    task.stepsLeft = task.units.reduce((max, unit) => Math.max(max, unit.rank), 0);
+  }
+  units.sort(compareUnits);
+
+  const stageCounts = {};
+  for (const unit of units) {
+    stageCounts[unit.stage] = (stageCounts[unit.stage] || 0) + 1;
+  }
+
+  const finished = list(root.finished)
+    .filter(matchesProject)
+    .map((entry) => {
+      const item = isObject(entry.item) ? entry.item : {};
+      const entryProject = text(entry.project);
+      const session =
+        typeof entry.session === "string" && entry.session !== "" ? entry.session : null;
+      return {
+        ...entry,
+        key: `${entryProject}:${item.id}`,
+        project: entryProject,
+        item,
+        at: parseTime(entry.ended_at),
+        task: isObject(entry.task) ? entry.task : null,
+        session,
+      };
+    })
+    .sort(compareFinished);
+  const today = localDate(now);
+  const finishedUnits = finished.filter((entry) => entry.item.kind === "unit");
+  const landedToday = finishedUnits.filter(
+    (entry) =>
+      entry.item.status === "Landed" &&
+      Number.isFinite(entry.at) &&
+      localDate(entry.at) === today,
+  ).length;
+
+  const needs = list(root.waiting)
+    .filter(matchesProject)
+    .map((entry) => ({ ...entry, atMs: parseTime(entry.raised_at) }))
+    .sort(compareNeeds);
+
+  const sessions = list(root.sessions)
+    .map((session, index) => ({ session: normSession(session, matchesProject), index }))
+    .sort(
+      (left, right) =>
+        Number(right.session.flagged) - Number(left.session.flagged) || left.index - right.index,
+    )
+    .map((entry) => entry.session);
+
+  const anomalySummary = isObject(root.anomaly_summary) ? root.anomaly_summary : null;
+  const anomalyDetails = new Map();
+  if (anomalySummary !== null) {
+    for (const detail of list(anomalySummary.active_details)) {
+      if (detail.id !== undefined && detail.id !== null) {
+        anomalyDetails.set(String(detail.id), detail);
+      }
+    }
+  }
+  const anomalies = list(root.anomalies)
+    .filter(matchesProject)
+    .map((anomaly) => {
+      const sinceMs = parseTime(anomaly.since);
+      const idKey = anomaly.id === undefined || anomaly.id === null ? "" : String(anomaly.id);
+      return {
+        ...anomaly,
+        recipients: strings(anomaly.recipients).slice().sort(),
+        sinceMs,
+        age: ageGrade(sinceMs, now),
+        detail: anomalyDetails.has(idKey) ? anomalyDetails.get(idKey) : null,
+      };
+    });
+  const groups = new Map();
+  for (const anomaly of anomalies) {
+    const kind = text(anomaly.kind);
+    const key = `${text(anomaly.project)}|${kind}|${anomaly.recipients.join(",") || "unassigned"}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        project: text(anomaly.project),
+        kind,
+        recipients: anomaly.recipients.slice(),
+        items: [],
+        oldest: Infinity,
+      });
+    }
+    const group = groups.get(key);
+    group.items.push(anomaly);
+    if (Number.isFinite(anomaly.sinceMs)) {
+      group.oldest = Math.min(group.oldest, anomaly.sinceMs);
+    }
+  }
+  const anomalyGroups = [...groups.values()];
+  for (const group of anomalyGroups) {
+    group.age = ageGrade(group.oldest, now);
+  }
+  anomalyGroups.sort(compareAnomalyGroups);
+
+  const decisions = list(root.decisions)
+    .filter(matchesProject)
+    .map((decision) => {
+      const category = DECISION_CATEGORIES.has(decision.category)
+        ? decision.category
+        : decision.source === "user"
+          ? "user"
+          : "agent";
+      return { ...decision, category, atMs: parseTime(decision.at) };
+    });
+
+  const stats = list(root.stats).filter(matchesProject);
+  const trains = buildTrainGroups(projects, project, observeState);
+  const { shelved, shelvedAvailable } = buildShelved(root.shelved_changes);
+
+  const model = {
+    now,
+    projects,
+    project,
+    ctx: { single, now },
+    stageCounts,
+    units,
+    tasks,
+    rootUnits,
+    finished,
+    finishedUnits,
+    landedToday,
+    needs,
+    sessions,
+    anomalies,
+    anomalyGroups,
+    anomalySummary,
+    decisions,
+    stats,
+    trains,
+    shelved,
+    shelvedAvailable,
+    attention: [],
+    activity: [],
+  };
+  model.attention = buildAttention(model);
+  model.activity = buildActivity(model);
+  return model;
+}
