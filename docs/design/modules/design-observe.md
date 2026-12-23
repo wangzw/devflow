@@ -324,6 +324,7 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 | `devflow_events_wait_seconds` | histogram | s | `project`、`operation` | 长轮询实际等待时长，`operation` 取 `observe.changes` |
 | `devflow_github_request_duration_seconds` | histogram | s | `project`、`method`、`outcome` | 每次 GitHub REST 请求耗时，`method` 为 Client 方法名，`outcome` 取 `ok`、`error`、`not_declared`；`not_declared` 仅用于 `RequiredChecks` 读取分支保护或 ruleset 时被视为该来源未声明的 404 与套餐不可用 403；不含限流门等待 |
 | `devflow_tick_duration_seconds` | histogram | s | `target` | 每个 target 的 tick 从取得工作锁到结束的耗时 |
+| `devflow_notification_delivery_seconds` | histogram | s | `project`、`channel` | 一条通知从保存到第一次交给一个接收会话的时延，即 `notification_recipients.delivered_at` 减 `notifications.created_at`，小于 0 取 0；`project` 是通知所属项目的当前全名，`channel` 取 `subscription`、`poll_after_wake`、`poll`。每个接收者对每条通知至多一个样本，不属于项目的通知不记；由 [notify](design-notify.md) 在写 `delivered_at` 的事务提交之后记录（REQ-observability-011） |
 | `devflow_observe_requests_total` | counter | 1 | `project`、`operation`、`status` | 本进程处理的 observe 请求数，按操作名与 HTTP 状态码 |
 | `devflow_observe_events_delivered_total` | counter | 1 | `project`、`type` | 本进程通过变更页交付的事件数 |
 | `devflow_observe_schema_incompatible_total` | counter | 1 | `project`、`target`、`event_type` | 本进程遇到不支持主版本的次数 |
@@ -336,13 +337,14 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 | `devflow_events_wait_seconds` | 0.1、0.5、1、2.5、5、10、20、30 |
 | `devflow_github_request_duration_seconds` | 0.05、0.1、0.25、0.5、1、2.5、5、10、20 |
 | `devflow_tick_duration_seconds` | 0.001、0.005、0.01、0.05、0.1、0.5、1、5 |
+| `devflow_notification_delivery_seconds` | 0.1、0.5、1、5、15、30、60、120、300、600、1800、3600、14400 |
 | `devflow_check_run_duration_seconds`、`devflow_check_duration_seconds`、`devflow_segment_duration_seconds` | 5、15、30、60、120、300、600、1200、1800、3600、7200 |
 | `devflow_check_wait_seconds`、`devflow_land_wait_seconds`、`devflow_failure_wait_seconds` | 1、5、15、30、60、120、300、600、1800 |
 | `devflow_breakage_duration_seconds` | 60、300、600、1800、3600、14400、86400 |
 
-`operation` 标签取 operationId。MCP 工具调用重放的 HTTP 请求按对应 operation 计一次，MCP 传输层请求不在 operation 路由，不另计；observe 经 `ManagerService` 直接读取 train，不发起 HTTP operation 重放，因此不重复计量。长轮询 operation 的处理耗时不包含实际等待，等待时长单独记入 `devflow_events_wait_seconds`。服务不声明 MCP 事件类型，没有 MCP events 订阅请求。
+`operation` 标签取 operationId。MCP 工具调用重放的 HTTP 请求按对应 operation 计一次，MCP 传输层请求不在 operation 路由，不另计；observe 经 `ManagerService` 直接读取 train，不发起 HTTP operation 重放，因此不重复计量。长轮询 operation 的处理耗时不包含实际等待，等待时长单独记入 `devflow_events_wait_seconds`。订阅 `notify.event` 的 `events/stream` 请求是 MCP 传输层请求，不计量；订阅的守卫 `notify.state` 及其重放不带 `train.` 或 `observe.` 前缀，观察中间件同样不计量。
 
-指标集合使用 gauge、counter 与 histogram。比率限制在 0 到 1；时长、计数与年龄小于 0 时取 0。`devflow_*_30d` 与报告直方图是 30 天窗口快照，不保证单调；`devflow_observe_*` 计数器与进程内直方图（operation、events wait、github request、tick）由本进程维护，重启后归零。报告直方图按窗口内完成事件计算，分桶与上表一致。
+指标集合使用 gauge、counter 与 histogram。比率限制在 0 到 1；时长、计数与年龄小于 0 时取 0。`devflow_*_30d` 与报告直方图是 30 天窗口快照，不保证单调；`devflow_observe_*` 计数器与进程内直方图（operation、events wait、github request、tick、notification delivery）由本进程维护，重启后归零。报告直方图按窗口内完成事件计算，分桶与上表一致。
 
 OpenTelemetry 映射：gauge 映射为可观察 gauge，counter 映射为可观察 counter；进程内直方图由记录器的 `RecordHistogram` 直接写入带相同桶边界的同步 OTel Histogram 仪器，不在收集回调里重放累计桶。30 天窗口的报告直方图只在 Prometheus 文本输出，不写入 OTel 回调，避免窗口快照被重复累加。仪器作用域名为 `devflow`，属性名与标签名相同。observe 从注册表取 `speed` observability 模块交付的 `MeterProvider`，为 gauge 与 counter 注册收集回调；该能力缺席时跳过 OpenTelemetry 注册，Prometheus 端点仍按本文计算并输出。
 
@@ -404,10 +406,10 @@ observe 配置位于顶层 `observe.*`，由 [host](design-host.md) 解析和校
 | train 的读取接口 | 视图、变更、报告与 target 列表的唯一数据来源 | 直接调用 `Service` 的读取方法；不读取 train 的 SQLite 表，不依赖 train 的执行细节 |
 | speed `log` | `Named("observe")`、上下文 logger、字段绑定 | 不定义格式与目的地，不绕过脱敏；值形态规则含 GitHub token 形态 |
 | speed `observability` 的 `MeterProvider` | OpenTelemetry 指标上报 | 可选；缺席时跳过上报，指标端点仍工作 |
-| 共享 `internal/metrics` 记录器与读取器 | 保存接口、长轮询等待、GitHub 请求与 tick 的直方图，并提供 Prometheus/OTel 共享指标目录；不是参考实现 metrics 包的移植 | `observe.enabled && observe.metrics` 时由宿主装配 `metrics.Module()`；经可选 speed `log.Logger` 的 `Named("metrics")` 取得 logger，未提供时回退 `speedlog.Default` 且不写全局 slog；不持久化，重启归零 |
+| 共享 `internal/metrics` 记录器与读取器 | 保存接口、长轮询等待、GitHub 请求、tick 与通知交付时延的直方图，并提供 Prometheus/OTel 共享指标目录；不是参考实现 metrics 包的移植 | `observe.enabled && observe.metrics` 时由宿主装配 `metrics.Module()`；经可选 speed `log.Logger` 的 `Named("metrics")` 取得 logger，未提供时回退 `speedlog.Default` 且不写全局 slog；不持久化，重启归零 |
 | `internal/clock` | 计算 `age_seconds`、默认报告窗口与指标时间戳 | 测试注入 |
 
-依赖方向满足[架构](../architecture.md)的不变量：observe 依赖 speed 的 http、log 与 observability，依赖 `train.ManagerService` 的只读能力；train 不依赖 observe。共享 `internal/metrics` 由宿主在 observe/metrics 启用时装配并注入；train、共享 GitHub 客户端与 observe 只依赖其记录接口，observe 直接读取其进程内直方图。observe 自身不读取 train 的 SQLite 表，只在枚举已登记项目与解析项目规范名称时分别经 `external.List` 与 `external.Find` 做只读查询；它不写数据库、不调用 git、不调用 GitHub；读取接口由 train 执行，首次 `train.status` 可能让 train 注册 target 并读取远端 head。observe 直接读取 `Service` 的只读结果，不经过 HTTP operation 路由，因此不会重复计量。
+依赖方向满足[架构](../architecture.md)的不变量：observe 依赖 speed 的 http、log 与 observability，依赖 `train.ManagerService` 的只读能力；train 不依赖 observe。共享 `internal/metrics` 由宿主在 observe/metrics 启用时装配并注入；train、notify、共享 GitHub 客户端与 observe 只依赖其记录接口，notify 把它列为可选依赖，取不到时用空实现；observe 直接读取其进程内直方图。observe 自身不读取 train 的 SQLite 表，只在枚举已登记项目与解析项目规范名称时分别经 `external.List` 与 `external.Find` 做只读查询；它不写数据库、不调用 git、不调用 GitHub；读取接口由 train 执行，首次 `train.status` 可能让 train 注册 target 并读取远端 head。observe 直接读取 `Service` 的只读结果，不经过 HTTP operation 路由，因此不会重复计量。
 
 ## UML 图
 
@@ -505,7 +507,7 @@ type HistogramSample struct {
 
 ### 进程内指标记录器
 
-共享组件位于 `internal/metrics`，不依赖任何业务模块；宿主在 `observe.enabled` 与 `observe.metrics` 同时为 true 时装配 `metrics.Module()`，并把它的记录器和读取器交给 observe、train，train 再传给共享 GitHub 客户端。共享组件经可选 speed `log.Logger` 的 `Named("metrics")` 取得 logger，未提供时回退 `speedlog.Default` 且不写全局 slog。观察中间件、train、github 与 observe 都只依赖这个包，业务模块之间不互相 import。
+共享组件位于 `internal/metrics`，不依赖任何业务模块；宿主在 `observe.enabled` 与 `observe.metrics` 同时为 true 时装配 `metrics.Module()`，并把它的记录器和读取器交给 observe、train，train 再传给共享 GitHub 客户端；notify 把 `metrics.Recorder` 列为可选依赖，取法与 train 相同。共享组件经可选 speed `log.Logger` 的 `Named("metrics")` 取得 logger，未提供时回退 `speedlog.Default` 且不写全局 slog。观察中间件、train、notify、github 与 observe 都只依赖这个包，业务模块之间不互相 import。
 
 ```go
 type Labels map[string]string
@@ -532,7 +534,7 @@ type Reader interface {
 - 记录器按指标名与标签组合保存累计桶计数与和，并发安全；标签组合数由固定枚举、`allowed-targets` 与已登记项目集合限定，`train.max-targets` 限制动态 target 记录总数；检查或 job 名称不进入记录器。
 - `Histograms` 返回按指标名与标签排序的副本；进程内直方图随进程生命周期，重启后归零。
 - observe 在 serve 装配时向 `api` 端点注册 `StageObserve` 观察中间件。中间件在 `c.Next()` 返回后经 `speedhttp.OperationOf` 读取本次请求实际匹配的 operationId，仅当取得非空 ID 且带 `train.` 或 `observe.` 前缀时记录指标；未匹配路由、普通路由、其他模块 operation 与空 operationId 都不记录，MCP 传输层与静态路由因此不计入。MCP 工具调用重放的 operation 路由按目标 operation 计一次；observe 经 `ManagerService` 直接读取 train，不经过 HTTP operation 路由，因此这些读取不重复计入 operation 指标。中间件在上下文中放入一个可变的 wait 计量器，`observe.changes` 的 handler 向它累加实际等待秒数；中间件从总耗时扣除后记入 operation 耗时，等待时长单独记入 events wait。`project` 标签只在解析到已登记项目后记录其规范名称：带 `project` 查询参数时使用该查询值（即使为空或格式不合法也不回退会话项目），经只读 `external.Find` 大小写不敏感解析；不带查询参数时仅 `train.*` 可经 `session.ProjectFromContext` 取得会话项目并经同样解析，`observe.*` 与全项目指标抓取不记录。未登记、格式不合法或查询失败时跳过直方图与计数器的记录，响应不变；解析成功后按实际 HTTP 状态记录一次，包括绑定失败、不支持的 Accept 与未知 target 等 400、404、5xx 响应。缺少记录器与计数器依赖、跳过路径、未匹配路由或 operation 被过滤时不调用项目解析。变更页的 `devflow_observe_events_delivered_total` 与 `devflow_observe_schema_incompatible_total` 使用 `train.status` 写入调用上下文的规范项目名，无法取得时退回请求项目名。
-- 观察面未有效启用或 `observe.metrics` 为 false 时不装配 `metrics.Module()`、不注册中间件，宿主注入空记录器；train 与共享 GitHub 客户端收到 nil 或空实现时跳过记录。`observe.metrics` 缺省仍为 `false`，显式关闭 observe 时也走同一路径。
+- 观察面未有效启用或 `observe.metrics` 为 false 时不装配 `metrics.Module()`、不注册中间件，宿主注入空记录器；train 与共享 GitHub 客户端收到 nil 或空实现时跳过记录，notify 取不到记录器时用空实现，照写 `delivered_at`。`observe.metrics` 缺省仍为 `false`，显式关闭 observe 时也走同一路径。
 
 ## 核心算法与流程
 
@@ -596,10 +598,10 @@ cursor 是事件 id，对调用方不透明；调用方只保存 `next_cursor` �
 1. 解析项目和 target 集合：`project` 显式给出时只采集该项目，省略时通过项目列表枚举全部已登记项目；`target` 显式给出时只采集该项目允许且已登记的 target，省略时采集每个项目的全部 target。对每个 target 在 `observe.metrics-timeout` 内调用 `train.status` 与 `train.report`（省略 `since`，取默认 30 天窗口）。单个 target 失败时记录 `observe.metrics_collect_failed` 并跳过；显式给出单个 project 或 target 时对应错误立即返回；所有 target 都失败时返回 `external-unavailable` (502)；没有 target 时返回 200 空文本。进程内指标记录器直接读取当前快照。
 2. 从 `TrainView` 计算 gauge：未落地合并段数、队列深度、阻塞分布、断枝、暂停、最老合并段年龄、可用资源、最近观测时间。
 3. 从 `TargetReport` 计算 30 天窗口的 gauge：首轮通过率、合并中位耗时、已落地数、按原因作废数、检查运行数、重试操作数、urgent 插入数。
-4. 把 `TargetReport.performance.histograms` 转成 `HistogramSample`，每个样本带 `project`（`owner/repo` 形式的已登记项目规范名称）与 `target` 标签；把进程内指标记录器的 operation、长轮询等待、GitHub 请求与 tick 直方图转成同样的样本。`project` 与 `target` 过滤只作用于带对应标签的样本；没有 `target` 标签的进程内样本按项目过滤后照常输出。
+4. 把 `TargetReport.performance.histograms` 转成 `HistogramSample`，每个样本带 `project`（`owner/repo` 形式的已登记项目规范名称）与 `target` 标签；把进程内指标记录器的 operation、长轮询等待、GitHub 请求、tick 与通知交付时延直方图转成同样的样本，哪些指标是进程内直方图由 `internal/observe/metrics_collect.go` `metricsIsProcessHistogram` 判定，不在其中的进程内样本不输出到 `observe.metrics` 和 OTel。`project` 与 `target` 过滤只作用于带对应标签的样本；没有 `target` 标签的进程内样本按项目过滤后照常输出。
 5. 把每个样本写入 `MetricSample`。Prometheus 渲染器按指标名、标签名与标签值排序输出，同一组标签只输出一次。
 6. 仅在 `observe.enabled && observe.metrics` 时，OpenTelemetry 收集回调调用同一个收集函数，把 gauge 与 counter 样本交给对应可观察仪器，仪器作用域为 `devflow`，`service.name` 缺省为 `devflow`（可配置）；进程内直方图由共享 `internal/metrics` 的 `RecordHistogram` 在记录时同步写入 OTel Histogram，30 天窗口直方图只在 Prometheus 文本输出，不在回调中重放。回调不等待长轮询，也不持有锁；单个 target 失败只影响该 target 的观测值。
-7. `devflow_observe_*` 计数器与进程内直方图由处理请求的代码以原子操作累加；仅在 metrics 启用时启用计数器和观察中间件；进程重启后归零。全部 29 项指标定义位于共享 `internal/metrics` 的统一目录，名称为 `devflow_*` / `devflow_observe_*`，每项都要求 `project` 标签且值为 `owner/repo` 形式的已登记项目规范名称；无法解析为已登记项目的请求不产生保留的进程内直方图与计数器系列。
+7. `devflow_observe_*` 计数器与进程内直方图由处理请求的代码以原子操作累加；仅在 metrics 启用时启用计数器和观察中间件；进程重启后归零。全部 30 项指标定义位于共享 `internal/metrics` 的统一目录，名称为 `devflow_*` / `devflow_observe_*`，每项都要求 `project` 标签且值为 `owner/repo` 形式的已登记项目规范名称；无法解析为已登记项目的请求不产生保留的进程内直方图与计数器系列。
 
 ## 错误与失败语义
 
@@ -627,7 +629,7 @@ cursor 是事件 id，对调用方不透明；调用方只保存 `next_cursor` �
 | `payload.schema_version` 缺失 | 无 | 200 | 按 1 处理 | 兼容旧事件 |
 | 单页事件超过 `page-size` | 无 | 200 | `has_more=true`、`next_cursor` | 调用方立即用 `next_cursor` 继续 |
 
-错误码只使用架构已定义的最终 29-code 目录：train 读取依赖不可用映射为 `external-unavailable` 502，该位置之后有事件已被清理时保留 `cursor-expired` 410，等待超时保留 `timeout` 504。所有错误都来自 `internal/apperr.Error`，唯一前缀 `urn:devflow:`，不新增旧类型、旧前缀或兼容别名。`supported_schemas` 的当前取值为 `["devflow.observe/v1"]`。
+错误码只使用架构已定义的最终 29-code 目录：train 读取依赖不可用映射为 `external-unavailable` 502，该位置之后有事件已被清理时保留 `cursor-expired` 410，等待超时保留 `timeout` 504。所有错误都来自 `internal/apperr.Error`，唯一前缀 `urn:devflow:`，不新增旧类型、旧前缀或兼容别名。observe 的操作的应答列表取自 `apperr.Responses()`，其中通用的 410 一项不限定问题类型；按游标读的操作另有自己的 `cursor-expired` 410（`internal/observe/handlers.go` `observeCursorExpiredFailure`），按 `speedhttp.Failures` 取代通用的那一项，410 仍有声明。observe 的操作不认定调用的会话，不答 `taken-over`。`supported_schemas` 的当前取值为 `["devflow.observe/v1"]`。
 
 ## 并发与事务边界
 
@@ -649,6 +651,8 @@ observe 没有写事务。它只通过只读连接经 `external.List` 枚举已�
 | 指标目录、OpenTelemetry 上报、计数器与 Prometheus 端点 | 已实现（#420 + #468 + #722） | `internal/metrics/catalog.go`（`catalogOperationValues` 含 `train.segment`、无 `train.events`，`catalogEventsWaitOperationValues` 仅含 `observe.changes`，`catalogEventTypeValues` 为 16 类并含 `segment_blocked`/`target_capacity_available`）、`internal/metrics/recorder.go`、`internal/observe/counters.go`、`internal/observe/otel.go` `registerOTel`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint.go` `handleMetrics`、`internal/observe/prometheus.go` `renderPrometheus` |
 | 观察中间件 | 已实现（#468 的 #469 至 #471 + #722） | `internal/observe/middleware.go` `newObserveMiddleware`（`c.Next()` 后经 `speedhttp.OperationOf` 取得 operationId；仅记录 `train.*`/`observe.*`，`train.segment` 按普通 operation 耗时计量，只有 `observe.changes` 记 events wait；`project` 标签经 `internal/observe/reader.go` `newProjectResolver` 解析为已登记规范名称）；仅在 observe 与 metrics 同时启用时注册 |
 | 进程内按目标分支读事件和当前事件位置 | 未实现 | — |
+| 通知交付时延指标 `devflow_notification_delivery_seconds` | 未实现 | — |
+| 指标目录含 `devflow_notification_delivery_seconds`、共 30 项 | 未实现 | — |
 | `segment_blocked` 与 `target_capacity_available` 作为已知类型投影，逐类型核对 `payload` 字段集合的测试 | 未实现 | — |
 | observe OpenAPI fragment | 延后到 phase 4 | Task 3 不生成也不合并 observe 路径，未来 fragment 使用 `devflow.observe.*` 且不暴露 MCP 工具 |
 | 结构化日志字段与 observe 记录 | 已实现 | `internal/observe/handlers.go` `logObserveReadFailed`、`internal/observe/changes.go` `logSchemaIncompatible`、`internal/observe/metrics_collect.go` `logCollectFailed`、`internal/observe/report.go` `warnTargetFailed` |
