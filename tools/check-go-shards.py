@@ -43,15 +43,16 @@ being silently skipped:
   argument slot is preserved while their inner commands are scanned too; a candidate
   command word containing such a placeholder or an unresolved "$" fails loudly. It
   strips leading assignments and common wrappers (env, sudo, command, builtin, exec,
-  nohup, time, xargs, sh -c, bash -c, eval, and shell control words) using per-wrapper
-  option arity, parses aggregated short options character by character, consumes
-  xargs arguments only for independent-value options (--max-lines is attached-only,
-  --process-slot-var takes a separate value), and skips a lone env "-" as -i. env -S
-  and --split-string payloads apply GNU env lexical rules before shlex splitting:
-  unquoted \\_ separates words, an unquoted leading # or \\c ends the payload, and
-  double-quoted \\_ becomes a space while double-quoted \\c fails. Payload words are
-  scanned as env input. It rejects banned full Go test targets in any simple or
-  compound command. Make goals
+  nohup, time, xargs, sh -c, bash -c, eval, and shell control words, including
+  path-qualified wrapper and make invocations) using per-wrapper option arity, parses
+  aggregated short options character by character, consumes xargs arguments only for
+  independent-value options (--max-lines is attached-only, --process-slot-var takes a
+  separate value), and skips a lone env "-" as -i. Every env -S / --split-string form
+  (separate or attached value, clustered short options containing S, --split-string=...,
+  and unambiguous long-option abbreviations such as --s or --split) is rejected as an
+  unsupported subset construct instead of being parsed; GNU env split-string quoting
+  and escape rules are not emulated. It rejects banned full Go test targets in any
+  simple or compound command. Make goals
   containing unresolved shell variables, command substitutions, backticks, or
   unknown GitHub expressions fail loudly.
 
@@ -214,8 +215,9 @@ SHELL_CONTROL_WORDS = {
     "set",
 }
 SHELL_WRAPPERS = {"env", "sudo", "command", "builtin", "exec", "nohup", "time", "xargs"}
+ENV_SPLIT_STRING_LONG = "--split-string"
 WRAPPER_VALUE_OPTIONS = {
-    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
+    "env": {"-u", "-C", "--unset", "--chdir"},
     "sudo": {
         "-u",
         "-g",
@@ -1550,78 +1552,18 @@ def make_goals(words, job, source):
     return goals
 
 
-def preprocess_env_split_string(payload):
-    result = []
-    quote = None
-    at_word_start = True
-    index = 0
-    length = len(payload)
-    while index < length:
-        char = payload[index]
-        if quote == "'":
-            result.append(char)
-            if char == "'":
-                quote = None
-            index += 1
-            continue
-        if quote == '"':
-            if char == "\\" and index + 1 < length:
-                escaped = payload[index + 1]
-                if escaped == "_":
-                    result.append(" ")
-                    index += 2
-                    continue
-                if escaped == "c":
-                    raise ValueError("'\\c' must not appear in double-quoted -S string")
-                result.append(char)
-                result.append(escaped)
-                index += 2
-                continue
-            result.append(char)
-            if char == '"':
-                quote = None
-            index += 1
-            continue
-        if char in ("'", '"'):
-            quote = char
-            result.append(char)
-            at_word_start = False
-            index += 1
-            continue
-        if char == "\\" and index + 1 < length:
-            escaped = payload[index + 1]
-            if escaped == "_":
-                result.append(" ")
-                at_word_start = True
-                index += 2
-                continue
-            if escaped == "c":
-                break
-            result.append(char)
-            result.append(escaped)
-            at_word_start = False
-            index += 2
-            continue
-        if char == "#" and at_word_start:
-            break
-        result.append(char)
-        if char.isspace():
-            at_word_start = True
-        else:
-            at_word_start = False
-        index += 1
-    return "".join(result)
+def is_env_split_string_long_option(option):
+    name = option.partition("=")[0]
+    return name == ENV_SPLIT_STRING_LONG or (
+        len(name) >= 3 and ENV_SPLIT_STRING_LONG.startswith(name)
+    )
 
 
-def env_split_string_invocations(payload, remaining_words, job, source):
-    try:
-        payload_words = shlex.split(preprocess_env_split_string(payload))
-    except ValueError as exc:
-        raise GuardError(
-            f"ci.yml: job {job}: invalid env split-string {payload!r} in command "
-            f"{source!r}: {exc}"
-        ) from exc
-    return command_make_invocations(["env"] + payload_words + remaining_words, job, source)
+def reject_env_split_string(option, job, source):
+    raise GuardError(
+        f"ci.yml: job {job}: unsupported env -S/--split-string form {option!r} "
+        f"in command {source!r}"
+    )
 
 
 def command_make_invocations(tokens, job, source):
@@ -1638,8 +1580,9 @@ def command_make_invocations(tokens, job, source):
                 f"ci.yml: job {job}: unrecognized command expression {first!r} "
                 f"in command {source!r}"
             )
-        if first in SHELL_WRAPPERS:
-            wrapper = first
+        command_name = first.rsplit("/", 1)[-1]
+        if command_name in SHELL_WRAPPERS:
+            wrapper = command_name
             value_options = WRAPPER_VALUE_OPTIONS[wrapper]
             short_value_options = {
                 option
@@ -1656,10 +1599,10 @@ def command_make_invocations(tokens, job, source):
                 if option == "--":
                     break
                 if option.startswith("--"):
+                    if wrapper == "env" and is_env_split_string_long_option(option):
+                        reject_env_split_string(option, job, source)
                     name, separator, value = option.partition("=")
                     if separator:
-                        if wrapper == "env" and name == "--split-string":
-                            return env_split_string_invocations(value, words, job, source)
                         continue
                     if option in value_options:
                         require(
@@ -1669,15 +1612,14 @@ def command_make_invocations(tokens, job, source):
                         )
                         value = words[0]
                         words = words[1:]
-                        if wrapper == "env" and option == "--split-string":
-                            return env_split_string_invocations(value, words, job, source)
                     continue
                 chars = option[1:]
-                split_payload = None
                 position = 0
                 while position < len(chars):
                     short = "-" + chars[position]
                     rest = chars[position + 1 :]
+                    if wrapper == "env" and short == "-S":
+                        reject_env_split_string(option, job, source)
                     if short in short_value_options:
                         if rest:
                             value = rest
@@ -1689,18 +1631,14 @@ def command_make_invocations(tokens, job, source):
                             )
                             value = words[0]
                             words = words[1:]
-                        if wrapper == "env" and short == "-S":
-                            split_payload = value
                         break
                     if short in optional_attached:
                         break
                     position += 1
-                if split_payload is not None:
-                    return env_split_string_invocations(split_payload, words, job, source)
             while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
                 words = words[1:]
             continue
-        if first in ("sh", "bash", "dash", "zsh", "ksh"):
+        if command_name in ("sh", "bash", "dash", "zsh", "ksh"):
             args = words[1:]
             index = 0
             script_arg = None
@@ -1720,9 +1658,9 @@ def command_make_invocations(tokens, job, source):
             if script_arg is not None:
                 return shell_make_invocations(script_arg, job)
             return []
-        if first == "eval":
+        if command_name == "eval":
             return shell_make_invocations(" ".join(words[1:]), job)
-        if first.rsplit("/", 1)[-1] in ("make", "gmake"):
+        if command_name in ("make", "gmake"):
             return [make_goals(words[1:], job, source)]
         return []
     return []
