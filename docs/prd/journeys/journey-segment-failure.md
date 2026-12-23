@@ -96,6 +96,10 @@ flowchart TD
 - `REQ-reconcile-020`
 - `REQ-reconcile-027`
 - `REQ-dashboard-017`
+- `REQ-dashboard-048`
+- `REQ-dashboard-050`
+- `REQ-dashboard-051`
+- `REQ-dashboard-052`
 - `REQ-workflow-035`
 
 ## 端到端测试

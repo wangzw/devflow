@@ -12,9 +12,9 @@ architect [会话](../../glossary.md)，决定单元之间的依赖；engineer �
 
 1. architect-a 登记单元 15 和两条依赖：开工等单元 12 批准，上车等单元 12 落地，各写明理由。
 2. architect-a 写好单元 15 的计划，派发给 engineer-1。
-3. engineer-1 查到开工的依赖没有满足，继续做单元 12。等待期间没有催促单元 15 开工的异常；Dashboard 顶部总览条的 `Blocked` 计数包含单元 15。
+3. engineer-1 查到开工的依赖没有满足，继续做单元 12。等待期间没有催促单元 15 开工的异常；Dashboard 的 Now 状态横幅不把被依赖挡住的单元列为关注项，流转条的 `Queued` 计数包含单元 15，Work 视图 Board 的 Queued 列和 Plan 布局按依赖步数把单元 15 排在依赖单元之后。
 4. 单元 12 批准，engineer-1 收到依赖满足的通知，从单元 12 的分支切出单元 15 的工作分支，开工。
-5. 单元 15 送审并批准，这时单元 12 还没有落地。engineer-1 不上车，Dashboard 顶部总览条的 `Blocked` 计数包含单元 15，Top blockers 汇总了挡住单元 15 的单元 12 的 issue 和它挡住的单元数；Ready to land 列默认收起，展开该列后单元 15 的卡片摘要显示 `1 blocked`，展开卡片看到它在等单元 12 落地，并链接到单元 12 的 issue；被 blocked 的单元不显示“Unusually long (5× usual)”提示。页面自动刷新时已展开的卡片保持展开，焦点、滚动位置和键盘操作保持正常，状态和链接文字清晰可辨。
+5. 单元 15 送审并批准，这时单元 12 还没有落地。engineer-1 不上车，Dashboard 的 Now 状态横幅仍不把被依赖挡住的单元列为关注项；Work 视图 Board 的五列全部展开，Ready to land 列里单元 15 的卡片摘要显示 `1 blocked` 和依赖 chips，点击整行或行首箭头展开卡片看到它在等单元 12 落地，并链接到单元 12 的 issue，Plan 也按依赖步数把单元 15 排在依赖单元 12 之后；被 blocked 的单元不显示“Unusually long (5× usual)”提示。页面自动刷新时已展开的卡片和行保持展开，焦点、滚动位置和键盘操作保持正常，状态和链接文字清晰可辨。
 6. 单元 12 落地，engineer-1 收到两条通知：单元 12 落地，单元 15 的依赖满足。
 7. engineer-1 基于最新 `next_base` 在临时分支或临时 worktree 上构建只含单元 15 自己提交的合并段；机械性冲突在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由。engineer-1 使用单元 15 已有的批准直接上车并落地，不重新送审，也不因变基重新运行本地测试。
 
@@ -53,6 +53,11 @@ architect [会话](../../glossary.md)，决定单元之间的依赖；engineer �
 - `REQ-dashboard-044`
 - `REQ-dashboard-046`
 - `REQ-dashboard-047`
+- `REQ-dashboard-024`
+- `REQ-dashboard-025`
+- `REQ-dashboard-057`
+- `REQ-dashboard-058`
+- `REQ-dashboard-060`
 
 ## 端到端测试
 

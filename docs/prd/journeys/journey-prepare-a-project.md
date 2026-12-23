@@ -11,12 +11,12 @@
 ## 步骤
 
 1. 用户安装服务和 devflow-workflow，在服务的配置里写明规则文件的位置。
-2. 用户启动服务，打开 Dashboard，看到没有[项目](../../glossary.md)；顶部总览条按可用来源显示各项 0（没有平时用时数据时省略 `Unusually long`），Needs you、Agent anomalies、Tasks 和 Decisions 四个默认收起的区块标题都显示 `(0)`，展开后各自显示空状态，Sessions 显示 `None`。页面只有页头一个 Replay 链接，按 Tab 首先聚焦 Skip to content，区块按钮和卡片有清晰的焦点轮廓，滚动到页面下方时页头状态仍然可见。
+2. 用户启动服务，打开 Dashboard，默认显示 Now 视图，看到没有[项目](../../glossary.md)；状态横幅写 `Nothing needs you` 和 `no unit is moving`，流转条五格都是 0，Needs you 不显示，In flight 显示 `No unit is in progress, in review or ready to land.`、Tasks 显示 `No open task.`、Up next 显示 `Nothing is queued.`、Sessions 显示 `None`、Merge train 显示 `No projects registered.`，Agent anomalies 简表显示 `No active anomalies.`，Latest 显示 `Nothing recorded yet.`，页头写明 `No projects registered`。页头依次有 Now、Work、Audit、Stats 四个视图标签和第五个 Replay 标签，没有为每个项目重复的回放链接；按 Tab 首先聚焦 Skip to content，面板按钮、单元行和卡片有清晰的焦点轮廓，滚动到页面下方时页头状态仍然可见。
 3. 用户给出克隆的路径登记项目，得到项目名 `example/app` 和目标分支，目标分支是 GitHub 的默认分支。
 4. 用户在克隆的目录里用启动脚本启动 architect-a。
 5. architect-a 自己登记会话名，与用户确认预授权，然后查询通知。
 6. 用户在另一个 worktree 里启动 engineer-1，它同样登记并查询通知。
-7. 用户在 Dashboard 上看到项目和两个会话。
+7. 用户在 Dashboard 页头看到项目 `example/app`，在 Now 视图的 Sessions 面板看到两个会话。
 
 ## 结果
 
@@ -54,6 +54,8 @@
 - `REQ-dashboard-045`
 - `REQ-dashboard-046`
 - `REQ-dashboard-047`
+- `REQ-dashboard-056`
+- `REQ-dashboard-057`
 
 ## 端到端测试
 

@@ -16,11 +16,11 @@ architect-a 负责一个任务，单元 19 已送审，单元 20 要叠在它上
 4. engineer-1 送审单元 20，把基点写成目标分支上的提交。它收到异常，得知改动里含有单元 19 的提交，更正基点，改动规模随之重新得出，异常消失。
 5. architect-a 退回单元 20，报 3 个问题。engineer-1 再次送审，报处理了 2 个。双方收到异常，engineer-1 对照消息发现漏改一个，改完重新送审，报处理了 3 个，异常消失。
 6. 单元 20 批准并落地。
-7. 用户在 Dashboard 顶部总览条看到 `Decisions changed`；在 Decisions 里展开区块，看到用户决策置顶并可用 User 筛选只看用户决策；展开这个决定的行只看到补充字段 Options、Reason、How to undo 和 Item，看到第 1 步的决定由 architect-a 记录，只写了 CSV，漏了“只导出当前筛选的数据”，告诉 architect-a，architect-a 更正这个决定；更正后顶部总览条的 `Decisions changed` 增加，展开区块和该行仍显示这条决策和更正时间。自动刷新时展开的区块和行、焦点和滚动位置保持，更正后的文字对比度清晰。
+7. 用户在 Audit 视图的 Decisions 面板看到用户决策置顶，可用 `All`、`User`、`Agent`、`Dismissals` 筛选只看用户决策；展开这个决定的行看到行摘要和补充字段 Options、Reason、How to undo、Item、Source 和 Decided by，看到第 1 步的决定由 architect-a 记录，只写了 CSV，漏了“只导出当前筛选的数据”，告诉 architect-a，architect-a 更正这个决定；更正后该行摘要显示 `Corrected` 和最近更正时间，展开明细仍显示这条决策、Source 和 Decided by。自动刷新时展开的批次和行、焦点和滚动位置保持，更正后的文字对比度清晰；Now 的 Latest 用上次离开页面的本地时间标记更新的条目。
 
 ## 结果
 
-查询单元 20，能看到每件事是谁在什么时候、因为什么做的，送审和落地各改了多少；更正过的内容能看到原来写的是什么。用户在 Dashboard 的 Statistics 里看到本机最近 30 个日历日的 `Reported content`：`Required`、`Missing`、`Mismatched` 和 `Corrected` 四个数值卡片，`Corrected` 显示这段时间更正过几次；这个区块没有图表、SVG 或 canvas。
+查询单元 20，能看到每件事是谁在什么时候、因为什么做的，送审和落地各改了多少；更正过的内容能看到原来写的是什么。用户在 Dashboard 的 Stats 视图里看到本机最近 30 个日历日的 `Reported content` 面板：`Required`、`Missing`、`Mismatched` 和 `Corrected` 四个数值卡片，`Corrected` 显示这段时间更正过几次；这个面板没有图表、SVG 或 canvas。
 
 ## 覆盖的需求
 
@@ -54,6 +54,7 @@ architect-a 负责一个任务，单元 19 已送审，单元 20 要叠在它上
 - `REQ-dashboard-044`
 - `REQ-dashboard-046`
 - `REQ-dashboard-047`
+- `REQ-dashboard-057`
 
 ## 端到端测试
 

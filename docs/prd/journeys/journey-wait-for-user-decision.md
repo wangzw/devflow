@@ -12,9 +12,9 @@
 
 1. engineer-1 遇到这个问题，先问 architect-a，同时继续做不受影响的工作项。
 2. architect-a 定不了，登记待定事项，写明背景、选项和建议，告诉 engineer-1 这一部分先停下。
-3. 用户打开 Dashboard，顶部总览条的 `Needs you` 显示待定事项条数；最上面的 Needs you 默认收起，标题显示待定事项条数；展开（也可以键盘操作）后在 Needs you 里看到这件事、建议、单元 19 在等和已经等了多久。Units 看板的 Top blockers 也汇总了这件待定事项和它挡住的单元 19；Queued 列默认展开，展开单元 19 的卡片可以看到完整说明。页面只有一个页头 Replay 链接，自动刷新时保持已展开的区块、焦点和滚动位置；离开页面期间数据有变化时显示“Changed since last viewed”，可以点“Mark as viewed”清除。
+3. 用户打开 Dashboard，默认显示 Now 视图：状态横幅显示关注项 `1 decision needs you`，有未解决待定事项时浏览器标签标题带条数；Needs you 面板位于 Now 顶部，最久等待的这件事全文展开（也可以键盘操作），看到这件事的问题、建议、单元 19 在等和已经等了多久。Work 视图 Board 的 Queued 列展开单元 19 的卡片或行可以看到完整说明和挡住它的待定事项；Audit 视图的 Decisions 可按 `All`、`User`、`Agent`、`Dismissals` 筛选并展开决策批次和明细。页头有 Now、Work、Audit、Stats 四个视图标签和第五个 Replay 标签，自动刷新时保持已展开的面板、行和卡片、焦点和滚动位置；离开页面期间数据有变化时，Now 的 Latest 用上次离开页面的本地时间标记更新的条目，不显示手动已查看按钮。
 4. 用户在 engineer-1 的会话里答复“部署”。
-5. engineer-1 登记结果，继续原来停下的部分。这件事从 Needs you 里消失，标题条数随之减少。
+5. engineer-1 登记结果，继续原来停下的部分。这件事从 Needs you 里消失，状态横幅的关注项和浏览器标签标题条数随之减少。
 6. architect-a 收到待定事项有了结果的通知，查看结果；计划受影响的，修改计划。
 7. 单元 19 继续送审和完成。
 
@@ -25,7 +25,7 @@
 ## 备选路径
 
 - 没等用户答复，问题已经解决：提出待定事项的会话登记已解决。
-- architect-a 自己能定：登记决策，写明理由和怎样撤销，用户之后在 Decisions 里看到；用户决策置顶，可用 User 筛选只看用户决策。
+- architect-a 自己能定：登记决策，写明理由和怎样撤销，用户之后在 Audit 视图的 Decisions 面板里看到；用户决策置顶，可用 `User` 筛选只看用户决策。
 
 ## 覆盖的需求
 
@@ -59,6 +59,8 @@
 - `REQ-dashboard-045`
 - `REQ-dashboard-046`
 - `REQ-dashboard-047`
+- `REQ-dashboard-056`
+- `REQ-dashboard-057`
 
 ## 端到端测试
 

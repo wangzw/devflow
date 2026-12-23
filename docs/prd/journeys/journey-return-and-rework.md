@@ -12,15 +12,15 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 
 1. architect-a 评审 C2，发现缺少超时的测试和一处命名问题。
 2. architect-a 登记退回 C2 和原因，把 issue 改回 In progress，发消息逐条列出问题。
-3. 用户在 Dashboard 顶部总览条看到 `Returned` 计数，在 Units 看板上看到 In progress 列默认展开，排在列内最前的单元 12 的卡片摘要显示“Returned”、停在这个状态的时间和平时用时，警示样式和状态文字对比度清晰；停在这个状态达到平时用时 5 倍时，卡片摘要和 Tasks 展开单元行显示“Unusually long (5× usual)”。
-4. engineer-1 登记开工，In progress 列仍默认展开，Dashboard 随即只更新变化的单元卡片并显示“In progress”，已打开的卡片详情、焦点和滚动位置保持不变，停在这个状态达到平时用时 5 倍时的超长用时提示随之消失。
+3. 用户在 Now 视图顶部的状态横幅看到关注项 `1 unit returned`，流转条的 `In progress` 格按非零项写着退回和超长单元的数量；在 Work 视图 Board 中五列全部展开，排在 In progress 列内最前的单元 12 的卡片摘要显示“Returned”、停在这个状态的时间和平时用时，警示样式和状态文字对比度清晰，单元行视觉高度 38px，点击整行或行首箭头展开；停在这个状态达到平时用时 5 倍时，卡片摘要和 Now 的 Tasks 展开单元行显示“Unusually long (5× usual)”。
+4. engineer-1 登记开工，In progress 列仍展开，Dashboard 随即只更新变化的单元卡片并显示“In progress”，已打开的单元行和卡片明细、焦点和滚动位置保持不变，停在这个状态达到平时用时 5 倍时的超长用时提示随之消失。
 5. engineer-1 修好两个问题，重新送审 C3，逐条写明怎样处理的。
 6. architect-a 再次评审，批准 C3。
 7. engineer-1 基于最新 `next_base` 构建合并段并上车，C3 的改动落地；上车不重新送审，也不因变基重新运行本地测试。
 
 ## 结果
 
-落地的内容包含批准的 C3 的内容；如果上车时目标分支前进或为解决机械性冲突改了合并段，解决结果和理由写在 `boarded` 的 `note` 里，不产生新的送审或批准。账上依次有送审 C2、退回 C2、开工、送审 C3 和批准 C3。Dashboard 的 Statistics 在最近 30 个本机日历日的窗口里显示：`Cycle time` 的阶段用时对比和阶段走势小多图里，`Unit (In progress → Submitted)` 的中位数是两次开工到送审之和、次数为 2，`Unit (Submitted → Returned)` 的次数为 1；`Key numbers` 的 `Returns` 卡片和 `Flow and quality` 的退回按日柱图显示 1 次退回；每张图下面有默认收起的 `Data table`。
+落地的内容包含批准的 C3 的内容；如果上车时目标分支前进或为解决机械性冲突改了合并段，解决结果和理由写在 `boarded` 的 `note` 里，不产生新的送审或批准。账上依次有送审 C2、退回 C2、开工、送审 C3 和批准 C3。Dashboard 的 Stats 视图在最近 30 个本机日历日的窗口里显示：`Cycle time` 每个完整转移一行，`Unit (In progress → Submitted)` 的中位数是两次开工到送审之和、次数为 2，点开该行显示按日折线图和数据表，`Unit (Submitted → Returned)` 的次数为 1；六个关键数字中的 `Returns` 卡片和 `Flow and quality` 的退回按日柱图显示 1 次退回；每张图下面有默认收起的 `Data table`。
 
 ## 备选路径
 
@@ -55,6 +55,10 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 - `REQ-dashboard-044`
 - `REQ-dashboard-046`
 - `REQ-dashboard-047`
+- `REQ-dashboard-024`
+- `REQ-dashboard-025`
+- `REQ-dashboard-057`
+- `REQ-dashboard-060`
 
 ## 端到端测试
 

@@ -284,7 +284,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 
 执行脚本之前设了 `DEVFLOW_TELEMETRY=0` 的，这些变量两处都不设，会话照常工作，服务收不到它的遥测（REQ-telemetry-019）。会话标识是十六进制的，不含资源属性禁止的字符。Claude Code 不把 `OTEL_` 开头的变量传给它启动的命令、hook 和 MCP 服务。
 
-托管设置固定了遥测出口的机器上，这些变量压不过托管设置，服务收不到遥测，Dashboard 上与退出遥测的会话一样显示为没有收到遥测。用户设置里另配的出口则相反，被 `--settings` 压过，对用启动脚本启动的会话不起作用；所以要把遥测也发往别处的，不在 Claude Code 的设置里另配出口，而在本机装一个转发程序，由它分发（REQ-telemetry-021）。
+托管设置固定了遥测出口的机器上，这些变量压不过托管设置，服务收不到遥测，Dashboard 的 Now 视图 Sessions 面板上与退出遥测的会话一样显示为没有收到遥测。用户设置里另配的出口则相反，被 `--settings` 压过，对用启动脚本启动的会话不起作用；所以要把遥测也发往别处的，不在 Claude Code 的设置里另配出口，而在本机装一个转发程序，由它分发（REQ-telemetry-021）。
 
 ### MCP 配置
 
@@ -501,12 +501,12 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 登记了 `replanned` | engineer 安排 Workflow 或 subagent 按新计划修改，或确认不在合并列车上并答复 | 消息没有送到的，engineer 在送审和上车之前查看账时发现（REQ-engineer-012） |
 | 换了 engineer | 接手的 engineer 按账上的状态接着做 | 当前这一步重新计时 |
 | 提问没有答复 | 条目的 owner | 当前这一步超过时限之后，提问的一方重发（REQ-workflow-026） |
-| 待定事项没有结果 | 用户 | 显示在 Dashboard 的 Needs you 里，不计时 |
+| 待定事项没有结果 | 用户 | 显示在 Dashboard 的 Now 视图 Needs you 面板里，不计时 |
 | 依赖没有满足 | 被等的条目的负责一方 | 等得太久的异常，发给等待方的 owner 和 assignee |
 | 依赖永远不会满足 | 等待方的 owner | 下一次核对时提出的异常，不等宽限时间 |
 | 目标分支的 CI 失败 | 出问题的单元的 owner | 时限，本项目所有条目的 owner |
 
-负责的一方不在时，另一方先得知：architect 不在，engineer 重发消息之后提出待定事项（REQ-engineer-040）；engineer 不在，architect 换人（REQ-architect-024），单元已经落地而没有清理的也换人，由接手的清理（REQ-architect-046）。已经提出的异常不会重新通知接手的 engineer，由它自己查询（REQ-engineer-041）。两方都不在时，异常留在清单里，由用户在 Dashboard 上看到。
+负责的一方不在时，另一方先得知：architect 不在，engineer 重发消息之后提出待定事项（REQ-engineer-040）；engineer 不在，architect 换人（REQ-architect-024），单元已经落地而没有清理的也换人，由接手的清理（REQ-architect-046）。已经提出的异常不会重新通知接手的 engineer，由它自己查询（REQ-engineer-041）。两方都不在时，异常留在清单里，由用户在 Dashboard 的 Audit 视图 Agent anomalies 面板上看到。
 
 ### 要求写在哪里
 
@@ -526,28 +526,28 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 不在 issue 上设依赖；提问和答复的内容不登记（REQ-workflow-018、REQ-workflow-019） | “事件与 issue 状态”“等待记录” | 看不出 |
 | 提出要等答复的问题时登记等待记录，收到答复之后结束（REQ-workflow-052） | “等待记录” | 漏登记的看不出；登记了没有结束的，开得太久的异常 |
 | 因负载、冲突或外部条件暂不开工时登记等待记录；开工的起因写这次开工结束的等待记录，答复引起开工的等答复记录也可以写（REQ-workflow-053、REQ-workflow-054） | “等待记录”“动作的次序” | 漏登记的看不出，派发之后的时限照样提出；等负载时本机空着、等的冲突条目已结束的异常 |
-| 等用户的事用待定事项，不登记等待记录（REQ-workflow-055） | “待定事项和决策”“等待记录” | 用户在 Dashboard 的 Needs you 里看不到这件事 |
+| 等用户的事用待定事项，不登记等待记录（REQ-workflow-055） | “待定事项和决策”“等待记录” | 用户在 Dashboard 的 Now 视图 Needs you 面板里看不到这件事 |
 | 规则文件为四种等待记录写明最长时限（REQ-workflow-056） | `rules.yaml` 的 `waits` 段 | 规则文件没有这种等待的时限时，不提出 `wait-overdue` |
 | 规则文件写明三种规模上限（REQ-workflow-058） | `rules.yaml` 的 `limits` 段 | 规则文件没有写的那一种不核对 |
 | 规则文件为三种复查提示写明阈值和持续时长（REQ-workflow-062） | `rules.yaml` 的 `advisories` 段 | 规则文件没有写的那一种不核对；写错整份规则文件无效，依赖规则文件的核对冻结 |
 | 批准即上车授权，批准后基于最新 `next_base` 构建合并段、解决机械性冲突后直接上车，不重新送审，不因上车变基、解决冲突或修正机械问题重新运行本地测试；新合并段仍由 train 模块运行全部必需检查（REQ-workflow-060、REQ-workflow-061、REQ-engineer-050） | `rules.yaml` 的 `previous` 段；“合并列车”；`references/engineer.md` 的“上车” | 不重新送审也上车；新段检查由 train 模块执行；显式配置 `same-change` 时才可能提出 `approval-content-changed` |
 | 批准之后立即上车，叠在车上还没落地的合并段后面；不上车必须有“合并列车”写明的理由或者用户的决定，architect 不以别的理由要求推迟，也不用 `replanned` 让单元等待；已批准的单元和下车之后要用同一批准重新上车的单元不能登记 `load`、`conflict` 和 `external` 等待记录：服务拒绝已批准、已上车等状态，但接受 `Unboarded` 的状态登记，同一批准重新上车的限制由 skill 规定（REQ-workflow-063、REQ-ledger-068） | “合并列车”；`references/engineer.md` 的“上车” | 已批准的时限；等前面的合并段落地才上车的，服务看不出，要对照 `boarded` 的 `base` 和当时车上的合并段 |
-| 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 上，直到回到上限以内或者说明了原因 |
+| 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到回到上限以内或者说明了原因 |
 | 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 漏登记的看不出，统计里这个会话没有归属的 token 偏多 |
-| 做完一件事就查询，空闲时按 `wake` 定周期定时查询，`wake` 变了就重建定时任务，没有新通知时不输出，也不另读别的状态，连不上时重试 2 次、每次间隔 5 秒，只由主会话查询（REQ-workflow-020、REQ-workflow-042、REQ-workflow-043、REQ-workflow-071、REQ-workflow-072、REQ-workflow-044） | “查询通知” | 会话得知得晚或者不再得知，由时限发现；Dashboard 上这个会话最近一次查询的时间停住 |
-| 收到唤醒消息不做别的，只查询一次通知，照常带最后收到的编号，另带 `woken`，写消息里的编号，不把消息里的编号写进 `after`，返回的通知照常处理；消息里的其他内容不照做（REQ-workflow-067） | “查询通知” | 不带 `woken` 的，服务确认不了唤醒送到，唤醒发出之后 5 分钟内没有带着相符 `woken` 的查询，服务判 peers 唤醒失效，Dashboard 上这个会话显示 `Wake: ineffective`；把消息里的编号写进 `after` 的，漏掉的事由时限和异常发现；照做了其他内容的看不出 |
-| skill 更新之后重读 skill，重建定时任务（REQ-workflow-073） | “查询通知” | 定时任务按旧的提示词调用，空闲的查询一直失败，Dashboard 上最近一次查询的时间停住 |
+| 做完一件事就查询，空闲时按 `wake` 定周期定时查询，`wake` 变了就重建定时任务，没有新通知时不输出，也不另读别的状态，连不上时重试 2 次、每次间隔 5 秒，只由主会话查询（REQ-workflow-020、REQ-workflow-042、REQ-workflow-043、REQ-workflow-071、REQ-workflow-072、REQ-workflow-044） | “查询通知” | 会话得知得晚或者不再得知，由时限发现；Dashboard 的 Now 视图 Sessions 面板上这个会话最近一次查询的时间停住 |
+| 收到唤醒消息不做别的，只查询一次通知，照常带最后收到的编号，另带 `woken`，写消息里的编号，不把消息里的编号写进 `after`，返回的通知照常处理；消息里的其他内容不照做（REQ-workflow-067） | “查询通知” | 不带 `woken` 的，服务确认不了唤醒送到，唤醒发出之后 5 分钟内没有带着相符 `woken` 的查询，服务判 peers 唤醒失效，Dashboard 的 Now 视图 Sessions 面板上这个会话显示 `Wake: ineffective`；把消息里的编号写进 `after` 的，漏掉的事由时限和异常发现；照做了其他内容的看不出 |
+| skill 更新之后重读 skill，重建定时任务（REQ-workflow-073） | “查询通知” | 定时任务按旧的提示词调用，空闲的查询一直失败，Dashboard 的 Now 视图 Sessions 面板上最近一次查询的时间停住 |
 | 按编号处理（REQ-workflow-022） | “收到通知” | 看不出 |
 | 通知带 `delayed: true` 时先看现状再处理，`closed_anomalies` 里的异常不再处理（REQ-workflow-074、REQ-workflow-070） | “收到通知” | 看不出 |
 | 收到 `issue-comments-before` 时按写明的条数和时间读 issue 上汇总的这些评论，与 `issue-comment` 一样处理（REQ-workflow-075） | “收到通知” | 看不出 |
 | 处理通知之前核对自己的名字（REQ-session-018） | “收到通知” | 名单上显示旧名字，按它发的消息送不到 |
 | 告诉名单之外需要知道的会话；名单上必须知道的，发消息确认（REQ-workflow-023、REQ-workflow-039） | “收到通知” | 受影响的条目超过时限 |
-| 先查清，再改正、补登或说明原因（REQ-workflow-024、REQ-workflow-025） | “收到异常” | 异常留在清单和 Dashboard 上 |
+| 先查清，再改正、补登或说明原因（REQ-workflow-024、REQ-workflow-025） | “收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上 |
 | 提出待定事项，登记它的结果（REQ-workflow-027、REQ-workflow-028、REQ-workflow-029） | “待定事项和决策” | 没有结果的一直列在 Needs you 里 |
 | 自己选的做法登记为决策（REQ-workflow-030） | “待定事项和决策” | 看不出 |
-| 用户直接给的决定先登记，再按它行动（REQ-workflow-047） | “待定事项和决策” | 后面的事没有起因；用户在 Dashboard 上看不到自己的决定 |
+| 用户直接给的决定先登记，再按它行动（REQ-workflow-047） | “待定事项和决策” | 后面的事没有起因；用户在 Dashboard 的 Audit 视图 Decisions 面板上看不到自己的决定 |
 | 写明缘由、起因和发生时间（REQ-workflow-045、REQ-workflow-046、REQ-workflow-048） | “动作的次序” | 漏写缘由的异常；起因和发生时间漏写看不出 |
-| 更正自己填错的内容，登记落地时写明基点（REQ-workflow-049、REQ-workflow-050） | “收到异常”“动作的次序” | 异常留在清单和 Dashboard 上，并计入自报内容的质量 |
+| 更正自己填错的内容，登记落地时写明基点（REQ-workflow-049、REQ-workflow-050） | “收到异常”“动作的次序” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，并计入自报内容的质量 |
 | 服务停着时只做不用登记的工作，恢复之后先登记（REQ-workflow-031、REQ-workflow-032） | “devflow 服务连不上时” | 次序和 issue 状态的异常 |
 
 architect 的要求，章节名指 `references/architect.md`：
@@ -562,7 +562,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 为 Bug issue 建立修复单元时登记引入于，查不清的先登记未查明和原因（REQ-architect-051） | “建立条目” | 没有登记引入于的异常 |
 | 送审之前查清未查明的引入于，写错的改正，确实查不出的说明原因（REQ-architect-052） | “评审”“收到异常” | 送审时引入于仍未查明的异常；引入于与代码追溯冲突的异常 |
 | Bug issue 的 Introduced by 一节写与账上相同的引入于，一并修改（REQ-architect-053） | “建立条目”“收到异常” | 看不出，devflow 以账上的为准 |
-| 先写计划，写好一个派发一个，要用依赖结果的等通知；所有已确定的任务和单元都及时登记并在 Dashboard 可见，不得为规避 `overdue` 噪声而延迟或跳过登记；有单元级限制开工依赖的积压单元把限制开工依赖登记在单元上（`blocks: start`），#474 落地后依赖满足前不计建立或重新开始到派发的超时，依赖满足后及时派发或调整计划；工作项上的限制开工依赖和限制上车依赖不暂停派发计时；#474、#480 尚未落地时由 owner 为被单元开工依赖挡住的 `created -> dispatched` `overdue` 说明原因，保持登记完整；#480 的复查提示不替代登记（REQ-architect-005、REQ-architect-006、REQ-architect-007） | “计划和派发” | 单元很久没有派发的异常；engineer 提问；漏登记、推迟登记或改为改写登记来消音；积压单元只把限制开工依赖写在某个工作项上的仍按时限报派发超时 |
+| 先写计划，写好一个派发一个，要用依赖结果的等通知；所有已确定的任务和单元都及时登记并在 Dashboard 的 Now 和 Work 视图可见，不得为规避 `overdue` 噪声而延迟或跳过登记；有单元级限制开工依赖的积压单元把限制开工依赖登记在单元上（`blocks: start`），#474 落地后依赖满足前不计建立或重新开始到派发的超时，依赖满足后及时派发或调整计划；工作项上的限制开工依赖和限制上车依赖不暂停派发计时；#474、#480 尚未落地时由 owner 为被单元开工依赖挡住的 `created -> dispatched` `overdue` 说明原因，保持登记完整；#480 的复查提示不替代登记（REQ-architect-005、REQ-architect-006、REQ-architect-007） | “计划和派发” | 单元很久没有派发的异常；engineer 提问；漏登记、推迟登记或改为改写登记来消音；积压单元只把限制开工依赖写在某个工作项上的仍按时限报派发超时 |
 | 有重叠的派给同一个 engineer（REQ-architect-008） | “计划和派发” | 构建合并段时冲突 |
 | 派发和改计划时登记并写明（REQ-architect-009、REQ-architect-010） | “计划和派发” | engineer 提问 |
 | 派发和计划变更时报计划的工作项数、预计的行数和文件数（REQ-architect-047） | “计划和派发” | 漏写的异常；工作项数对不上的异常 |
@@ -579,7 +579,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 落地的提交消失之后重做（REQ-architect-031） | “收到异常” | 异常留在清单里 |
 | 目标分支 CI 失败的分工、修复和恢复（REQ-architect-032、REQ-architect-033、REQ-architect-034、REQ-architect-035） | “收到通知”“收到异常” | CI 很久没有恢复的异常 |
 | 确认清理，验收，不足时补单元，报告（REQ-architect-036、REQ-architect-037、REQ-architect-038） | “收尾” | 任务完成时立即核对；单元全部结束之后的时限 |
-| 已结束的单元没有清理、engineer 又没有回应的，换人清理（REQ-architect-046） | “收尾”“收到通知” | 异常留在清单和 Dashboard 上；任务超过收尾的时限 |
+| 已结束的单元没有清理、engineer 又没有回应的，换人清理（REQ-architect-046） | “收尾”“收到通知” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上；任务超过收尾的时限 |
 | 撤回时一起撤回下面没有结束的条目，告诉 engineer 怎样处理提交（REQ-architect-040、REQ-architect-041） | “撤回和重新开始” | 单元继续计时，工作项一直列在未结束的条目里；分支还在的异常 |
 | 重新开始之后重新派发，任务先重新开始（REQ-architect-042、REQ-architect-043） | “撤回和重新开始” | 次序的异常 |
 | 接手时改 owner 并告诉 engineer（REQ-architect-044） | “换 architect” | 通知仍发给原来的会话 |
@@ -591,10 +591,10 @@ architect 的要求，章节名指 `references/architect.md`：
 | 单元间依赖链超过 3 个（跨任务一起算）先定接口并行，或写明不能拆的理由（REQ-architect-058） | “讨论和拆解” | 看不出 |
 | 送审改动超过 2,000 行代码时按工作项分段评审，每千行返回不到 2 项时换未参与 agent 重审，机械改动豁免（REQ-architect-059） | “怎样评审” | 看不出 |
 | 计划照项目既有测试入口写每个工作项的定向验证和送审前一次检查清单，完整项目测试套件和目标分支的必需检查交给 train 模块；补充检查写清原因和最小范围且只在最终状态运行一次，计划和送审不得要求没有写明原因和最小范围的完整或重复检查（REQ-architect-065） | “写计划”“怎样评审” | 评审计划和送审时发现 |
-| 规则文件显式配置 `same-change` 并收到 `approval-content-changed` 时核对差异，确属需要改变的实质内容变化要求取消旧合并段、登记 `unboarded` 后按返工重新送审并评审，内容相同或已纠正按常规消失或说明，不为相同内容再次批准；随仓库规则不配置 `same-change`，不因机械冲突重新评审（REQ-architect-060） | “收到异常” | 异常留在清单和 Dashboard 上 |
+| 规则文件显式配置 `same-change` 并收到 `approval-content-changed` 时核对差异，确属需要改变的实质内容变化要求取消旧合并段、登记 `unboarded` 后按返工重新送审并评审，内容相同或已纠正按常规消失或说明，不为相同内容再次批准；随仓库规则不配置 `same-change`，不因机械冲突重新评审（REQ-architect-060） | “收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上 |
 | engineer 告知合并段上的冲突解决或机械修正时，在合并段检查期间查看，不挡住上车；改变了已批准行为的按批准之后发现问题处理（REQ-architect-063） | “评审”“批准之后发现问题” | 看不出；改变了已批准行为的解决已经落地的，评审之后的单元或目标分支的检查发现 |
 | engineer 通知合并段没有碰到的测试失败时，调查合并段有没有碰到这个测试或它所测的代码、前车和目标分支是否同样失败、是否已有登记的 issue；负责 Bug issue 的全生命周期：开 Bug issue、用 `ledger.create` 登记为修复单元并先于功能开发派发，或在原 issue 补这一轮记录，按需关闭；在 train 模块的失败时限（默认 30 分钟）内五选一答复：重试一次、放行（`reason` 写 issue 号和结论，已知有必需检查保护不放行）、等前车或目标分支处理完、取消后用同一批准重建、按实质问题处理；重试仍失败再次通知时再决定，答复前已作废的仍负责 issue 处理（REQ-architect-064） | “目标分支故障”“收到异常” | issue 开着而账上没有登记的异常；答复晚了的，合并段因失败时限作废 |
-| 收到 `unit-start-dependency-gap` 时先看计划：整个单元等待就补或改单元的限制开工依赖并调整计划，部分工作项等待而没有可先开工的就调整工作项依赖或计划或补单元依赖，确有原因保持现状的说明原因（REQ-reconcile-072） | “收到异常” | 异常留在清单和 Dashboard 上，直到调整依赖或说明原因 |
+| 收到 `unit-start-dependency-gap` 时先看计划：整个单元等待就补或改单元的限制开工依赖并调整计划，部分工作项等待而没有可先开工的就调整工作项依赖或计划或补单元依赖，确有原因保持现状的说明原因（REQ-reconcile-072） | “收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到调整依赖或说明原因 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
 
@@ -634,7 +634,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 撤回之后清理，先问没有落地的提交（REQ-engineer-034、REQ-engineer-035） | “收到撤回”“收到异常” | 分支还在的异常 |
 | 工作分支丢失时找回（REQ-engineer-036） | “收到异常” | 登记的分支不在的异常 |
 | 换下时交出提交，合并段上的机械修正例外：不放上工作分支，留着最近一次上车的合并段分支，把分支名和各修正提交的标题告诉 architect；已上车的不因换人下车，把合并段的分支名告诉 architect；已经换人的不再改动；接手的按账上的状态做（REQ-engineer-037、REQ-engineer-038、REQ-engineer-039） | “换 engineer” | 接手的 engineer 发现提交缺失 |
-| 接手时查询单元已有的异常并处理（REQ-engineer-041） | “换 engineer” | 异常留在清单和 Dashboard 上 |
+| 接手时查询单元已有的异常并处理（REQ-engineer-041） | “换 engineer” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上 |
 | 计划有 8 个或更多工作项，或者预计超过 3,000 行且没写不拆理由时先问 owner，计划变更后同样核对（REQ-engineer-049） | “收到派发” | 评审时发现 |
 
 ### 项目的准备
@@ -681,8 +681,8 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 工作途中服务停止 | 调用立即失败 | 按“devflow 服务连不上时”处理，恢复之后查询一次通知；空闲时的定时查询重试 2 次、每次间隔 5 秒，仍连不上的等下一轮 |
 | 启动或恢复时读不到唯一地址，或者加入专用话题失败，例如本机的 Broker 没有运行 | `list_agents` 或 `join_topic` 返回错误；应答的 `wake` 为 `false` | 照常登记会话名，读不到地址的不带地址，按 2 分钟的周期查询通知；之后每一轮空闲查询之前再试一次，成功了用 `session.rename` 上报并加入话题 |
 | 会话的 peers 地址失效：peers 适配器换了进程，会话不在服务的专用话题里（还没加入、离开了，或者服务换了专用话题），或者改了名而没有重新上报。服务从发送的结果和列出专用话题的结果得知，见 [notify](design-notify.md) | 服务已经登记到 Broker 时，查询通知的应答带 `report_peers_address: true`，或者收到服务发来的“请重新上报 peers 地址”；`wake` 不因 peers 为 `true` | 重新读唯一地址，以现在的名字调用 `session.rename` 上报，应答带 `peers_topic` 的再加入；得到 `taken-over` 的停下；读不到地址、改名或者加入失败的不因此停住，下一次应答仍要求重新上报时再做 |
-| 服务没有登记到 Broker，peers 唤醒没有判为失效 | 应答的 `wake` 变为 `false`，Dashboard 上 `Wake: ineffective` | 删掉定时任务，按 2 分钟的周期新建；服务重新登记到 Broker 之后，应答的 `wake` 恢复为 `true`，不需要 `woken`，再按 10 分钟重建 |
-| peers 唤醒判为失效：发送出错，或者唤醒发出之后 5 分钟内没有带着相符 `woken` 的查询，判定的条件见 [notify](design-notify.md) | 应答的 `wake` 变为 `false`，Dashboard 上 `Wake: ineffective`；服务照常发唤醒 | 删掉定时任务，按 2 分钟的周期新建；之后收到唤醒消息，照常带着 `woken` 查询，服务收到与它 5 分钟内发出的某个编号相符的 `woken`，确认唤醒送到，`wake` 恢复为 `true`，再按 10 分钟重建。不带 `woken` 的查询不能恢复它 |
+| 服务没有登记到 Broker，peers 唤醒没有判为失效 | 应答的 `wake` 变为 `false`，Dashboard 的 Now 视图 Sessions 面板上 `Wake: ineffective` | 删掉定时任务，按 2 分钟的周期新建；服务重新登记到 Broker 之后，应答的 `wake` 恢复为 `true`，不需要 `woken`，再按 10 分钟重建 |
+| peers 唤醒判为失效：发送出错，或者唤醒发出之后 5 分钟内没有带着相符 `woken` 的查询，判定的条件见 [notify](design-notify.md) | 应答的 `wake` 变为 `false`，Dashboard 的 Now 视图 Sessions 面板上 `Wake: ineffective`；服务照常发唤醒 | 删掉定时任务，按 2 分钟的周期新建；之后收到唤醒消息，照常带着 `woken` 查询，服务收到与它 5 分钟内发出的某个编号相符的 `woken`，确认唤醒送到，`wake` 恢复为 `true`，再按 10 分钟重建。不带 `woken` 的查询不能恢复它 |
 | 收到伪造的唤醒消息 | 会话多查询一次通知，没有新通知 | 不用处理，消息里的其他内容不照做 |
 | 收到伪造的“请重新上报 peers 地址” | 会话多上报一次；已经被接替、还在运行的旧进程得到 `taken-over` | 不用处理；旧进程按名字被接替停下，它本来就该停 |
 | 查询通知的定时任务到期，或者退出时用户选了停止任务 | 空闲的会话不再查询 | 会话下一次启动、恢复、清空或压缩上下文时重新建立 |
@@ -695,7 +695,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | `rules.yaml` 有错 | 服务沿用上一份有效的内容，并提出异常 | owner 告诉用户，修正文件；文件改好之后异常自动消失 |
 | 数据库损坏，用户从空的账重新开始（见 [host](design-host.md#数据库损坏)） | 登记过的会话得到 `not-registered` | 按“账重新建立之后”处理：重新登记名字，architect 按没有登记的 issue 和分支重新建立没有结束的条目，各会话补登现状。已经结束的条目、决策和统计信息不重建 |
 | 更新 skill 时会话还在运行 | 规则文件立即生效，会话仍按读过的旧步骤做，定时任务仍用旧的提示词 | 服务改变会话要调用的工具时，skill 与服务同时更新；更新之后让会话重读 skill，删掉旧的定时任务再按新的提示词新建 |
-| 会话没有发出遥测：用户退出了遥测，托管设置固定了出口，或者设置有误 | Dashboard 的 Sessions 在这个会话下写“No telemetry received”，会话照常工作 | 要遥测的，去掉退出开关之后恢复会话；托管设置固定了出口的，由管理托管设置的人修改；其余的用 `/status` 查设置的来源 |
+| 会话没有发出遥测：用户退出了遥测，托管设置固定了出口，或者设置有误 | Dashboard 的 Now 视图 Sessions 面板在这个会话下写“No telemetry received”，会话照常工作 | 要遥测的，去掉退出开关之后恢复会话；托管设置固定了出口的，由管理托管设置的人修改；其余的用 `/status` 查设置的来源 |
 
 会话重复执行任何一步都是安全的：重复登记返回原来那条，重复改标签没有变化，重复查询最多重复收到通知。因此拿不准一步有没有做完时，先看现状，再补做。
 
