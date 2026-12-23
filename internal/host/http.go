@@ -122,6 +122,24 @@ func webModule(withDashboardHeaders bool) core.Module {
 						Stage:   speedhttp.StageGuard,
 						Handler: dashboard.PageHeaders,
 					})
+					replayHandler, replayErr := replayPageMiddleware()
+					if replayErr != nil {
+						return replayErr
+					}
+					endpoint.Use(speedhttp.Middleware{
+						Name:    replayPageLayerName,
+						Stage:   speedhttp.StageGuard,
+						Handler: replayHandler,
+					})
+					redesignHandler, redesignErr := redesignPageMiddleware()
+					if redesignErr != nil {
+						return redesignErr
+					}
+					endpoint.Use(speedhttp.Middleware{
+						Name:    redesignPageLayerName,
+						Stage:   speedhttp.StageGuard,
+						Handler: redesignHandler,
+					})
 				}
 			}
 			projects, err := core.Resolve[external.Service](reg)

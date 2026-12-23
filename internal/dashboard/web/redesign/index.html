@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>devflow Dashboard</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/shared/tokens.css">
+<link rel="stylesheet" href="/shared/base.css">
+<link rel="stylesheet" href="./style.css">
+<script src="./boot.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#content" data-focus-key="skip-link">Skip to content</a>
+<header class="topbar">
+<a class="brand" href="./" data-focus-key="brand">devflow</a>
+<nav id="projects" class="projects" aria-label="Projects">
+<a class="nav-link" href="./" aria-current="page" data-focus-key="project:all">All projects</a>
+</nav>
+<nav id="views" class="views" aria-label="Views">
+<a class="nav-link" href="./" aria-current="page" data-focus-key="nav:now">Now</a>
+<a class="nav-link" href="./?view=work" data-focus-key="nav:work">Work</a>
+<a class="nav-link" href="./?view=audit" data-focus-key="nav:audit">Audit</a>
+<a class="nav-link" href="./?view=stats" data-focus-key="nav:stats">Stats</a>
+<a class="nav-link" href="/replay/" data-focus-key="nav:replay">Replay</a>
+</nav>
+<div class="topbar-tools">
+<div class="status-line">
+<span id="status" class="status" role="status" aria-live="polite" aria-atomic="true" data-state="loading">Loading...</span>
+<span id="status-time" class="status-time" aria-live="off"></span>
+</div>
+<div class="refresh-controls" role="group" aria-label="Refresh controls">
+<button type="button" id="refresh-toggle" class="tool" aria-pressed="false" data-focus-key="refresh-toggle">Pause refresh</button>
+<button type="button" id="refresh-now" class="tool" data-focus-key="refresh-now">Refresh now</button>
+</div>
+<div id="language" class="segmented language" role="group" aria-label="Language">
+<button type="button" class="seg" lang="en" aria-pressed="true" data-focus-key="language:en">EN</button>
+<button type="button" class="seg" lang="zh-CN" aria-pressed="false" data-focus-key="language:zh">中文</button>
+</div>
+</div>
+</header>
+<main id="content" tabindex="-1"></main>
+</body>
+</html>
