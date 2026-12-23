@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"strings"
+	"unicode"
 
 	"gorm.io/gorm"
 
@@ -12,24 +13,27 @@ import (
 )
 
 type sessionRegisterRequest struct {
-	Name      string `json:"name" required:"true" description:"Session name in Claude Code; cannot be empty"`
-	Directory string `json:"directory" description:"Absolute path of the session directory; may be a subdirectory or worktree of a repository. Write together with project; omit both outside a git repository"`
-	Project   string `json:"project" description:"Project that owns the directory, written as owner/repo. Write together with directory; omit both outside a git repository"`
-	Takeover  bool   `json:"takeover" description:"Write true only when the session with the same name is known to be the same session; also takes over its registration when that session is still online"`
+	Name         string `json:"name" required:"true" description:"Session name in Claude Code; cannot be empty"`
+	Directory    string `json:"directory" description:"Absolute path of the session directory; may be a subdirectory or worktree of a repository. Write together with project; omit both outside a git repository"`
+	Project      string `json:"project" description:"Project that owns the directory, written as owner/repo. Write together with directory; omit both outside a git repository"`
+	Takeover     bool   `json:"takeover" description:"Write true only when the session with the same name is known to be the same session; also takes over its registration when that session is still online"`
+	PeersAddress string `json:"peers_address" description:"Unique peers address reported by the session, read from peers list_agents self_unique_address. At most 1024 bytes, no control characters; an empty string is treated as omitted"`
 }
 
 type sessionRenameRequest struct {
-	To        string `json:"to" required:"true" description:"New name; cannot be empty"`
-	From      string `json:"from" description:"Previously registered name; set when restarting with a new name after the session exited, to rename and register at the same time"`
-	Directory string `json:"directory" description:"Absolute path of the session directory; may be a subdirectory or worktree of a repository. Set only with from; write together with project; omit both outside a git repository"`
-	Project   string `json:"project" description:"Project that owns the directory, written as owner/repo. Set only with from; write together with directory; omit both outside a git repository"`
-	Takeover  bool   `json:"takeover" description:"Write true only when the session with the same name is known to be the same session; with from set, takes over when the session named from is still online"`
+	To           string `json:"to" required:"true" description:"New name; cannot be empty"`
+	From         string `json:"from" description:"Previously registered name; set when restarting with a new name after the session exited, to rename and register at the same time"`
+	Directory    string `json:"directory" description:"Absolute path of the session directory; may be a subdirectory or worktree of a repository. Set only with from; write together with project; omit both outside a git repository"`
+	Project      string `json:"project" description:"Project that owns the directory, written as owner/repo. Set only with from; write together with directory; omit both outside a git repository"`
+	Takeover     bool   `json:"takeover" description:"Write true only when the session with the same name is known to be the same session; with from set, takes over when the session named from is still online"`
+	PeersAddress string `json:"peers_address" description:"Unique peers address reported by the session, read from peers list_agents self_unique_address; accepted with or without from. At most 1024 bytes, no control characters; an empty string is treated as omitted"`
 }
 
 type sessionResponse struct {
-	Name      string  `json:"name" required:"true" description:"Current session name"`
-	Project   *string `json:"project" required:"true" nullable:"true" description:"Default project full name of the session; null when none"`
-	Directory *string `json:"directory" required:"true" nullable:"true" description:"Directory where the session registered; null when none"`
+	Name       string  `json:"name" required:"true" description:"Current session name"`
+	Project    *string `json:"project" required:"true" nullable:"true" description:"Default project full name of the session; null when none"`
+	Directory  *string `json:"directory" required:"true" nullable:"true" description:"Directory where the session registered; null when none"`
+	PeersTopic *string `json:"peers_topic,omitempty" description:"Name of the service's dedicated peers topic to join; omitted when peers is not assembled or has no topic"`
 }
 
 var sessionRegisterOperation = speedhttp.NewOperation[sessionRegisterRequest, sessionResponse](
@@ -56,6 +60,27 @@ var sessionRenameOperation = speedhttp.NewOperation[sessionRenameRequest, sessio
 	speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}}),
 )
 
+const maxPeersFieldBytes = 1024
+
+func validPeersField(value string) bool {
+	if len(value) > maxPeersFieldBytes {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func validatePeersAddress(address string) error {
+	if address == "" || validPeersField(address) {
+		return nil
+	}
+	return apperr.New(apperr.InvalidArgument, "peers_address must be at most 1024 bytes and contain no control characters")
+}
+
 func validateDirectoryPair(directory, project string) error {
 	if directory == "" && project == "" {
 		return nil
@@ -69,10 +94,11 @@ func validateDirectoryPair(directory, project string) error {
 	return nil
 }
 
-func (s *service) buildClaim(ctx context.Context, directory, project string, takeover bool) (claim, error) {
+func (s *service) buildClaim(ctx context.Context, directory, project string, takeover bool, peersAddress string) (claim, error) {
 	c := claim{
-		Key:      callFrom(ctx).key(),
-		Takeover: takeover,
+		Key:          callFrom(ctx).key(),
+		Takeover:     takeover,
+		PeersAddress: peersAddress,
 	}
 	if directory == "" && project == "" {
 		return c, nil
@@ -94,7 +120,10 @@ func validateRegisterRequest(in sessionRegisterRequest) error {
 	if in.Name == "" {
 		return apperr.New(apperr.InvalidArgument, "name cannot be empty")
 	}
-	return validateDirectoryPair(in.Directory, in.Project)
+	if err := validateDirectoryPair(in.Directory, in.Project); err != nil {
+		return err
+	}
+	return validatePeersAddress(in.PeersAddress)
 }
 
 func validateRenameRequest(in sessionRenameRequest) error {
@@ -109,10 +138,13 @@ func validateRenameRequest(in sessionRenameRequest) error {
 			return apperr.New(apperr.InvalidArgument, "set takeover only with from")
 		}
 	}
-	return validateDirectoryPair(in.Directory, in.Project)
+	if err := validateDirectoryPair(in.Directory, in.Project); err != nil {
+		return err
+	}
+	return validatePeersAddress(in.PeersAddress)
 }
 
-func sessionResponseFrom(result claimed) sessionResponse {
+func sessionResponseFrom(result claimed, peersTopic string) sessionResponse {
 	out := sessionResponse{Name: result.Session.Name}
 	if result.Project.Name != "" {
 		project := result.Project.Name
@@ -121,6 +153,10 @@ func sessionResponseFrom(result claimed) sessionResponse {
 	if result.Session.Directory != "" {
 		directory := result.Session.Directory
 		out.Directory = &directory
+	}
+	if peersTopic != "" && validPeersField(peersTopic) {
+		topic := peersTopic
+		out.PeersTopic = &topic
 	}
 	return out
 }
@@ -132,7 +168,7 @@ func (s *service) handleRegister(ctx context.Context, in sessionRegisterRequest)
 	if err := validateRegisterRequest(in); err != nil {
 		return sessionResponse{}, err
 	}
-	c, err := s.buildClaim(ctx, in.Directory, in.Project, in.Takeover)
+	c, err := s.buildClaim(ctx, in.Directory, in.Project, in.Takeover, in.PeersAddress)
 	if err != nil {
 		return sessionResponse{}, err
 	}
@@ -143,7 +179,7 @@ func (s *service) handleRegister(ctx context.Context, in sessionRegisterRequest)
 		return sessionResponse{}, err
 	}
 	callFrom(ctx).noteSession(result.Session.Name, result.Project.Name)
-	return sessionResponseFrom(result), nil
+	return sessionResponseFrom(result, ""), nil
 }
 
 func (s *service) handleRename(ctx context.Context, in sessionRenameRequest) (sessionResponse, error) {
@@ -153,7 +189,7 @@ func (s *service) handleRename(ctx context.Context, in sessionRenameRequest) (se
 	if err := validateRenameRequest(in); err != nil {
 		return sessionResponse{}, err
 	}
-	c, err := s.buildClaim(ctx, in.Directory, in.Project, in.Takeover)
+	c, err := s.buildClaim(ctx, in.Directory, in.Project, in.Takeover, in.PeersAddress)
 	if err != nil {
 		return sessionResponse{}, err
 	}
@@ -164,5 +200,5 @@ func (s *service) handleRename(ctx context.Context, in sessionRenameRequest) (se
 		return sessionResponse{}, err
 	}
 	callFrom(ctx).noteSession(result.Session.Name, result.Project.Name)
-	return sessionResponseFrom(result), nil
+	return sessionResponseFrom(result, ""), nil
 }

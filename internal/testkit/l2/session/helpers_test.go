@@ -32,9 +32,10 @@ type problemDocument struct {
 }
 
 type sessionResponse struct {
-	Name      string  `json:"name"`
-	Project   *string `json:"project"`
-	Directory *string `json:"directory"`
+	Name       string  `json:"name"`
+	Project    *string `json:"project"`
+	Directory  *string `json:"directory"`
+	PeersTopic *string `json:"peers_topic"`
 }
 
 type itemWire struct {
