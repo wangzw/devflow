@@ -188,6 +188,24 @@ func TestSpecOperationDescriptions(t *testing.T) {
 			}
 		}
 	}
+	targetRouteOperations := map[string]string{
+		"train.status": "/trains/targets/:target/status",
+		"train.report": "/trains/targets/:target/report",
+		"train.sync":   "/trains/targets/:target/sync",
+		"train.pause":  "/trains/targets/:target/pause",
+		"train.resume": "/trains/targets/:target/resume",
+	}
+	for id, wantPath := range targetRouteOperations {
+		descriptor := operationDescriptor(t, trainOperations, id)
+		if descriptor.Path != wantPath {
+			t.Errorf("%s path = %q, want %q", id, descriptor.Path, wantPath)
+		}
+		for _, legacy := range []string{"/trains/{target}/", "/api/v1/trains/{target}/", "/trains/:target/", "/api/v1/trains/:target/"} {
+			if strings.Contains(descriptor.Summary, legacy) || strings.Contains(descriptor.Description, legacy) {
+				t.Errorf("%s still references legacy target path %q: %q %q", id, legacy, descriptor.Summary, descriptor.Description)
+			}
+		}
+	}
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()
 		for _, needle := range contractFixtureProjectScopeNeedles {
@@ -307,8 +325,36 @@ func TestSpecTrainDeclaration(t *testing.T) {
 	if _, ok := document["openapi"]; !ok {
 		t.Errorf("trainSpec.Document has no openapi field")
 	}
-	if got := trainSpec.ResolvePath(pathStatus); got != "/api/v1/trains/:target/status" {
-		t.Errorf("ResolvePath(status) = %q, want /api/v1/trains/:target/status", got)
+	if got := trainSpec.ResolvePath(pathStatus); got != "/api/v1/trains/targets/:target/status" {
+		t.Errorf("ResolvePath(status) = %q, want /api/v1/trains/targets/:target/status", got)
+	}
+	if got := trainSpec.ResolvePath(pathReport); got != "/api/v1/trains/targets/:target/report" {
+		t.Errorf("ResolvePath(report) = %q, want /api/v1/trains/targets/:target/report", got)
+	}
+	if got := trainSpec.ResolvePath(pathSync); got != "/api/v1/trains/targets/:target/sync" {
+		t.Errorf("ResolvePath(sync) = %q, want /api/v1/trains/targets/:target/sync", got)
+	}
+	if got := trainSpec.ResolvePath(pathPause); got != "/api/v1/trains/targets/:target/pause" {
+		t.Errorf("ResolvePath(pause) = %q, want /api/v1/trains/targets/:target/pause", got)
+	}
+	if got := trainSpec.ResolvePath(pathResume); got != "/api/v1/trains/targets/:target/resume" {
+		t.Errorf("ResolvePath(resume) = %q, want /api/v1/trains/targets/:target/resume", got)
+	}
+	for _, unchanged := range []struct {
+		name string
+		path string
+		want string
+	}{
+		{"submit", pathSubmit, "/api/v1/trains/submit"},
+		{"cancel", pathCancel, "/api/v1/trains/segments/:id/cancel"},
+		{"retry", pathRetry, "/api/v1/trains/segments/:id/retry"},
+		{"accept", pathAccept, "/api/v1/trains/segments/:id/accept"},
+		{"segment", pathSegment, "/api/v1/trains/segments/:id"},
+		{"config", pathConfig, "/api/v1/trains/config"},
+	} {
+		if got := trainSpec.ResolvePath(unchanged.path); got != unchanged.want {
+			t.Errorf("ResolvePath(%s) = %q, want %q", unchanged.name, got, unchanged.want)
+		}
 	}
 	if got := trainSpec.APIRoot(); got != "/api/v1" {
 		t.Errorf("APIRoot() = %q, want /api/v1", got)
