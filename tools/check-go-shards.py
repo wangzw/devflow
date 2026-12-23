@@ -80,6 +80,7 @@ from pathlib import Path
 
 SHARD_GO_TIMEOUT = "8m"
 SERVICES_GO_TIMEOUT = "8m"
+TRAIN_GO_TIMEOUT = "6m"
 LEDGER_GO_TIMEOUT = "5m"
 LEDGER_JOB_TIMEOUT = 7
 SHARD_JOB_TIMEOUT = "10"
@@ -175,7 +176,7 @@ EXPECTED_JOB_TIMEOUTS = {
     "go-test-l3": 10,
     "go-test-services": 10,
     "go-test-observe": 9,
-    "go-test-train": 5,
+    "go-test-train": 8,
     "go-test-l1": 9,
     "go-test-perf-notice": 4,
     "check": 2,
@@ -822,6 +823,18 @@ def check_targets(root, make_lines):
         sorted(services["packages"]) == sorted(SERVICES_PACKAGES),
         "check-go-services: package list changed from expected base list: "
         + ", ".join(services["packages"]),
+    )
+
+    train_go_recipe = makefile_recipe(make_lines, "check-go-train")
+    check_no_relaxed_timeout(train_go_recipe, "check-go-train")
+    train_go_args = single_go_test(train_go_recipe, "check-go-train")
+    train_go = parse_go_test_args(train_go_args, "check-go-train")
+    check_common_flags(train_go, "check-go-train", TRAIN_GO_TIMEOUT)
+    require(not train_go["runs"], "check-go-train: must not use -run")
+    require(
+        train_go["packages"] == ["./internal/train/..."],
+        "check-go-train: expected only package ./internal/train/..., found "
+        + ", ".join(train_go["packages"]),
     )
     return summaries
 
