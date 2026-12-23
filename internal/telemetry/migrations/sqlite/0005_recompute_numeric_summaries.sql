@@ -7,19 +7,29 @@
 -- only when the mapped event count matches the stored count, and tool durations
 -- require daily and per-tool call counts to match both ways; stored zero-call
 -- tool rows are ignored by the stored-to-raw count check. Days whose raw events
--- are missing, partial or inconsistent keep their existing values. Integer
--- summaries are unaffected by this difference, non-target columns and token
--- tables stay unchanged, while floating duration sums can differ in the last
--- bit because SQLite SUM uses compensated summation instead of Go's per-batch
--- accumulation. Link and split token history is intentionally not rebuilt.
+-- are missing, partial or inconsistent keep their existing values.
 --
--- Numeric parsing mirrors attrFloatValue and attrInt: JSON numbers and finite
--- decimal numeric strings with at most 19 significant mantissa digits (from
--- the first nonzero digit through the end, excluding leading zeros, sign,
--- decimal point and exponent) are accepted; invalid, boolean, empty, non-finite
--- and longer strings contribute zero, integer summaries reject values outside
--- the int64 range and round half away from zero before saturating integer sums
--- at the int64 limits.
+-- Numeric parsing mirrors attrFloatValue and attrInt for finite decimal numeric
+-- strings with at most 19 significant mantissa digits (from the first nonzero
+-- digit through the end, excluding leading zeros, sign, decimal point and
+-- exponent); invalid, boolean, empty, non-finite and longer strings contribute
+-- zero, integer summaries reject values outside the int64 range and round half
+-- away from zero before saturating integer sums at the int64 limits. JSON
+-- numbers go through SQLite JSON extraction and REAL conversion: canonical JSON
+-- numbers produced by Go encoding match Go parsing, but arbitrary JSON number
+-- literals beyond double precision (for example a 20-significant-digit literal)
+-- are parsed by SQLite and can differ from Go.
+--
+-- Integer sums accumulate in event_id order with int64 saturation. Go
+-- accumulates and saturates each StoreBatch delta before adding it to the
+-- stored row, so cross-batch saturation can differ from event-order
+-- accumulation; any metric/day whose event-order accumulation saturates at any
+-- step skips its update and keeps the existing value. Integer sums that never
+-- saturate match Go, while extreme saturation cases are not guaranteed to
+-- match; non-target columns and token tables stay unchanged. Floating duration
+-- sums can differ in the last bit because SQLite SUM uses compensated
+-- summation instead of Go's per-batch accumulation. Link and split token
+-- history is intentionally not rebuilt.
 
 DROP TABLE IF EXISTS temp._telemetry_numeric_skipped_sessions;
 DROP TABLE IF EXISTS temp._telemetry_numeric_mapped;
@@ -356,9 +366,10 @@ WITH RECURSIVE accumulated (
     event_id,
     rn,
     total,
-    total_value
+    total_value,
+    saturated
 ) AS (
-    SELECT session_id, day, attr, event_id, rn, total, value
+    SELECT session_id, day, attr, event_id, rn, total, value, 0
     FROM temp._telemetry_numeric_int_ordered
     WHERE rn = 1
     UNION ALL
@@ -383,6 +394,12 @@ WITH RECURSIVE accumulated (
                     ELSE a.total_value + o.value
                 END
             ELSE a.total_value
+        END,
+        CASE
+            WHEN (o.value > 0 AND a.total_value > 9223372036854775807 - o.value)
+              OR (o.value < 0 AND a.total_value < (-9223372036854775807 - 1) - o.value)
+            THEN 1
+            ELSE a.saturated
         END
     FROM accumulated AS a
     JOIN temp._telemetry_numeric_int_ordered AS o
@@ -391,7 +408,7 @@ WITH RECURSIVE accumulated (
      AND o.attr = a.attr
      AND o.rn = a.rn + 1
 )
-SELECT session_id, day, attr, total AS events, total_value AS sum_value
+SELECT session_id, day, attr, total AS events, total_value AS sum_value, saturated
 FROM accumulated
 WHERE rn = total;
 
@@ -402,7 +419,8 @@ SELECT
     events,
     sum_value AS prompt_length
 FROM temp._telemetry_numeric_int_totals
-WHERE attr = 'prompt_length';
+WHERE attr = 'prompt_length'
+  AND saturated = 0;
 
 CREATE TEMP TABLE _telemetry_numeric_compaction_sums AS
 SELECT
@@ -410,7 +428,9 @@ SELECT
     day,
     SUM(CASE WHEN attr = 'pre_tokens' THEN events ELSE 0 END) AS events,
     COALESCE(MAX(CASE WHEN attr = 'pre_tokens' THEN sum_value END), 0) AS pre_tokens,
-    COALESCE(MAX(CASE WHEN attr = 'post_tokens' THEN sum_value END), 0) AS post_tokens
+    MAX(CASE WHEN attr = 'pre_tokens' AND saturated = 0 THEN 1 ELSE 0 END) AS pre_valid,
+    COALESCE(MAX(CASE WHEN attr = 'post_tokens' THEN sum_value END), 0) AS post_tokens,
+    MAX(CASE WHEN attr = 'post_tokens' AND saturated = 0 THEN 1 ELSE 0 END) AS post_valid
 FROM temp._telemetry_numeric_int_totals
 WHERE attr IN ('pre_tokens', 'post_tokens')
 GROUP BY session_id, day;
@@ -454,25 +474,38 @@ WHERE EXISTS (
 
 UPDATE telemetry_daily
 SET compaction_pre_tokens = (
-        SELECT s.pre_tokens
-        FROM temp._telemetry_numeric_compaction_sums AS s
-        WHERE s.session_id = telemetry_daily.session_id
-          AND s.day = telemetry_daily.day
-          AND s.events = telemetry_daily.compactions
-    ),
-    compaction_post_tokens = (
-        SELECT s.post_tokens
-        FROM temp._telemetry_numeric_compaction_sums AS s
-        WHERE s.session_id = telemetry_daily.session_id
-          AND s.day = telemetry_daily.day
-          AND s.events = telemetry_daily.compactions
-    )
+    SELECT s.pre_tokens
+    FROM temp._telemetry_numeric_compaction_sums AS s
+    WHERE s.session_id = telemetry_daily.session_id
+      AND s.day = telemetry_daily.day
+      AND s.events = telemetry_daily.compactions
+      AND s.pre_valid = 1
+)
 WHERE EXISTS (
     SELECT 1
     FROM temp._telemetry_numeric_compaction_sums AS s
     WHERE s.session_id = telemetry_daily.session_id
       AND s.day = telemetry_daily.day
       AND s.events = telemetry_daily.compactions
+      AND s.pre_valid = 1
+);
+
+UPDATE telemetry_daily
+SET compaction_post_tokens = (
+    SELECT s.post_tokens
+    FROM temp._telemetry_numeric_compaction_sums AS s
+    WHERE s.session_id = telemetry_daily.session_id
+      AND s.day = telemetry_daily.day
+      AND s.events = telemetry_daily.compactions
+      AND s.post_valid = 1
+)
+WHERE EXISTS (
+    SELECT 1
+    FROM temp._telemetry_numeric_compaction_sums AS s
+    WHERE s.session_id = telemetry_daily.session_id
+      AND s.day = telemetry_daily.day
+      AND s.events = telemetry_daily.compactions
+      AND s.post_valid = 1
 );
 
 UPDATE telemetry_daily

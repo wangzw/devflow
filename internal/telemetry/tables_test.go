@@ -3,10 +3,12 @@ package telemetry
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"math"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -2067,10 +2069,13 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 	}
 
 	// Session 3: signed positive and negative exponents are observably
-	// accepted, observable rejected underscore and hex forms contribute zero,
-	// half-boundary rounding matches math.Round with the positive and negative
-	// boundaries in separate columns so they cannot cancel, and strings at the
+	// accepted, rejected underscore forms contribute zero, half-boundary
+	// rounding matches math.Round with the positive and negative boundaries in
+	// separate columns so they cannot cancel, and strings at the
 	// 19-significant-digit limit are accepted while longer strings are absent.
+	// Hex strings are rejected by the validated CTE (checked directly in
+	// TestNumericSummaryBackfillSQLValidation) even though SQLite CAST also
+	// maps them to zero in these summed columns.
 	run3 := seedBackfillRun(t, handle, 3, time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
 	start3 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	seedNumericDaily(t, handle, numericDailySeed{
@@ -2098,7 +2103,8 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 	}
 
 	// Session 4: out-of-int64 values contribute zero, valid int64 endpoints
-	// are kept, and large integer sums saturate instead of overflowing SQLite.
+	// are kept, and integer sums whose event-order accumulation saturates at
+	// any step keep their stored values instead of overflowing SQLite.
 	run4 := seedBackfillRun(t, handle, 4, time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC))
 	start4 := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
 	seedNumericDaily(t, handle, numericDailySeed{
@@ -2156,7 +2162,7 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 		{SessionID: 1, Day: "2026-12-01"}: {PromptLength: 102, CompactionPreTokens: -2, CompactionPostTokens: 128, SubagentDurationMS: 87.5},
 		{SessionID: 2, Day: "2026-12-01"}: {},
 		{SessionID: 3, Day: "2026-12-01"}: {PromptLength: 103, CompactionPreTokens: 100, CompactionPostTokens: -1},
-		{SessionID: 4, Day: "2026-12-01"}: {PromptLength: -1024, CompactionPreTokens: math.MaxInt64, CompactionPostTokens: math.MinInt64},
+		{SessionID: 4, Day: "2026-12-01"}: {PromptLength: -1024, CompactionPreTokens: 999, CompactionPostTokens: -999},
 		{SessionID: 5, Day: "2026-12-01"}: {SubagentDurationMS: 0.6},
 	}
 	wantTools := map[backfillToolKey]numericToolValue{
@@ -2169,9 +2175,12 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 }
 
 // TestNumericStringPrecisionParity checks decimal strings at and beyond the
-// 19-significant-digit limit produce the same values through Go parsing and
-// the 0005 migration for integer prompts, floating subagent durations and
-// floating tool durations.
+// 19-significant-digit limit and canonical JSON numbers produced by Go
+// encoding produce the same values through Go parsing and the 0005 migration
+// for integer prompts, floating subagent durations and floating tool
+// durations. It also records that an overlong JSON number literal is not
+// rejected by SQLite JSON parsing and yields SQLite's rounded value instead of
+// Go's.
 func TestNumericStringPrecisionParity(t *testing.T) {
 	t.Parallel()
 	handle := openTelemetryTestDB(t)
@@ -2199,6 +2208,43 @@ func TestNumericStringPrecisionParity(t *testing.T) {
 		seedBackfillEvent(t, handle, runID, sid, 2, "subagent_completed", start.Add(20*time.Second), `{"duration_ms":"`+tc.text+`"}`)
 		seedBackfillEvent(t, handle, runID, sid, 3, "tool_result", start.Add(30*time.Second), `{"tool_name":"Read","duration_ms":"`+tc.text+`"}`)
 	}
+
+	jsonFloat := func(value float64) string {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("marshal JSON float %v: %v", value, err)
+		}
+		return string(data)
+	}
+	jsonCases := []struct {
+		name         string
+		literal      string
+		wantGoFloat  float64
+		wantGoInt    int64
+		wantSQLFloat float64
+		wantSQLInt   int64
+	}{
+		{name: "canonical Go JSON below half", literal: jsonFloat(0.49999999999999994), wantGoFloat: 0.49999999999999994, wantGoInt: 0, wantSQLFloat: 0.49999999999999994, wantSQLInt: 0},
+		{name: "canonical Go JSON half", literal: jsonFloat(0.5), wantGoFloat: 0.5, wantGoInt: 1, wantSQLFloat: 0.5, wantSQLInt: 1},
+		// SQLite json_extract parses this overlong literal as the double below
+		// 0.5, while Go decodes it as 0.5, so the migration stores 0 for the
+		// integer summary and the lower double for durations.
+		{name: "overlong JSON literal parsed by SQLite", literal: "0.49999999999999997225", wantGoFloat: 0.5, wantGoInt: 1, wantSQLFloat: math.Nextafter(0.5, 0), wantSQLInt: 0},
+	}
+	for i, tc := range jsonCases {
+		sid := int64(len(cases) + i + 1)
+		runID := seedBackfillRun(t, handle, sid, start)
+		seedNumericDaily(t, handle, numericDailySeed{
+			SessionID: sid, Day: "2026-12-01", FirstAt: start, LastAt: start.Add(time.Minute),
+			Prompts: 1, PromptLength: 999, Subagents: 1, SubagentDurationMS: 999, ToolCalls: 1,
+		})
+		seedNumericTool(t, handle, sid, "2026-12-01", "Read", 1, 999)
+		seedBackfillEvent(t, handle, runID, sid, 1, "user_prompt", start.Add(10*time.Second), `{"prompt_length":`+tc.literal+`}`)
+		seedBackfillEvent(t, handle, runID, sid, 2, "subagent_completed", start.Add(20*time.Second), `{"duration_ms":`+tc.literal+`}`)
+		seedBackfillEvent(t, handle, runID, sid, 3, "tool_result", start.Add(30*time.Second), `{"tool_name":"Read","duration_ms":`+tc.literal+`}`)
+	}
+
 	if err := handle.Exec(loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]).Error; err != nil {
 		t.Fatalf("run numeric summary migration: %v", err)
 	}
@@ -2220,6 +2266,182 @@ func TestNumericStringPrecisionParity(t *testing.T) {
 			t.Errorf("%s SQL tool = %+v, want duration %v", tc.name, got, tc.wantFloat)
 		}
 	}
+	for i, tc := range jsonCases {
+		sid := int64(len(cases) + i + 1)
+		attrs, err := decodeAttrs(`{"value":` + tc.literal + `}`)
+		if err != nil {
+			t.Fatalf("%s decode attrs: %v", tc.name, err)
+		}
+		gotFloat, gotOK := attrFloatValue(attrs, "value")
+		if gotFloat != tc.wantGoFloat || !gotOK || attrInt(attrs, "value") != tc.wantGoInt {
+			t.Errorf("%s Go parsing = (float %v, ok %v, int %d), want (%v, true, %d)",
+				tc.name, gotFloat, gotOK, attrInt(attrs, "value"), tc.wantGoFloat, tc.wantGoInt)
+		}
+		dk := backfillDayKey{SessionID: sid, Day: "2026-12-01"}
+		if got := daily[dk]; got.PromptLength != tc.wantSQLInt || got.SubagentDurationMS != tc.wantSQLFloat {
+			t.Errorf("%s SQL daily = %+v, want prompt %d and subagent duration %v", tc.name, got, tc.wantSQLInt, tc.wantSQLFloat)
+		}
+		tk := backfillToolKey{SessionID: sid, Day: "2026-12-01", ToolName: "Read"}
+		if got := tools[tk]; got.DurationMS != tc.wantSQLFloat {
+			t.Errorf("%s SQL tool = %+v, want duration %v", tc.name, got, tc.wantSQLFloat)
+		}
+	}
+}
+
+// TestNumericSummaryBackfillSkipsCrossBatchSaturatedIntegerSums reproduces a
+// cross-batch saturation cancellation: Go saturates within each StoreBatch
+// delta, so the second batch adds zero and keeps the stored row, while the raw
+// events in event_id order would saturate when adding +2000 and then subtract
+// 2000. The 0005 migration must detect intermediate saturation and keep the
+// stored prompt_length and compaction pre_tokens unchanged.
+func TestNumericSummaryBackfillSkipsCrossBatchSaturatedIntegerSums(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+	at := func(sequence int) time.Time {
+		return base.Add(time.Duration(sequence) * time.Minute)
+	}
+	event := func(sequence int64, name string, attrs map[string]AttributeValue) BatchEvent {
+		return makeBatchEvent(t, "key-1", 1, at(int(sequence)).Add(time.Second), name, sequence, at(int(sequence)), attrs)
+	}
+	const maxRepresentable = "9223372036854774784"
+	first := mustStoreBatch(t, handle, Batch{Events: []BatchEvent{
+		event(1, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue(maxRepresentable)}),
+		event(2, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue(maxRepresentable), "post_tokens": StringValue("0"),
+		}),
+	}}, nil)
+	mustStoreBatch(t, handle, Batch{Events: []BatchEvent{
+		event(3, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("2000")}),
+		event(4, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("-2000")}),
+		event(5, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue("2000"), "post_tokens": StringValue("0"),
+		}),
+		event(6, "compaction", map[string]AttributeValue{
+			"pre_tokens": StringValue("-2000"), "post_tokens": StringValue("0"),
+		}),
+	}}, first.NewRuns)
+
+	before := readDaily(t, handle)
+	if len(before) != 1 || before[0].PromptLength != 9223372036854774784 ||
+		before[0].CompactionPreTokens != 9223372036854774784 {
+		t.Fatalf("stored daily before migration = %+v, want prompt_length and pre_tokens 9223372036854774784", before)
+	}
+	if err := handle.Exec(loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]).Error; err != nil {
+		t.Fatalf("run numeric summary migration: %v", err)
+	}
+	after := readDaily(t, handle)
+	if len(after) != 1 || !sameDaily(after[0], before[0]) {
+		t.Fatalf("daily after migration = %+v, want unchanged %+v", after, before)
+	}
+}
+
+// TestNumericSummaryBackfillSQLValidation directly inspects the parsed rows of
+// the migration's validated CTE. SQLite CAST maps hex and underscore strings to
+// zero, so summed summaries cannot distinguish their rejection from valid zero
+// values; withholding the final cleanup drop of _telemetry_numeric_parsed lets
+// the test assertion observe that those rows stay NULL.
+func TestNumericSummaryBackfillSQLValidation(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	start := time.Date(2026, 12, 21, 16, 0, 0, 0, time.UTC)
+	runID := seedBackfillRun(t, handle, 1, start)
+	seedNumericDaily(t, handle, numericDailySeed{
+		SessionID: 1, Day: "2026-12-01", FirstAt: start, LastAt: start.Add(time.Minute),
+		Prompts: 6, Compactions: 2,
+	})
+	events := []struct {
+		name  string
+		attrs string
+	}{
+		{"user_prompt", `{"prompt_length":"0x1p4"}`},
+		{"user_prompt", `{"prompt_length":"0x1.8p1"}`},
+		{"user_prompt", `{"prompt_length":"0x10"}`},
+		{"user_prompt", `{"prompt_length":"4_0"}`},
+		{"user_prompt", `{"prompt_length":"1e1_0"}`},
+		{"user_prompt", `{"prompt_length":"1.5"}`},
+		{"compaction", `{"pre_tokens":"0x1.8p1","post_tokens":"2"}`},
+		{"compaction", `{"pre_tokens":"3","post_tokens":"4"}`},
+	}
+	for i, ev := range events {
+		seedBackfillEvent(t, handle, runID, 1, int64(i+1), ev.name, start.Add(time.Duration(i)*time.Second), ev.attrs)
+	}
+
+	migrationSQL := loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]
+	const cleanupDrop = "DROP TABLE IF EXISTS temp._telemetry_numeric_parsed;\n"
+	idx := strings.LastIndex(migrationSQL, cleanupDrop)
+	if idx < 0 {
+		t.Fatal("numeric summary migration cleanup drop for _telemetry_numeric_parsed not found")
+	}
+	migrationSQL = migrationSQL[:idx] + migrationSQL[idx+len(cleanupDrop):]
+
+	type parsedKey struct {
+		eventID int64
+		attr    string
+	}
+	type parsedValue struct {
+		value    sql.NullFloat64
+		intValue sql.NullFloat64
+	}
+	parsed := make(map[parsedKey]parsedValue)
+	err := handle.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(migrationSQL).Error; err != nil {
+			return err
+		}
+		rows, err := tx.Raw(
+			`SELECT event_id, attr, value, int_value FROM temp._telemetry_numeric_parsed ORDER BY event_id, attr`,
+		).Rows()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var eventID int64
+			var attr string
+			var value, intValue sql.NullFloat64
+			if err := rows.Scan(&eventID, &attr, &value, &intValue); err != nil {
+				return err
+			}
+			parsed[parsedKey{eventID: eventID, attr: attr}] = parsedValue{value: value, intValue: intValue}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatalf("run numeric summary migration with parsed table retained: %v", err)
+	}
+
+	requireNull := func(eventID int64, attr string) {
+		t.Helper()
+		got, ok := parsed[parsedKey{eventID: eventID, attr: attr}]
+		if !ok {
+			t.Errorf("parsed row event %d %s missing", eventID, attr)
+			return
+		}
+		if got.value.Valid || got.intValue.Valid {
+			t.Errorf("parsed row event %d %s = (%+v, %+v), want NULL for rejected string", eventID, attr, got.value, got.intValue)
+		}
+	}
+	requireValue := func(eventID int64, attr string, want float64) {
+		t.Helper()
+		got, ok := parsed[parsedKey{eventID: eventID, attr: attr}]
+		if !ok {
+			t.Errorf("parsed row event %d %s missing", eventID, attr)
+			return
+		}
+		if !got.value.Valid || got.value.Float64 != want || !got.intValue.Valid || got.intValue.Float64 != math.Round(want) {
+			t.Errorf("parsed row event %d %s = (%+v, %+v), want (%v, %v)", eventID, attr, got.value, got.intValue, want, math.Round(want))
+		}
+	}
+	requireNull(1, "prompt_length")
+	requireNull(2, "prompt_length")
+	requireNull(3, "prompt_length")
+	requireNull(4, "prompt_length")
+	requireNull(5, "prompt_length")
+	requireValue(6, "prompt_length", 1.5)
+	requireNull(7, "pre_tokens")
+	requireValue(7, "post_tokens", 2)
+	requireValue(8, "pre_tokens", 3)
+	requireValue(8, "post_tokens", 4)
 }
 
 // TestNumericSummaryBackfillMigrationEmptyDatabase checks running the numeric
