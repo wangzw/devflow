@@ -592,4 +592,5 @@ export const ZH = {
   "Tag: {tag}": "标签：{tag}",
   "Duration: {duration}": "时长：{duration}",
   "+{n}": "+{n}",
+  "{n} blocked": "{n} 个被挡",
 };

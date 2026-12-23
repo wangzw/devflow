@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/chromedp/chromedp"
 )
 
 type redesignNowUnitsCheckResult struct {
@@ -4011,5 +4013,668 @@ func TestRedesignNowActivity(t *testing.T) {
   eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese keys in empty activity");
   i18n.setLocale("en");
 `)
+	})
+}
+
+// TestRedesignNowView verifies Now registration, default routing, the header
+// badge, language updates and the registered view's attention navigation.
+func TestRedesignNowView(t *testing.T) {
+	ctx := openRedesignKernelTestPage(t)
+	evaluateRedesignNowKernelChecks(t, ctx, `
+  const raw = baseRaw({
+    projects: ["example/app"],
+    waiting: [mkWaiting("example/app", 1, "2026-12-20T11:50:00Z")],
+    anomalies: [
+      { project: "example/app", id: "a1", kind: "overdue",
+        since: "2026-12-20T11:30:00Z", recipients: [] },
+    ],
+    active: {
+      tasks: [],
+      units: [mkUnit("example/app", 1, "In progress", {
+        status_at: "2026-12-20T11:55:00Z",
+        session: "engineer",
+      })],
+    },
+    sessions: [
+      mkSession("solo", {
+        last_recorded: "2026-12-20T11:59:30Z",
+        last_received: "2026-12-20T11:59:00Z",
+      }),
+    ],
+    finished: [
+      { project: "example/app",
+        item: { id: 2, kind: "unit", title: "Landed item", issue: "example/app#2", status: "Landed" },
+        ended_at: "2026-12-20T11:55:00Z", session: "engineer" },
+    ],
+  });
+  const h = makeHarness({
+    responder: baseResponder({
+      raw,
+      fleetBody: fleetBody([fleetTarget("main", 0, 0)]),
+      reportBody: reportBody([reportTarget("main", [landing(7)])]),
+    }),
+  });
+  h.create({ views: viewsMod.VIEWS }).start();
+  await h.flush();
+
+  eq(viewsMod.VIEWS.map((view) => view.key), ["now", "work", "audit", "stats"],
+    "registered view keys");
+  eq(viewsMod.VIEWS.map((view) => view.label), ["Now", "Work", "Audit", "Stats"],
+    "registered view labels");
+  check(viewsMod.VIEWS[0] === nowMod.nowView, "first registered view is nowView");
+  for (const view of viewsMod.VIEWS.slice(1)) {
+    eq(view.badge({ attention: [{ tone: "warn" }], units: [], needs: [] }), null,
+      "empty view badge for " + view.key);
+    eq(view.blocks({}, {}).length, 0, "empty view blocks for " + view.key);
+  }
+  const nowLink = document.querySelector('[data-view="now"]');
+  eq(nowLink.getAttribute("aria-current"), "page", "Now is the default view");
+  eq(nowLink.firstChild.textContent, "Now", "Now label");
+  eq(Array.from(document.querySelectorAll("#content > [data-block-key]"))
+    .map((node) => node.getAttribute("data-block-key")), [
+    "banner", "needs", "flow", "flight", "tasks", "queue",
+    "sessions", "trains", "anomalies", "activity",
+  ], "default view renders ten Now blocks");
+  eq(document.title, "(1) devflow Dashboard", "title includes pending count");
+
+  const badge = nowLink.querySelector(".badge");
+  check(Boolean(badge), "Now badge exists");
+  eq(badge.textContent, "2", "Now badge count");
+  eq(badge.getAttribute("aria-label"), "2 attention items", "Now badge label");
+  eq(badge.getAttribute("data-tone"), "critical", "Now badge tone");
+  eq(nowMod.nowView.badge({ attention: [{ tone: "warn" }] }),
+    { text: "1", label: "1 attention items", tone: "warn" }, "warn badge direct");
+  eq(nowMod.nowView.badge({ attention: [] }), null, "no attention badge direct");
+  eq(nowMod.nowView.badge(null), null, "null model badge");
+
+  const beforeUrl = h.location.href;
+  const beforeHistory = h.history.calls.length;
+  const beforeRequests = h.calls.length;
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(document.documentElement.lang, "zh-CN", "language switch updates html lang");
+  const zhLink = document.querySelector('[data-view="now"]');
+  eq(zhLink.firstChild.textContent, "当前", "Chinese Now label");
+  eq(zhLink.querySelector(".badge").getAttribute("aria-label"), "2 项需要关注",
+    "Chinese badge label");
+  eq(document.title, "(1) devflow Dashboard", "Chinese title keeps pending count");
+  eq(h.location.href, beforeUrl, "language switch keeps URL");
+  eq(h.history.calls.length, beforeHistory, "language switch keeps history");
+  eq(h.calls.length, beforeRequests, "language switch sends no requests");
+  i18n.setLocale("en");
+  await h.flush();
+
+  const chip = document.querySelector('[data-key="attention:unassigned"]');
+  check(Boolean(chip), "unassigned attention chip exists");
+  const beforeClickUrl = h.location.href;
+  const beforeClickHistory = h.history.calls.length;
+  const beforeClickRequests = h.calls.length;
+  chip.click();
+  await h.flush();
+  eq(document.querySelector('[data-view="audit"]').getAttribute("aria-current"), "page",
+    "attention chip switches to Audit");
+  eq(document.querySelector('[data-view="now"]').getAttribute("aria-current"), null,
+    "Now no longer current after cross-view navigation");
+  eq(h.location.href, beforeClickUrl, "attention navigation keeps URL");
+  eq(h.history.calls.length, beforeClickHistory, "attention navigation keeps history");
+  eq(h.calls.length, beforeClickRequests, "attention navigation sends no requests");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "registered Now fixture has no missing Chinese keys");
+  await h.cleanup();
+`)
+}
+
+// TestRedesignNowIncremental verifies Now block signatures skip unchanged
+// refreshes, rebuild only changed panels, preserve interactive state across
+// locale and view switches, and dispatch render commit events.
+func TestRedesignNowIncremental(t *testing.T) {
+	ctx := openRedesignKernelTestPage(t)
+	evaluateRedesignNowKernelChecks(t, ctx, `
+  let rawNow = "2026-12-20T12:00:00Z";
+  let extraSession = false;
+  const finished = [
+    { project: "example/app",
+      item: { id: 900, kind: "unit", title: "Landed item", issue: "example/app#900", status: "Landed" },
+      ended_at: "2026-12-20T11:59:30Z", session: "engineer" },
+    { project: "example/app",
+      item: { id: 901, kind: "unit", title: "Done item", issue: "example/app#901", status: "Completed" },
+      ended_at: "2026-12-20T11:59:00Z", session: "architect" },
+  ];
+  const session = (name, extra) => mkSession(name, {
+    last_recorded: "2026-12-20T11:59:30Z",
+    last_received: "2026-12-20T11:59:00Z",
+    registered_at: "2026-12-20T09:00:00Z",
+    ...(extra || {}),
+  });
+  const waiting = [];
+  for (let id = 1; id <= 15; id += 1) {
+    waiting.push(mkWaiting("example/app", id, "2026-12-20T10:" + String(id).padStart(2, "0") + ":00Z"));
+  }
+  const makeRaw = () => baseRaw({
+    now: rawNow,
+    projects: ["example/app"],
+    waiting,
+    anomalies: [
+      { project: "example/app", id: "a1", kind: "overdue",
+        since: "2026-12-20T11:30:00Z", recipients: [] },
+    ],
+    sessions: [
+      session("alpha", { last_queried_at: null, wake: "peers", owner_units: [], assignee_units: [], waits: [] }),
+      session("beta", { owner_units: [], assignee_units: [], waits: [] }),
+    ].concat(extraSession ? [session("gamma", { owner_units: [], assignee_units: [], waits: [] })] : []),
+    finished,
+    active: {
+      tasks: [],
+      units: [
+        mkUnit("example/app", 1, "In progress", {
+          status_at: "2026-12-20T11:55:00Z",
+          usual_seconds: 60,
+          usual_count: 6,
+          session: "engineer",
+          item: {
+            id: 1, kind: "unit", title: "Raw <b>title</b>",
+            issue: "example/app#1", status: "In progress",
+          },
+        }),
+        mkUnit("example/app", 2, "Dispatched", {
+          status_at: "2026-12-20T11:58:00Z",
+          session: "engineer",
+        }),
+      ],
+    },
+  });
+  const responder = (call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) return jsonResponse(200, makeRaw());
+    if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([fleetTarget("main", 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) {
+      return jsonResponse(200, reportBody([reportTarget("main", [landing(42)])]));
+    }
+    return jsonResponse(404, {});
+  };
+  const counts = {};
+  const events = [];
+  document.addEventListener("devflow:render-commit", () => events.push(true));
+  const wrapView = (harness) => ({
+    key: nowMod.nowView.key,
+    label: nowMod.nowView.label,
+    badge(model) { return nowMod.nowView.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return nowMod.nowView.blocks(model, ctx).map((block) => ({
+        key: block.key,
+        signature: block.signature,
+        build() {
+          counts[block.key] = (counts[block.key] || 0) + 1;
+          return block.build();
+        },
+      }));
+    },
+  });
+  const resetCounts = () => {
+    for (const key of Object.keys(counts)) delete counts[key];
+  };
+  const blockNodes = () => Object.fromEntries(
+    Array.from(document.querySelectorAll("#content > [data-block-key]"))
+      .map((node) => [node.getAttribute("data-block-key"), node]),
+  );
+  const h = makeHarness({ responder });
+  const controller = h.create({
+    views: [wrapView(h), ...h.views.filter((view) => view.key !== "now")],
+  });
+  controller.start();
+  await h.flush();
+  await h.flush();
+
+  eq(Object.keys(blockNodes()), [
+    "banner", "needs", "flow", "flight", "tasks", "queue",
+    "sessions", "trains", "anomalies", "activity",
+  ], "all Now blocks rendered initially");
+
+  resetCounts();
+  events.length = 0;
+  const content = document.getElementById("content");
+  const mutations = [];
+  const observer = new MutationObserver((records) => {
+    for (const record of records) mutations.push(record.type);
+  });
+  observer.observe(content, { subtree: true, childList: true, characterData: true, attributes: true });
+  rawNow = "2026-12-20T12:00:00.500Z";
+  await controller.refreshNow();
+  await h.flush();
+  observer.disconnect();
+  eq(Object.values(counts).reduce((sum, value) => sum + value, 0), 0,
+    "unchanged refresh builds zero blocks");
+  eq(mutations.length, 0, "unchanged refresh makes zero DOM mutations");
+  eq(events.length, 0, "unchanged refresh dispatches no commit");
+
+  resetCounts();
+  events.length = 0;
+  const roots = blockNodes();
+  const alphaNode = document.querySelector('.session[data-render-key="session:alpha"]');
+  extraSession = true;
+  await controller.refreshNow();
+  await h.flush();
+  check((counts.sessions || 0) >= 1, "changed sessions block rebuilt");
+  for (const key of Object.keys(counts)) {
+    eq(key, "sessions", "only sessions block built");
+  }
+  const updatedRoots = blockNodes();
+  for (const key of Object.keys(roots)) {
+    if (key !== "sessions") {
+      check(updatedRoots[key] === roots[key], "unchanged block root kept: " + key);
+    }
+  }
+  eq(document.querySelector('.session[data-render-key="session:alpha"]'), alphaNode,
+    "existing session node reused");
+  eq(document.querySelectorAll("#sessions .session").length, 3, "new session rendered");
+  check(events.length >= 1, "changed render dispatches commit event");
+
+  const unitToggle = document.querySelector('#flight .urow[data-unit="example/app:1"] .row-toggle');
+  unitToggle.click();
+  eq(unitToggle.getAttribute("aria-expanded"), "true", "unit row opens");
+  const alphaDetails = alphaNode.querySelector("details");
+  alphaDetails.open = true;
+  alphaDetails.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  eq(document.querySelector('.session[data-render-key="session:alpha"] details').open, true,
+    "session opens");
+  document.querySelector("#needs .pager-more").click();
+  eq(document.querySelectorAll("#needs details.disclosure").length, 12,
+    "needs pager shows all folded needs");
+  const liveUnitToggle = document.querySelector('#flight .urow[data-unit="example/app:1"] .row-toggle');
+  liveUnitToggle.focus();
+  const rawTitleNode = document.querySelector('#flight .urow[data-unit="example/app:1"] .urow-text').firstChild;
+  const range = document.createRange();
+  range.setStart(rawTitleNode, 0);
+  range.setEnd(rawTitleNode, 3);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  eq(selection.toString(), "Raw", "selection established");
+  window.scrollTo(0, 200);
+  const beforeScroll = window.scrollY;
+  check(beforeScroll > 0, "page scrolled");
+  const beforeUrl = h.location.href;
+  const beforeHistory = h.history.calls.length;
+  const beforeCalls = h.calls.length;
+  events.length = 0;
+
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(document.documentElement.lang, "zh-CN", "language switch updates html lang");
+  check(document.getElementById("tasks").querySelector("h2").textContent.includes("任务"),
+    "Chinese Tasks heading");
+  eq(document.querySelector('#flight .urow[data-unit="example/app:1"] .row-toggle')
+    .getAttribute("aria-expanded"), "true", "open row survives language switch");
+  eq(document.querySelector('.session[data-render-key="session:alpha"] details').open, true,
+    "open session survives language switch");
+  eq(document.querySelectorAll("#needs details.disclosure").length, 12,
+    "needs pager survives language switch");
+  eq(document.activeElement.getAttribute("data-focus-key"), "unit:example/app:1",
+    "focus survives language switch");
+  eq(window.getSelection().toString(), "Raw", "selection survives language switch");
+  check(Math.abs(window.scrollY - beforeScroll) <= 1, "scroll survives language switch");
+  eq(h.location.href, beforeUrl, "language switch keeps URL");
+  eq(h.history.calls.length, beforeHistory, "language switch keeps history");
+  eq(h.calls.length, beforeCalls, "language switch sends no requests");
+  check(events.length >= 1, "language switch dispatches commit event");
+
+  const nav = h.ctx.navigate;
+  const beforeRoundTripCalls = h.calls.length;
+  nav("work", "plan");
+  await h.flush();
+  eq(document.querySelector('[data-view="work"]').getAttribute("aria-current"), "page",
+    "work view active after navigation");
+  check(document.getElementById("content").textContent.includes("work|"),
+    "work fixture rendered");
+  nav("now");
+  await h.flush();
+  eq(document.querySelector('[data-view="now"]').getAttribute("aria-current"), "page",
+    "now view active after return");
+  eq(document.querySelector('#flight .urow[data-unit="example/app:1"] .row-toggle')
+    .getAttribute("aria-expanded"), "true", "open row restored after view return");
+  eq(document.querySelector('.session[data-render-key="session:alpha"] details').open, true,
+    "open session restored after view return");
+  eq(document.querySelectorAll("#needs details.disclosure").length, 12,
+    "needs pager restored after view return");
+  eq(h.calls.length, beforeRoundTripCalls, "view round-trip sends no requests");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+`)
+}
+
+// TestRedesignNowAccessibility verifies the responsive two-column layout,
+// control sizing, accessible names, ARIA relationship and keyboard operation.
+func TestRedesignNowAccessibility(t *testing.T) {
+	t.Run("responsive columns and hit targets at five widths", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t,
+			installPersistentConsoleErrorCapture(),
+			redesignAddInitScript(redesignCSPCaptureSource),
+		)
+		for _, width := range []int{360, 400, 820, 1100, 1440} {
+			if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+				t.Fatalf("emulate viewport %d: %v", width, err)
+			}
+			evaluateRedesignNowKernelChecks(t, ctx, `
+  const longQuestion = "Long" + "x".repeat(170);
+  const raw = baseRaw({
+    projects: ["example/app"],
+    waiting: [
+      { ...mkWaiting("example/app", 1, "2026-12-20T11:00:00Z"), question: longQuestion },
+      mkWaiting("example/app", 2, "2026-12-20T11:05:00Z"),
+      mkWaiting("example/app", 3, "2026-12-20T11:10:00Z"),
+    ],
+    anomalies: [
+      { project: "example/app", id: "a1", kind: "overdue",
+        since: "2026-12-20T11:30:00Z", recipients: [] },
+    ],
+    active: {
+      tasks: [],
+      units: [
+        mkUnit("example/app", 1, "In progress", {
+          status_at: "2026-12-20T11:55:00Z",
+          usual_seconds: 60,
+          usual_count: 6,
+          item: { id: 1, kind: "unit", title: longQuestion, issue: "example/app#1", status: "In progress" },
+        }),
+        mkUnit("example/app", 2, "Dispatched", { status_at: "2026-12-20T11:58:00Z" }),
+      ],
+    },
+    sessions: [
+      mkSession("session-" + "s".repeat(48), {
+        last_recorded: "2026-12-20T11:59:30Z",
+        last_received: "2026-12-20T11:59:00Z",
+      }),
+    ],
+    finished: [
+      { project: "example/app",
+        item: { id: 4, kind: "unit", title: "Landed item", issue: "example/app#4", status: "Landed" },
+        ended_at: "2026-12-20T11:55:00Z", session: "engineer" },
+    ],
+  });
+  const h = makeHarness({
+    responder: baseResponder({
+      raw,
+      fleetBody: fleetBody([fleetTarget("main", 0, 0)]),
+      reportBody: reportBody([reportTarget("main", [landing(5)])]),
+    }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const content = document.getElementById("content");
+  const selectors = {
+    banner: ".banner", needs: "#needs", flow: ".flow", flight: "#flight",
+    tasks: "#tasks", queue: "#queue", sessions: "#sessions", trains: "#trains",
+    anomalies: "#anomalies-now", activity: "#activity",
+  };
+  const rects = {};
+  for (const [key, selector] of Object.entries(selectors)) {
+    const node = content.querySelector(":scope > " + selector);
+    check(Boolean(node), "block present: " + key);
+    if (node) rects[key] = node.getBoundingClientRect();
+  }
+  const viewport = window.innerWidth;
+  check(document.documentElement.scrollWidth <= viewport + 1,
+    "document scroll width fits viewport " + viewport);
+  check(document.body.scrollWidth <= viewport + 1,
+    "body scroll width fits viewport " + viewport);
+  for (const [key, rect] of Object.entries(rects)) {
+    check(rect.left >= -1 && rect.right <= viewport + 1,
+      key + " fits viewport at " + viewport);
+  }
+  const mainRect = rects.banner;
+  if (viewport > 1080) {
+    check(mainRect.width > rects.sessions.width + 80, "wide left column wider than right");
+    check(Math.abs(rects.needs.width - mainRect.width) <= 2, "needs spans both columns");
+    check(Math.abs(rects.flow.width - mainRect.width) <= 2, "flow spans both columns");
+    check(rects.banner.right >= rects.activity.right - 1, "banner spans right edge");
+    for (const key of ["tasks", "queue"]) {
+      check(Math.abs(rects[key].left - rects.flight.left) <= 1, key + " in left column");
+    }
+    for (const key of ["trains", "anomalies", "activity"]) {
+      check(Math.abs(rects[key].left - rects.sessions.left) <= 1, key + " in right column");
+    }
+    check(rects.sessions.left >= rects.flight.right, "right column starts after left column");
+  } else {
+    for (const [key, rect] of Object.entries(rects)) {
+      check(Math.abs(rect.left - mainRect.left) <= 1, key + " single column left at " + viewport);
+      check(Math.abs(rect.width - mainRect.width) <= 2, key + " single column width at " + viewport);
+    }
+  }
+  const rowLine = document.querySelector("#flight .urow-line");
+  check(Boolean(rowLine) && rowLine.getBoundingClientRect().height >= 38,
+    "unit row is at least 38px high");
+  for (const selector of [".banner .chip", "#flight .row-toggle", "#tasks .row-toggle", "#tasks .link"]) {
+    const control = document.querySelector(selector);
+    check(Boolean(control), "sized control present: " + selector);
+    if (control) {
+      const rect = control.getBoundingClientRect();
+      check(rect.width >= 24 && rect.height >= 24,
+        "control hit area at least 24px: " + selector);
+    }
+  }
+  check(h.calls.every((call) => call.method === "GET"), "layout fixture only sends GET");
+  await h.cleanup();
+`)
+		}
+		assertRedesignClean(t, ctx)
+	})
+
+	t.Run("keyboard controls names and ARIA state", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t,
+			installPersistentConsoleErrorCapture(),
+			redesignAddInitScript(redesignCSPCaptureSource),
+		)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+			t.Fatalf("emulate accessibility viewport: %v", err)
+		}
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const waiting = [];
+  for (let id = 1; id <= 23; id += 1) {
+    waiting.push(mkWaiting("example/app", id, "2026-12-20T10:" + String(id).padStart(2, "0") + ":00Z"));
+  }
+  const taskUnit = mkUnit("example/app", 10, "In progress", {
+    status_at: "2026-12-20T11:50:00Z",
+    session: "engineer",
+  });
+  const dependency = {
+    kind: "dependency",
+    item: { id: 1, project: "example/app", kind: "unit", title: "Active unit",
+      issue: "example/app#1", status: "In progress" },
+    text: "waiting for 1",
+  };
+  const raw = baseRaw({
+    projects: ["example/app"],
+    waiting,
+    anomalies: [
+      { project: "example/app", id: "a1", kind: "overdue",
+        since: "2026-12-20T11:30:00Z", recipients: ["architect"] },
+      { project: "example/app", id: "a2", kind: "overdue",
+        since: "2026-12-20T11:30:00Z", recipients: [] },
+    ],
+    active: {
+      tasks: [{
+        project: "example/app", owner: "owner",
+        item: { id: 9, kind: "task", title: "Accessible task",
+          issue: "example/app#9", status: "In progress" },
+        total_units: 1, landed_units: 0,
+        units: [taskUnit], all_units: [taskUnit], waits: [],
+      }],
+      units: [
+        mkUnit("example/app", 1, "In progress", {
+          status_at: "2026-12-20T11:55:00Z", session: "engineer",
+        }),
+        mkUnit("example/app", 2, "Dispatched", {
+          status_at: "2026-12-20T11:58:00Z", session: "engineer",
+        }),
+        mkUnit("example/app", 3, "Dispatched", {
+          status_at: "2026-12-20T11:58:00Z", session: "architect",
+          blocked: [dependency],
+        }),
+      ],
+    },
+    sessions: [
+      mkSession("alpha", {
+        last_recorded: "2026-12-20T11:59:30Z",
+        last_received: "2026-12-20T11:59:00Z",
+        registered_at: "2026-12-20T09:00:00Z",
+        last_queried_at: null,
+        wake: "peers",
+        owner_units: [], assignee_units: [], waits: [],
+      }),
+    ],
+    finished: [
+      { project: "example/app",
+        item: { id: 4, kind: "unit", title: "Landed item", issue: "example/app#4", status: "Landed" },
+        ended_at: "2026-12-20T11:55:00Z", session: "engineer" },
+    ],
+  });
+  const h = makeHarness({
+    responder: baseResponder({
+      raw,
+      fleetBody: fleetBody([fleetTarget("main", 0, 0)]),
+      reportBody: reportBody([reportTarget("main", [landing(5)])]),
+    }),
+  });
+  const controller = h.create({ views: nowViews(h) });
+  controller.start();
+  await h.flush();
+  const content = document.getElementById("content");
+  const visible = (node) => {
+    const style = getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+  };
+  const controls = Array.from(content.querySelectorAll("button, a[href], summary")).filter(visible);
+  check(controls.length >= 15, "many visible interactive controls");
+  for (const control of controls) {
+    const name = (control.getAttribute("aria-label") || control.textContent || "").trim();
+    check(name !== "", "accessible name on " + control.tagName + "." + control.className);
+    check(control.tabIndex >= 0, "control in tab order: " + control.tagName + "." + control.className);
+  }
+  const focusKeys = controls.map((control) => control.getAttribute("data-focus-key")).filter(Boolean);
+  eq(new Set(focusKeys).size, focusKeys.length, "visible focus keys are unique");
+  const required = [
+    ".banner .chip", "#needs details.disclosure summary", "#flight .row-toggle",
+    "#tasks .row-toggle", "#queue .row-toggle", "#sessions .session summary",
+    "#trains .train summary", "#needs .pager-more", "#anomalies-now .link",
+  ];
+  for (const selector of required) {
+    const control = content.querySelector(selector);
+    check(Boolean(control), "required keyboard control present: " + selector);
+    if (control) {
+      check(control.tabIndex >= 0, "required control tabbable: " + selector);
+      const rect = control.getBoundingClientRect();
+      check(rect.width >= 24 && rect.height >= 24, "required control target >=24px: " + selector);
+    }
+  }
+  const unitToggle = content.querySelector("#flight .urow .row-toggle");
+  const unitDetail = document.getElementById(unitToggle.getAttribute("aria-controls"));
+  eq(unitToggle.getAttribute("aria-expanded"), "false", "unit toggle starts collapsed");
+  check(Boolean(unitDetail) && unitDetail.hidden, "unit detail hidden initially");
+  const taskToggle = content.querySelector("#tasks .task .row-toggle");
+  const taskBody = document.getElementById(taskToggle.getAttribute("aria-controls"));
+  eq(taskToggle.getAttribute("aria-expanded"), "false", "task toggle starts collapsed");
+  check(Boolean(taskBody) && taskBody.hidden, "task body hidden initially");
+  const sessionSummary = content.querySelector("#sessions .session summary");
+  eq(sessionSummary.getAttribute("aria-expanded"), "false", "session summary starts collapsed");
+  check(Boolean(document.getElementById(sessionSummary.getAttribute("aria-controls"))),
+    "session summary controls detail body");
+  const targetSummary = content.querySelector("#trains .train summary");
+  eq(targetSummary.getAttribute("aria-expanded"), "false", "target summary starts collapsed");
+  check(Boolean(document.getElementById(targetSummary.getAttribute("aria-controls"))),
+    "target summary controls detail body");
+  for (const row of Array.from(content.querySelectorAll(".urow-line")).filter(visible)) {
+    check(row.getBoundingClientRect().height >= 38, "visible unit row >=38px");
+  }
+  globalThis.__nowA11y = { h, controller };
+`)
+		focus := func(selector string) {
+			t.Helper()
+			ok := homepageEval[bool](t, ctx, `(() => {
+  const el = document.querySelector(`+jsLiteral(selector)+`);
+  if (!el) return false;
+  el.focus();
+  return document.activeElement === el;
+})()`)
+			if !ok {
+				t.Fatalf("failed to focus %s", selector)
+			}
+		}
+		press := func(key string) {
+			t.Helper()
+			if _, err := chromedp.Run(ctx, chromedp.KeyEvent(key)); err != nil {
+				t.Fatalf("press %q: %v", key, err)
+			}
+		}
+		flush := func() {
+			t.Helper()
+			homepageEval[bool](t, ctx, `(async () => {
+  await globalThis.__nowA11y.h.flush();
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
+  return true;
+})()`)
+		}
+		expect := func(script, message string) {
+			t.Helper()
+			if !homepageEval[bool](t, ctx, `(() => { const content = document.getElementById("content"); return Boolean(`+script+`); })()`) {
+				t.Errorf("%s", message)
+			}
+		}
+
+		focus(".banner .chip")
+		press("\t")
+		expect(`document.activeElement && document.activeElement !== document.querySelector(".banner .chip") && content.contains(document.activeElement) && document.activeElement.getAttribute("data-focus-key") !== null`,
+			"Tab moves from the banner chip to another Now control")
+
+		focus("#flight .urow .row-toggle")
+		press("\r")
+		flush()
+		expect(`document.querySelector("#flight .urow .row-toggle").getAttribute("aria-expanded") === "true" && !document.getElementById(document.querySelector("#flight .urow .row-toggle").getAttribute("aria-controls")).hidden`,
+			"Enter opens the focused unit row")
+
+		focus("#tasks .task .row-toggle")
+		press(" ")
+		flush()
+		expect(`document.querySelector("#tasks .task .row-toggle").getAttribute("aria-expanded") === "true" && !document.getElementById(document.querySelector("#tasks .task .row-toggle").getAttribute("aria-controls")).hidden`,
+			"Space opens the focused task row")
+
+		focus("#needs .pager-more")
+		press("\r")
+		flush()
+		expect(`document.querySelectorAll("#needs details.disclosure").length === 20`,
+			"Enter activates the Needs pager")
+
+		focus("#needs details.disclosure summary")
+		press(" ")
+		flush()
+		expect(`document.querySelector("#needs details.disclosure").open === true && document.querySelector("#needs details.disclosure summary").getAttribute("aria-expanded") === "true"`,
+			"Space opens the focused folded need")
+
+		focus("#sessions .session summary")
+		press("\r")
+		flush()
+		expect(`document.querySelector("#sessions .session details").open === true && document.querySelector("#sessions .session summary").getAttribute("aria-expanded") === "true"`,
+			"Enter opens the focused session")
+
+		focus("#trains .train summary")
+		press("\r")
+		flush()
+		expect(`document.querySelector("#trains .train details").open === true && document.querySelector("#trains .train summary").getAttribute("aria-expanded") === "true"`,
+			"Enter opens the focused train target")
+
+		onlyGet := homepageEval[bool](t, ctx, `(() => globalThis.__nowA11y.h.calls.every((call) => call.method === "GET"))()`)
+		if !onlyGet {
+			t.Error("keyboard fixture sent a non-GET request")
+		}
+		homepageEval[bool](t, ctx, `(async () => {
+  await globalThis.__nowA11y.h.cleanup();
+  return true;
+})()`)
+		assertRedesignClean(t, ctx)
 	})
 }

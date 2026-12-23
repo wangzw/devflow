@@ -657,8 +657,9 @@ func TestRedesignKernel(t *testing.T) {
 			}
 		}
 		for _, want := range []string{
-			"export const VIEWS", `key: "now"`, `key: "work"`, `key: "audit"`, `key: "stats"`,
-			`label: "Now"`, `label: "Work"`, `label: "Audit"`, `label: "Stats"`,
+			"export const VIEWS", `from "./views/now.js"`, "nowView",
+			`key: "work"`, `key: "audit"`, `key: "stats"`,
+			`label: "Work"`, `label: "Audit"`, `label: "Stats"`,
 			"badge()", "blocks()",
 		} {
 			if !strings.Contains(viewsSource, want) {
@@ -3131,12 +3132,172 @@ func TestRedesignKernel(t *testing.T) {
 `)
 	})
 
-	t.Run("view registry exposes four empty entries", func(t *testing.T) {
+	t.Run("navigate keepUrl preserves address and ordinary calls still write", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder(baseResponder({}));
+  h.create().start();
+  await h.flush();
+  const beforeHref = h.location.href;
+  const beforeSearch = h.location.search;
+  const beforeCalls = h.history.calls.length;
+  const beforeRequests = h.calls.length;
+  h.ctx.navigate("audit", "anomalies", { keepUrl: true });
+  eq(h.ctx.view, "audit", "keepUrl switches view");
+  eq(document.querySelector('[data-view="audit"]').getAttribute("aria-current"), "page", "keepUrl header active");
+  eq(h.location.href, beforeHref, "keepUrl leaves href");
+  eq(h.location.search, beforeSearch, "keepUrl leaves query");
+  eq(h.history.calls.length, beforeCalls, "keepUrl does not push history");
+  eq(h.calls.length, beforeRequests, "keepUrl sends no request");
+  h.ctx.navigate("work", "plan");
+  eq(h.ctx.view, "work", "ordinary navigation view");
+  eq(h.ctx.layout, "plan", "ordinary navigation layout");
+  eq(h.history.calls.length, beforeCalls + 1, "ordinary navigation writes URL");
+  check(h.location.search.includes("view=work"), "ordinary navigation URL view");
+  check(h.location.search.includes("layout=plan"), "ordinary navigation URL layout");
+  h.ctx.navigate("now", "needs", { keepUrl: false });
+  eq(h.history.calls.length, beforeCalls + 2, "keepUrl false still writes URL");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("observe refresh reloads expanded and existing detail targets", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let holdMain = false;
+  let failMain = false;
+  let pendingMain = null;
+  const requested = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      const name = urlTarget(url);
+      requested.push(name);
+      if (name === "main" && holdMain) {
+        const p = pendingResponse(call);
+        pendingMain = { call, p };
+        return p;
+      }
+      if (name === "main" && failMain) return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(name));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([
+        fleetTarget("release/v1", 1, 0),
+        fleetTarget("main", 0, 0),
+        fleetTarget("idle2", 0, 0),
+      ]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  eq(requested.slice(), ["release/v1"], "initial busy detail only");
+  check(targetOf("release/v1").detail !== null, "busy target detail loaded");
+  check(targetOf("main").detail === null, "idle target detail not loaded");
+
+  controller.refreshNow();
+  await h.flush();
+  eq(requested.slice(), ["release/v1", "release/v1"], "unexpanded idle target still not requested");
+  check(targetOf("idle2").detail === null, "unexpanded idle target has no detail");
+
+  const mainTargetNode = () => document.querySelector('[data-key="train:example/app:main"]');
+  const setMainOpen = (open) => {
+    const details = mainTargetNode().querySelector("details");
+    details.open = open;
+    details.dispatchEvent(new Event("toggle"));
+  };
+  setMainOpen(true);
+  await h.flush();
+  eq(requested.slice(), ["release/v1", "release/v1", "main"], "expanding non-busy target requests detail");
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main", "expanded non-busy detail loaded");
+  check(mainTargetNode().querySelector("details").open, "expanded non-busy target stays open");
+  eq(requested.includes("idle2"), false, "other idle target not requested");
+
+  controller.refreshNow();
+  await h.flush();
+  eq(requested.slice(), ["release/v1", "release/v1", "main", "release/v1", "main"], "expanded target re-requested on refresh");
+
+  setMainOpen(false);
+  await h.flush();
+  controller.refreshNow();
+  await h.flush();
+  eq(requested.slice(), ["release/v1", "release/v1", "main", "release/v1", "main", "release/v1", "main"], "existing detail re-requested after collapse");
+  eq(h.ctx.model.trains[0].targets.find((target) => target.target === "main").detail.head, "head-main", "collapsed detail stays available");
+
+  setMainOpen(true);
+  await h.flush();
+  const beforeHold = requested.length;
+  holdMain = true;
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(pendingMain), "held main detail request pending");
+  eq(requested.slice(beforeHold), ["release/v1", "main"], "held refresh requests busy and open targets");
+  const inflightCount = requested.length;
+  const sameFirst = h.ctx.ensureTrainDetail("example/app", "main");
+  const sameSecond = h.ctx.ensureTrainDetail("example/app", "main");
+  check(sameFirst === sameSecond, "in-flight main detail merges callers");
+  eq(requested.length, inflightCount, "in-flight main detail not requested twice");
+  pendingMain.call.resolve(jsonResponse(200, trainBody("main")));
+  await h.flush();
+  holdMain = false;
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main", "held main detail resolves");
+
+  const previousHead = targetOf("main").detail.head;
+  failMain = true;
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === previousHead, "failed refresh keeps old detail");
+  check(targetOf("main").detailError !== "", "failed refresh records detail error");
+  check(targetOf("main").detailError.includes("Observe request failed"), "failed refresh error text");
+  eq(h.ctx.model.trains[0].stale, true, "failed detail refresh marks stale");
+  const mainNode = mainTargetNode();
+  check(Boolean(mainNode), "failed refresh keeps main node");
+  check(Boolean(mainNode && mainNode.querySelector("details") && mainNode.querySelector("details").open), "failed refresh keeps main open");
+  check(Boolean(mainNode && mainNode.querySelector(".train-detail")), "failed refresh keeps detail body");
+  check(Boolean(mainNode) && mainNode.textContent.includes(previousHead), "failed refresh keeps old detail in view");
+  failMain = false;
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detailError === "", "successful refresh clears detail error");
+  eq(h.ctx.model.trains[0].stale, false, "successful refresh clears stale");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("view registry registers Now and keeps three empty entries", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
   const list = Array.from(viewsMod.VIEWS);
   eq(list.map((view) => view.key), ["now", "work", "audit", "stats"], "view registry keys");
   eq(list.map((view) => view.label), ["Now", "Work", "Audit", "Stats"], "view registry labels");
-  for (const view of list) {
+  eq(typeof list[0].badge, "function", "badge is function for now");
+  eq(list[0].badge({ units: [], needs: [] }), null, "badge returns null for now");
+  eq(typeof list[0].blocks, "function", "blocks is function for now");
+  const nowBlocks = list[0].blocks({}, {});
+  check(Array.isArray(nowBlocks), "blocks returns array for now");
+  eq(nowBlocks.map((block) => block.key), [
+    "banner", "needs", "flow", "flight", "tasks", "queue",
+    "sessions", "trains", "anomalies", "activity",
+  ], "now blocks");
+  for (const view of list.slice(1)) {
     eq(typeof view.badge, "function", "badge is function for " + view.key);
     eq(view.badge({ units: [], needs: [] }), null, "badge returns null for " + view.key);
     eq(typeof view.blocks, "function", "blocks is function for " + view.key);

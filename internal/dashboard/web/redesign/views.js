@@ -1,18 +1,10 @@
-// View registry. Each entry is replaced by its view work item (#754-#757).
-// The empty entries carry the four stable keys and English message-key labels
-// so the header can navigate and write the address before views exist.
+// View registry. Remaining empty entries carry their stable keys and English
+// message-key labels until their view work items replace them.
+
+import { nowView } from "./views/now.js";
 
 export const VIEWS = [
-  {
-    key: "now",
-    label: "Now",
-    badge() {
-      return null;
-    },
-    blocks() {
-      return [];
-    },
-  },
+  nowView,
   {
     key: "work",
     label: "Work",

@@ -686,6 +686,302 @@ func TestRedesignI18n(t *testing.T) {
 			t.Errorf("missing keys for model descriptors = %v, want empty", got.Missing)
 		}
 	})
+
+	t.Run("complete Now in en and zh", func(t *testing.T) {
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const dep = (id) => ({
+    kind: "dependency",
+    text: "waiting for Unit " + id,
+    item: { project: "example/app", id, kind: "unit", title: "Unit " + id,
+      issue: "example/app#" + id, status: "In progress" },
+  });
+  const waiting = [];
+  for (let id = 0; id < 15; id += 1) {
+    waiting.push({
+      ...mkWaiting("example/app", id, at(600 - id * 10)),
+      kind: id % 3 === 2 ? "blocker" : "decision",
+      context: id < 3 ? "Raw context " + id : "",
+      options: id === 0 ? ["Raw option A", "Raw option B"] : [],
+      recommendation: id === 0 ? "Raw recommendation" : "",
+      item: id === 0 ? {
+        id: 19, kind: "unit", title: "Raw blocked unit",
+        issue: "example/app#19", status: "Dispatched",
+      } : null,
+    });
+  }
+  const taskUnit = mkUnit("example/app", 10, "In progress", {
+    status_at: at(300), usual_seconds: 60, usual_count: 6, session: "engineer",
+    item: { id: 10, kind: "unit", title: "Raw task unit", issue: "example/app#10", status: "In progress" },
+  });
+  const blockedTaskUnit = mkUnit("example/app", 11, "Dispatched", {
+    status_at: at(120),
+    blocked: [{ kind: "pending", item: null, text: "Need a decision" }],
+    item: { id: 11, kind: "unit", title: "Raw blocked task unit", issue: "example/app#11", status: "Dispatched" },
+  });
+  const task = {
+    project: "example/app",
+    owner: "architect",
+    item: { id: 9, kind: "task", title: "Raw task title", issue: "example/app#9", status: "In progress" },
+    summary: "2 units",
+    waits: [{
+      project: "example/app", id: 80, kind: "answer", waited_session: "architect",
+      waited_item: null, reason: "Raw task wait", started_at: at(900),
+      work_item: { id: 9, kind: "task", title: "Raw task title", issue: "example/app#9", status: "In progress" },
+    }],
+    units: [taskUnit, blockedTaskUnit],
+    all_units: [taskUnit, blockedTaskUnit],
+    total_units: 2,
+    landed_units: 0,
+  };
+  const anomalies = [];
+  const kinds = ["overdue", "notification-shelved", "issue-unrecorded", "wait-overdue"];
+  for (let index = 0; index < 8; index += 1) {
+    const kind = kinds[index % kinds.length];
+    const recipients = index % 2 === 0 ? [] : ["architect"];
+    anomalies.push({
+      project: "example/app", id: "a" + index, kind,
+      since: at(index < 2 ? 7200 : index < 5 ? 1800 : 120),
+      recipients,
+    });
+  }
+  const sessionUnitRef = (id, status) => ({
+    project: "example/app",
+    item: { id, kind: "unit", title: "Unit " + id, issue: "example/app#" + id, status },
+  });
+  const raw = baseRaw({
+    projects: ["example/app"],
+    waiting,
+    decisions: [
+      { project: "example/app", id: 1, category: "user", question: "Raw user decision", at: at(90) },
+      { project: "example/app", id: 2, source: "agent", question: "Raw agent decision", at: at(120) },
+    ],
+    anomaly_summary: {
+      windows: { "7d": { raised: 2, cleared: 1, dismissed: 3, recurring: 4 } },
+      active_details: [],
+    },
+    anomalies,
+    active: {
+      tasks: [task],
+      units: [
+        mkUnit("example/app", 1, "In progress", {
+          status_at: at(300), usual_seconds: 60, usual_count: 6, session: "engineer",
+          item: { id: 1, kind: "unit", title: "Raw unit title", issue: "example/app#1", status: "In progress" },
+        }),
+        mkUnit("example/app", 2, "Dispatched", { status_at: at(600), blocked: [dep(1)] }),
+        mkUnit("example/app", 3, "Dispatched", { status_at: at(600) }),
+        mkUnit("example/app", 4, "Dispatched", { status_at: at(600), blocked: [dep(2)] }),
+      ],
+    },
+    sessions: [
+      mkSession("engineer", {
+        owner_units: [sessionUnitRef(41, "In progress")],
+        assignee_units: [sessionUnitRef(42, "Dispatched"), sessionUnitRef(43, "In progress")],
+        waits: [{
+          kind: "answer", waited_session: "architect", waited_item: null,
+          reason: "Raw session wait", started_at: at(600), work_item: null,
+        }],
+        last_recorded: at(300), registered_at: at(7200), last_received: at(60),
+        last_queried_at: at(120), wake: "peers",
+      }),
+      mkSession("architect", {
+        no_telemetry_received: true, last_recorded: null, registered_at: null,
+        last_received: null, last_queried_at: null, wake: "ineffective",
+      }),
+    ],
+    finished: [
+      { project: "example/app",
+        item: { id: 4, kind: "unit", title: "Raw finished title", issue: "example/app#4", status: "Landed" },
+        ended_at: at(300), session: "engineer" },
+    ],
+    activity: [
+      { kind: "unit", at: at(30), unit: {
+        project: "example/app", session: "engineer", status: "In progress",
+        item: { id: 1, kind: "unit", title: "Raw activity unit", issue: "example/app#1", status: "In progress" },
+      } },
+      { kind: "finished", at: at(60), entry: {
+        project: "example/app", session: "engineer",
+        item: { id: 4, kind: "task", title: "Raw activity task", issue: "example/app#4", status: "Landed" },
+      } },
+      { kind: "decision", at: at(90), decision: {
+        project: "example/app", id: 1, category: "user", question: "Raw user decision",
+      } },
+      { kind: "decision", at: at(120), decision: {
+        project: "example/app", id: 2, category: "agent", question: "Raw agent decision",
+      } },
+      { kind: "needs", at: at(150), pending: {
+        project: "example/app", id: 1, question: "Raw needs activity",
+      } },
+      { kind: "anomaly", at: at(180), anomaly: {
+        project: "example/app", id: "a0", kind: "overdue",
+      } },
+      { kind: "unit", at: at(3600), unit: {
+        project: "example/app", session: "engineer", status: "In progress",
+        item: { id: 2, kind: "unit", title: "Raw old activity", issue: "example/app#2", status: "In progress" },
+      } },
+    ],
+  });
+  const mainSegments = [
+    { id: 1, position: 1, kind: "fix", state: "failed", phase: "", tag: "v1",
+      requested_by: "engineer-1", accepted_at: at(120), age_seconds: 120,
+      blocker: { reason: "", detail: null }, failure: { job: "test", log: "boom" } },
+    { id: 2, position: 2, kind: "docs", state: "queued", phase: "", tag: "",
+      requested_by: "", accepted_at: at(60), age_seconds: 60,
+      blocker: { reason: "conflict", detail: { files: ["a.go"] } }, failure: null },
+  ];
+  const mainDetail = {
+    ...trainBody("main", mainSegments),
+    head: "head-main", next_base: "base-main", phase: "running", observed_at: at(30),
+    paused: { since: at(300), reason: "Raw pause reason" },
+    breakage: { since: at(600), last_passed: "abc123", failing: { check: "unit", attempts: 2 } },
+    resources: [
+      { pool: "hosted", kind: "github", online: 1, busy: 0, pending: 0,
+        max_concurrent_jobs: 4, in_progress: 0, available: 2 },
+    ],
+  };
+  const fleet = fleetBody([
+    fleetTarget("main", 2, 1, {
+      phase: "running", source: "configured", head: "abcdef1234567890", observed_at: at(30),
+    }),
+    fleetTarget("quiet", 0, 0, { phase: "idle", source: "cfg", head: "head-quiet" }),
+  ]);
+  const report = reportBody([reportTarget("main", [landing(42, "v42")])]);
+  const h = makeHarness({
+    storageData: { "devflow.dashboard.last-seen": String(Date.parse("2026-12-20T11:55:00Z")) },
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) return jsonResponse(200, raw);
+      if (url.startsWith("/api/v1/observe/trains/")) {
+        const target = urlTarget(url);
+        return jsonResponse(200, target === "main" ? mainDetail : trainBody(target));
+      }
+      if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleet);
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, report);
+      return jsonResponse(404, {});
+    },
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  await h.flush();
+  eq(Array.from(document.querySelectorAll("#content > [data-block-key]"))
+    .map((node) => node.getAttribute("data-block-key")), [
+    "banner", "needs", "flow", "flight", "tasks", "queue",
+    "sessions", "trains", "anomalies", "activity",
+  ], "complete Now fixture renders ten blocks");
+
+  const openDetails = (selector) => {
+    const details = document.querySelector(selector);
+    check(Boolean(details), "details present: " + selector);
+    if (!details) return;
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+  };
+  openDetails("#needs details.disclosure");
+  openDetails("#queue details.disclosure");
+  document.querySelector("#flight .urow[data-unit='example/app:1'] .row-toggle").click();
+  document.querySelector("#tasks article.task[data-render-key='task:example/app:9'] .row-toggle").click();
+  openDetails("#sessions article.session[data-render-key='session:engineer'] details");
+  openDetails("#trains article.train[data-target='main'] details");
+  await h.flush();
+  await h.flush();
+
+  const text = (selector) => {
+    const node = document.querySelector(selector);
+    return node ? node.textContent : "";
+  };
+  const en = {
+    unitTitle: text("#flight .urow[data-unit='example/app:1'] .urow-text"),
+    needQuestion: text("#needs article.need .need-question"),
+    needWaiting: text("#needs article.need .need-head time"),
+    taskTitle: text("#tasks article.task[data-render-key='task:example/app:9'] .task-title"),
+    taskBlocked: text("#tasks article.task[data-render-key='task:example/app:9'] .blocked-count"),
+    unitElapsed: text("#flight .urow[data-unit='example/app:1'] .elapsed-value"),
+    sessionMeta: text("#sessions article.session[data-render-key='session:engineer'] .session-meta"),
+    trainHeadings: Array.from(document.querySelectorAll(
+      "#trains article.train[data-target='main'] .train-detail-heading"))
+      .map((node) => node.textContent),
+    trainPaused: text("#trains article.train[data-target='main'] .train-detail-paused"),
+    trainBreakage: text("#trains article.train[data-target='main'] .train-detail-breakage"),
+    anomalyWeek: text("#anomalies-now .anomaly-week"),
+    activity: text("#activity"),
+  };
+  check(en.unitTitle.includes("Raw unit title"), "English raw unit title");
+  check(en.needQuestion === "Question 0", "English raw need question");
+  check(en.needWaiting.includes("waiting 10m"), "English waiting duration");
+  check(en.taskTitle === "Raw task title", "English raw task title");
+  eq(en.taskBlocked, "1 blocked", "English task blocked count");
+  eq(en.unitElapsed, "5m", "English elapsed duration");
+  check(en.sessionMeta.includes("Last queried") && en.sessionMeta.includes("Wake"),
+    "English session meta labels");
+  eq(en.trainHeadings, ["Queued segments", "Resources"], "English train detail headings");
+  check(en.trainPaused.includes("Paused since:") && en.trainPaused.includes("Raw pause reason"),
+    "English train paused line keeps raw reason");
+  check(en.trainBreakage.includes("Breakage since:"), "English train breakage line");
+  check(en.anomalyWeek.startsWith("Last 7 days:"), "English anomaly week summary");
+  check(en.activity.includes("Agent decision") && en.activity.includes("Earlier than your last visit"),
+    "English activity labels");
+
+  const beforeUrl = h.location.href;
+  const beforeHistory = h.history.calls.length;
+  const beforeCalls = h.calls.length;
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(document.documentElement.lang, "zh-CN", "Now language switch updates html lang");
+  const zh = {
+    unitTitle: text("#flight .urow[data-unit='example/app:1'] .urow-text"),
+    needQuestion: text("#needs article.need .need-question"),
+    needWaiting: text("#needs article.need .need-head time"),
+    taskTitle: text("#tasks article.task[data-render-key='task:example/app:9'] .task-title"),
+    taskBlocked: text("#tasks article.task[data-render-key='task:example/app:9'] .blocked-count"),
+    unitElapsed: text("#flight .urow[data-unit='example/app:1'] .elapsed-value"),
+    sessionMeta: text("#sessions article.session[data-render-key='session:engineer'] .session-meta"),
+    trainHeadings: Array.from(document.querySelectorAll(
+      "#trains article.train[data-target='main'] .train-detail-heading"))
+      .map((node) => node.textContent),
+    trainPaused: text("#trains article.train[data-target='main'] .train-detail-paused"),
+    trainBreakage: text("#trains article.train[data-target='main'] .train-detail-breakage"),
+    anomalyWeek: text("#anomalies-now .anomaly-week"),
+    activity: text("#activity"),
+  };
+  eq(zh.unitTitle, en.unitTitle, "Chinese keeps raw unit title");
+  eq(zh.needQuestion, en.needQuestion, "Chinese keeps raw need question");
+  eq(zh.taskTitle, en.taskTitle, "Chinese keeps raw task title");
+  check(zh.needWaiting.includes("已等 10 分钟"), "Chinese waiting duration format");
+  eq(zh.taskBlocked, "1 个被挡", "Chinese task blocked count");
+  eq(zh.unitElapsed, "5 分钟", "Chinese elapsed duration");
+  check(zh.sessionMeta.includes("最近查询") && zh.sessionMeta.includes("唤醒"),
+    "Chinese session meta labels");
+  eq(zh.trainHeadings, ["排队的合并段", "资源"], "Chinese train detail headings");
+  check(zh.trainPaused.includes("暂停于") && zh.trainPaused.includes("Raw pause reason"),
+    "Chinese train paused line keeps raw reason");
+  check(zh.trainBreakage.includes("断枝始于"), "Chinese train breakage line");
+  check(zh.anomalyWeek.startsWith("近 7 天："), "Chinese anomaly week summary");
+  check(zh.activity.includes("Agent 决策") && zh.activity.includes("以下是上次访问之前的"),
+    "Chinese activity labels");
+  for (const [selector, attribute, heading] of [
+    ["#needs h2", "textContent", "等你处理"], [".flow", "aria-label", "单元流转"],
+    ["#flight h2", "textContent", "在途单元"], ["#tasks h2", "textContent", "任务"],
+    ["#queue h2", "textContent", "接下来"], ["#sessions h2", "textContent", "会话"],
+    ["#trains h2", "textContent", "合并列车"],
+    ["#anomalies-now h2", "textContent", "Agent 异常"],
+    ["#activity h2", "textContent", "最近动态"],
+  ]) {
+    const node = document.querySelector(selector);
+    const value = node
+      ? String(attribute === "aria-label" ? node.getAttribute("aria-label") || "" : node.textContent || "")
+      : "";
+    check(value.includes(heading), "Chinese Now heading " + selector);
+  }
+  eq(h.location.href, beforeUrl, "Now language switch keeps URL");
+  eq(h.history.calls.length, beforeHistory, "Now language switch keeps history");
+  eq(h.calls.length, beforeCalls, "Now language switch sends no requests");
+  eq(Array.from(i18n.missingKeys()).sort(), [], "complete Now fixture has no missing Chinese keys");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+`)
+	})
 }
 
 type redesignModelI18nResult struct {

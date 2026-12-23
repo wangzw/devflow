@@ -503,8 +503,8 @@ export function createController(options = {}) {
       ui,
       locale: locale(),
       lastSeen: state.lastSeen,
-      navigate(viewKey, anchor) {
-        navigate(viewKey, anchor);
+      navigate(viewKey, anchor, options) {
+        navigate(viewKey, anchor, options);
       },
       rerender() {
         if (stopped) {
@@ -1304,8 +1304,22 @@ export function createController(options = {}) {
     if (fleetResult.kind !== "ok" || !entry.fleet) {
       return;
     }
-    const busy = entry.fleet.targets.filter(targetBusy);
-    await Promise.all(busy.map((target) => startDetailRequest(project, target.target)));
+    const targets = new Set();
+    for (const target of entry.fleet.targets) {
+      if (!isObject(target) || typeof target.target !== "string" || target.target === "") {
+        continue;
+      }
+      const name = target.target;
+      const expanded = ui.get(`train:${project}:${name}`, false) === true;
+      const hasDetail =
+        hasOwn(entry.details, name) && entry.details[name] !== null && entry.details[name] !== undefined;
+      if (targetBusy(target) || expanded || hasDetail) {
+        targets.add(name);
+      }
+    }
+    await Promise.all(
+      Array.from(targets).map((target) => startDetailRequest(project, target)),
+    );
   }
 
   function cancelObserve() {
@@ -1564,17 +1578,18 @@ export function createController(options = {}) {
 
   // ---- navigation and language --------------------------------------------
 
-  function navigate(viewKey, anchor) {
+  function navigate(viewKey, anchor, options) {
     if (stopped || typeof viewKey !== "string" || !viewKeys.has(viewKey)) {
       return;
     }
+    const keepUrl = isObject(options) && options.keepUrl === true;
     const nextLayout = viewKey === "work" && (anchor === "plan" || anchor === "board")
       ? anchor
       : state.layout;
     const changed = state.view !== viewKey || state.layout !== nextLayout;
     state.view = viewKey;
     state.layout = nextLayout;
-    if (changed) {
+    if (changed && !keepUrl) {
       syncUrl();
     }
     renderHeader();
