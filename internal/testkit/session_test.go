@@ -951,31 +951,113 @@ func TestFakeSessionExitReclaimsGoroutines(t *testing.T) {
 	}
 }
 
-// TestFakeSessionDefaultCallTimeoutScalesWithCoretest checks that a new
-// FakeSession's default call timeout follows coretest.Scale and that an
-// explicit assignment to callTimeout is kept as assigned.
-func TestFakeSessionDefaultCallTimeoutScalesWithCoretest(t *testing.T) {
-	t.Setenv("GATE_TIME_SCALE", "2")
-	s := Connect(t, "http://127.0.0.1:1", "")
-	t.Cleanup(s.Exit)
-	if want := coretest.Scale(defaultCallTimeout); s.callTimeout != want {
-		t.Fatalf("callTimeout = %s, want %s", s.callTimeout, want)
-	}
-	s.callTimeout = 200 * time.Millisecond
-	if s.callTimeout != 200*time.Millisecond {
-		t.Fatalf("callTimeout after assignment = %s, want 200ms", s.callTimeout)
-	}
+type sessionTestRoundTripFunc func(*http.Request) (*http.Response, error)
 
-	t.Setenv("GATE_TIME_SCALE", "1")
-	s = Connect(t, "http://127.0.0.1:1", "")
-	t.Cleanup(s.Exit)
-	want := coretest.Scale(defaultCallTimeout)
-	if s.callTimeout != want {
-		t.Fatalf("callTimeout = %s, want %s", s.callTimeout, want)
-	}
-	if s.callTimeout < defaultCallTimeout {
-		t.Fatalf("callTimeout = %s, want at least %s", s.callTimeout, defaultCallTimeout)
-	}
+func (f sessionTestRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+// TestFakeSessionDefaultCallTimeoutScalesWithCoretest checks that a new
+// FakeSession's default call timeout follows coretest.Scale, an explicit
+// callTimeout is used without scaling, and Tools falls back to the scaled
+// default when callTimeout is non-positive.
+func TestFakeSessionDefaultCallTimeoutScalesWithCoretest(t *testing.T) {
+	t.Run("DefaultScales", func(t *testing.T) {
+		t.Setenv("GATE_TIME_SCALE", "2")
+		s := Connect(t, "http://127.0.0.1:1", "")
+		t.Cleanup(s.Exit)
+		if want := coretest.Scale(defaultCallTimeout); s.callTimeout != want {
+			t.Fatalf("callTimeout = %s, want %s", s.callTimeout, want)
+		}
+
+		t.Setenv("GATE_TIME_SCALE", "1")
+		s = Connect(t, "http://127.0.0.1:1", "")
+		t.Cleanup(s.Exit)
+		want := coretest.Scale(defaultCallTimeout)
+		if s.callTimeout != want {
+			t.Fatalf("callTimeout = %s, want %s", s.callTimeout, want)
+		}
+		if s.callTimeout < defaultCallTimeout {
+			t.Fatalf("callTimeout = %s, want at least %s", s.callTimeout, defaultCallTimeout)
+		}
+	})
+
+	t.Run("ExplicitUnscaled", func(t *testing.T) {
+		t.Setenv("GATE_TIME_SCALE", "2")
+		const explicit = 200 * time.Millisecond
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		t.Cleanup(srv.Close)
+		s := Connect(t, srv.URL, "explicit-timeout-key")
+		t.Cleanup(s.Exit)
+		t.Cleanup(func() { close(release) })
+		s.callTimeout = explicit
+		if s.callTimeout != explicit {
+			t.Fatalf("callTimeout after assignment = %s, want %s", s.callTimeout, explicit)
+		}
+
+		start := time.Now()
+		r := sessionTestCallDeadline(t, s, "test.any", nil, 3*time.Second)
+		elapsed := time.Since(start)
+		if r.Status != 0 || r.Err == nil {
+			t.Fatalf("Call = status %d err %v, want status 0 with an error", r.Status, r.Err)
+		}
+		if elapsed < explicit*3/4 || elapsed >= 2*explicit {
+			t.Fatalf("Call with explicit %s callTimeout returned after %s, want about %s without coretest scaling", explicit, elapsed, explicit)
+		}
+	})
+
+	t.Run("ToolsFallbackScalesDefault", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			scale   string
+			timeout time.Duration
+		}{
+			{name: "ZeroAtScaleTwo", scale: "2", timeout: 0},
+			{name: "NegativeAtScaleTwo", scale: "2", timeout: -time.Second},
+			{name: "ZeroAtScaleOne", scale: "1", timeout: 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("GATE_TIME_SCALE", tc.scale)
+				s := Connect(t, "http://127.0.0.1:1", "tools-fallback-key")
+				t.Cleanup(s.Exit)
+				s.callTimeout = tc.timeout
+				var mu sync.Mutex
+				var captured time.Time
+				var capturedOK bool
+				s.client.Transport = sessionTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if deadline, ok := callDeadline(req.Context()); ok {
+						mu.Lock()
+						if !capturedOK {
+							captured = deadline
+							capturedOK = true
+						}
+						mu.Unlock()
+					}
+					return nil, errors.New("tools fallback request stopped")
+				})
+				start := time.Now()
+				if _, err := s.Tools(); err == nil {
+					t.Fatalf("Tools with callTimeout=%s succeeded, want an error", tc.timeout)
+				}
+				mu.Lock()
+				deadline, ok := captured, capturedOK
+				mu.Unlock()
+				if !ok {
+					t.Fatal("Tools did not issue a request with a call deadline")
+				}
+				want := coretest.Scale(defaultCallTimeout)
+				if got := deadline.Sub(start); got < want-2*time.Second || got > want+2*time.Second {
+					t.Fatalf("Tools with callTimeout=%s issued deadline in %s, want about %s", tc.timeout, got, want)
+				}
+			})
+		}
+	})
 }
 
 // TestFakeSessionCallTimeout checks that Call returns an error within a fixed

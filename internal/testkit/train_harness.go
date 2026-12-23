@@ -93,10 +93,11 @@ func (h *Harness) registeredProjects() []string {
 // for the tick and train background work to become idle. It resolves the
 // project's train service through the manager capability, ensures the target is
 // registered (the first call may read GitHub through the sandbox fake gh), then
-// calls Service.Sync and Service.WaitIdle. It is bounded by WithTimeout. The
-// first call auto-registers the target through Service.Status; later calls only
-// run a tick. Failures fail the test. SyncTrain does not advance the clock; use
-// Elapse or Clock().Advance for periodic work.
+// calls Service.Sync and Service.WaitIdle. It is bounded by ten seconds widened
+// by coretest.Scale, or by the limit set with WithTimeout, which is used as
+// given. The first call auto-registers the target through Service.Status; later
+// calls only run a tick. Failures fail the test. SyncTrain does not advance the
+// clock; use Elapse or Clock().Advance for periodic work.
 func (h *Harness) SyncTrain(project, target string) {
 	h.t.Helper()
 	if strings.TrimSpace(project) == "" {
@@ -135,8 +136,9 @@ func (h *Harness) SyncTrain(project, target string) {
 // WaitTrainIdle waits until every project registered through Harness.Register
 // has no pending train actor, commit, watcher or background extension work. It
 // resolves each project's train service on demand and calls Service.WaitIdle,
-// bounded by WithTimeout. Failures fail the test. It requires the train module
-// to be enabled and the service to be running.
+// bounded by ten seconds widened by coretest.Scale, or by the limit set with
+// WithTimeout, which is used as given. Failures fail the test. It requires the
+// train module to be enabled and the service to be running.
 func (h *Harness) WaitTrainIdle() {
 	h.t.Helper()
 	manager := Resolve[train.ManagerService](h)
@@ -157,8 +159,9 @@ func (h *Harness) WaitTrainIdle() {
 }
 
 // WaitForEvent returns the first train event of project matching pred, scanning
-// retained events in ascending cursor order and polling for new events until the
-// WaitFor timeout (or WithTimeout) expires. It uses the project's registered
+// retained events in ascending cursor order and polling for new events until
+// the limit expires: ten seconds widened by coretest.Scale, or the limit set
+// with WithTimeout, which is used as given. It uses the project's registered
 // target (or the project default target when Register was not used through the
 // Harness), ensures the target exists, and reads events through the in-process
 // train service rather than the MCP event stream. pred must not be nil. Errors
