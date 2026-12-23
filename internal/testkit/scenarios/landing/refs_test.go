@@ -1,12 +1,14 @@
 package landing
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
+	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/scenarios/scene"
 )
 
@@ -107,11 +109,33 @@ func TestLandingWorkBranchInOtherClone(t *testing.T) {
 	}
 	assertRecipients(t, missing[0].Recipients, []string{"engineer-1"})
 
+	for _, anomaly := range anomalies {
+		if anomaly.Kind != string(reconcile.KindBranchMissing) && anomaly.Kind != string(reconcile.KindOverdue) {
+			t.Fatalf("unexpected anomaly kind = %s in %+v", anomaly.Kind, anomalies)
+		}
+	}
+	assertApprovedUnitOverdue(t, anomalies, u.ID)
+	assertApprovedUnitOverdue(t, anomalies, control.ID)
+	uAssigneeOverdue := approvedOverdueAnomalyID(t, anomalies, u.ID, "engineer-1")
+	controlAssigneeOverdue := approvedOverdueAnomalyID(t, anomalies, control.ID, "engineer-1")
+	uOwnerOverdue := approvedOverdueAnomalyID(t, anomalies, u.ID, "architect-a")
+	controlOwnerOverdue := approvedOverdueAnomalyID(t, anomalies, control.ID, "architect-a")
+
 	received := scene.Received(t, h, assignee, 0)
 	anomalyNotices := notificationsByEvent(received, "anomaly")
-	if len(anomalyNotices) != 1 || len(anomalyNotices[0].Anomalies) != 1 || anomalyNotices[0].Anomalies[0] != missing[0].ID {
-		t.Fatalf("engineer-1 anomaly notifications = %+v, want one for anomaly %d", anomalyNotices, missing[0].ID)
+	if len(anomalyNotices) != 2 {
+		t.Fatalf("engineer-1 anomaly notifications = %+v, want overdue and branch-missing notices", anomalyNotices)
 	}
+	overdueNotice := anomalyNoticeWith(t, anomalyNotices, uAssigneeOverdue)
+	assertAnomalyNotice(t, overdueNotice, []string{"engineer-1"}, uAssigneeOverdue, controlAssigneeOverdue)
+	branchNotice := anomalyNoticeWith(t, anomalyNotices, missing[0].ID)
+	assertAnomalyNotice(t, branchNotice, []string{"engineer-1"}, missing[0].ID)
+
+	ownerNotices := notificationsByEvent(scene.Received(t, h, owner, 0), "anomaly")
+	if len(ownerNotices) != 1 {
+		t.Fatalf("owner anomaly notifications = %+v, want overdue notice", ownerNotices)
+	}
+	assertAnomalyNotice(t, ownerNotices[0], []string{"architect-a"}, uOwnerOverdue, controlOwnerOverdue)
 
 	u.To(ledger.EventBoarded)
 	u.To(ledger.EventLanded)
@@ -301,5 +325,83 @@ func TestLandingForceWithLeaseRejected(t *testing.T) {
 	}
 	if got := refValue(t, repo, repo.Path(), trackingRef); got != c1 {
 		t.Fatalf("tracking ref after rejected push = %s, want %s", got, c1)
+	}
+}
+
+func assertApprovedUnitOverdue(t *testing.T, anomalies []scene.Anomaly, item string) {
+	t.Helper()
+	want := map[string]string{
+		"engineer-1":  "limit 10 minutes",
+		"architect-a": "limit 20 minutes",
+	}
+	seen := make(map[string]bool, len(want))
+	for _, anomaly := range anomalies {
+		if anomaly.Kind != string(reconcile.KindOverdue) || anomaly.Item != item {
+			continue
+		}
+		if len(anomaly.Recipients) != 1 {
+			t.Fatalf("overdue anomaly for unit %s recipients = %v, want one", item, anomaly.Recipients)
+		}
+		recipient := anomaly.Recipients[0]
+		limit, ok := want[recipient]
+		if !ok {
+			t.Fatalf("overdue anomaly for unit %s recipient = %q, want engineer-1 or architect-a", item, recipient)
+		}
+		if seen[recipient] {
+			t.Fatalf("duplicate overdue anomaly for unit %s recipient %s", item, recipient)
+		}
+		if !strings.Contains(anomaly.Text, "passed since Approved without reaching Boarded or Completed; "+limit) {
+			t.Fatalf("overdue anomaly text for unit %s recipient %s = %q, want %s", item, recipient, anomaly.Text, limit)
+		}
+		seen[recipient] = true
+	}
+	for recipient := range want {
+		if !seen[recipient] {
+			t.Fatalf("missing overdue anomaly for unit %s recipient %s in %+v", item, recipient, anomalies)
+		}
+	}
+}
+
+func approvedOverdueAnomalyID(t *testing.T, anomalies []scene.Anomaly, item, recipient string) int64 {
+	t.Helper()
+	var matches []int64
+	for _, anomaly := range anomalies {
+		if anomaly.Kind != string(reconcile.KindOverdue) || anomaly.Item != item || len(anomaly.Recipients) != 1 || anomaly.Recipients[0] != recipient {
+			continue
+		}
+		matches = append(matches, anomaly.ID)
+	}
+	if len(matches) != 1 {
+		t.Fatalf("overdue anomalies for unit %s recipient %s = %v, want one in %+v", item, recipient, matches, anomalies)
+	}
+	return matches[0]
+}
+
+func anomalyNoticeWith(t *testing.T, notices []testkit.Notification, anomalyID int64) testkit.Notification {
+	t.Helper()
+	var matches []testkit.Notification
+	for _, notice := range notices {
+		if slices.Contains(notice.Anomalies, anomalyID) {
+			matches = append(matches, notice)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("anomaly notifications containing anomaly %d = %+v, want one", anomalyID, matches)
+	}
+	return matches[0]
+}
+
+func assertAnomalyNotice(t *testing.T, notice testkit.Notification, recipients []string, anomalyIDs ...int64) {
+	t.Helper()
+	if notice.Event != "anomaly" {
+		t.Fatalf("notification event = %q, want anomaly: %+v", notice.Event, notice)
+	}
+	assertRecipients(t, notice.Recipients, recipients)
+	got := append([]int64(nil), notice.Anomalies...)
+	want := append([]int64(nil), anomalyIDs...)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("notification anomalies = %v, want %v", got, want)
 	}
 }

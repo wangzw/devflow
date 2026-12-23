@@ -82,13 +82,19 @@ func TestLandingPreviousSegmentUnrecordedLands(t *testing.T) {
 	}
 	h.Elapse(20 * time.Minute)
 	anomalies := scene.Anomalies(t, owner, testProject)
-	if len(anomalies) != 1 {
-		t.Fatalf("anomalies after grace = %+v, want one target commit anomaly", anomalies)
+	if len(anomalies) != 3 {
+		t.Fatalf("anomalies after grace = %+v, want target commit anomaly and two overdue anomalies", anomalies)
 	}
-	anomaly := anomalies[0]
-	if anomaly.Kind != string(reconcile.KindTargetCommitUnrecorded) {
-		t.Fatalf("anomaly kind = %s, want %s", anomaly.Kind, reconcile.KindTargetCommitUnrecorded)
+	unrecorded := anomaliesOfKind(anomalies, reconcile.KindTargetCommitUnrecorded)
+	if len(unrecorded) != 1 {
+		t.Fatalf("target-commit-unrecorded anomalies = %+v, want one in %+v", unrecorded, anomalies)
 	}
+	for _, anomaly := range anomalies {
+		if anomaly.Kind != string(reconcile.KindTargetCommitUnrecorded) && anomaly.Kind != string(reconcile.KindOverdue) {
+			t.Fatalf("unexpected anomaly kind = %s in %+v", anomaly.Kind, anomalies)
+		}
+	}
+	anomaly := unrecorded[0]
 	prevShort := seg1Tip[:7]
 	if !strings.Contains(anomaly.Text, prevShort) {
 		t.Fatalf("anomaly text = %q, want previous segment commit %s", anomaly.Text, prevShort)
@@ -97,16 +103,23 @@ func TestLandingPreviousSegmentUnrecordedLands(t *testing.T) {
 		t.Fatalf("target commit anomaly item = %q, want empty", anomaly.Item)
 	}
 	assertRecipients(t, anomaly.Recipients, []string{"architect-a"})
+	assertApprovedUnitOverdue(t, anomalies, uA.ID)
+	assigneeOverdue := approvedOverdueAnomalyID(t, anomalies, uA.ID, "engineer-1")
+	ownerOverdue := approvedOverdueAnomalyID(t, anomalies, uA.ID, "architect-a")
 
 	received := scene.Received(t, h, owner, 0)
 	anomalyNotices := notificationsByEvent(received, "anomaly")
-	if len(anomalyNotices) != 1 {
-		t.Fatalf("anomaly notifications = %+v, want one", anomalyNotices)
+	if len(anomalyNotices) != 2 {
+		t.Fatalf("owner anomaly notifications = %+v, want target commit and overdue notices", anomalyNotices)
 	}
-	if len(anomalyNotices[0].Anomalies) != 1 || anomalyNotices[0].Anomalies[0] != anomaly.ID {
-		t.Fatalf("notification anomalies = %v, want [%d]", anomalyNotices[0].Anomalies, anomaly.ID)
+	assertAnomalyNotice(t, anomalyNoticeWith(t, anomalyNotices, anomaly.ID), []string{"architect-a"}, anomaly.ID)
+	assertAnomalyNotice(t, anomalyNoticeWith(t, anomalyNotices, ownerOverdue), []string{"architect-a"}, ownerOverdue)
+
+	assigneeNotices := notificationsByEvent(scene.Received(t, h, assignee, 0), "anomaly")
+	if len(assigneeNotices) != 1 {
+		t.Fatalf("assignee anomaly notifications = %+v, want overdue notice", assigneeNotices)
 	}
-	assertRecipients(t, anomalyNotices[0].Recipients, []string{"architect-a"})
+	assertAnomalyNotice(t, assigneeNotices[0], []string{"engineer-1"}, assigneeOverdue)
 }
 
 // TestLandingPreviousSegmentWrongBaseReRegistered covers the design-testing.md
