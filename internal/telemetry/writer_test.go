@@ -980,7 +980,11 @@ func TestWriterStopTimeoutCountsStopped(t *testing.T) {
 	waitForCondition(t, "writer stop deadline", func() bool {
 		return !env.w.deadline().IsZero()
 	})
-	env.clk.Advance(stopDrainLimit - stopFinalWriteBudget)
+	// Cancel the drain context as the stop timer does at the drain cutoff,
+	// without advancing the logical clock into the final-write reserve: the
+	// final drop write runs against the wall clock and must keep its full
+	// stop budget.
+	env.w.drainCancel()
 	close(release)
 	select {
 	case err := <-stopDone:
@@ -1791,10 +1795,12 @@ func TestWriterStopPersistsInterruptedBatchAndTailDrops(t *testing.T) {
 	waitForCondition(t, "writer stop deadline", func() bool {
 		return !env.w.deadline().IsZero()
 	})
-	// Cancel the write context at the drain cutoff, matching the stop timer
-	// that leaves the final-write reserve before the logical deadline.
-	env.clk.Advance(stopDrainLimit - stopFinalWriteBudget)
+	// Cancel the write and drain contexts as the real stop timer does, without
+	// advancing the logical clock into the final-write reserve: the final
+	// drop write runs against the wall clock and must keep its full stop
+	// budget instead of only the 500ms reserve.
 	env.w.stopWriteCancel()
+	env.w.drainCancel()
 	close(release)
 	select {
 	case err := <-stopDone:
@@ -2082,8 +2088,13 @@ func TestWriterStopPersistsStoppedCountsAfterWriteLockRelease(t *testing.T) {
 		queue, _, _ := stateCounts(env.r)
 		return queue == 0
 	})
-	env.clk.Advance(stopDrainLimit - stopFinalWriteBudget)
-	time.Sleep(100 * time.Millisecond)
+	// Cancel the drain write as the stop timer does, without advancing the
+	// logical clock into the final-write reserve, and wait for the canceled
+	// write to record its stopped drops before releasing the lock.
+	env.w.drainCancel()
+	waitForCondition(t, "drain write cancellation", func() bool {
+		return strings.Contains(env.logBuffer.String(), "telemetry batch write interrupted during stop")
+	})
 	releaseLock()
 	select {
 	case err := <-stopDone:
