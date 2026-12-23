@@ -20,26 +20,13 @@ import (
 	"time"
 
 	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/core/coretest"
 	speeddb "github.com/vislake/speed/pkg/db"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/host"
 )
-
-func shortenSettleTimeout(t *testing.T, limit time.Duration) {
-	t.Helper()
-	old := settleTimeout
-	settleTimeout = limit
-	t.Cleanup(func() { settleTimeout = old })
-}
-
-func shortenWaitForTimeout(t *testing.T, limit time.Duration) {
-	t.Helper()
-	old := waitForTimeout
-	waitForTimeout = limit
-	t.Cleanup(func() { waitForTimeout = old })
-}
 
 func mustValues(t *testing.T, svc probeService, want ...string) {
 	t.Helper()
@@ -752,14 +739,13 @@ func TestHarnessStopReportsConnectionWaitTimeout(t *testing.T) {
 // anonymous ordinal and never write the original session key.
 func TestHarnessSettleTimeoutHidesSessionKeys(t *testing.T) {
 	const sentinel = "secret-session-key-sentinel"
-	shortenSettleTimeout(t, 200*time.Millisecond)
 	block := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	stub := &scenarioStub{blockSession: block, entered: entered}
 	rec := newReportTB(t)
 	var h *Harness
 	runInHarnessGoroutine(func() {
-		h = newHarness(rec, withTestModules(staticModules(scenarioModule(stub))))
+		h = newHarness(rec, withTestModules(staticModules(scenarioModule(stub))), WithTimeout(200*time.Millisecond))
 	})
 	runInHarnessGoroutine(func() { h.Start() })
 
@@ -865,12 +851,15 @@ func TestHarnessSettleTimeoutReportsIdler(t *testing.T) {
 	if settleTimeout != 10*time.Second {
 		t.Fatalf("default settle timeout = %s, want 10s", settleTimeout)
 	}
+	if scaled := coretest.Scale(settleTimeout); scaled < settleTimeout || scaled != coretest.Scale(10*time.Second) {
+		t.Fatalf("coretest.Scale(settleTimeout) = %s, want at least %s and equal to coretest.Scale(10s) %s",
+			scaled, settleTimeout, coretest.Scale(10*time.Second))
+	}
 	const limit = 200 * time.Millisecond
-	shortenSettleTimeout(t, limit)
 	rec := newHarnessTB(t)
 	var h *Harness
 	runInHarnessGoroutine(func() {
-		h = newHarness(rec, withTestModules(staticModules(stuckIdlerModule())))
+		h = newHarness(rec, withTestModules(staticModules(stuckIdlerModule())), WithTimeout(limit))
 	})
 	runInHarnessGoroutine(func() { h.Start() })
 
@@ -1007,11 +996,11 @@ func TestHarnessWithTimeout(t *testing.T) {
 				t.Fatalf("initial waitLimit = %s, want 50ms", got)
 			}
 			runInHarnessGoroutine(func() { h.Restart(WithTimeout(tc.limit)) })
-			if got := h.waitLimit(settleTimeout); got != settleTimeout {
-				t.Fatalf("waitLimit after WithTimeout(%s) = %s, want default %s", tc.limit, got, settleTimeout)
+			if got, want := h.waitLimit(settleTimeout), coretest.Scale(settleTimeout); got != want {
+				t.Fatalf("waitLimit after WithTimeout(%s) = %s, want default %s", tc.limit, got, want)
 			}
-			if got := h.waitLimit(waitForTimeout); got != waitForTimeout {
-				t.Fatalf("waitLimit after WithTimeout(%s) = %s, want default %s", tc.limit, got, waitForTimeout)
+			if got, want := h.waitLimit(waitForTimeout), coretest.Scale(waitForTimeout); got != want {
+				t.Fatalf("waitLimit after WithTimeout(%s) = %s, want default %s", tc.limit, got, want)
 			}
 			rec.runCleanups()
 		})
@@ -1021,10 +1010,58 @@ func TestHarnessWithTimeout(t *testing.T) {
 	}
 }
 
+// TestHarnessDefaultTimeoutsScaleWithCoretest checks that Harness default wait
+// limits scale with coretest.Scale at call time while explicit WithTimeout
+// limits stay unscaled.
+func TestHarnessDefaultTimeoutsScaleWithCoretest(t *testing.T) {
+	t.Run("ScaleAtCallTime", func(t *testing.T) {
+		t.Setenv("GATE_TIME_SCALE", "1")
+		h := NewHarness(t)
+		if got, want := h.waitLimit(settleTimeout), coretest.Scale(10*time.Second); got != want || got < settleTimeout {
+			t.Fatalf("default settle waitLimit with GATE_TIME_SCALE=1 = %s, want %s", got, want)
+		}
+		if got, want := h.waitLimit(waitForTimeout), coretest.Scale(10*time.Second); got != want {
+			t.Fatalf("default waitFor waitLimit with GATE_TIME_SCALE=1 = %s, want %s", got, want)
+		}
+		before := h.waitLimit(settleTimeout)
+		t.Setenv("GATE_TIME_SCALE", "2")
+		wantScaled := coretest.Scale(10 * time.Second)
+		if got := h.waitLimit(settleTimeout); got != wantScaled || got <= before {
+			t.Fatalf("default settle waitLimit with GATE_TIME_SCALE=2 = %s, want %s greater than %s", got, wantScaled, before)
+		}
+		if got := h.waitLimit(waitForTimeout); got != wantScaled {
+			t.Fatalf("default waitFor waitLimit with GATE_TIME_SCALE=2 = %s, want %s", got, wantScaled)
+		}
+	})
+	t.Run("ConstructedAtScaleTwo", func(t *testing.T) {
+		t.Setenv("GATE_TIME_SCALE", "2")
+		h := NewHarness(t)
+		want := coretest.Scale(10 * time.Second)
+		if want <= settleTimeout {
+			t.Fatalf("coretest.Scale(10s) with GATE_TIME_SCALE=2 = %s, want greater than %s", want, settleTimeout)
+		}
+		if got := h.waitLimit(settleTimeout); got != want {
+			t.Fatalf("default settle waitLimit with GATE_TIME_SCALE=2 = %s, want %s", got, want)
+		}
+		if got := h.waitLimit(waitForTimeout); got != want {
+			t.Fatalf("default waitFor waitLimit with GATE_TIME_SCALE=2 = %s, want %s", got, want)
+		}
+	})
+	t.Run("ExplicitUnscaled", func(t *testing.T) {
+		t.Setenv("GATE_TIME_SCALE", "2")
+		h := NewHarness(t, WithTimeout(50*time.Millisecond))
+		if got := h.waitLimit(settleTimeout); got != 50*time.Millisecond {
+			t.Fatalf("explicit settle waitLimit with GATE_TIME_SCALE=2 = %s, want 50ms", got)
+		}
+		if got := h.waitLimit(waitForTimeout); got != 50*time.Millisecond {
+			t.Fatalf("explicit waitFor waitLimit with GATE_TIME_SCALE=2 = %s, want 50ms", got)
+		}
+	})
+}
+
 // TestHarnessSettleWithFutureTimer checks that a loop waiting for a future interval does not
 // keep Settle waiting.
 func TestHarnessSettleWithFutureTimer(t *testing.T) {
-	shortenSettleTimeout(t, 2*time.Second)
 	factory := newProbeFactory("harness-probe", time.Minute, nil)
 	migrations := harnessMigrations(t)
 	opt := withTestModules(
@@ -1033,7 +1070,7 @@ func TestHarnessSettleWithFutureTimer(t *testing.T) {
 			return []core.Module{factory.module(clk)}
 		},
 	)
-	h := NewHarness(t, opt)
+	h := NewHarness(t, opt, WithTimeout(2*time.Second))
 	h.Start()
 	h.Settle()
 	h.Settle()
@@ -1527,9 +1564,8 @@ func TestHarnessWaitForTimeoutFailsTest(t *testing.T) {
 	if waitForTimeout != 10*time.Second {
 		t.Fatalf("default WaitFor timeout = %s, want 10s", waitForTimeout)
 	}
-	shortenWaitForTimeout(t, 100*time.Millisecond)
 	rec := newHarnessTB(t)
-	h := newHarness(rec)
+	h := newHarness(rec, WithTimeout(100*time.Millisecond))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

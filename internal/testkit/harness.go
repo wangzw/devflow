@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/core/coretest"
 	speeddb "github.com/vislake/speed/pkg/db"
 	sqlite "github.com/vislake/speed/pkg/db/sqlite"
 	"github.com/vislake/speed/pkg/observability"
@@ -50,11 +51,12 @@ const (
 	projectRoutePath          = "/api/v1/projects"
 )
 
-var (
-	settleTimeout       = 10 * time.Second
-	waitForTimeout      = 10 * time.Second
-	harnessPollInterval = 5 * time.Millisecond
+const (
+	settleTimeout  = 10 * time.Second
+	waitForTimeout = 10 * time.Second
 )
+
+var harnessPollInterval = 5 * time.Millisecond
 
 // Harness assembles the devflow service in the current process with a manual
 // clock, a fake GitHub server and a sandbox git environment. One test creates
@@ -948,8 +950,9 @@ func (h *Harness) inFlightDescription() string {
 // Settle waits in real time until Instance.Idle is true and no request issued
 // through Session or Connect is still running, checks both a second time
 // immediately, and returns when the second check also holds. It fails the test
-// after ten seconds, or after the limit set with WithTimeout, writing every
-// worker.Idler's type and Idle result and the unfinished requests.
+// after ten seconds widened by coretest.Scale, or after the limit set with
+// WithTimeout, which is used as given, writing every worker.Idler's type and
+// Idle result and the unfinished requests.
 func (h *Harness) Settle() {
 	h.t.Helper()
 	h.mu.Lock()
@@ -980,7 +983,7 @@ func (h *Harness) waitLimit(defaultLimit time.Duration) time.Duration {
 	if h.opts.timeout > 0 {
 		return h.opts.timeout
 	}
-	return defaultLimit
+	return coretest.Scale(defaultLimit)
 }
 
 func (h *Harness) settleReady(inst *host.Instance) bool {
@@ -1006,8 +1009,9 @@ func (h *Harness) failSettle(limit time.Duration) {
 }
 
 // WaitFor waits in real time until cond returns true, failing the test after
-// ten seconds, or after the limit set with WithTimeout, with what. It is for
-// tests that intentionally hold the service where Settle cannot advance.
+// ten seconds widened by coretest.Scale, or after the limit set with WithTimeout,
+// which is used as given, with what. It is for tests that intentionally hold the
+// service where Settle cannot advance.
 func (h *Harness) WaitFor(what string, cond func() bool) {
 	h.t.Helper()
 	if cond == nil {

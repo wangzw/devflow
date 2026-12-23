@@ -95,8 +95,9 @@ func WithClockStart(start time.Time) Option {
 	return func(o *options) { o.clockStart = start }
 }
 
-// WithTimeout sets the real-time limit for Settle and WaitFor. The default is
-// ten seconds; a non-positive duration keeps the default.
+// WithTimeout sets the real-time limit for Settle and WaitFor. A positive
+// duration is used as given, without scaling; a non-positive duration keeps the
+// default of ten seconds widened at call time by coretest.Scale.
 func WithTimeout(limit time.Duration) Option {
 	return func(o *options) { o.timeout = limit }
 }
