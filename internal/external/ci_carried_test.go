@@ -1444,3 +1444,90 @@ func TestCIHistoryCarriedListedRunsBlockEarlyConclusion(t *testing.T) {
 		t.Errorf("attempts for cCarried = %+v, want two", attempts)
 	}
 }
+
+func TestCIHistoryCarriedUnfinishedRecheckWaitsForListing(t *testing.T) {
+	t.Parallel()
+
+	day := 24 * time.Hour
+	r1Created := ciAt(0).Add(-40 * day)
+	r2Created := r1Created.Add(10 * time.Minute)
+	r1End := ciAt(5)
+	r2End := ciAt(10)
+	r1URL := ciRunURL("example/app", 100)
+	r2URL := ciRunURL("example/app", 102)
+
+	h := newCICarriedHarness(t, func(t *testing.T, db *gorm.DB, id ProjectID) {
+		insertCIOldTargetCI(t, db, id, ciOldTargetCI{
+			Commit: "cCarried", Attempt: 1, Announced: 0, Run: 100,
+			Started: r1Created, Created: r1Created, URL: r1URL,
+		})
+		insertCIOldPosition(t, db, id, ciCarriedOldPositionKeys(nil), "", "")
+	})
+	seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+		Run: 100, Attempt: 1, Commit: "cCarried", CreatedAt: r1Created, StartedAt: r1Created,
+		FinishedAt: r1End, Conclusion: "failure", FailedJobs: []string{"unit"}, URL: r1URL,
+	})
+	h.setRun(ciFakeRun(100, "CI", "main", "cCarried", "completed", "failure", 1,
+		r1Created, r1Created, r1End, r1URL, ciFakeJob("unit", "completed", "failure", r1End)))
+	h.setRun(ciFakeRun(102, "CI", "main", "cCarried", "completed", "failure", 1,
+		r2Created, r2Created, r2End, r2URL, ciFakeJob("unit", "completed", "failure", r2End)))
+	h.proxy.setFail(func(r *http.Request) bool {
+		return r.URL.Query().Get("head_sha") == "cCarried"
+	})
+
+	mustRunCICarriedRound(t, h)
+	ciAssertChanges(t, h.m, nil)
+	carried := ciCarriedRows(t, h.m, h.id)["cCarried"]
+	if carried.Listing != "" || carried.ListFailures != 1 {
+		t.Errorf("carried after failed listing = %+v, want open with one failure", carried)
+	}
+	if facts := h.facts(); facts.CIFailure != nil {
+		t.Errorf("failure after carried recheck = %+v, want none", facts.CIFailure)
+	}
+
+	h.proxy.setFail(nil)
+	h.advanceTo(ciAt(20))
+	mustRunCICarriedRound(t, h)
+	ciAssertChanges(t, h.m, []ciWantChange{
+		ciWant(ChangeTargetCIFailed, r1End, TargetCIFailedData{
+			Commit: "cCarried", Failed: []string{"unit"}, URL: r1URL,
+		}),
+		ciWant(ChangeTargetCIFinished, r2End, TargetCIFinishedData{
+			Commit: "cCarried", Attempt: 1, StartedAt: r1Created, FinishedAt: r2End,
+		}),
+	})
+	if got := ciCarriedRows(t, h.m, h.id); len(got) != 0 {
+		t.Errorf("carried rows = %+v, want cCarried deleted", got)
+	}
+	if rows := ciCarriedTracked(t, h.m, h.id); len(rows) != 0 {
+		t.Errorf("tracked = %+v, want none", rows)
+	}
+}
+
+func TestCIHistoryFoldCarriedUnfinishedRecheckDefersStagedAttempt(t *testing.T) {
+	t.Parallel()
+
+	baseline, since := ciHistoryBaselineTimes()
+	h := newCIFoldHarness(t, map[string]string{
+		ciBaselineKey: timeText(baseline),
+		ciSinceKey:    timeText(since),
+		ciRecheckKey:  ciRecheckPending,
+	})
+	seedCICarried(t, h.m, h.id, ciCarriedRow{
+		Commit: "cCarried", CreatedAt: ciAt(0), Listing: ciCarriedListingOpen,
+	})
+	url := ciRunURL(h.project, 100)
+	runFailed := ciFoldRun(100, "cCarried", "CI", 1, "completed", "failure", ciAt(0), ciAt(1), ciAt(5),
+		ciFoldJob("unit", "completed", "failure", ciAt(5)))
+	runFailed.URL = url
+	runActive := ciFoldRun(102, "cCarried", "CI", 1, "in_progress", "", ciAt(2), ciAt(3), ciAt(4))
+	seedCIAttempts(t, h.m, h.id, ciAttemptRow{
+		Run: 100, Attempt: 1, Commit: "cCarried", CreatedAt: ciAt(0), StartedAt: ciAt(1),
+		FinishedAt: ciAt(5), Conclusion: "failure", FailedJobs: []string{"unit"}, URL: url,
+	})
+	applyCIFoldPlan(t, h, ciFoldPlan{
+		Target: "main", SnapshotRuns: []ciRun{runFailed, runActive}, SnapshotComplete: true,
+		CurrentRuns: []ciRun{runFailed, runActive},
+	})
+	ciAssertChanges(t, h.m, nil)
+}
