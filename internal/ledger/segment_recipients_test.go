@@ -1,9 +1,12 @@
 package ledger
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 )
 
@@ -95,6 +98,16 @@ func TestUnitsOfSegmentCommitMatching(t *testing.T) {
 		want := []ItemID{}
 		if got := r.query(r.project, unitsSegmentBranch, "3333333333333333333333333333333333333333"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("UnitsOfSegment with different commit = %v, want %v", got, want)
+		}
+	})
+	t.Run("case-sensitive commit", func(t *testing.T) {
+		for _, commit := range []string{
+			strings.ToUpper(unitsSegmentAbbrevFullCommit),
+			strings.ToUpper(unitsSegmentShortCommit),
+		} {
+			if got := r.query(r.project, unitsSegmentBranch, commit); len(got) != 0 {
+				t.Fatalf("UnitsOfSegment with uppercase commit %q = %v, want empty", commit, got)
+			}
 		}
 	})
 	t.Run("empty commit", func(t *testing.T) {
@@ -245,6 +258,29 @@ func TestUnitsOfSegmentNoMatch(t *testing.T) {
 	}
 	if got == nil || len(got) != 0 {
 		t.Fatalf("UnitsOfSegment with no items = %#v, want non-nil empty slice", got)
+	}
+}
+
+func TestUnitsOfSegmentDatabaseError(t *testing.T) {
+	t.Parallel()
+	r := newUnitsSegmentRig(t)
+	if err := r.f.db.Create(&itemRow{ProjectID: r.project, Kind: KindUnit, Title: "unit"}).Error; err != nil {
+		t.Fatalf("creating unit: %v", err)
+	}
+	if err := r.f.db.Exec("DROP TABLE events").Error; err != nil {
+		t.Fatalf("dropping events table: %v", err)
+	}
+
+	got, err := r.svc.UnitsOfSegment(r.f.db, r.project, unitsSegmentBranch, unitsSegmentFullCommit)
+	if err == nil {
+		t.Fatalf("UnitsOfSegment with missing events table succeeded: %v", got)
+	}
+	var appErr *apperr.Error
+	if errors.As(err, &appErr) {
+		t.Fatalf("UnitsOfSegment error is apperr.Error: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("UnitsOfSegment error returned results: %v", got)
 	}
 }
 
