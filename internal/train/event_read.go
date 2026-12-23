@@ -107,6 +107,15 @@ func (s *Service) ReadEvents(ctx context.Context, q EventsQuery) (EventsPage, er
 		if txErr != nil {
 			return EventsPage{}, readProblemFromError(s, ctx, "reading events", txErr)
 		}
+		if params.wait > 0 && actorDone(actor) {
+			if err := ctx.Err(); err != nil {
+				return EventsPage{}, contextProblem(s, err)
+			}
+			if len(page.Events) > 0 {
+				return page, nil
+			}
+			return EventsPage{}, readEventsActorStoppedProblem()
+		}
 		if len(page.Events) > 0 || params.wait == 0 || timedOut ||
 			(params.untilProvided && loopLatest >= params.until) {
 			return page, nil
@@ -131,7 +140,7 @@ func (s *Service) ReadEvents(ctx context.Context, q EventsQuery) (EventsPage, er
 		case <-ctx.Done():
 			return EventsPage{}, contextProblem(s, ctx.Err())
 		case <-actor.done:
-			return EventsPage{}, readEventsActorStoppedProblem()
+			// Re-read the target and events before reporting stopping.
 		}
 	}
 }
@@ -178,6 +187,18 @@ func parseReadEventsQuery(q EventsQuery, latest int64) (eventsReadParams, *apper
 		params.untilProvided = true
 	}
 	return params, nil
+}
+
+func actorDone(a *targetActor) bool {
+	if a == nil {
+		return true
+	}
+	select {
+	case <-a.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func readEventsActorStoppedProblem() *apperr.Error {

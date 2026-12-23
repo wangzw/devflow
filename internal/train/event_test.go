@@ -2,6 +2,7 @@ package train
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -401,6 +402,9 @@ func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 	if got, want := wi1MapKeys(blockedFlat), []string{"at", "blocked_by", "detail", "id", "schema_version", "segment_id", "target", "type"}; !slices.Equal(got, want) {
 		t.Errorf("segment_blocked Event JSON keys = %v, want %v: %s", got, want, blockedEncoded)
 	}
+	if blockedFlat["segment_id"] != float64(42) || blockedFlat["blocked_by"] != "branch_protected" || blockedFlat["detail"] != "rejected" {
+		t.Errorf("segment_blocked Event JSON values = %v, want segment_id 42 blocked_by branch_protected detail rejected: %s", blockedFlat, blockedEncoded)
+	}
 	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
 		if _, ok := blockedFlat[internal]; ok {
 			t.Errorf("segment_blocked Event JSON includes internal field %q: %s", internal, blockedEncoded)
@@ -426,6 +430,9 @@ func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 	capacityFlat := wi1Decode(t, capacityEncoded)
 	if got, want := wi1MapKeys(capacityFlat), []string{"at", "capacity", "id", "open", "schema_version", "target", "type"}; !slices.Equal(got, want) {
 		t.Errorf("target_capacity_available Event JSON keys = %v, want %v: %s", got, want, capacityEncoded)
+	}
+	if capacityFlat["open"] != float64(2) || capacityFlat["capacity"] != float64(3) {
+		t.Errorf("target_capacity_available Event JSON values = %v, want open 2 capacity 3: %s", capacityFlat, capacityEncoded)
 	}
 	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
 		if _, ok := capacityFlat[internal]; ok {
@@ -554,6 +561,51 @@ func TestEventPayloadStructs(t *testing.T) {
 	}
 	if got, want := wi1MapKeys(wi1Decode(t, capacityFull)), []string{"capacity", "open", "schema_version", "target"}; !slices.Equal(got, want) {
 		t.Errorf("TargetCapacityAvailablePayload keys = %v, want %v", got, want)
+	}
+}
+
+// TestEventReadRoundTripNonZeroUnionFields checks stored blocked and capacity rows keep their nonzero JSON values through ReadEvents.
+func TestEventReadRoundTripNonZeroUnionFields(t *testing.T) {
+	env := newEventsTestEnv(t, nil)
+	at := env.now
+	storeTestAppend(t, env.db, env.svc.store, env.repo, "main",
+		EventDraft{
+			Type: eventTypeSegmentBlocked,
+			At:   at,
+			Payload: SegmentBlockedPayload{
+				Target: "main", SchemaVersion: 1, SegmentID: 42, BlockedBy: "branch_protected", Detail: "rejected",
+			},
+		},
+		EventDraft{
+			Type: eventTypeTargetCapacityAvailable,
+			At:   at.Add(time.Second),
+			Payload: TargetCapacityAvailablePayload{
+				Target: "main", SchemaVersion: 1, Open: 2, Capacity: 3,
+			},
+		},
+	)
+	page, err := env.svc.ReadEvents(context.Background(), EventsQuery{Target: "main", Since: readEventsInt64Ptr(0)})
+	if err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if len(page.Events) != 2 {
+		t.Fatalf("events = %d, want 2", len(page.Events))
+	}
+	blockedRaw, err := json.Marshal(page.Events[0])
+	if err != nil {
+		t.Fatalf("marshalling segment_blocked: %v", err)
+	}
+	blockedFlat := wi1Decode(t, blockedRaw)
+	if blockedFlat["segment_id"] != float64(42) || blockedFlat["blocked_by"] != "branch_protected" || blockedFlat["detail"] != "rejected" {
+		t.Errorf("segment_blocked JSON values = %v: %s", blockedFlat, blockedRaw)
+	}
+	capacityRaw, err := json.Marshal(page.Events[1])
+	if err != nil {
+		t.Fatalf("marshalling target_capacity_available: %v", err)
+	}
+	capacityFlat := wi1Decode(t, capacityRaw)
+	if capacityFlat["open"] != float64(2) || capacityFlat["capacity"] != float64(3) {
+		t.Errorf("target_capacity_available JSON values = %v: %s", capacityFlat, capacityRaw)
 	}
 }
 
