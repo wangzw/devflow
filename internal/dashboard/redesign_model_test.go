@@ -57,8 +57,10 @@ func evaluateRedesignModelChecks(t *testing.T, ctx context.Context, body string)
     const b = JSON.stringify(expected);
     if (a !== b) failures.push(message + ": got " + a + ", expected " + b);
   };
-  const mod = await import("/redesign/model.js");
   const trainsMod = await import("/trains.js");
+  const trainsLoader = await import("/redesign/trains-loader.js");
+  await trainsLoader.loadTrains();
+  const mod = await import("/redesign/model.js");
 `
 	const suffix = `
   return { failures: failures, checks: checks };
@@ -590,6 +592,61 @@ check(Number.isNaN(shelvedModel.shelved[2].firstFailedAtMs) && Number.isNaN(shel
 check(shelvedModel.shelved[2].firstFailedAt === "bad" && shelvedModel.shelved[2].lastFailedAt === "", "shelved text fallback");
 eq(shelvedModel.attention.filter((item) => item.key === "shelved").map((item) => item.count), [3], "shelved attention when present");
 `)
+}
+
+func TestRedesignTrainsLoaderFallbackAndDelegation(t *testing.T) {
+	ctx := openRedesignModelTestPage(t, "UTC")
+	got := homepageEval[struct {
+		BeforeFleet     map[string]string `json:"beforeFleet"`
+		BeforeView      map[string]string `json:"beforeView"`
+		BeforeDuration  string            `json:"beforeDuration"`
+		BeforeLandings  int               `json:"beforeLandings"`
+		Loaded          bool              `json:"loaded"`
+		SameModule      bool              `json:"sameModule"`
+		MatchesFleet    bool              `json:"matchesFleet"`
+		MatchesView     bool              `json:"matchesView"`
+		MatchesDuration bool              `json:"matchesDuration"`
+		MatchesLandings bool              `json:"matchesLandings"`
+	}](t, ctx, `(async () => {
+  const loader = await import("/redesign/trains-loader.js");
+  const fleetEntry = { phase: "running", paused: false, broken: false };
+  const view = { phase: "running", paused: null, breakage: null };
+  const report = { targets: [{ target: "main", landed: [{
+    segment_id: 1, tag: "v1", landed_at: "2026-12-20T11:00:00Z", duration_seconds: 90,
+  }] }] };
+  const beforeFleet = loader.fleetStatus(fleetEntry);
+  const beforeView = loader.trainViewStatus(view);
+  const beforeDuration = loader.formatTrainDuration(90);
+  const beforeLandings = loader.collectRecentLandings(report);
+  const mod = await loader.loadTrains();
+  const trains = await import("/trains.js");
+  const afterFleet = loader.fleetStatus(fleetEntry);
+  const afterView = loader.trainViewStatus(view);
+  const afterDuration = loader.formatTrainDuration(90);
+  const afterLandings = loader.collectRecentLandings(report);
+  return {
+    beforeFleet,
+    beforeView,
+    beforeDuration,
+    beforeLandings: beforeLandings.length,
+    loaded: Boolean(mod),
+    sameModule: mod === trains,
+    matchesFleet: JSON.stringify(afterFleet) === JSON.stringify(trains.fleetStatus(fleetEntry)),
+    matchesView: JSON.stringify(afterView) === JSON.stringify(trains.trainViewStatus(view)),
+    matchesDuration: afterDuration === trains.formatTrainDuration(90),
+    matchesLandings: JSON.stringify(afterLandings) === JSON.stringify(trains.collectRecentLandings(report)),
+  };
+})()`)
+	if got.BeforeFleet["key"] != "unknown" || got.BeforeFleet["label"] != "Disconnected" ||
+		got.BeforeView["key"] != "unknown" || got.BeforeView["label"] != "Disconnected" ||
+		got.BeforeDuration != "—" || got.BeforeLandings != 0 {
+		t.Errorf("unloaded fallback = fleet %v view %v duration %q landings %d, want safe neutral fallback",
+			got.BeforeFleet, got.BeforeView, got.BeforeDuration, got.BeforeLandings)
+	}
+	if !got.Loaded || !got.SameModule || !got.MatchesFleet || !got.MatchesView ||
+		!got.MatchesDuration || !got.MatchesLandings {
+		t.Errorf("loaded delegation = %+v, want loaded module delegation to trains.js", got)
+	}
 }
 
 func TestRedesignModelObserveAttentionAndActivity(t *testing.T) {

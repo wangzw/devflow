@@ -531,6 +531,8 @@ func TestRedesignI18n(t *testing.T) {
 		ctx := openHomepageShellPageInTimezone(t, "UTC")
 		got := homepageEval[redesignModelI18nResult](t, ctx, `(async () => {
 			const trainsMod = await import("/trains.js");
+			const trainsLoader = await import("/redesign/trains-loader.js");
+			await trainsLoader.loadTrains();
 			const mod = await import("/redesign/model.js");
 			const i18n = await import("/shared/i18n.js");
 `+redesignModelFixtureJS+`

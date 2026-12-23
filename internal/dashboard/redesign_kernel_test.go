@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chromedp/chromedp"
 
@@ -1875,6 +1876,147 @@ func TestRedesignKernel(t *testing.T) {
 `)
 	})
 
+	t.Run("retry error stays for collapsed target with existing detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetBusy = true;
+  let trainMode = "ok";
+  let heldMain = null;
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (trainMode === "hold") {
+        const pending = pendingResponse(call);
+        heldMain = { call, pending };
+        return pending;
+      }
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(urlTarget(url)));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([fleetTarget("main", fleetBusy ? 1 : 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  const details = () => document.querySelector('[data-key="train:example/app:main"] details');
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main", "initial detail loaded");
+  eq(details().open, false, "target starts collapsed");
+
+  fleetBusy = false;
+  trainMode = "fail";
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detailError.includes("Observe request failed"), "collapsed detail error recorded");
+  eq(details().open, false, "target stays collapsed after error");
+
+  trainMode = "hold";
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(heldMain), "retry request pending");
+  check(targetOf("main").detailError.includes("Observe request failed"), "retry pending preserves collapsed detail error");
+  eq(h.ctx.model.trains[0].stale, true, "retry pending preserves collapsed detail stale");
+  eq(details().open, false, "collapsed target remains closed");
+  heldMain.call.resolve(jsonResponse(200, trainBody("main")));
+  heldMain = null;
+  await h.flush();
+  eq(targetOf("main").detailError, "", "successful retry clears collapsed detail error");
+  eq(h.ctx.model.trains[0].stale, false, "successful retry clears collapsed detail stale");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("retry error stays for expanded target without detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetBusy = true;
+  let trainMode = "fail";
+  let heldMain = null;
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (trainMode === "hold") {
+        const pending = pendingResponse(call);
+        heldMain = { call, pending };
+        return pending;
+      }
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(urlTarget(url)));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([fleetTarget("main", fleetBusy ? 1 : 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  check(targetOf("main").detail === null, "initial detail request failed without detail");
+  check(targetOf("main").detailError.includes("Observe request failed"), "initial error recorded");
+  const details = document.querySelector('[data-key="train:example/app:main"] details');
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  eq(details.open, true, "target expanded without detail");
+  check(targetOf("main").detail === null, "expanded target still has no detail");
+  check(targetOf("main").detailError.includes("Observe request failed"), "expanded target keeps error");
+
+  fleetBusy = false;
+  trainMode = "hold";
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(heldMain), "expanded target retry pending");
+  check(targetOf("main").loading === true, "expanded retry pending loading");
+  check(targetOf("main").detail === null, "expanded target still lacks detail while pending");
+  check(targetOf("main").detailError.includes("Observe request failed"), "expanded retry pending preserves error");
+  eq(h.ctx.model.trains[0].stale, true, "expanded retry pending preserves stale");
+  heldMain.call.resolve(jsonResponse(200, trainBody("main")));
+  heldMain = null;
+  await h.flush();
+  eq(targetOf("main").detailError, "", "expanded successful retry clears error");
+  eq(h.ctx.model.trains[0].stale, false, "expanded successful retry clears stale");
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main",
+    "expanded retry loads detail");
+  await h.cleanup();
+`)
+	})
+
 	t.Run("fleet failure still refreshes retained expanded detail", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
   let fleetMode = "ok";
@@ -3509,7 +3651,7 @@ func TestRedesignKernel(t *testing.T) {
 
 	t.Run("trains module load failure keeps the shell usable and retries on refresh", func(t *testing.T) {
 		failureCtx, attempts := openRedesignTrainsFailureTestPage(t)
-		evaluateRedesignKernelChecksRaw(t, failureCtx, `
+		if !homepageEval[bool](t, failureCtx, redesignKernelHarnessPrefix+`
   const nowMod = await import("/redesign/views/now.js");
   const nowViews = (harness) => [{
     key: nowMod.nowView.key,
@@ -3533,57 +3675,238 @@ func TestRedesignKernel(t *testing.T) {
     }),
   });
   const controller = h.create({ views: nowViews(h) });
+  globalThis.__devflowTrainsFailure = { h, controller };
   controller.start();
-  const tick = () => new Promise((resolve) => {
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => resolve();
-    channel.port2.postMessage(null);
-  });
-  const settle = async (ready) => {
-    for (let index = 0; index < 120; index += 1) {
-      await h.flush();
-      if (ready && ready()) return true;
-      await tick();
-    }
-    return ready ? ready() : true;
-  };
-  await settle(() => {
-    const panel = document.getElementById("trains");
-    return Boolean(panel && panel.textContent.includes("Trains data unavailable."));
-  });
+  return true;
+})()`) {
+			t.Fatal("failed to start trains failure harness")
+		}
+		waitFor := func(label, condition string) {
+			t.Helper()
+			waitCtx, cancel := context.WithTimeout(failureCtx, 10*time.Second)
+			defer cancel()
+			err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
+				ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](condition))
+				if err != nil {
+					return false, err
+				}
+				return ok, nil
+			})
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", label, err)
+			}
+		}
+
+		waitFor("trains unavailable fallback", `(() => {
+  const state = globalThis.__devflowTrainsFailure;
+  if (!state) return false;
+  const status = document.getElementById("status");
+  const panel = document.getElementById("trains");
+  const flight = document.getElementById("flight");
+  return Boolean(status && status.dataset.state === "ok" &&
+    panel && panel.querySelectorAll(".empty").length === 1 &&
+    panel.querySelector(".empty").textContent === "Trains data unavailable." &&
+    panel.textContent.includes("Trains data unavailable.") &&
+    flight && flight.textContent.includes("Unit 1") &&
+    state.h.dashboardCalls().length === 1 &&
+    state.h.observeCalls().length === 0);
+})()`)
+		if got := attempts.Load(); got != 1 {
+			t.Errorf("trains.js requests after initial failure = %d, want 1", got)
+		}
+
+		evaluateRedesignKernelChecksRaw(t, failureCtx, `
+  const state = globalThis.__devflowTrainsFailure;
+  const h = state.h;
   check(document.getElementById("status").dataset.state === "ok", "status stays ok on module failure");
   const flight = document.getElementById("flight");
   check(Boolean(flight) && flight.textContent.includes("Unit 1"), "other Now blocks usable on module failure");
   const trains = document.getElementById("trains");
-  check(Boolean(trains) && trains.textContent.includes("Trains data unavailable."),
+  eq(trains.querySelectorAll(".empty").length, 1, "single unavailable fallback");
+  eq(trains.querySelector(".empty").textContent, "Trains data unavailable.",
     "trains module failure shows unavailable fallback");
-  check(Boolean(trains) && !trains.textContent.includes("Train status unavailable") &&
+  check(!trains.textContent.includes("Train status unavailable") &&
     !trains.textContent.includes("Recent landings unavailable") &&
     !trains.textContent.includes("HTTP"), "module failure hides internal markers");
-  eq(h.observeCalls().length, 0, "module failure makes no observe calls");
+  eq(h.dashboardCalls().length, 1, "initial dashboard count");
+  eq(h.observeCalls().length, 0, "module failure makes zero observe calls");
+  eq(h.fleetCalls().length, 0, "module failure makes zero fleet calls");
+  eq(h.reportCalls().length, 0, "module failure makes zero report calls");
+  eq(h.trainCalls().length, 0, "module failure makes zero detail calls");
+  state.controller.refreshNow();
+`)
 
-  const dashboardBefore = h.dashboardCalls().length;
-  controller.refreshNow();
-  await settle(() => {
-    const panel = document.getElementById("trains");
-    return Boolean(panel && panel.textContent.includes("main") &&
-      panel.textContent.includes("Running"));
-  });
-  eq(h.dashboardCalls().length, dashboardBefore + 1, "refresh requests a new dashboard");
-  check(h.fleetCalls().length >= 1 && h.reportCalls().length >= 1,
-    "refresh retries trains module and observe requests");
+		waitFor("trains retry recovery", `(() => {
+  const state = globalThis.__devflowTrainsFailure;
+  if (!state) return false;
+  const panel = document.getElementById("trains");
+  const flight = document.getElementById("flight");
+  return Boolean(panel && panel.textContent.includes("main") &&
+    panel.textContent.includes("Running") &&
+    !panel.textContent.includes("Trains data unavailable.") &&
+    panel.querySelectorAll("article.train").length === 1 &&
+    panel.querySelector(".train-head .muted").textContent === "0 open, 0 failed" &&
+    flight && flight.textContent.includes("Unit 1") &&
+    state.h.dashboardCalls().length === 2 &&
+    state.h.observeCalls().length === 2);
+})()`)
+
+		evaluateRedesignKernelChecksRaw(t, failureCtx, `
+  const state = globalThis.__devflowTrainsFailure;
+  const h = state.h;
   const recovered = document.getElementById("trains");
-  check(recovered && recovered.textContent.includes("main") &&
-    recovered.textContent.includes("Running"), "trains data appears after retry");
-  check(recovered && !recovered.textContent.includes("Trains data unavailable."),
-    "unavailable fallback clears after retry");
+  check(recovered.textContent.includes("main") && recovered.textContent.includes("Running"),
+    "trains data appears after retry");
+  eq(recovered.querySelectorAll("article.train").length, 1, "recovered target count");
+  eq(recovered.querySelector(".train-head .muted").textContent, "0 open, 0 failed",
+    "recovered target queue");
+  check(!recovered.textContent.includes("Trains data unavailable."), "unavailable fallback clears after retry");
+  check(!recovered.textContent.includes("HTTP") &&
+    !recovered.textContent.includes("urn:devflow") &&
+    !recovered.textContent.includes("Request failed"), "recovered train panel hides internal text");
   check(document.getElementById("flight").textContent.includes("Unit 1"),
     "other blocks remain usable after retry");
+  eq(h.dashboardCalls().length, 2, "retry dashboard call count");
+  eq(h.fleetCalls().length, 1, "retry fleet call count");
+  eq(h.reportCalls().length, 1, "retry report call count");
+  eq(h.observeCalls().length, 2, "retry observe call count");
+  eq(h.trainCalls().length, 0, "retry detail call count");
   await h.cleanup();
 `)
 		if got := attempts.Load(); got != 2 {
 			t.Errorf("trains.js requests = %d, want first failure and one refresh retry", got)
 		}
+	})
+	t.Run("fleet failure refreshes collapsed target with existing detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetMode = "ok";
+  let fleetBusy = true;
+  let trainHead = "head-main-v1";
+  const requested = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      const name = urlTarget(url);
+      requested.push(name);
+      return jsonResponse(200, { ...trainBody(name), head: trainHead });
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (fleetMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, fleetBody([fleetTarget("main", fleetBusy ? 1 : 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  const details = () => document.querySelector('[data-key="train:example/app:main"] details');
+  eq(targetOf("main").detail.head, "head-main-v1", "initial detail loaded");
+  eq(details().open, false, "target starts collapsed");
+
+  fleetBusy = false;
+  trainHead = "head-main-v2";
+  controller.refreshNow();
+  await h.flush();
+  eq(targetOf("main").detail.head, "head-main-v2", "idle collapsed detail refreshed");
+  eq(details().open, false, "target remains collapsed");
+
+  fleetMode = "fail";
+  trainHead = "head-main-v3";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].fleetError, "Observe request failed (HTTP 500)", "fleet failure recorded");
+  eq(requested.slice(), ["main", "main", "main"], "collapsed existing detail requested on fleet failure");
+  eq(targetOf("main").detail.head, "head-main-v3", "collapsed existing detail updated during fleet failure");
+  eq(details().open, false, "collapsed target stays closed after fleet failure");
+  eq(h.ctx.model.trains[0].stale, true, "fleet failure keeps stale");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("fleet failure refreshes expanded target without detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetMode = "ok";
+  let fleetBusy = true;
+  let trainMode = "fail";
+  const requested = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      const name = urlTarget(url);
+      requested.push(name);
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(name));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (fleetMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, fleetBody([fleetTarget("main", fleetBusy ? 1 : 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  const details = document.querySelector('[data-key="train:example/app:main"] details');
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  eq(details.open, true, "target expanded without detail");
+  check(targetOf("main").detail === null, "target detail still missing");
+
+  fleetBusy = false;
+  controller.refreshNow();
+  await h.flush();
+  eq(targetOf("main").open_segments, 0, "retained fleet target is idle");
+  check(targetOf("main").detail === null, "idle expanded target detail failed again");
+  const beforeFleetFailure = requested.length;
+  fleetMode = "fail";
+  trainMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].fleetError, "Observe request failed (HTTP 500)", "fleet failure recorded");
+  eq(requested.length, beforeFleetFailure + 1, "expanded missing detail requested on fleet failure");
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main",
+    "expanded missing detail loaded during fleet failure");
+  eq(details.open, true, "expanded target stays open after fleet failure");
+  eq(h.ctx.model.trains[0].stale, true, "fleet failure keeps stale");
+  await h.cleanup();
+`)
 	})
 
 	t.Run("view registry registers Now and keeps three empty entries", func(t *testing.T) {
