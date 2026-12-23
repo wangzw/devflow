@@ -63,8 +63,8 @@ func TestRedesignI18n(t *testing.T) {
 		}
 		body := catalogSource[start+len("export const ZH = {") : end]
 		matches := redesignZhEntryRE.FindAllStringSubmatch(body, -1)
-		if len(matches) != 519 {
-			t.Errorf("shared/locale-zh.js entry count = %d, want 519", len(matches))
+		if len(matches) != 534 {
+			t.Errorf("shared/locale-zh.js entry count = %d, want 534", len(matches))
 		}
 		entries := make(map[string]string, len(matches))
 		for _, match := range matches {
@@ -77,8 +77,8 @@ func TestRedesignI18n(t *testing.T) {
 			}
 			entries[key] = value
 		}
-		if len(entries) != 519 {
-			t.Errorf("shared/locale-zh.js unique key count = %d, want 519", len(entries))
+		if len(entries) != 534 {
+			t.Errorf("shared/locale-zh.js unique key count = %d, want 534", len(entries))
 		}
 		wantTerms := map[string]string{
 			"Unit": "单元", "Task": "任务", "Work item": "工作项", "Session": "会话",
@@ -185,8 +185,8 @@ func TestRedesignI18n(t *testing.T) {
 		if !slices.Equal(got.ZhExports, []string{"ZH"}) {
 			t.Errorf("shared/locale-zh.js exports = %v, want [ZH]", got.ZhExports)
 		}
-		if got.ZhKeyCount != 519 {
-			t.Errorf("ZH key count = %d, want 519", got.ZhKeyCount)
+		if got.ZhKeyCount != 534 {
+			t.Errorf("ZH key count = %d, want 534", got.ZhKeyCount)
 		}
 		if !got.ZhAllStrings {
 			t.Error("ZH has non-string or empty values")
