@@ -758,7 +758,7 @@ func (p ciFoldPlan) apply(w *snapshotWriter) error {
 		return err
 	}
 	for _, row := range trackedRows {
-		if row.Run == 0 || row.Commit == "" {
+		if row.Run == 0 || row.Commit == "" || !row.LastReadAt.IsZero() {
 			continue
 		}
 		if _, read := readRunIDs[row.Run]; read {
