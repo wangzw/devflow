@@ -421,11 +421,29 @@ func TestCallbackWaitDisconnectDuringCallback(t *testing.T) {
 	gw.fireDisconnected()
 	select {
 	case err := <-membersCh:
+		t.Fatalf("Members returned before callback finished after disconnect: %v", err)
+	default:
+	}
+	select {
+	case err := <-sendCh:
+		t.Fatalf("Send returned before callback finished after disconnect: %v", err)
+	default:
+	}
+	if _, err := svc.Members(context.Background()); !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("new Members() after disconnect = %v, want ErrNotRegistered", err)
+	}
+	if err := svc.Send(context.Background(), "member@broker#1", "hello"); !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("new Send() after disconnect = %v, want ErrNotRegistered", err)
+	}
+
+	close(release)
+	select {
+	case err := <-membersCh:
 		if !errors.Is(err, ErrNotRegistered) {
 			t.Fatalf("Members() error = %v, want ErrNotRegistered", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("Members did not return after disconnect")
+		t.Fatal("Members did not return after callback finished")
 	}
 	select {
 	case err := <-sendCh:
@@ -433,12 +451,11 @@ func TestCallbackWaitDisconnectDuringCallback(t *testing.T) {
 			t.Fatalf("Send() error = %v, want ErrNotRegistered", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("Send did not return after disconnect")
+		t.Fatal("Send did not return after callback finished")
 	}
 	if lists, sends := gw.callCounts(); lists != 0 || sends != 0 {
 		t.Fatalf("gateway called after disconnection: lists=%d sends=%d", lists, sends)
 	}
-	close(release)
 	svc.Stop()
 }
 
@@ -698,7 +715,24 @@ func TestMembersSendConcurrentCallbacksAndReregistration(t *testing.T) {
 	svc := testService(t, dir, clk, gw, logger, nil)
 	var callbackCount atomic.Int32
 	svc.OnRegistered(func() { callbackCount.Add(1) })
-	startAndRegister(t, svc, gw.fakeGateway)
+	callbacksDone := make(chan struct{}, 8)
+	svc.afterCallbacksHook = func() { callbacksDone <- struct{}{} }
+
+	svc.Start()
+	select {
+	case <-gw.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background registration did not call gateway.Register")
+	}
+	gw.fireRegistered(context.Background())
+	select {
+	case <-callbacksDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial registration callbacks did not finish")
+	}
+	if !svc.Registered() || callbackCount.Load() != 1 {
+		t.Fatalf("initial registration: Registered() = %v, callbacks = %d; want true, 1", svc.Registered(), callbackCount.Load())
+	}
 
 	done := make(chan struct{})
 	errCh := make(chan error, 8)
@@ -733,10 +767,15 @@ func TestMembersSendConcurrentCallbacksAndReregistration(t *testing.T) {
 	for cycle := 0; cycle < 5; cycle++ {
 		gw.fireDisconnected()
 		gw.fireRegistered(context.Background())
+		select {
+		case <-callbacksDone:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("re-registration %d callbacks did not finish", cycle)
+		}
 		want := int32(cycle + 2)
-		waitFor(t, "re-registration", func() bool {
-			return svc.Registered() && callbackCount.Load() == want
-		})
+		if !svc.Registered() || callbackCount.Load() != want {
+			t.Fatalf("re-registration %d: Registered() = %v, callbacks = %d; want true, %d", cycle, svc.Registered(), callbackCount.Load(), want)
+		}
 	}
 	close(done)
 	workers.Wait()

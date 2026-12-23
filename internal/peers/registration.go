@@ -76,19 +76,8 @@ func (s *service) handleDisconnected() {
 	if s.active != nil {
 		s.active.cancel()
 	}
-	s.resolveCallbackPhaseLocked(false)
-	s.mu.Unlock()
-}
-
-func (s *service) resolveCallbackPhaseLocked(registered bool) {
-	phase := s.callbackPhase
-	if phase == nil || phase.resolved {
-		return
-	}
-	phase.resolved = true
-	phase.registered = registered
 	s.callbackPhase = nil
-	close(phase.done)
+	s.mu.Unlock()
 }
 
 func (s *service) handleVersionMismatch() {
@@ -165,14 +154,23 @@ func (s *service) handleRegistered(ctx context.Context, gw gateway, ev registrat
 	}
 
 	s.mu.Lock()
-	if s.callbackPhase == phase {
-		succeeded := !s.stopped && ev.epoch == s.epoch && regCtx.Err() == nil && !phase.resolved
-		if succeeded {
-			s.registered = true
-		}
-		s.resolveCallbackPhaseLocked(succeeded)
+	succeeded := !s.stopped && ev.epoch == s.epoch && regCtx.Err() == nil && !phase.resolved
+	if succeeded {
+		s.registered = true
 	}
+	if !phase.resolved {
+		phase.resolved = true
+		phase.registered = succeeded
+		if s.callbackPhase == phase {
+			s.callbackPhase = nil
+		}
+		close(phase.done)
+	}
+	afterCallbacks := s.afterCallbacksHook
 	s.mu.Unlock()
+	if afterCallbacks != nil {
+		afterCallbacks()
+	}
 }
 
 func (s *service) joinWithBackoff(ctx context.Context, gw gateway, topic string) error {
