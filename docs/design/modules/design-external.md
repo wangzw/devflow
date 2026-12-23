@@ -793,7 +793,7 @@ git -C <clone> \
 | 目标分支的 CI 快照 | 已实现 | `internal/external/ci.go`、`internal/external/ci_rounds.go` |
 | 按历史增量读取评论和目标分支的 CI，CI 的跟踪表，定基线和 `ci.recheck` | 未实现 | — |
 | 从现有的库升级：评论去重表的迁移，`external_ci_carried` 和跟踪表的迁移，带过来的一轮按提交列出、`listing` 的三种取值和列举失败的记录、迁移记进跟踪表的 run 已经读不到时移出，`announced` 的更新，启动时为没有 `ci.baseline` 的项目定基线 | 未实现 | — |
-| `IssueComments`、`CommentedIssues` | 未实现 | — |
+| `IssueComments`、`CommentedIssues` | 已实现 | `internal/external/comments_query.go` |
 | 查提交和合并段 | 已实现 | `internal/external/resolve.go`、`internal/external/commits.go`、`internal/external/fetch.go` |
 | 改动规模 | 已实现 | `internal/external/size.go`、`internal/external/size_rules.go`、`internal/external/git/size.go` |
 | 改动身份 | 已实现 | `internal/external/identity.go`、`internal/external/git/identity.go` |

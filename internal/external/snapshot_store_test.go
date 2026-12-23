@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -788,6 +789,205 @@ func TestExternalIssueCommentsMigration(t *testing.T) {
 			t.Errorf("comments after third open = %+v, want %+v", got, wantAfterDelete)
 		}
 	})
+}
+
+// TestSnapshotMigrationCommentHistoryUpgrade checks that upgrading an old
+// database backfills a notified comment, removes comments.processed and reuses
+// the backfilled row: editing the old comment emits nothing, IssueComments
+// counts it, and a target branch change keeps the comment table and keys.
+func TestSnapshotMigrationCommentHistoryUpgrade(t *testing.T) {
+	t.Parallel()
+
+	oldStart := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	oldCommentAt := oldStart.Add(time.Minute)
+	oldSince := oldCommentAt.Add(time.Second)
+	startupAt := oldStart.Add(time.Hour)
+	const (
+		repoID     = 77
+		project    = "example/old"
+		oldIssue   = 7
+		oldComment = 1
+	)
+
+	files := fstest.MapFS{}
+	for _, name := range []string{"0001_projects.sql", "0002_observation.sql", "0003_issue_metadata.sql"} {
+		body, err := fs.ReadFile(migrationFiles, "migrations/sqlite/"+name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		files["sqlite/"+name] = &fstest.MapFile{Data: body}
+	}
+	oldModule := core.Module{
+		Name:      ModuleName,
+		Resources: []any{speeddb.Migrations{FS: files}},
+	}
+	dir := t.TempDir()
+	first := &fixedTempDirTB{TB: t, dir: dir}
+	t.Cleanup(first.runCleanups)
+	firstDB := dbtest.Open(first, oldModule)
+	exec := func(db *gorm.DB, query string, args ...any) {
+		t.Helper()
+		if err := db.Exec(query, args...).Error; err != nil {
+			t.Fatalf("exec %q: %v", query, err)
+		}
+	}
+	exec(firstDB, `INSERT INTO projects (repo_id, name, target, baseline, clone, registered_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		repoID, project, "main", "base", "/clone-old", timeText(oldStart))
+	var id ProjectID
+	if err := firstDB.Raw(`SELECT id FROM projects WHERE repo_id = ?`, repoID).Scan(&id).Error; err != nil {
+		t.Fatalf("read project id: %v", err)
+	}
+	positions, err := encodePositions(map[string]string{
+		commentsSinceKey:     oldSince.Format(time.RFC3339),
+		"comments.processed": fmt.Sprintf(`{"%d":"%s"}`, oldComment, oldCommentAt.Format(time.RFC3339)),
+	})
+	if err != nil {
+		t.Fatalf("encode old positions: %v", err)
+	}
+	exec(firstDB, `INSERT INTO external_positions (project_id, source, positions) VALUES (?, ?, ?)`,
+		id, string(SourceGitHub), positions)
+	commentData := fmt.Sprintf(
+		`{"issue":%d,"comment_id":%d,"author":"commenter","body":"old comment","url":"https://github.com/%s/issues/%d#issuecomment-%d"}`,
+		oldIssue, oldComment, project, oldIssue, oldComment,
+	)
+	exec(firstDB, `INSERT INTO external_changes (seq, project_id, kind, at, data) VALUES (?, ?, ?, ?, ?)`,
+		1, id, ChangeIssueComment, timeText(oldCommentAt), commentData)
+	first.runCleanups()
+
+	clk := testclock.New(oldCommentAt)
+	server := fakegithub.New(t, clk.Now)
+	server.SetRepo(project, fakegithub.Repo{})
+	server.SetIssue(project, fakegithub.Issue{Number: oldIssue, Title: "old issue", CreatedAt: oldStart, UpdatedAt: oldStart})
+	server.AddComment(project, oldIssue, "old comment")
+	clk.Reset(startupAt)
+	opts := Options{Clock: clk, PollInterval: time.Minute, GitHubAPI: server.URL(), GH: testdataGH(t)}
+	second := &fixedTempDirTB{TB: t, dir: dir}
+	t.Cleanup(second.runCleanups)
+	db := dbtest.Open(second, Module(opts))
+	m := newModule(opts, db)
+	m.registerComments()
+	p := commentPart(t, m)
+
+	wantRows := []issueCommentRow{
+		{ProjectID: id, CommentID: oldComment, Issue: oldIssue, CreatedAt: timeText(oldCommentAt), Seq: 1},
+	}
+	keys, err := readPositionKeys(db, id)
+	if err != nil {
+		t.Fatalf("readPositionKeys after migration: %v", err)
+	}
+	if got := keys[commentsSinceKey]; got != oldSince.Format(time.RFC3339) {
+		t.Errorf("comments.since after migration = %q, want %q", got, oldSince.Format(time.RFC3339))
+	}
+	if got, ok := keys["comments.processed"]; ok {
+		t.Errorf("comments.processed after migration = %q, want removed", got)
+	}
+	if got, ok := keys[commentsBaselineKey]; ok {
+		t.Errorf("comments.baseline after migration = %q, want absent", got)
+	}
+	if got := readIssueCommentRows(t, db); !reflect.DeepEqual(got, wantRows) {
+		t.Fatalf("backfilled comments = %+v, want %+v", got, wantRows)
+	}
+
+	if err := runPart(t, m, id, p); err != nil {
+		t.Fatalf("run comments part after upgrade: %v", err)
+	}
+	reqs := server.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests after first upgrade round = %d, want 1", len(reqs))
+	}
+	if got := requestQuery(t, reqs[0]).Get("since"); got != oldSince.Format(time.RFC3339) {
+		t.Errorf("first upgrade request since = %q, want %q", got, oldSince.Format(time.RFC3339))
+	}
+	keys, err = readPositionKeys(db, id)
+	if err != nil {
+		t.Fatalf("readPositionKeys after first upgrade round: %v", err)
+	}
+	if got, want := keys[commentsBaselineKey], oldSince.Format(time.RFC3339); got != want {
+		t.Errorf("comments.baseline after first upgrade round = %q, want %q", got, want)
+	}
+	if got, want := keys[commentsSinceKey], startupAt.Add(-commentOverlap).Format(time.RFC3339); got != want {
+		t.Errorf("comments.since after first upgrade round = %q, want %q", got, want)
+	}
+	if got, ok := keys["comments.processed"]; ok {
+		t.Errorf("comments.processed after first upgrade round = %q, want removed", got)
+	}
+	count, err := m.IssueComments(db, id, oldIssue, 0, 10, nil)
+	if err != nil {
+		t.Fatalf("IssueComments after upgrade: %v", err)
+	}
+	if count.Count != 1 || !count.Latest.Equal(oldCommentAt) {
+		t.Errorf("IssueComments after upgrade = %+v, want count 1 latest %v", count, oldCommentAt)
+	}
+	if changes := readChanges(t, m, 0, 100); len(changes) != 1 {
+		t.Fatalf("changes after upgrade = %d, want original 1", len(changes))
+	}
+
+	clk.Advance(time.Minute)
+	editAt := clk.Now()
+	server.EditComment(project, oldIssue, 1, "old comment edited")
+	if err := runPart(t, m, id, p); err != nil {
+		t.Fatalf("run comments part after editing old comment: %v", err)
+	}
+	reqs = server.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests after editing old comment = %d, want 2", len(reqs))
+	}
+	if got := requestQuery(t, reqs[1]).Get("since"); got != startupAt.Add(-commentOverlap).Format(time.RFC3339) {
+		t.Errorf("edit round since = %q, want saved position", got)
+	}
+	if changes := readChanges(t, m, 0, 100); len(changes) != 1 {
+		t.Errorf("changes after editing old comment = %d, want original 1", len(changes))
+	}
+	if got := readIssueCommentRows(t, db); !reflect.DeepEqual(got, wantRows) {
+		t.Errorf("comments after editing old comment = %+v, want %+v", got, wantRows)
+	}
+	keys, err = readPositionKeys(db, id)
+	if err != nil {
+		t.Fatalf("readPositionKeys after editing old comment: %v", err)
+	}
+	if got, want := keys[commentsSinceKey], editAt.Add(-commentOverlap).Format(time.RFC3339); got != want {
+		t.Errorf("comments.since after editing old comment = %q, want %q", got, want)
+	}
+	if got, want := keys[commentsBaselineKey], oldSince.Format(time.RFC3339); got != want {
+		t.Errorf("comments.baseline after editing old comment = %q, want %q", got, want)
+	}
+	count, err = m.IssueComments(db, id, oldIssue, 0, 10, nil)
+	if err != nil {
+		t.Fatalf("IssueComments after editing old comment: %v", err)
+	}
+	if count.Count != 1 || !count.Latest.Equal(oldCommentAt) {
+		t.Errorf("IssueComments after editing old comment = %+v, want count 1 latest %v", count, oldCommentAt)
+	}
+
+	if _, err := m.saveRegistration(t.Context(), registerJob{
+		repoID: repoID, fullName: project, defaultBranch: "main",
+		target: "release", tip: "release-tip", clone: "/clone-old", now: clk.Now(),
+	}); err != nil {
+		t.Fatalf("saveRegistration target change: %v", err)
+	}
+	if got := readIssueCommentRows(t, db); !reflect.DeepEqual(got, wantRows) {
+		t.Errorf("comments after target change = %+v, want %+v", got, wantRows)
+	}
+	count, err = m.IssueComments(db, id, oldIssue, 0, 10, nil)
+	if err != nil {
+		t.Fatalf("IssueComments after target change: %v", err)
+	}
+	if count.Count != 1 || !count.Latest.Equal(oldCommentAt) {
+		t.Errorf("IssueComments after target change = %+v, want count 1 latest %v", count, oldCommentAt)
+	}
+	keys, err = readPositionKeys(db, id)
+	if err != nil {
+		t.Fatalf("readPositionKeys after target change: %v", err)
+	}
+	if got, want := keys[commentsSinceKey], editAt.Add(-commentOverlap).Format(time.RFC3339); got != want {
+		t.Errorf("comments.since after target change = %q, want %q", got, want)
+	}
+	if got, want := keys[commentsBaselineKey], oldSince.Format(time.RFC3339); got != want {
+		t.Errorf("comments.baseline after target change = %q, want %q", got, want)
+	}
+	if got, ok := keys["comments.processed"]; ok {
+		t.Errorf("comments.processed after target change = %q, want removed", got)
+	}
 }
 
 // TestExternalIssueCommentsMigrationClearTarget checks that clearing the target
