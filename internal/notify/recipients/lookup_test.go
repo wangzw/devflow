@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
@@ -675,6 +677,60 @@ func TestLookupIssueComment_REQNotice007(t *testing.T) {
 			event: recipients.EventIssueComment, recipients: []session.SessionID{10},
 		})
 	})
+}
+
+// TestLookupIssueCommentsBefore_REQNotice052 checks the summary notifies only
+// the item owner once, independent of the assignee or any actor, and yields no
+// result without an owner or item.
+func TestLookupIssueCommentsBefore_REQNotice052(t *testing.T) {
+	t.Parallel()
+	latest := time.Date(2026, 12, 16, 6, 20, 0, 0, time.UTC)
+	latestText := clock.Local(latest).Format(time.RFC3339)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	cases := []struct {
+		name  string
+		item  *ledger.Item
+		count int
+		want  []lookupWant
+		text  string
+	}{
+		{
+			name:  "owner receives once",
+			item:  &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Unit title", Issue: 41, Owner: 10, Assignee: 20},
+			count: 2,
+			want:  []lookupWant{{event: recipients.EventIssueCommentsBefore, recipients: []session.SessionID{10}}},
+			text: "Unit 12 (example/app#41 Unit title) has earlier issue comments\n" +
+				"2 comments, latest at " + latestText,
+		},
+		{
+			name:  "owner zero yields no result",
+			item:  &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Unit title", Issue: 41, Assignee: 20},
+			count: 2,
+			want:  nil,
+		},
+		{
+			name:  "missing item yields no result",
+			item:  nil,
+			count: 2,
+			want:  nil,
+		},
+		{
+			name:  "zero count yields no result",
+			item:  &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Unit title", Issue: 41, Owner: 10},
+			count: 0,
+			want:  nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := recipients.FromIssueCommentsBefore(recipients.Facts{Item: tc.item, Project: project}, tc.count, latest)
+			checkLookup(t, got, tc.want...)
+			if tc.text != "" && len(got) == 1 && got[0].Text != tc.text {
+				t.Errorf("text mismatch\n got: %q\nwant: %q", got[0].Text, tc.text)
+			}
+		})
+	}
 }
 
 // TestLookupPendingResolved_REQNotice009_REQNotice012_REQNotice015_REQNotice019 checks pending-resolved reaches the current item owner and assignee, falls back to the raiser only for a pending without an item, and removes the registrar.

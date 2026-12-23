@@ -3,7 +3,9 @@ package recipients
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 )
@@ -31,6 +33,9 @@ func text(event string, p payload, f Facts) string {
 	case EventIssueComment:
 		first = describeItem(f.Item, f.Project) + " has a new issue comment"
 		lines = appendIssueCommentLines(lines, p.Comment)
+	case EventIssueCommentsBefore:
+		first = describeItem(f.Item, f.Project) + " has earlier issue comments"
+		lines = appendIssueCommentsBeforeLines(lines, p.Earlier)
 	case EventPendingResolved:
 		first = pendingFirstLine(f.Pending)
 		if f.Pending.Resolution != "" {
@@ -138,6 +143,18 @@ func appendIssueCommentLines(lines []string, data *external.IssueCommentData) []
 		lines = append(lines, "Comment: "+commentText(data.Body))
 	}
 	return lines
+}
+
+func appendIssueCommentsBeforeLines(lines []string, s *commentSummary) []string {
+	if s == nil {
+		panic("recipients: issue-comments-before requires comment summary")
+	}
+	noun := "comments"
+	if s.Count == 1 {
+		noun = "comment"
+	}
+	return append(lines, fmt.Sprintf("%d %s, latest at %s", s.Count, noun,
+		clock.Local(s.Latest).Format(time.RFC3339)))
 }
 
 func commentText(body string) string {
