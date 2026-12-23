@@ -165,7 +165,7 @@ else
   opening="This is a new session. Follow the session start and resume steps in SKILL.md."
 fi
 
-settings='{"permissions": {"allow": ["mcp__devflow"]}'
+settings='{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]}'
 if [ -n "$telemetry_settings_env" ]; then
   settings="${settings}, \"env\": {${telemetry_settings_env}}"
 fi

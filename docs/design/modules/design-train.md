@@ -1486,7 +1486,7 @@ fits(segment) = 对每个需要的 pool，demand <= available
 
 ### 断枝
 
-target head 上按 required checks 身份过滤后的 completed checks 出现失败时，服务直接进入断枝：写入 `targets.broken_at`、`broken_head` 与失败 job，清除 `fix_segment_id`，暂停接收普通合并段与启动普通合并段的检查，追加 `target_breakage_opened` 事件。urgent 合并段仍可提交并检查。已在检查的合并段继续：通过则按正常顺序落地并更新 `fix_segment_id`，失败则停下等待动作；普通段落地本身不关闭断枝。断枝修复经 `train.submit` 的 `mode=urgent` 进入：base 选择 target head 或任意插入点，服务接收后取消插入点之后的合并段，urgent 合并段按顺序检查与落地。urgent 不要求 target 处于断枝，断枝修复只是它的一个用例。只有 target head 从 `broken_head` 前进且新 head 的 required checks 全部完成并通过后清除断枝，`target_breakage_closed` 的 `fixed_by` 取 `{segment_id: fix_segment_id, head: target head}`，恢复接收（REQ-landing-008）。
+target head 上按 required checks 身份过滤后的 completed checks 出现失败时，服务直接进入断枝：写入 `targets.broken_at`、`broken_head` 与失败 job，清除 `fix_segment_id`，暂停接收普通合并段与启动普通合并段的检查，追加 `target_breakage_opened` 事件。urgent 合并段仍可提交并检查。已在检查的合并段继续：通过则按正常顺序落地并更新 `fix_segment_id`，失败则停下等待动作；普通段落地本身不关闭断枝。断枝修复经 `train.submit` 的 `mode=urgent` 进入：base 选择 target head 或任意插入点，服务接收后取消插入点之后的合并段，urgent 合并段按顺序检查与落地。urgent 不要求 target 处于断枝，断枝修复只是它的一个用例。只有 target head 已从 `broken_head` 前进、期间有一次合并段落地（`fix_segment_id` 已设置），且新 head 的 required checks 全部完成并通过后清除断枝；target 被外部改动而前进、期间没有合并段落地的，新 head 的检查通过也不清除，`target_breakage_closed` 的 `fixed_by` 取 `{segment_id: fix_segment_id, head: target head}`，恢复接收（REQ-landing-008）。
 
 ### 崩溃恢复
 

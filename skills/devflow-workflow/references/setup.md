@@ -26,6 +26,7 @@
    ln -s ~/.claude/skills/devflow-workflow/scripts/cr.sh ~/.local/bin/cr.sh
    ln -s ~/.claude/skills/devflow-workflow/scripts/plan-history.sh ~/.local/bin/plan-history.sh
    ```
+8. 可选：要让服务有新通知时唤醒会话，在本机装 peers，步骤见 https://peers.zhanwei.wang 的说明，让它的 Broker 一直运行，并在 Claude Code 里装上它的 MCP 适配器，会话里就有 `list_agents` 和 `join_topic` 两个工具。服务的 `peers.enabled` 缺省为 `true`，不需要另外配置。没有装 peers，或者把 `peers.enabled` 设为 `false` 的，会话照常工作，只靠定时查询得知通知。
 
 ### 遥测出口
 
@@ -72,7 +73,7 @@ develop-convention 的 `references/setup.md` 列出了需要的 issue 类型、�
 
 | 键 | 缺省 | 含义 |
 |---|---|---|
-| `train.enabled` | `true` | 全局开关；显式设为 `false` 时 train 运行时不装配，train 路由、MCP 工具和 `train.event` 不提供；数据库里已有 train 迁移记录时，已发布的 train 迁移和 schema 指纹作为休眠 schema 保留，已有 train 表和记录不变，待执行的 train 迁移照常应用；没有 train 迁移记录的新数据库只保留基线 schema，不建 train 表 |
+| `train.enabled` | `true` | 全局开关；显式设为 `false` 时 train 运行时不装配，train 路由和 MCP 工具不提供，也没有合并列车产生的通知；目标分支 CI 的 `target-ci-failed` 和 `target-ci-recovered` 不由合并列车产生，照常发出；数据库里已有 train 迁移记录时，已发布的 train 迁移和 schema 指纹作为休眠 schema 保留，已有 train 表和记录不变，待执行的 train 迁移照常应用；没有 train 迁移记录的新数据库只保留基线 schema，不建 train 表 |
 | `train.allowed-targets` | 项目的目标分支 | 允许的 target 分支模式列表；单独的 `*` 匹配任意分支，其余按 `path.Match` 匹配 |
 | `train.max-targets` | `64` | 每个项目已注册 target 的上限，取 1 到 1000 |
 | `train.train-capacity` | `8` | 每个 target 未落地合并段的上限，至少 1 |
@@ -86,7 +87,7 @@ develop-convention 的 `references/setup.md` 列出了需要的 issue 类型、�
 
 `train.default-target`、`train.github.*`、`train.observe.*`、嵌套 `projects` 和未知键都按 `config-error` 拒绝；GitHub 坐标来自项目登记，API 地址来自 `external.github-api`，凭据由共享客户端懒加载。有效默认 target 始终是已登记项目的目标分支。即使 `train.enabled=false`，`train.*` 也会解析和校验，非法配置使启动以退出码 2 结束；有效配置里 observe 启用而 train 关闭时同样按 `config-error` 拒绝。修改配置后需要重启服务才生效；已有 train 迁移记录的数据目录再显式关闭 `train.enabled` 时，启动和 `devflow migrate` 照上面的休眠规则保留 train schema，不删除也不改写已有的 train 表和记录；没有待定 train 迁移时，开关切换和重新启用 train 都不需要额外的迁移、安全快照或指纹变化，存在待定 train 迁移并执行时按正常迁移流程保存一次性安全快照并更新指纹。
 
-train 工具通过同一个 `devflow` MCP 服务提供，显示名为 `mcp__devflow__train_*`；每个工具接受可选 `project`（`owner/repo`），省略时使用会话的默认项目，HTTP 调用没有会话时必须显式提供。`train.event` 是同一 MCP 服务的事件来源，订阅参数 `project` 与 `target` 都必填，`project` 必须显式给出，不读取会话默认项目；Guard 为 `train.status`。`train.watch` 只提供 HTTP SSE，不是 MCP 工具。工具错误统一使用 `internal/apperr.Error`，`type` 的唯一前缀为 `urn:devflow:<code>`，错误码来自最终 29-code 目录。
+train 工具通过同一个 `devflow` MCP 服务提供，显示名为 `mcp__devflow__train_*`；每个工具接受可选 `project`（`owner/repo`），省略时使用会话的默认项目，HTTP 调用没有会话时必须显式提供。合并列车没有事件流接口，合并段的结果和目标分支的变化作为通知发给会话。工具错误统一使用 `internal/apperr.Error`，`type` 的唯一前缀为 `urn:devflow:<code>`，错误码来自最终 29-code 目录。
 
 ### 观察面
 
@@ -131,9 +132,9 @@ Dashboard 的 Trains 面板通过只读 observe HTTP 接口读取数据；默认
 
 ### 对外命令
 
-流程会执行下面这些对外命令。没有人看着的会话遇到询问就停住，口头授权不能让 Claude Code 不再询问。要不要放行、怎样放行，由用户决定。devflow 自己的工具（包括默认启用的 `mcp__devflow__train_*`）由启动脚本放行。
+流程会执行下面这些对外命令。没有人看着的会话遇到询问就停住，口头授权不能让 Claude Code 不再询问。要不要放行、怎样放行，由用户决定。devflow 自己的工具（包括默认启用的 `mcp__devflow__train_*`），以及 peers 的 `mcp__peer__list_agents` 和 `mcp__peer__join_topic`，由启动脚本放行，会话读唯一地址和加入专用话题不停在授权提示上；peers 的 MCP 适配器在 Claude Code 里用的不是 `peer` 这个名字的，这两个工具的显示名随之不同，由用户在自己的设置里放行。会话不用 peers 的其他工具。
 
 | 角色 | 命令，项目用不到的不算 |
 |---|---|
-| architect | `gh issue create`、`gh issue edit`、`gh issue comment`、`gh issue close`、`gh issue reopen`；用 `gh api` 设定 issue 类型和子 issue；`gh label create`；devflow 的 `train.status`、`train.events`、`train.report` 和 `train.cancel` |
-| engineer | 推送合并段的分支；`git push origin --delete <分支>`；`gh issue create`（为时好时坏的测试开 Bug issue 的授权保留；新分工下这类 issue 由 architect 调查和处理）、`gh issue edit`、`gh issue comment`、`gh issue close`；`gh pr close`；devflow 的 `train.status`、`train.events`、`train.report`、`train.submit`、`train.retry`、`train.accept`、`train.cancel` 和 `train.sync`；部署命令 |
+| architect | `gh issue create`、`gh issue edit`、`gh issue comment`、`gh issue close`、`gh issue reopen`；用 `gh api` 设定 issue 类型和子 issue；`gh label create`；devflow 的 `train.status`、`train.segment`、`train.report` 和 `train.cancel` |
+| engineer | 推送合并段的分支；`git push origin --delete <分支>`；`gh issue create`（为时好时坏的测试开 Bug issue 的授权保留；新分工下这类 issue 由 architect 调查和处理）、`gh issue edit`、`gh issue comment`、`gh issue close`；`gh pr close`；devflow 的 `train.status`、`train.segment`、`train.report`、`train.submit`、`train.retry`、`train.accept`、`train.cancel` 和 `train.sync`；部署命令 |
