@@ -1085,7 +1085,10 @@ func assertBackfillRows(t testing.TB, handle *gorm.DB, wantDaily map[backfillDay
 // TestMigrationUpgradeFrom0003BackfillsToolFailures checks upgrading a 0003
 // database recomputes failures from retained raw tool_result events for days
 // whose mapped calls match both daily and per-tool totals, while preserving
-// overlapping, missing-raw, partially-cleaned and mismatched rows.
+// overlapping, missing-raw, partially-cleaned and mismatched rows. Days whose
+// per-tool totals match while the daily total differs, and days with a raw tool
+// absent from the stored tool rows, are preserved without triggering the other
+// mismatch guards.
 func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.db")
@@ -1155,6 +1158,24 @@ func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
 	seedBackfillTool(t, old, 4, "2026-12-02", "Read", 1, 1)
 	seedBackfillTool(t, old, 4, "2026-12-02", "Bash", 1, 2)
 	seedBackfillToolEvent(t, old, run4, 4, 3, time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC), `{"tool_name":"Read","success":"false"}`)
+
+	// Session 5: per-tool calls match raw events exactly, but the daily
+	// tool_calls differs, so the day keeps its stored counts.
+	run5 := seedBackfillRun(t, old, 5, time.Date(2026, 12, 20, 16, 0, 0, 0, time.UTC))
+	seedBackfillDaily(t, old, 5, "2026-12-01", time.Date(2026, 12, 20, 16, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 16, 10, 0, 0, time.UTC), 3, 5)
+	seedBackfillTool(t, old, 5, "2026-12-01", "Read", 2, 4)
+	seedBackfillToolEvent(t, old, run5, 5, 1, time.Date(2026, 12, 20, 16, 1, 0, 0, time.UTC), `{"tool_name":"Read","success":"false"}`)
+	seedBackfillToolEvent(t, old, run5, 5, 2, time.Date(2026, 12, 20, 16, 2, 0, 0, time.UTC), `{"tool_name":"Read","success":true}`)
+
+	// Session 6: the daily total matches raw calls and every stored tool row
+	// matches raw, but a raw tool (Bash) has no stored tool row, so the day
+	// keeps its stored counts.
+	run6 := seedBackfillRun(t, old, 6, time.Date(2026, 12, 20, 17, 0, 0, 0, time.UTC))
+	seedBackfillDaily(t, old, 6, "2026-12-01", time.Date(2026, 12, 20, 17, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 17, 10, 0, 0, time.UTC), 3, 7)
+	seedBackfillTool(t, old, 6, "2026-12-01", "Read", 2, 6)
+	seedBackfillToolEvent(t, old, run6, 6, 1, time.Date(2026, 12, 20, 17, 1, 0, 0, time.UTC), `{"tool_name":"Read","success":"false"}`)
+	seedBackfillToolEvent(t, old, run6, 6, 2, time.Date(2026, 12, 20, 17, 2, 0, 0, time.UTC), `{"tool_name":"Read","success":true}`)
+	seedBackfillToolEvent(t, old, run6, 6, 3, time.Date(2026, 12, 20, 17, 3, 0, 0, time.UTC), `{"tool_name":"Bash","success":true}`)
 	closeOld()
 
 	handle, _ := openTelemetryMigrationsAt(t, path, loadMigrationFiles(t))
@@ -1178,6 +1199,8 @@ func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
 		{SessionID: 3, Day: "2026-12-02"}: {2, 5},
 		{SessionID: 4, Day: "2026-12-01"}: {2, 6},
 		{SessionID: 4, Day: "2026-12-02"}: {1, 9},
+		{SessionID: 5, Day: "2026-12-01"}: {3, 5},
+		{SessionID: 6, Day: "2026-12-01"}: {3, 7},
 	}
 	wantTools := map[backfillToolKey][2]int64{
 		{SessionID: 1, Day: "2026-12-01", ToolName: "Bash"}: {2, 1},
@@ -1192,6 +1215,8 @@ func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
 		{SessionID: 4, Day: "2026-12-01", ToolName: "Read"}: {2, 4},
 		{SessionID: 4, Day: "2026-12-02", ToolName: "Bash"}: {1, 2},
 		{SessionID: 4, Day: "2026-12-02", ToolName: "Read"}: {1, 1},
+		{SessionID: 5, Day: "2026-12-01", ToolName: "Read"}: {2, 4},
+		{SessionID: 6, Day: "2026-12-01", ToolName: "Read"}: {2, 6},
 	}
 	assertBackfillRows(t, handle, wantDaily, wantTools)
 
