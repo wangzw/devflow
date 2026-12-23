@@ -662,7 +662,7 @@ Content-Type: application/json
 { "state": "running" }
 ```
 
-`resume` 不解除断枝。断枝要等修复落地且 target 检查重新通过才清除；断枝仍在时 `state` 为 `broken`。
+`resume` 不解除断枝。断枝要等 target head 从 `broken_head` 前进且新 head 的 required checks 全部完成并通过才清除；断枝仍在时 `state` 为 `broken`。
 
 ### `train.config`
 
@@ -907,7 +907,7 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 | `segment_blocked` | 已通过的合并段落地时被目标分支的保护规则拒绝，落地记录步骤把推送结果记为 `branch-protected`；同一个合并段进入 `passed` 之后第一次被拒绝时一条，`blocked_by` 变了再一条 | `segment_id`、`blocked_by`、`detail` | 合并段保持 `passed`，等保护规则修好或调用方处理；`blocked_by` 与 `train.status` 段上的取值相同，只有 `branch_protected` 一种，`detail` 是 GitHub 的消息 |
 | `segment_landed` | 前序全部落地，且推送成功或 tick 核实 target head 等于或包含该合并段 head | `segment_id`、`target`、`base`、`head`、`landed_at`、`duration_seconds` | 内容已进入 target，生命周期结束 |
 | `target_breakage_opened` | target head 自身检查失败 | `target`、`since`、`failing`、`last_passed` | 暂停普通提交，准备 urgent 修复 |
-| `target_breakage_closed` | 修复落地且 target 检查重新通过 | `target`、`since`、`closed_at`、`fixed_by`（含 `segment_id` 与 `head`） | 恢复正常接收与调度 |
+| `target_breakage_closed` | target head 从 `broken_head` 前进且新 head 的 required checks 全部完成并通过，修复可以来自合并段落地或外部推进 | `target`、`since`、`closed_at`、`fixed_by`（含 `segment_id` 与 `head`；断枝期间没有合并段落地时 `segment_id` 为 0，`head` 为通过的 target head） | 恢复正常接收与调度 |
 | `target_paused` | `train.pause` 停止接收与调度 | `target`、`since`、`reason`、`requested_by` | 人工冻结；已在检查的合并段继续 |
 | `target_resumed` | `train.resume` 解除手动暂停 | `target`、`since`、`reason`、`requested_by` | 恢复接收与调度 |
 | `target_changed_externally` | tick 核实后判定 target head 发生外部直接改动，即不等于 `last_landed_head` 且不属于本服务自己的落地 | `target`、`previous_head`、`new_head`、`voided_segments` | 所有未落地合并段失效，按新的 target head 重新提交 |
@@ -1243,7 +1243,7 @@ sequenceDiagram
 
 | 表 | 关键列 | 说明 |
 |---|---|---|
-| `train_targets` | `repo, target, next_base, last_landed_head, last_cursor, cleaned_event_id, invalid_at, broken_at, broken_head, fix_segment_id, paused, updated, at_capacity` | 每个 target 一行。`repo` 是 `project:<项目编号>`；`next_base` 是最后一个未落地合并段的 head；`last_cursor` 是该 target 最近一条事件的 id，只在进程内使用；`cleaned_event_id` 是该 target 已被清理事件的最大 id，新 target 为 0；`invalid_at` 非空表示远端分支缺失、记录无效；`broken_head` 是断枝打开时的 target head；`fix_segment_id` 是断枝期间最近一次落地的合并段 id；`at_capacity` 是最近一次判断时是否满员，见“事件” |
+| `train_targets` | `repo, target, next_base, last_landed_head, last_cursor, cleaned_event_id, invalid_at, broken_at, broken_head, fix_segment_id, paused, updated, at_capacity` | 每个 target 一行。`repo` 是 `project:<项目编号>`；`next_base` 是最后一个未落地合并段的 head；`last_cursor` 是该 target 最近一条事件的 id，只在进程内使用；`cleaned_event_id` 是该 target 已被清理事件的最大 id，新 target 为 0；`invalid_at` 非空表示远端分支缺失、记录无效；`broken_head` 是断枝打开时的 target head；`fix_segment_id` 是断枝期间最近一次落地的合并段 id，断枝期间没有合并段落地时为空；`at_capacity` 是最近一次判断时是否满员，见“事件” |
 | `train_segments` | `id, repo, target, branch, kind, base, head, tag, requested_by, state, check_pr, accepted_at, ended, why, accepted_failure, failed_at, session_id, void_reason, void_reason_detail, voided_at` | 合并段记录。`id` 自增，即接收顺序；`kind` 为 `segment` 或 `urgent`；`why` 是取消或作废请求给出的自由文本原因；`failed_at` 在进入 `failed` 时写入，retry 与 accept 时清空，作废不改变，`train.segment` 的 `failed` 由它得出；`session_id` 是提交它的会话编号，没有会话的 HTTP 提交为空；`void_reason`、`void_reason_detail` 与 `voided_at` 在作废的事务里写入，取值与这一段的 `segment_voided` 相同，未作废时为空，`train.segment` 的 `voided` 由它们得出 |
 | `train_runs` | `id, segment_id, github_run_id, run_attempt, url, started, ended, verdict, demand_json` | 每个包含 required check 的检查运行与重跑一行；无关 workflow 的 run 不记录 |
 | `train_check_runs` | `id, run_id, check_run_id, name, app_id, conclusion, started, completed` | 每个关联 run 的 check-run 一行，按 `check_run_id` 去重；时间取 GitHub 的时间，用于 job 耗时与慢检查统计 |
@@ -1331,7 +1331,7 @@ tick 取得 target 的工作锁后按固定顺序执行，每次写入是 actor 
 4. 判定检查运行。任一 required check 尚未完成时保持 `checking`；全部完成后，全部通过则 `passed`，任一失败则 `failed` 并写入失败证据，追加 `segment_failed` 事件。
 5. 处理失败动作：`failed` 合并段等待调用方选择 retry、accept 或 cancel；超过 `failure-timeout` 时按上文的作废清理作废该段与所有后续合并段，每段 `reason=timeout`，下一基点回退。
 6. 落地队首的 `passed` 合并段，分认领、推送、记录三步。target 暂停时不落地。认领是一次 actor 提交，重新检查落地条件并写入或沿用 `land` 意图与事务内的 `unknown_at`；推送在 actor 之外，在推送时限内以 `force=false` 更新 ref；记录是另一次 actor 提交，按“落地”一节的规则写入推送结果。认领与记录两次提交在 actor 里。结果为未知时意图保持 pending，本轮不报错。成功后写 `landed`，清理资源，更新 `next_base` 与 `last_landed_head`；若 target 处于断枝，同时把 `fix_segment_id` 设为该合并段 id。
-7. 检查 target head 自身的 completed checks。失败时直接进入断枝，写入 `targets.broken_at`、`broken_head` 与失败详情，清除 `fix_segment_id`，暂停接收，追加 `target_breakage_opened` 事件；只有 target head 已从 `broken_head` 前进（期间有一次合并段落地）且新 head 的 required checks 全部完成并通过时关闭断枝，`fixed_by` 取最近落地段 `fix_segment_id` 与该 target head，追加 `target_breakage_closed` 事件并清除 `broken_head` 与 `fix_segment_id`。
+7. 检查 target head 自身的 completed checks。失败时直接进入断枝，写入 `targets.broken_at`、`broken_head` 与失败详情，清除 `fix_segment_id`，暂停接收，追加 `target_breakage_opened` 事件；target head 已从 `broken_head` 前进且新 head 的 required checks 全部完成并通过时关闭断枝，`fixed_by` 的 `head` 取该 target head，`segment_id` 取最近落地段 `fix_segment_id`，断枝期间没有合并段落地时为 0，追加 `target_breakage_closed` 事件并清除 `broken_head` 与 `fix_segment_id`。
 8. 调度检查：把待启动的 `accepted` 合并段提交给资源仲裁者；target 暂停时全部等待，target 断枝时只有 `kind=urgent` 的合并段参与准入，普通合并段等待断枝恢复。仲裁者按项目级容量与预约放行，被放行的段启动检查并改为 `checking`，未被放行的段保持 `accepted` 并记录资源阻塞。接收合并段之后单独执行这一步；恢复 target、接受合并段和取消合并段之后不执行。单独执行时只使用已记录的 target 状态与容量快照，不执行第 1、2、7 步；外部改动、分支变化或断枝在 tick 观察到之前，合并段可能先启动一次检查；断枝打开后，已在检查的普通合并段仍继续检查与落地。
 9. 各步的写入分别在事务中提交，追加事件并刷新观测快照。
 10. 轮末清理：不属于第一个未落地且 `passed` 的合并段的 pending `land` 意图，段已 `landed` 的记 `done`，其余记 `failed`、`error_kind=segment-ended`；无法解析的意图同样记 `failed`、`segment-ended`。作废合并段时已在同一个事务里结束该段的 `land` 意图。
@@ -1486,7 +1486,7 @@ fits(segment) = 对每个需要的 pool，demand <= available
 
 ### 断枝
 
-target head 上按 required checks 身份过滤后的 completed checks 出现失败时，服务直接进入断枝：写入 `targets.broken_at`、`broken_head` 与失败 job，清除 `fix_segment_id`，暂停接收普通合并段与启动普通合并段的检查，追加 `target_breakage_opened` 事件。urgent 合并段仍可提交并检查。已在检查的合并段继续：通过则按正常顺序落地并更新 `fix_segment_id`，失败则停下等待动作；普通段落地本身不关闭断枝。断枝修复经 `train.submit` 的 `mode=urgent` 进入：base 选择 target head 或任意插入点，服务接收后取消插入点之后的合并段，urgent 合并段按顺序检查与落地。urgent 不要求 target 处于断枝，断枝修复只是它的一个用例。只有 target head 已从 `broken_head` 前进、期间有一次合并段落地（`fix_segment_id` 已设置），且新 head 的 required checks 全部完成并通过后清除断枝；target 被外部改动而前进、期间没有合并段落地的，新 head 的检查通过也不清除，`target_breakage_closed` 的 `fixed_by` 取 `{segment_id: fix_segment_id, head: target head}`，恢复接收（REQ-landing-008）。
+target head 上按 required checks 身份过滤后的 completed checks 出现失败时，服务直接进入断枝：写入 `targets.broken_at`、`broken_head` 与失败 job，清除 `fix_segment_id`，暂停接收普通合并段与启动普通合并段的检查，追加 `target_breakage_opened` 事件。urgent 合并段仍可提交并检查。已在检查的合并段继续：通过则按正常顺序落地并更新 `fix_segment_id`，失败则停下等待动作；普通段落地本身不关闭断枝。断枝修复经 `train.submit` 的 `mode=urgent` 进入：base 选择 target head 或任意插入点，服务接收后取消插入点之后的合并段，urgent 合并段按顺序检查与落地。urgent 不要求 target 处于断枝，断枝修复只是它的一个用例。只有 target head 已从 `broken_head` 前进且新 head 的 required checks 全部完成并通过后清除断枝；修复可以来自合并段落地，也可以来自外部推进 target head。`target_breakage_closed` 的 `fixed_by` 取 `{segment_id: fix_segment_id, head: target head}`，断枝期间没有合并段落地、由外部推进修复的 `segment_id` 为 0，`head` 为通过的 target head；恢复接收（REQ-landing-008）。
 
 ### 崩溃恢复
 

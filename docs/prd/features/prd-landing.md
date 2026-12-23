@@ -86,9 +86,9 @@ target 自身的检查失败时，系统必须进入断枝并暂停普通提交�
 
 ### REQ-landing-008
 
-修复落地且 target 检查重新通过后，系统必须退出断枝并恢复普通提交。
+target head 从断枝起点前进且新 head 的检查重新通过后，系统必须退出断枝并恢复普通提交；修复可以来自合并段落地，也可以来自外部推进 target head。
 
-- **验收**：修复落地后 target 检查恢复通过，断枝关闭，普通提交重新可用；恢复动作不得自动解除断枝，修复落地并重新通过检查才关闭。
+- **验收**：合并段落地或外部推进 target head 后，target head 从断枝起点前进且新 head 的 required checks 全部完成并通过，断枝关闭，普通提交重新可用；断枝期间没有合并段落地时同样关闭；恢复动作不得自动解除断枝，必须等 target head 前进且新 head 的检查重新通过才关闭。
 - **状态**：已实现
 - **端到端测试**：`internal/host/l3/train_external_urgent_test.go` `TestUrgentInsertionAndBreakageLifecycle`
 
