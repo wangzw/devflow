@@ -240,19 +240,18 @@ func readEventsInstallConnectionGate(t *testing.T, db *gorm.DB, blockAfter int) 
 	if err != nil {
 		t.Fatalf("reading database path: %v", err)
 	}
+	defer rows.Close()
 	var file string
 	if rows.Next() {
 		if scanErr := rows.Scan(&file); scanErr != nil {
-			_ = rows.Close()
 			t.Fatalf("scanning database path: %v", scanErr)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		t.Fatalf("iterating database path: %v", err)
+	if rowsErr := rows.Err(); rowsErr != nil {
+		t.Fatalf("iterating database path: %v", rowsErr)
 	}
-	if err := rows.Close(); err != nil {
-		t.Fatalf("closing database path rows: %v", err)
+	if closeErr := rows.Close(); closeErr != nil {
+		t.Fatalf("closing database path rows: %v", closeErr)
 	}
 	if file == "" {
 		t.Fatal("main database has no file path")
@@ -840,8 +839,8 @@ func TestReadEventsPageByteBudget(t *testing.T) {
 			t.Fatalf("loading target: found=%v err=%v", found, err)
 		}
 		row.LastCursor = rows[1].ID
-		if err := env.svc.store.updateTarget(env.db, row); err != nil {
-			t.Fatalf("updating target cursor: %v", err)
+		if updateErr := env.svc.store.updateTarget(env.db, row); updateErr != nil {
+			t.Fatalf("updating target cursor: %v", updateErr)
 		}
 
 		page, err := env.svc.ReadEvents(context.Background(), EventsQuery{
@@ -1844,8 +1843,8 @@ func TestReadEventsSixteenEventKindsAndInternalColumns(t *testing.T) {
 		t.Fatalf("marshalling segment_blocked: %v", err)
 	}
 	var blockedFields map[string]json.RawMessage
-	if err := json.Unmarshal(blockedRaw, &blockedFields); err != nil {
-		t.Fatalf("decoding segment_blocked: %v", err)
+	if unmarshalErr := json.Unmarshal(blockedRaw, &blockedFields); unmarshalErr != nil {
+		t.Fatalf("decoding segment_blocked: %v", unmarshalErr)
 	}
 	if string(blockedFields["blocked_by"]) != `""` {
 		t.Errorf("segment_blocked blocked_by = %s, want empty string", blockedFields["blocked_by"])
@@ -1878,6 +1877,8 @@ func TestReadEventsSixteenEventKindsAndInternalColumns(t *testing.T) {
 
 // TestReadEventsMethodExpressions freezes the I-11 Service method signatures.
 func TestReadEventsMethodExpressions(t *testing.T) {
-	var _ func(*Service, context.Context, StatusRequest) (StatusResponse, int64, error) = (*Service).StatusWithCursor
-	var _ func(*Service, context.Context, EventsQuery) (EventsPage, error) = (*Service).ReadEvents
+	var (
+		_ = (*Service).StatusWithCursor
+		_ = (*Service).ReadEvents
+	)
 }

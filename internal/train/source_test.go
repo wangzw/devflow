@@ -129,8 +129,8 @@ func TestSourceEvents(t *testing.T) {
 		SegmentHead:    "verbatim-head",
 		ActorSessionID: &actorSession,
 	}
-	if err := db.Table("train_events").Create(&verbatimRow).Error; err != nil {
-		t.Fatalf("insert verbatim event: %v", err)
+	if createErr := db.Table("train_events").Create(&verbatimRow).Error; createErr != nil {
+		t.Fatalf("insert verbatim event: %v", createErr)
 	}
 
 	wantIDs := []int64{1, 2, 3, 4, verbatimRow.ID}
@@ -139,8 +139,8 @@ func TestSourceEvents(t *testing.T) {
 	}
 
 	var storedRows []eventRow
-	if err := db.Table("train_events").Order("id ASC").Find(&storedRows).Error; err != nil {
-		t.Fatalf("loading stored event rows: %v", err)
+	if loadErr := db.Table("train_events").Order("id ASC").Find(&storedRows).Error; loadErr != nil {
+		t.Fatalf("loading stored event rows: %v", loadErr)
 	}
 	storedPayload := make(map[int64]string, len(storedRows))
 	for _, row := range storedRows {
@@ -318,8 +318,8 @@ func TestSourceEvents(t *testing.T) {
 			_ = tx.Rollback().Error
 			t.Fatalf("SourceEvents in caller tx = %+v, want uncommitted event %d", got, row.ID)
 		}
-		if err := tx.Rollback().Error; err != nil {
-			t.Fatalf("rollback caller tx: %v", err)
+		if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+			t.Fatalf("rollback caller tx: %v", rollbackErr)
 		}
 		visible, err := m.SourceEvents(db, int64(verbatimRow.ID), 10)
 		if err != nil {
@@ -519,8 +519,8 @@ func TestSourceBounds(t *testing.T) {
 			_ = tx.Rollback().Error
 			t.Fatalf("SourceEvents(tx) ids = %v, want [1 2 %d]", ids, row.ID)
 		}
-		if err := tx.Rollback().Error; err != nil {
-			t.Fatalf("rollback caller tx: %v", err)
+		if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+			t.Fatalf("rollback caller tx: %v", rollbackErr)
 		}
 
 		oldest, latest, err = m.SourceBounds(db)

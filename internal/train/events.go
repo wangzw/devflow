@@ -31,11 +31,7 @@ func (s *Service) Events(ctx context.Context, in EventsRequest) (EventsResponse,
 	if err != nil {
 		return EventsResponse{}, err
 	}
-	return EventsResponse{
-		Events:     page.Events,
-		NextCursor: page.NextCursor,
-		HasMore:    page.HasMore,
-	}, nil
+	return EventsResponse(page), nil
 }
 
 func parseLegacyEventsQuery(in EventsRequest, latest int64) (EventsQuery, *apperr.Error) {

@@ -365,7 +365,7 @@ func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 		"failed_jobs":["unit"],"failed_tests":["TestA"]
 	}`)
 	var decoded Event
-	if err := json.Unmarshal(raw, &decoded); err != nil {
+	if err = json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshalling run_finished Event: %v", err)
 	}
 	if decoded.ID != 12 || decoded.Type != "run_finished" || !decoded.At.Equal(at) || decoded.Target != "main" || decoded.SchemaVersion != 1 {
@@ -388,7 +388,7 @@ func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 		"segment_branch":"train/main/custom","segment_head":"f3a9b0c","segment_session_id":7,"actor_session_id":8
 	}`)
 	var blocked Event
-	if err := json.Unmarshal(blockedRaw, &blocked); err != nil {
+	if err = json.Unmarshal(blockedRaw, &blocked); err != nil {
 		t.Fatalf("unmarshalling segment_blocked Event: %v", err)
 	}
 	if blocked.SegmentID != 42 || blocked.BlockedBy != "branch_protected" || blocked.Detail != "rejected" {
@@ -417,7 +417,7 @@ func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 		"segment_branch":"train/main/custom","segment_head":"f3a9b0c","segment_session_id":7,"actor_session_id":8
 	}`)
 	var capacity Event
-	if err := json.Unmarshal(capacityRaw, &capacity); err != nil {
+	if err = json.Unmarshal(capacityRaw, &capacity); err != nil {
 		t.Fatalf("unmarshalling target_capacity_available Event: %v", err)
 	}
 	if capacity.Open != 2 || capacity.Capacity != 3 {

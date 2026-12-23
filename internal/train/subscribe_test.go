@@ -341,8 +341,8 @@ func TestManagerSubscribeRollbackAndCleanupNoSignal(t *testing.T) {
 	}
 
 	loop := newCleanupLoop(rt.svc)
-	if _, _, _, err := loop.deleteEventsInBatches(context.Background(), "repo = ? AND id = ?", rt.svc.repoKey(), committed.Events[0].ID); err != nil {
-		t.Fatalf("deleting cleanup events: %v", err)
+	if _, _, _, deleteErr := loop.deleteEventsInBatches(context.Background(), "repo = ? AND id = ?", rt.svc.repoKey(), committed.Events[0].ID); deleteErr != nil {
+		t.Fatalf("deleting cleanup events: %v", deleteErr)
 	}
 	subscribeTestExpectNoSignal(t, ch, "cleanup deletion signal")
 	events, err = m.SourceEvents(db, 0, 10)
@@ -375,8 +375,8 @@ func TestManagerSubscribeProjectOperations(t *testing.T) {
 		t.Fatalf("SourceEvents after pause = %+v, want target_paused for project 9", events)
 	}
 
-	if _, err := svc.Resume(ctx, ResumeRequest{Target: "main", RequestedBy: "tester", Reason: "ready"}); err != nil {
-		t.Fatalf("Resume() error = %v", err)
+	if _, resumeErr := svc.Resume(ctx, ResumeRequest{Target: "main", RequestedBy: "tester", Reason: "ready"}); resumeErr != nil {
+		t.Fatalf("Resume() error = %v", resumeErr)
 	}
 	subscribeTestExpectSignal(t, ch, "resume event signal")
 	events, err = m.SourceEvents(db, events[0].ID, 10)
@@ -489,8 +489,8 @@ func TestManagerSubscribeStopAndRestart(t *testing.T) {
 	}
 	subscribeTestExpectNoSignal(t, afterStop, "Subscribe after Stop initial signal")
 
-	if err := m.Start(context.Background()); err != nil {
-		t.Fatalf("Manager.Start() after Stop error = %v", err)
+	if startErr := m.Start(context.Background()); startErr != nil {
+		t.Fatalf("Manager.Start() after Stop error = %v", startErr)
 	}
 	restarted := subscribeTestRuntime(t, m, 12)
 	if restarted.svc.onEventsCommitted == nil {

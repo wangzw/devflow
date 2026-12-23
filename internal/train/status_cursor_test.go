@@ -45,25 +45,6 @@ func statusCursorProblemOf(t *testing.T, err error) statusCursorProblem {
 	}
 }
 
-func statusCursorSeedTarget(t *testing.T, env *statusTestEnv, target string, mutate func(*targetRow)) targetRow {
-	t.Helper()
-	row := targetRow{
-		Repo:           env.repo,
-		Target:         target,
-		TargetHead:     target + "-head",
-		NextBase:       target + "-head",
-		LastLandedHead: target + "-head",
-		Updated:        env.now,
-	}
-	if mutate != nil {
-		mutate(&row)
-	}
-	if err := env.svc.store.createTarget(env.db, row); err != nil {
-		t.Fatalf("seeding target %s: %v", target, err)
-	}
-	return row
-}
-
 func TestStatusWithCursorSnapshotAndCursor(t *testing.T) {
 	t.Run("matches Status and returns cursor from target", func(t *testing.T) {
 		env := newStatusTestEnv(t, nil)
@@ -122,8 +103,8 @@ func TestStatusWithCursorSnapshotAndCursor(t *testing.T) {
 		if calls := env.gh.branchHeadCalls("main"); calls != 1 {
 			t.Errorf("BranchHead(main) calls = %d, want 1", calls)
 		}
-		if _, _, err := env.svc.StatusWithCursor(context.Background(), StatusRequest{}); err != nil {
-			t.Fatalf("second StatusWithCursor empty target: %v", err)
+		if _, _, secondErr := env.svc.StatusWithCursor(context.Background(), StatusRequest{}); secondErr != nil {
+			t.Fatalf("second StatusWithCursor empty target: %v", secondErr)
 		}
 		if calls := env.gh.branchHeadCalls("main"); calls != 1 {
 			t.Errorf("BranchHead(main) calls after view = %d, want 1", calls)

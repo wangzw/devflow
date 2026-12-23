@@ -162,15 +162,15 @@ func TestSourceIntegrationUnstartedManagerSnapshot(t *testing.T) {
 		SegmentSessionID: &txSegmentSession,
 		ActorSessionID:   &txActorSession,
 	}
-	if err := tx.Table("train_events").Create(&txRow).Error; err != nil {
+	if createErr := tx.Table("train_events").Create(&txRow).Error; createErr != nil {
 		_ = tx.Rollback().Error
-		t.Fatalf("inserting uncommitted event: %v", err)
+		t.Fatalf("inserting uncommitted event: %v", createErr)
 	}
-	if err := tx.Table("train_targets").
+	if updateErr := tx.Table("train_targets").
 		Where("repo = ? AND target = ?", "project:7", "main").
-		UpdateColumn("last_cursor", txRow.ID).Error; err != nil {
+		UpdateColumn("last_cursor", txRow.ID).Error; updateErr != nil {
 		_ = tx.Rollback().Error
-		t.Fatalf("updating uncommitted last_cursor: %v", err)
+		t.Fatalf("updating uncommitted last_cursor: %v", updateErr)
 	}
 	txOldest, txLatest, err := m.SourceBounds(tx)
 	if err != nil {
@@ -196,8 +196,8 @@ func TestSourceIntegrationUnstartedManagerSnapshot(t *testing.T) {
 		_ = tx.Rollback().Error
 		t.Fatalf("uncommitted SourceEvent = %+v", txEvents[2])
 	}
-	if err := tx.Rollback().Error; err != nil {
-		t.Fatalf("rolling back caller transaction: %v", err)
+	if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+		t.Fatalf("rolling back caller transaction: %v", rollbackErr)
 	}
 
 	oldest, latest, err = m.SourceBounds(db)
@@ -273,8 +273,8 @@ func TestSourceIntegrationManagerSubmitSignalOrder(t *testing.T) {
 		t.Errorf("submitted SourceEvent = %+v, want segment_accepted for project 7 main", accepted)
 	}
 	var acceptedPayload SegmentAcceptedPayload
-	if err := json.Unmarshal(accepted.Payload, &acceptedPayload); err != nil {
-		t.Fatalf("decoding submitted payload %q: %v", accepted.Payload, err)
+	if unmarshalErr := json.Unmarshal(accepted.Payload, &acceptedPayload); unmarshalErr != nil {
+		t.Fatalf("decoding submitted payload %q: %v", accepted.Payload, unmarshalErr)
 	}
 	if acceptedPayload.SegmentID != resp.SegmentID || acceptedPayload.Branch != "train/main/feature" || acceptedPayload.RequestedBy != "tester" {
 		t.Errorf("submitted payload = %+v", acceptedPayload)
@@ -296,8 +296,8 @@ func TestSourceIntegrationManagerSubmitSignalOrder(t *testing.T) {
 		t.Errorf("SourceEvents after replay returned %d events, want 1", len(afterReplay))
 	}
 
-	if _, err := svc.Pause(ctx, PauseRequest{Target: "main", RequestedBy: "tester", Reason: "maintenance"}); err != nil {
-		t.Fatalf("Pause() error = %v", err)
+	if _, pauseErr := svc.Pause(ctx, PauseRequest{Target: "main", RequestedBy: "tester", Reason: "maintenance"}); pauseErr != nil {
+		t.Fatalf("Pause() error = %v", pauseErr)
 	}
 	subscribeTestExpectSignal(t, ch, "pause event signal")
 	subscribeTestExpectNoSignal(t, ch, "pause duplicate signal")
