@@ -257,28 +257,9 @@ func trainL2WithQuery(name, value string) trainL2RequestOption {
 	}
 }
 
-func trainL2WithQueryValues(values url.Values) trainL2RequestOption {
-	return func(o *trainL2RequestOptions) {
-		if o.query == nil {
-			o.query = make(url.Values, len(values))
-		}
-		for name, items := range values {
-			for _, item := range items {
-				o.query.Add(name, item)
-			}
-		}
-	}
-}
-
 func trainL2WithContentType(contentType string) trainL2RequestOption {
 	return func(o *trainL2RequestOptions) {
 		o.contentType = contentType
-	}
-}
-
-func trainL2WithContext(ctx context.Context) trainL2RequestOption {
-	return func(o *trainL2RequestOptions) {
-		o.ctx = ctx
 	}
 }
 

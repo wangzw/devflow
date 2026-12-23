@@ -213,8 +213,8 @@ func TestTargetRoutesReservedNamesL2(t *testing.T) {
 	}
 	foundObserved := false
 	for _, raw := range observedSegments {
-		segment, ok := raw.(map[string]any)
-		if !ok {
+		segment, segmentOK := raw.(map[string]any)
+		if !segmentOK {
 			t.Fatalf("observe.train segment = %#v, want object", raw)
 		}
 		if trainL2FieldInt(t, segment, "id") == id {

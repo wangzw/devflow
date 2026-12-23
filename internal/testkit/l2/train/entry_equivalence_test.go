@@ -16,8 +16,6 @@ import (
 	trainsvc "github.com/wangzw/devflow/internal/train"
 )
 
-var entryEquivalenceClockStart = time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)
-
 func entryEquivalenceMCP(t testing.TB, session *testkit.FakeSession, tool string, arguments map[string]any) testkit.Result {
 	t.Helper()
 	result := session.CallRaw(tool, arguments)
@@ -113,30 +111,6 @@ func entryEquivalenceRequireEvent(t testing.TB, events trainsvc.EventsPage, even
 	}
 	t.Fatalf("train l2: train.events lacks %s event: %+v", eventType, events.Events)
 	return trainsvc.Event{}
-}
-
-func entryEquivalenceNextEventFrame(t testing.TB, stream *testkit.EventStream, ctx context.Context) testkit.EventFrame {
-	t.Helper()
-	for {
-		frame, err := stream.Next(ctx)
-		if err != nil {
-			t.Fatalf("train l2: reading MCP event stream: %v", err)
-		}
-		if frame.Kind == testkit.EventFrameHeartbeat {
-			continue
-		}
-		return frame
-	}
-}
-
-func entryEquivalenceResultObject(t testing.TB, raw json.RawMessage, label string) map[string]any {
-	t.Helper()
-	envelope := trainL2DecodeMap(t, raw, label+" envelope")
-	resultObject, ok := envelope["result"].(map[string]any)
-	if !ok {
-		t.Fatalf("train l2: %s has no result object: %s", label, raw)
-	}
-	return resultObject
 }
 
 // TestEntryEquivalenceOperationsMatch checks read operations and train.sync
@@ -866,5 +840,4 @@ func TestEntryEquivalenceScalarLiteralsAndProjectRules(t *testing.T) {
 			t.Errorf("train l2: project B events = %+v, want one target_paused", eventsBDoc.Events)
 		}
 	})
-
 }

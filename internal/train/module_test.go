@@ -635,7 +635,6 @@ func TestTrainModuleRouteRegistration(t *testing.T) {
 			}
 		}
 	})
-
 }
 
 // TestTrainModuleStartStop checks the module Start and Stop callbacks start and

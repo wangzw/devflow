@@ -536,7 +536,6 @@ func TestTypesResponsePayloads(t *testing.T) {
 	if fields["landing_segment_id"] != float64(42) {
 		t.Errorf("PauseResponse landing_segment_id = %#v, want 42", fields["landing_segment_id"])
 	}
-
 }
 
 func TestTypesSegmentResponsePayloads(t *testing.T) {

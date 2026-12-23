@@ -898,9 +898,7 @@ func schemaAllowsTypes(t *testing.T, schema map[string]any, want ...string) bool
 	return slices.Equal(got, wantCopy)
 }
 
-var (
-	removedContractTokens = []string{"train.events", "train.watch", "train.event", "EventsResponse", "latest cursor", "text/event-stream"}
-)
+var removedContractTokens = []string{"train.events", "train.watch", "train.event", "EventsResponse", "latest cursor", "text/event-stream"}
 
 func assertNoRemovedContractTokens(t *testing.T, label string, value any) {
 	t.Helper()

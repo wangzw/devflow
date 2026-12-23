@@ -17,8 +17,6 @@ import (
 	trainapi "github.com/wangzw/devflow/internal/train"
 )
 
-const perfLongWait = 30 * time.Second
-
 type perfSubmitResponse struct {
 	SegmentID      int64   `json:"segment_id"`
 	State          string  `json:"state"`

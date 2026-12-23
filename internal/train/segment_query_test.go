@@ -172,11 +172,6 @@ func (e *segmentQueryEnv) segment(id int64) (SegmentResponse, error) {
 	return e.svc.Segment(context.Background(), SegmentRequest{ID: id})
 }
 
-func segmentQueryTimePtr(t time.Time) *time.Time {
-	u := t.UTC()
-	return &u
-}
-
 func segmentQueryJSON(t *testing.T, value any) map[string]any {
 	t.Helper()
 	raw, err := json.Marshal(value)
@@ -641,13 +636,14 @@ func TestSegmentQueryErrorsAndScoping(t *testing.T) {
 		var nilService *Service
 		_, err := nilService.Segment(context.Background(), SegmentRequest{ID: 1})
 		segmentQueryRequireProblem(t, err, apperr.Internal, http.StatusInternalServerError, "Internal Server Error", "internal server error")
-		_, err = nilService.Segment(nil, SegmentRequest{ID: 1})
+		var nilCtx context.Context
+		_, err = nilService.Segment(nilCtx, SegmentRequest{ID: 1})
 		segmentQueryRequireProblem(t, err, apperr.Internal, http.StatusInternalServerError, "Internal Server Error", "internal server error")
 
 		env := newSegmentQueryEnv(t)
 		env.createTarget("main", nil)
 		seg := env.insertSegment(segmentRow{State: "accepted"})
-		got, err := env.svc.Segment(nil, SegmentRequest{ID: seg.ID})
+		got, err := env.svc.Segment(nilCtx, SegmentRequest{ID: seg.ID})
 		if err != nil {
 			t.Fatalf("Segment with nil context: %v", err)
 		}
@@ -811,7 +807,7 @@ func TestSegmentQueryVoidedSurvivesEventCleanup(t *testing.T) {
 		t.Fatalf("cleanup stats = %+v, want events deleted and segments kept", stats)
 	}
 	var eventCount int64
-	if err := env.db.Table("train_events").Where("repo = ? AND target = ?", env.repo, "main").Count(&eventCount).Error; err != nil {
+	if err = env.db.Table("train_events").Where("repo = ? AND target = ?", env.repo, "main").Count(&eventCount).Error; err != nil {
 		t.Fatalf("counting events: %v", err)
 	}
 	if eventCount != 0 {
@@ -864,45 +860,42 @@ func segmentQueryTableSnapshot(t *testing.T, db *gorm.DB) map[string][]string {
 	tables := []string{"train_targets", "train_segments", "train_runs", "train_check_runs", "train_failures", "train_actions", "train_events"}
 	snapshot := make(map[string][]string, len(tables))
 	for _, table := range tables {
-		rows, err := db.Raw("SELECT * FROM " + table + " ORDER BY rowid").Rows()
-		if err != nil {
-			t.Fatalf("snapshotting %s: %v", table, err)
-		}
-		columns, err := rows.Columns()
-		if err != nil {
-			_ = rows.Close()
-			t.Fatalf("reading %s columns: %v", table, err)
-		}
-		for rows.Next() {
-			values := make([]any, len(columns))
-			pointers := make([]any, len(columns))
-			for i := range values {
-				pointers[i] = &values[i]
+		func() {
+			rows, err := db.Raw("SELECT * FROM " + table + " ORDER BY rowid").Rows()
+			if err != nil {
+				t.Fatalf("snapshotting %s: %v", table, err)
 			}
-			if err := rows.Scan(pointers...); err != nil {
-				_ = rows.Close()
-				t.Fatalf("scanning %s: %v", table, err)
+			defer func() { _ = rows.Close() }()
+			columns, err := rows.Columns()
+			if err != nil {
+				t.Fatalf("reading %s columns: %v", table, err)
 			}
-			parts := make([]string, len(columns))
-			for i, value := range values {
-				switch typed := value.(type) {
-				case nil:
-					parts[i] = "NULL"
-				case []byte:
-					parts[i] = string(typed)
-				default:
-					parts[i] = fmt.Sprint(typed)
+			for rows.Next() {
+				values := make([]any, len(columns))
+				pointers := make([]any, len(columns))
+				for i := range values {
+					pointers[i] = &values[i]
 				}
+				if err := rows.Scan(pointers...); err != nil {
+					t.Fatalf("scanning %s: %v", table, err)
+				}
+				parts := make([]string, len(columns))
+				for i, value := range values {
+					switch typed := value.(type) {
+					case nil:
+						parts[i] = "NULL"
+					case []byte:
+						parts[i] = string(typed)
+					default:
+						parts[i] = fmt.Sprint(typed)
+					}
+				}
+				snapshot[table] = append(snapshot[table], strings.Join(parts, "|"))
 			}
-			snapshot[table] = append(snapshot[table], strings.Join(parts, "|"))
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			t.Fatalf("iterating %s: %v", table, err)
-		}
-		if err := rows.Close(); err != nil {
-			t.Fatalf("closing %s rows: %v", table, err)
-		}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("iterating %s: %v", table, err)
+			}
+		}()
 	}
 	return snapshot
 }
@@ -1118,9 +1111,9 @@ func TestSegmentQueryOpenAPISchema(t *testing.T) {
 		t.Fatalf("SegmentResponse properties = %#v", segmentSchema["properties"])
 	}
 	required := make(map[string]bool)
-	if rawRequired, ok := segmentSchema["required"].([]any); ok {
+	if rawRequired, hasRequired := segmentSchema["required"].([]any); hasRequired {
 		for _, item := range rawRequired {
-			if name, ok := item.(string); ok {
+			if name, isString := item.(string); isString {
 				required[name] = true
 			}
 		}
@@ -1154,9 +1147,9 @@ func TestSegmentQueryOpenAPISchema(t *testing.T) {
 		t.Fatal("OpenAPI document lacks SegmentVoided")
 	}
 	voidedRequired := make(map[string]bool)
-	if rawRequired, ok := voidedSchema["required"].([]any); ok {
+	if rawRequired, hasRequired := voidedSchema["required"].([]any); hasRequired {
 		for _, item := range rawRequired {
-			if name, ok := item.(string); ok {
+			if name, isString := item.(string); isString {
 				voidedRequired[name] = true
 			}
 		}

@@ -32,15 +32,6 @@ func (*routesTestEndpoint) Use(speedhttp.Middleware) {}
 
 func (*routesTestEndpoint) Accepting() bool { return true }
 
-func (e *routesTestEndpoint) handler(method, path string) gin.HandlerFunc {
-	for _, route := range e.routes {
-		if route.method == method && route.path == path && len(route.handlers) > 0 {
-			return route.handlers[len(route.handlers)-1]
-		}
-	}
-	return nil
-}
-
 // TestTrainRoutesRegisterAllOperations checks every train operation is
 // registered on the train spec path with its declared method and no legacy
 // merge-train or MCP route appears.
