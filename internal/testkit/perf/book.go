@@ -50,11 +50,16 @@ const (
 	requestBodyLimit = 1 << 20
 	// Leave room in the body budget for the MCP envelope around the tool body.
 	batchBodyLimit = requestBodyLimit - 1024
-	// Keep each tool call well inside the ten-second client call timeout.
+	// Keep each tool call well inside the default client call timeout, ten
+	// seconds widened by coretest.Scale.
 	maxBatchItems = 512
 	// The first reconcile check over a performance ledger can exceed ten seconds.
 	buildTimeout = 60 * time.Second
 )
+
+func buildHarnessTimeout() time.Duration {
+	return coretest.Scale(buildTimeout)
+}
 
 const (
 	normalUnitEvents  = 15
@@ -80,7 +85,7 @@ func Build(t testing.TB, s Size) *Book {
 
 	h := testkit.NewHarness(t,
 		testkit.UpTo(notify.ModuleName),
-		testkit.WithTimeout(coretest.Scale(buildTimeout)),
+		testkit.WithTimeout(buildHarnessTimeout()),
 		testkit.WithConfig(func(c *host.Config) {
 			// Clock advances over sixty days would otherwise run external
 			// observation and reconcile rounds after almost every batch.

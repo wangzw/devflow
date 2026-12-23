@@ -755,14 +755,13 @@ func TestHarnessSettleTimeoutHidesSessionKeys(t *testing.T) {
 	go func() {
 		resultCh <- session.Call("session.register", map[string]any{"name": "blocked"})
 	}()
-	h.WaitFor("session.register to reach the handler", func() bool {
-		select {
-		case <-entered:
-			return true
-		default:
-			return false
-		}
-	})
+	timer := time.NewTimer(coretest.Scale(waitForTimeout))
+	select {
+	case <-entered:
+		timer.Stop()
+	case <-timer.C:
+		t.Fatal("session.register did not reach the handler")
+	}
 	runInHarnessGoroutine(func() { h.Settle() })
 	if !rec.Failed() {
 		t.Fatalf("Settle did not fail when the request stayed in flight")
