@@ -8,7 +8,7 @@
 
 speed（[REF-speed](../../references.md)）的模块在装配时一次读完配置、打开数据库并执行迁移，中途没有插入别的步骤的机会。迁移不能撤销，两个进程同时打开数据库又会各做一遍观察和通知。单例锁、配置校验和数据库的检查因此都在装配之前完成，任何一项不成立就不装配。
 
-服务的接口都在有限的时间内应答，没有长时间不返回的调用：通知以会话查询为准（[ADR-notify-polling](../../adr/adr-notify-polling.md)），peers（[REF-peers](../../references.md)）[唤醒](../../glossary.md)只缩短得知的时间。监听因此给写应答设了时限；停止时先不再接收请求，等正在处理的结束，再停止业务模块。
+除会话订阅 `notify.event` 的事件流之外，服务的工具调用和接口都在有限的时间内应答：通知以会话查询为准（[ADR-notify-polling](../../adr/adr-notify-polling.md)），经 peers（[REF-peers](../../references.md)）和订阅的[唤醒](../../glossary.md)只缩短得知的时间。监听因此给写应答设了时限；停止时先不再接收请求，等正在处理的结束，再停止业务模块。事件流长时间不返回，speed 的 `mcp` 模块为它清除写应答的时限，并在排空开始时自行结束它，它不受写应答时限的约束，也不拖长停止。
 
 ## 职责
 
@@ -85,7 +85,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `train.event-retention` | `2160h` | 事件保留期，至少 `720h`（30 天）；可覆盖 |
 | `train.cleanup-interval` | `1h` | 清理周期，至少 `1m`；可覆盖 |
 | `train.projects.<owner/repo>` | 无 | 按项目覆盖上述除 `enabled` 和 `projects` 之外的 train 键；项目键按已登记项目的 `owner/repo` 忽略大小写匹配，重复（忽略大小写）拒绝；嵌套 `projects`、未知键、`train.default-target`、`train.github.*` 和 `train.observe.*` 都按 `config-error` 拒绝 |
-| `peers.enabled` | `true` | 经 peers 唤醒会话的开关；缺省启用（省略 `peers` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭。关闭时不装配 [peers](design-peers.md)：服务不向 Broker 登记，`session.register` 和 `session.rename` 的应答没有 `peers_topic`，会话没有[唤醒通道](../../glossary.md)，只靠轮询。启用时连接 SDK 缺省选中的本机 Broker，与会话的 peers 适配器用的是同一个，没有选择 Broker 的配置项；本机没有 Broker、连不上或版本对不上，或者 `peers.topic` 读不出或写不进时，照常启动 |
+| `peers.enabled` | `true` | 经 peers 唤醒会话的开关；缺省启用（省略 `peers` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭。关闭时不装配 [peers](design-peers.md)：服务不向 Broker 登记，`session.register` 和 `session.rename` 的应答没有 `peers_topic`，会话没有[有效的订阅](../../glossary.md)时没有[唤醒通道](../../glossary.md)，只靠轮询。启用时连接 SDK 缺省选中的本机 Broker，与会话的 peers 适配器用的是同一个，没有选择 Broker 的配置项；本机没有 Broker、连不上或版本对不上，或者 `peers.topic` 读不出或写不进时，照常启动 |
 | `observability.otel`、`observability.otlp`、`observability.stdout` | 未设置 | 可选的 speed 可观测性模块配置，只接受这三个映射；`otlp` 和 `stdout` 隐含 `otel`；嵌套键和类型由 speed 校验；`observability.otel.service-name` 省略或为空时由 host 注入 `devflow`，作用域名为 `devflow` |
 | `http.listeners.main.address` | `127.0.0.1:40700` | 监听地址，端口不能为 0。服务不做身份认证，改成其他机器能连上的地址之前，先看[安全边界](../architecture.md#安全边界) |
 | `http.listeners.main.write-timeout` | `5m` | 写应答的时限，要比最长的调用长，见[监听与时限](#监听与时限) |
@@ -150,13 +150,16 @@ http:
 
 ### 对业务模块的约定
 
-`host` 按固定次序装配业务模块：启用 peers 时最先装配 `peers`，然后是 `external`、`session`，启用 train 时插入 `train`，然后是 `ledger`、`notify`、`reconcile`、`telemetry`、`stats`，启用 observe 时插入 `observe`，最后是 `dashboard` 与内嵌网页的 `webui`。缺省配置启用 peers、train 与 observe。`host` 把数据目录的路径传给 `peers` 的构造函数，再把 `peers` 的 `Service` 交给 `session` 和 `notify`，`peers.enabled: false` 时交的是空值；`notify` 在 train 启用时读取 `train` 的事件，在 peers 启用时经 `peers` 唤醒会话，两者都是可选的依赖，缺少时 `notify` 照常装配。`reconcile` 实现 `notify` 声明的接口 `AnomalyStates`，`notify` 不导入 `reconcile`；接口和设置它的方法 `SetAnomalyStates` 见 [notify](design-notify.md#供其他模块调用)。`reconcile` 依赖 `notify`，speed 按依赖次序先构造 `notify`、后构造 `reconcile`，`notify` 构造时还拿不到这个实现，所以它是晚绑定的：`host` 另外登记一个只有 `Init` 的装配模块，依赖 `notify` 和 `reconcile` 的服务，在它的 `Init` 里取出两者，调用 `SetAnomalyStates` 把 `reconcile` 的实现交给 `notify`。speed 先构造全部模块，再依次执行全部模块的 `Init`，最后才执行 `Start`，所以设置发生在两个模块都构造完之后、任何模块启动之前。没有设置时 `notify` 省略 `closed_anomalies`。显式 `peers.enabled: false` 时 `peers` 构造函数不会被调用，数据目录里已有的 `peers.topic` 保持原样。显式 `train.enabled: false` 时 `train` 构造函数不会被调用，模块列表、路由、MCP 工具、`notify` 的 train 事件来源和后台工作都与未接入合并列车时相同；全新或纯基线数据目录的迁移和指纹也不含 train，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema，仍参与迁移和指纹且 pending train 迁移照常执行。显式 `observe.enabled: false` 时不调用 observe 构造函数、不注册任何 observe 路由或中间件、不装配 `metrics` 模块；有效的 observe 启用而 train 关闭的组合在配置校验阶段按 `config-error` 拒绝，不会走到装配。只有 observe 有效启用且 `observe.metrics` 为 true 时，`host` 才把共享 `internal/metrics` 的 `metrics.Module()` 加入运行，注入 observe、train，并让 train 传给共享 GitHub 客户端；只有两者同时为 true 时才注册 observe 观察中间件和 OTel 回调。`observability` 段设置后，`host` 仅装配所选 speed `otel`/`otlp`/`stdout` 模块并注入 `service.name` 缺省值 `devflow`；默认配置不设置该段。`host` 的端点路由和 `/api/v1/observe/metrics` 只在 observe/metrics 相应启用时出现，不提供 ops `/metrics`。
+`host` 按固定次序装配业务模块：启用 peers 时最先装配 `peers`，然后是 `external`、`session`，启用 train 时插入 `train`，然后是 `ledger`、`notify`、`reconcile`、`telemetry`、`stats`，启用 observe 时插入 `observe`，最后是 `dashboard` 与内嵌网页的 `webui`。缺省配置启用 peers、train 与 observe。`host` 把数据目录的路径传给 `peers` 的构造函数，再把 `peers` 的 `Service` 交给 `session` 和 `notify`，`peers.enabled: false` 时交的是空值；`notify` 在 train 启用时读取 `train` 的事件，在 peers 启用时经 `peers` 唤醒会话，两者都是可选的依赖，缺少时 `notify` 照常装配。`reconcile` 实现 `notify` 声明的接口 `AnomalyStates`，`notify` 不导入 `reconcile`；接口和设置它的方法 `SetAnomalyStates` 见 [notify](design-notify.md#供其他模块调用)。`reconcile` 依赖 `notify`，speed 按依赖次序先构造 `notify`、后构造 `reconcile`，`notify` 构造时还拿不到这个实现，所以它是晚绑定的：`host` 另外登记一个只有 `Init` 的装配模块，依赖 `notify` 和 `reconcile` 的服务，在它的 `Init` 里取出两者，调用 `SetAnomalyStates` 把 `reconcile` 的实现交给 `notify`。speed 先构造全部模块，再依次执行全部模块的 `Init`，最后才执行 `Start`，所以设置发生在两个模块都构造完之后、任何模块启动之前。没有设置时 `notify` 省略 `closed_anomalies`。显式 `peers.enabled: false` 时 `peers` 构造函数不会被调用，数据目录里已有的 `peers.topic` 保持原样。显式 `train.enabled: false` 时 `train` 构造函数不会被调用，模块列表、路由、MCP 工具、`notify` 的 train 事件来源和后台工作都与未接入合并列车时相同；全新或纯基线数据目录的迁移和指纹也不含 train，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema，仍参与迁移和指纹且 pending train 迁移照常执行。显式 `observe.enabled: false` 时不调用 observe 构造函数、不注册任何 observe 路由或中间件、不装配 `metrics` 模块；有效的 observe 启用而 train 关闭的组合在配置校验阶段按 `config-error` 拒绝，不会走到装配。只有 observe 有效启用且 `observe.metrics` 为 true 时，`host` 才把共享 `internal/metrics` 的 `metrics.Module()` 加入运行，注入 observe、train 和 notify，并让 train 传给共享 GitHub 客户端；只有两者同时为 true 时才注册 observe 观察中间件和 OTel 回调。`observability` 段设置后，`host` 仅装配所选 speed `otel`/`otlp`/`stdout` 模块并注入 `service.name` 缺省值 `devflow`；默认配置不设置该段。`host` 的端点路由和 `/api/v1/observe/metrics` 只在 observe/metrics 相应启用时出现，不提供 ops `/metrics`。
+
+speed 的变更日志模块 `changelog.db` 总是装配，不随任何开关变化。它在 `internal/host/modules.go` `DefaultModules` 给出的模块列表里，这份列表同时用于运行、`devflow migrate`、schema 指纹（`internal/host/fingerprint.go` `computeFingerprintModules`）和数据库检查的已知迁移（`internal/host/dbcheck.go` `declaredMigrations`），所以它的迁移集由数据库模块施加，进入指纹和已知迁移，与业务模块的迁移相同。它的配置取 speed 的缺省值，`changelog.db.poll-interval` 为 1 秒，`changelog.db.retire-every` 为 1 小时，devflow 不为它新增配置键。`notify` 声明流 `notify.notifications`，从 `changelog.db` 取得 `changelog.Log` 和 speed `pkg/changelog/changelog.go` 的 `changelog.Starter`，两者都是必需的依赖，由同一个实例交付；speed 按依赖次序先启动 `changelog.db`，再启动 `notify`。`notify` 把 `metrics.Recorder` 和 speed 的 `events.Registry` 列为可选依赖：只有 `metrics` 模块装配时它取得记录器，否则用空实现；取得 `events.Registry` 时登记 `notify.event` 的事件来源，取不到时跳过，见 [notify](design-notify.md)。
 
 每个业务模块登记为一个 speed 模块，名字与包名相同，用 speed 的依赖声明写出它用到的下层模块。构造函数由 `host` 调用，时钟作为参数传入。每次启动都新建一个注册表，业务模块不保存包级的可变状态，同一个测试进程里可以同时有几个服务。
 
 | 时机 | 业务模块做什么 |
 |---|---|
-| 迁移 | 用嵌入的迁移文件建立自己的表。已经发布的迁移文件不再修改，改变表结构时增加新的文件。自增的编号用 `AUTOINCREMENT`，删除过期的内容之后，编号也不会重复使用。已有表的约束要放宽时，新的迁移文件重建这张表并保留原有的行，例如 notify 重建 `notify_positions` 让来源多出 `train`，见 [notify](design-notify.md#核心数据结构) |
+| 迁移 | 用嵌入的迁移文件建立自己的表。已经发布的迁移文件不再修改，改变表结构时增加新的文件。自增的编号用 `AUTOINCREMENT`，删除过期的内容之后，编号也不会重复使用。已有表的约束要放宽时，新的迁移文件重建这张表并保留原有的行，例如 notify 重建 `notify_positions` 让来源多出 `train`，见 [notify](design-notify.md#核心数据结构)。通知编号不用自增，取变更日志流的位置 |
+| Migrate 阶段 | 迁移文件施加之后、任何模块 `Start` 之前，按依赖次序执行的升级步骤，用于迁移文件做不了的事：读别的模块的数据，或调用 speed 模块交付的能力。每次启动都执行，每一步都必须可以重做。例如 `notify` 在 `session` 和 `changelog.db` 之后，给每个已有会话补建[已读位置](../../glossary.md)和[交出位置](../../glossary.md)，再把流 `notify.notifications` 接续到升级之前发出过的最大编号，见 [notify](design-notify.md)。`devflow migrate` 只施加迁移文件，不执行这个阶段，留到下一次启动服务 |
 | `Init` | 登记路由、工具和中间件 |
 | `Start` | 启动自己的后台工作，它们的上下文从 `Start` 收到的上下文派生。表在这之前已经建好，`New` 里不读写数据库 |
 | `Stop` | 取消自己的后台工作，等它返回 |
@@ -177,7 +180,7 @@ http:
 
 | 依赖 | 用途 |
 |---|---|
-| speed 的 `config`、`log`、`db/sqlite`、`http`、`mcp`、`ops`、`webui` | 读取配置，写日志，打开数据库并执行迁移，监听，导出工具，提供探针和网页 |
+| speed 的 `config`、`log`、`db/sqlite`、`changelog.db`、`http`、`mcp`、`ops`、`webui` | 读取配置，写日志，打开数据库并执行迁移，提供 notify 所用的变更日志，监听，导出工具和事件类型，提供探针和网页 |
 | [dashboard](design-dashboard.md)、[observe](design-observe.md)、[stats](design-stats.md)、[train](design-train.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[telemetry](design-telemetry.md)、[ledger](design-ledger.md)、[session](design-session.md)、[external](design-external.md)、[peers](design-peers.md) | 装配；登记项目时调用 `external`；统计命令用 `stats` 的渲染函数；peers、train 和 observe 按配置条件装配 |
 | `internal/metrics`、speed 的 `observability` 模块 | 仅在 observe/metrics 同时启用时装配 metrics 记录器和读取器；`observability` 按配置选择 OTel、OTLP 或 stdout |
 | `internal/clock` | 取得真实时钟，传给各模块，见 [testing](design-testing.md) |
@@ -243,11 +246,11 @@ sequenceDiagram
 以一次中途失败的升级和之后的数据库损坏为例。初始状态：账里最大的[通知编号](../../glossary.md)是 57，engineer-1 定时查询通知，最后处理完的是 57 号。
 
 1. 用户停止服务，换上新程序再启动，新程序带 `ledger` 和 `notify` 的各一个新迁移。`host` 取得锁，完整性检查通过，开始迁移。`ledger` 的迁移成功，`notify` 的迁移因为磁盘写满而失败，服务以退出码 1 结束，写明是 `notify` 的哪个文件。
-2. 用户腾出空间，再启动。`ledger` 的迁移已有记录，不再执行；`notify` 的迁移没有留下任何内容，从头执行一遍，这次成功。账的内容不变，engineer-1 继续定时查询，标识仍然有效。
+2. 用户腾出空间，再启动。`ledger` 的迁移已有记录，不再执行；`notify` 的迁移没有留下任何内容，从头执行一遍，这次成功。随后 `notify` 的 Migrate 阶段把 engineer-1 已有那一行的[交出位置](../../glossary.md)定为升级之前发出过的最大编号 57，[已读位置](../../glossary.md)是迁移加列时的 0，最近一次查询的时间不变，再把流 `notify.notifications` 接续到 57。账的内容不变，engineer-1 继续定时查询，标识仍然有效，带着 57 号查询照常被采用。
 3. 之后产生 58 号到 61 号，engineer-1 处理到 61 号。`state.db` 损坏，下一次启动时完整性检查没有通过，服务以退出码 1 结束，写明文件的位置。
 4. 用户把 `state.db` 连同 WAL 和共享内存文件移到别处，再启动。`host` 建立新的数据库，里面没有项目、会话和条目。用户用 `devflow project add` 重新登记项目。
-5. architect-a 和 engineer-1 的下一次调用得到 `not-registered`，各自重新登记名字。engineer-1 带着 61 号查询，这个编号大于现有的最大编号 0，按没有写处理。
-6. 开着的 issue 和没有登记的分支满宽限时间之后成为异常。这时项目还没有条目，异常没有接收者，architect-a 用 `reconcile.list` 查到它们，与 engineer-1 一起补登。之后的第一条通知是 1 号，engineer-1 照常收到。
+5. architect-a 和 engineer-1 的下一次调用得到 `not-registered`，各自重新登记名字。engineer-1 带着 61 号查询，新库里它的[交出位置](../../glossary.md)是 0，61 不被采用：应答是空列表加 `reset: true`，没有 `last`。engineer-1 丢掉 61，之后不带编号查询。
+6. 开着的 issue 和没有登记的分支满宽限时间之后成为异常。这时项目还没有条目，异常没有接收者，architect-a 用 `reconcile.list` 查到它们，与 engineer-1 一起补登。之后的第一条通知是 1 号，engineer-1 不带编号查询时收到它，此后带应答的 `last` 查询。
 
 ### 启动的次序
 
@@ -271,7 +274,9 @@ sequenceDiagram
 
 迁移安全快照使用 SQLite 备份，保留 `host.backup-keep` 份最新的 `state-*.db`，它只用于升级回退，不是通用账备份。train 迁移缺省随合并列车启用而声明并参与 schema 指纹：缺省配置在已有非空基线数据库上首次启动时，先按上表保存一次迁移安全快照，再执行 train 迁移并写入新的 `schema.fingerprint`；空数据库首次启动建立数据库并执行全部迁移，不创建备份目录；重复启动迁移集和指纹一致，不再备份。显式 `train.enabled: false` 时，全新或纯基线数据目录保持纯基线，不创建 train 表，迁移、备份和指纹与未接入合并列车时相同；已有数据目录记录了 train 迁移时，进入休眠 schema 模式：train 运行时模块不装配，但已发布的 train 迁移仍留在迁移清单和指纹集内，pending train 迁移照常执行，已有表和记录保留；没有待定 train 迁移的开关切换（同一迁移集合）不产生额外备份或指纹变化，存在待定 train 迁移并执行时迁移集合变化，按正常迁移流程产生一次性安全备份并更新指纹；之后重新启用 train 同理，无待定迁移时不产生多余的备份或指纹变化。不会自动删除或改写已有 train 表。
 
-`devflow migrate` 在配置校验、数据库完整性检查和迁移期间都不打开监听，不启动业务模块，不读取 GitHub 凭据；它只把声明了迁移的模块注册到迁移阶段。`serve` 与 `migrate` 不能同时使用同一个数据目录。旧独立服务留下的状态目录（例如 `.merge-train/state.db`）不导入，`host` 只读取 `<data-dir>/state.db`，也不从旧状态目录读取项目、配置或凭据。
+`changelog.db` 的迁移集与业务模块的迁移一样参与上表：第一次带着它启动的已有非空数据库，先保存迁移安全快照，再施加它的迁移。迁移文件施加之后，各模块的 Migrate 阶段在 `Start` 之前执行。`notify` 在这个阶段把流 `notify.notifications` 接续到本库发出过的最大编号，使升级之后的编号大于升级之前发出过的全部编号（REQ-notice-067），规则见 [notify](design-notify.md)；流的位置大于 0 而落后于这个编号时，启动失败，错误同时写明两个值，流不被改动。
+
+`devflow migrate` 在配置校验、数据库完整性检查和迁移期间都不打开监听，不启动业务模块，不读取 GitHub 凭据；它只把声明了迁移的模块注册到迁移阶段，不执行模块的 Migrate 阶段，通知编号的接续和已读位置的补建留到下一次启动服务，其间服务不运行，不产生通知。`serve` 与 `migrate` 不能同时使用同一个数据目录。旧独立服务留下的状态目录（例如 `.merge-train/state.db`）不导入，`host` 只读取 `<data-dir>/state.db`，也不从旧状态目录读取项目、配置或凭据。
 
 升级之后不能直接用旧版本使用新的数据库，旧版本的程序不认识新的迁移；需要回退时按[迁移指南](../../migration.md)恢复迁移安全快照并换回旧程序。规则文件用到新的写法时，先升级服务，再更新 skill；次序反了会出现 `rules-invalid` 异常，升级服务之后自动消失。
 
@@ -290,8 +295,8 @@ sequenceDiagram
 | 没有结束的条目和它们的事件 | 由会话补登。开着的 issue、没有登记的分支和 PR，由对账作为异常列出 |
 | 已经结束的条目、决策、待定事项和统计 | 不重建 |
 | 遥测和它的汇总 | 不重建 |
-| 通知 | 不重建。编号从 1 重新开始，会话手里较大的旧编号按没有写处理，见 [notify](design-notify.md#查询) |
-| 会话最近一次查询的时间 | 不重建。会话重新登记名字之后，下一次查询时重新记下 |
+| 通知 | 不重建。编号从 1 重新开始；会话手里的旧编号大于新库里的交出位置 0，不被采用，应答带 `reset`，从已读位置 0 之后返回，见 [notify](design-notify.md#查询)。客户端带旧游标重新订阅时，新通知的事件 ID 含它的保存时刻，与旧库里同号的通知不同，不被客户端当作见过的事件丢掉 |
+| 会话最近一次查询的时间、已读位置和交出位置 | 不重建。会话重新登记名字之后，下一次查询时重新记下 |
 | 会话的 peers 地址 | 会话重新登记名字时重新上报 |
 
 条目的编号也从 1 重新开始，所以会话说到以前的条目时用 issue，不用编号。`peers.topic` 不在数据库里，专用话题不变，会话不用重新加入。
@@ -309,6 +314,7 @@ sequenceDiagram
 | 完整性检查没有通过 | 拒绝启动，不改动数据库。写明文件的位置，以及移走它可以从空的账开始 | 1 |
 | 迁移失败 | 写明哪个模块的哪个文件；如果已保存迁移安全快照，写明快照路径。下一次启动或 `migrate` 从失败的那个文件继续 | 1 |
 | 迁移安全备份失败 | 拒绝启动或迁移，写明备份目录或文件的路径和原因，不改动数据库 | 1 |
+| 模块的 Migrate 阶段失败，例如通知编号的接续失败，或流 `notify.notifications` 的位置落后于本库发出过的最大编号 | 拒绝启动，写明哪个模块和原因；落后时写明两个值，不改动流。这个阶段的步骤都可以重做，下一次启动从头执行 | 1 |
 | 数据由更新的版本写入 | 拒绝启动，不改动数据库。写明要用新版本 | 1 |
 | 端口被占用 | 按次序停止已经启动的模块 | 1 |
 | 磁盘写满 | 当前的事务回滚，调用返回 `internal`，查询照常 | 继续运行 |
@@ -339,3 +345,6 @@ sequenceDiagram
 | 统计命令 | 已实现 | `internal/host` |
 | `peers.enabled`、`peers.topic` 与 peers 的条件装配 | 已实现 | `internal/host/config.go`、`internal/host/datadir.go`、`internal/host/doc.go`、`internal/host/modules.go` |
 | 向 notify 注入 `AnomalyStates` 和 peers 的 `Service` | 已实现 | `internal/host/assembly.go`、`internal/host/latebind.go`、`internal/host/modules.go`、`internal/notify/module.go`、`internal/notify/service.go` |
+| 装配 speed 的 `changelog.db`，迁移、指纹和数据库检查包含它 | 未实现 | — |
+| notify 的 Migrate 阶段：流 `notify.notifications` 的接续，已读位置和交出位置的补建 | 未实现 | — |
+| 向 notify 注入 `metrics.Recorder` | 未实现 | — |

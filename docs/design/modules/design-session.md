@@ -22,7 +22,8 @@
 - 给出一次调用默认指哪个项目，并把会话所在的克隆交给 `external` 记入项目（REQ-operations-012）。
 - 在编号和名字之间转换，供其他模块保存和显示。
 - 由标识找到会话，已被接替的标识也算，供 [telemetry](design-telemetry.md) 把遥测归到会话名下（REQ-telemetry-002）。
-- 为每次工具调用写一条日志，含会话名、项目、工具名（speed 的 operation ID）、状态码和错误码。
+- 为每个标识提供接替通道，标识被替换的那次登记或改名提交之后立即关闭它，供 [notify](design-notify.md) 结束被接替的标识上的订阅（REQ-notice-071）。
+- 为每次工具调用写一条日志，含会话名、项目、工具名（speed 的 operation ID）、状态码和错误码；订阅的守卫重放不写日志，也不算调用。
 
 ### 非职责
 
@@ -52,6 +53,8 @@
 - 错误码取自应答的 problem document。应答里没有错误码而状态码是 500 的，记为 `internal`。客户端在应答之前断开的另外标明。
 - 只记 speed 在进程内转发的那次请求，也就是 `EntryOf` 的 `Derived` 为真的。外层的 `/mcp` 请求状态总是 200，不记。普通路由或未匹配路由的派生请求、在到达 operation 之前被中间件拒绝的请求，以及声明为空 operation ID 的派生请求，不写工具调用日志，也不记成功调用；应答、响应头和响应体以及处理函数的行为不变。写了工具没有声明的参数名的调用，在转发之前就被 speed 拒绝，不在这份日志里；请求体不符合声明的在转发之后才被拒绝，记为 `invalid-argument`。
 - 写进日志的请求里，认出了会话而且应答不是错误的，算标识的一次成功调用。不论哪个工具都算，subagent 的调用也算，因为它们用同一个标识。
+- speed 为 MCP 事件订阅执行的守卫重放也是带 `Derived` 标记的进程内请求。`mcp.GuardCheckOf(ctx)` 为真的请求，中间件照旧把标识写进请求上下文，`Require` 要用它，然后直接执行后续处理并返回，不写工具调用日志，不记成功调用；答复不因此改变。订阅打开时和订阅期间的定期核对因此不使会话变为在线。这是 speed 对 `GuardCheckOf` 准许的唯一用法。
+- 中间件不拒绝被接替的标识。`events/stream` 和其他 MCP 传输层请求不是操作，在中间件里拒绝会使整个 MCP 连接失败；是否答 `taken-over` 由各操作认定调用者时判断，订阅的打开由 notify 的守卫 `notify.state` 判断。
 
 ### `session.register`
 
@@ -121,6 +124,7 @@ type Service interface {
     ByKey(tx *gorm.DB, key string) (SessionID, bool, error)
     PeersAddress(tx *gorm.DB, id SessionID) (string, error)
     PeersAddresses(tx *gorm.DB) (map[SessionID]string, error)
+    Displaced(ctx context.Context) (<-chan struct{}, func())
 }
 ```
 
@@ -130,12 +134,13 @@ type Service interface {
 | `ProjectOf` | `explicit` 不为空就用它，否则用会话登记时的项目（REQ-session-014）。两处都没有返回 `invalid-argument`，项目没有登记返回 `unknown-project` |
 | `ByName` | 按名字找会话，用于把参数里的名字换成编号。找不到返回 `unknown-session`，`detail` 列出已有的名字 |
 | `Names` | 编号对应的当前名字。其他模块只在生成返回内容时调用，不保存得到的名字（REQ-session-009） |
-| `All` | 全部会话，按名字排序，带登记名字的时刻，供 Dashboard 显示还没有登记过账的会话，也供 `notify` 的 `ReadStates` 为每条会话记录给出一行，包括从没查询过、没有 peers 地址的会话 |
+| `All` | 全部会话，按名字排序，带登记名字的时刻，供 Dashboard 显示还没有登记过账的会话，也供 `notify` 的 `ReadStates` 为每条会话记录给出一行，包括从没查询过、没有 peers 地址的会话，以及 `notify` 在 Migrate 阶段为每个已有会话补建[已读位置](../../glossary.md)和[交出位置](../../glossary.md) |
 | `ByKey` | 标识是某个会话现在的标识，或者在 `displaced_keys` 里，返回那个会话；没有登记过的返回没有找到，不是错误。它不改变最近一次成功调用的时刻，所以遥测不使会话变为在线 |
 | `PeersAddress` | 一个会话保存的 peers 地址，没有保存时为空字符串；编号不存在返回 `unknown-session`。`notify` 用它得出唤醒消息发往哪里 |
 | `PeersAddresses` | 全部保存了 peers 地址的会话和各自的地址，没有地址的会话不在结果里。`notify` 用它判断专用话题里哪些地址没有绑定到会话记录 |
+| `Displaced` | 请求上下文里的标识的接替通道和一个释放函数，规则见[接替通道](#接替通道)。通道关闭表示这个标识已被替换。`notify` 在打开订阅时取得它，在这个订阅的 `Close` 里释放；打开失败的由打开时自己释放 |
 
-`PeersAddress`、`PeersAddresses` 和 `All` 是本模块给 `notify` 的约定，只读，可以在调用方的事务里调用。地址按[写入规则](#peers-地址)保存的原样返回，本模块不判断它是否失效。
+`PeersAddress`、`PeersAddresses` 和 `All` 是本模块给 `notify` 的约定，只读，可以在调用方的事务里调用。地址按[写入规则](#peers-地址)保存的原样返回，本模块不判断它是否失效。`Displaced` 不访问数据库，不在事务里调用；调用方先取通道、后调用 `Require` 认定调用者，接替在哪一刻提交都由其中一步发现。
 
 会话编号在数据库里永不复用，会话记录不删除，其他模块可以长期保存编号。
 
@@ -146,7 +151,7 @@ type Service interface {
 | [external](design-external.md) | 由目录得出克隆和项目，查找项目，加入克隆 | 只依赖下层，符合[架构不变量](../architecture.md#架构不变量) |
 | [peers](design-peers.md) | `Service` 的 `Topic()`，取得专用话题的名字，放进应答的 `peers_topic` | 可选。没有装配或 `Topic()` 为空串时应答省略 `peers_topic`，`peers_address` 照常保存 |
 | `internal/clock` | 登记名字、被接替和最近一次成功调用的时刻 | 测试时换成可控的时钟 |
-| speed（[REF-speed](../../references.md)） | 声明两个工具，挂载中间件，访问数据库，写日志 | MCP 工具调用转成进程内的 HTTP 请求时，请求头原样保留 |
+| speed（[REF-speed](../../references.md)） | 声明两个工具，挂载中间件，访问数据库，写日志；中间件用 `mcp.GuardCheckOf` 认出订阅的守卫重放 | MCP 工具调用转成进程内的 HTTP 请求时，请求头原样保留；不以 `mcp-` 开头的 `Devflow-Session` 也复制进守卫重放 |
 | MCP（[REF-mcp](../../references.md)） | 会话调用工具的协议 | 不依赖协议层的会话编号 |
 
 ## UML 图
@@ -181,6 +186,8 @@ stateDiagram-v2
 `displaced_keys` 用来区分 `taken-over` 和 `not-registered`：前者说明名字已由别的会话使用，会话应当停下；后者说明还没有登记，登记就行。两张表都不清理。
 
 每个标识最近一次成功调用的时刻只在内存里，标识被接替时去掉。服务启动时它是空的，所以每个会话到第一次成功调用为止都不在线。
+
+接替通道的表也只在内存里，按标识记着一个通道和它的持有者数，重启清空；重启之后没有存活的订阅，不需要恢复它。表里的通道都有持有者，条数不超过打开着和正在打开的订阅数。
 
 ## 核心算法与流程
 
@@ -257,6 +264,18 @@ stateDiagram-v2
 4. 在同一个事务里写入会话的项目和目录，按 [peers 地址](#peers-地址)的规则写入地址，用 `external.AddClone` 把克隆记入项目。
 5. 提交之后，装配了 `peers` 的，取 `Topic()` 放进应答的 `peers_topic`，空串时省略。
 
+### 接替通道
+
+`Displaced(ctx)` 的规则：
+
+- 返回请求上下文里的标识的接替通道。同一个标识在通道关闭之前每次返回同一个；这个标识在表里没有通道的，新建一个打开的。上下文里没有标识的，返回一个已关闭的通道。
+- 每次调用算这个通道的一个持有者，调用方用完调用返回的释放函数，同一个释放函数只算一次。最后一个持有者释放时，这个通道从表里删去，不论关闭与否；释放只删去它取得的那个通道。
+
+`session.register` 和 `session.rename` 的写事务都经 `internal/session/register.go` `commitClaim` 提交。每次提交成功之后，session 按次序做两件事，与取通道和释放互斥：
+
+1. 结果里有被替换的旧标识的，这个旧标识有通道就关闭它，通道留到最后一个持有者释放；没有通道的不记，此后对它取通道的调用方在 `Require` 里读到接替。替换标识只有接回会话一条路（`reconnectSessionRow`），旧标识离线时不写明接替也会被替换，所以不论调用者有没有写 `takeover`，都看结果里有没有被替换的旧标识。
+2. 请求带的标识此刻就是当前标识，它在表里还有已关闭的通道的（旧订阅还没结束），从表里删去，持有者手里的仍是已关闭的；之后再取得到新的打开的通道。这不论走的是哪条路：被接替的标识写明接替重新登记，用一个没有记录的名字登记，在旧标识离线时不写明接替登记，或经带 `from` 的 `session.rename` 接回。
+
 ## 错误与失败语义
 
 错误的格式和状态码见[错误模型](../architecture.md#错误模型)。下表是本模块返回的错误和 `detail` 的内容。
@@ -273,6 +292,8 @@ stateDiagram-v2
 | `unknown-project` | 项目没有登记 | 已登记的项目 |
 | `invalid-argument` | 名字为空，目录不存在或者不在 git 仓库里，目录和项目只写了一个，需要项目而没有写明，或者 `peers_address` 超过 1024 字节、含控制字符 | 缺少或写错的是哪一项；`peers_address` 写错时不回显它的值 |
 
+`taken-over` 的状态码是 410 `Gone`。对被接替的标识答 `taken-over` 的是 `Require` 和 `ProjectOf`，以及不写 `from` 的 `session.rename`；经 `Require` 和 `ProjectOf` 认定调用者的有 ledger 和 reconcile 的工具、`notify.events` 和守卫 `notify.state`。`session.register` 不认定调用者，被接替的标识写明接替重新登记正是它的用途，它不答 `taken-over`。这些操作的应答列表都取自 `apperr.Responses()`，其中有一项不限定问题类型的 410，所以都声明了 410；speed 把没有声明的状态码改答 500 并丢掉问题类型，会话就认不出 `taken-over`。train 把 `taken-over` 按没有会话处理（见 `Require` 一行），它的操作不对外答 `taken-over`，也不声明 410。
+
 服务刚启动时没有会话在线，这时用同一个名字登记会接替成功。原来的会话在服务恢复之后成功调用一次，重名的保护随即恢复。
 
 ## 并发与事务边界
@@ -281,6 +302,7 @@ stateDiagram-v2
 - 最近一次成功调用的时刻由一把锁保护，持有时不访问数据库，所以可以在写事务里读取。
 - 原来的会话在判断与提交之间又有调用成功的，照样被接替，它的下一次调用得到 `taken-over`。
 - `Require` 每次都查数据库，不缓存，接替和改名对下一次调用立即生效。
+- 接替通道的表由一把锁保护，取通道、释放和提交之后的两件事（[接替通道](#接替通道)）都在这把锁里做，持有时不访问数据库。关闭旧标识的通道在登记或改名的事务提交之后，所以通道关闭时接替已经对 `Require` 可见。
 
 ## 实现状态
 
@@ -293,3 +315,6 @@ stateDiagram-v2
 | 目录和项目的核对，默认项目，加入克隆 | 已实现 | `internal/session/tools.go`、`internal/session/register.go`、`internal/session/service.go` |
 | 加上 `sessions.peers_address` 的迁移，peers 地址的保存和 `peers_topic` 的返回 | 已实现 | `internal/session/migrations/sqlite/0002_sessions_peers_address.sql`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go`、`internal/session/module.go` |
 | `PeersAddress` 和 `PeersAddresses` | 已实现 | `internal/session/service.go` |
+| 守卫重放不写日志、不记成功调用 | 未实现 | — |
+| `Displaced` 和接替通道 | 未实现 | — |
+| `taken-over` 答 410，各操作声明 410 | 未实现 | — |

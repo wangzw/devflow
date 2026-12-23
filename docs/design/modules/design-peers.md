@@ -4,7 +4,7 @@
 
 ## 核心概念
 
-peers 让本机和已配对机器上的 agent 互发消息。它是服务唯一的[唤醒通道](../../glossary.md)：`notify` 产生通知之后，经本模块给有有效地址的会话发一条只写编号的短消息，会话收到之后调用 `notify.events`（[ADR-peers-wake](../../adr/adr-peers-wake.md)）。这条通道只缩短延迟，不保证送达：发不出去、会话没有收到，都由轮询补上。
+peers 让本机和已配对机器上的 agent 互发消息。它是服务的[唤醒通道](../../glossary.md)之一，另一条是会话的[有效的订阅](../../glossary.md)，两条通道按通知分工：`notify` 产生通知之后，经本模块给有有效地址的会话发一条只写编号的短消息，会话收到之后调用 `notify.events`（[ADR-peers-wake](../../adr/adr-peers-wake.md)）；会话有有效的订阅时，已经在它的[写出记录](../../glossary.md)里的通知不经本模块唤醒，其余照常经本模块唤醒，见 [notify](design-notify.md)。这条通道只缩短延迟，不保证送达：发不出去、会话没有收到，都由轮询补上。
 
 专用话题是服务与会话会合的地方。服务不用 peers 按 git 仓库推出的默认话题，而在首次启动时生成一个名字，写进数据目录，以后每次启动沿用。话题名在已配对的 Broker 之间通用，名字带随机串，不同机器上的服务和会话因此不会并进同一个话题。会话从 `session.register` 或 `session.rename` 的应答得知话题名，自己加入；服务列出话题里的 agent，就能看出保存的会话[唯一地址](../../glossary.md)还在不在。
 
@@ -60,7 +60,7 @@ var (
 
 `session` 只用 `Topic()`；`notify` 用 `Registered()`、`OnRegistered(f)`、`Members(ctx)` 和 `Send(ctx, address, text)`，并按 `ErrNotRegistered`、`ErrNotFound`、`ErrNotVisible`、`ErrInboxUnwritable` 区分错误。`notify` 在自己的 `Start` 里先登记回调，再做启动时的补发；回调记下登记之后的列出还没有做完，再通知 notify 自己的执行者，由它先列一次专用话题，再把启动时的补发再做一次。这次列出做完之前 notify 不发唤醒，登记之前因为没有登记而落空的唤醒和这期间被拦下的唤醒由这次补发带上，见 [notify](design-notify.md#提交之后的信号)。
 
-`peers.enabled` 为假时本模块不装配，`session` 和 `notify` 得到的 `Service` 为空，按没有 peers 处理：服务不向 Broker 登记，`session.register` 和 `session.rename` 的应答没有 `peers_topic`，会话没有唤醒通道，只靠轮询，见 [host](design-host.md#对业务模块的约定)。`Topic()` 为空串时 `session` 同样不在应答里放 `peers_topic`。
+`peers.enabled` 为假时本模块不装配，`session` 和 `notify` 得到的 `Service` 为空，按没有 peers 处理：服务不向 Broker 登记，`session.register` 和 `session.rename` 的应答没有 `peers_topic`，会话没有[有效的订阅](../../glossary.md)时没有唤醒通道，只靠轮询，见 [host](design-host.md#对业务模块的约定)。`Topic()` 为空串时 `session` 同样不在应答里放 `peers_topic`。
 
 稳定性：以上签名和错误的区分是本模块与 `session`、`notify` 之间的契约。SDK 的导出 API 声明为不稳定，它的变化只改本模块。
 
@@ -75,7 +75,7 @@ var (
 
 ## UML 图
 
-下图是会话加入专用话题、之后被唤醒的过程，7 是之后发给这个会话的一条通知的编号，会话保存的最后收到的编号是 5。服务的登记与会话无关，在任何会话登记之前进行；会话的地址经 `session` 保存，本模块不经手。会话对 Broker 的调用经它自己的 peers 工具发出。
+下图是会话加入专用话题、之后被唤醒的过程，7 是之后发给这个会话的一条通知的编号，会话[最近一份查询应答的 `last`](../../glossary.md) 是 5。唤醒消息里的 7 只写进 `woken`，不作 `after`。服务的登记与会话无关，在任何会话登记之前进行；会话的地址经 `session` 保存，本模块不经手。会话对 Broker 的调用经它自己的 peers 工具发出。
 
 ```mermaid
 sequenceDiagram

@@ -323,7 +323,7 @@ advisories:
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知；`Published()`，在这个事务提交之后调用，让 notify 发出提交之后的信号；`Shelved`，读取通知处理器搁置的变化；实现它声明的 `AnomalyStates`，方法 `Closed(tx, ids)` | 名单为空时不产生通知；漏调 `Published()` 时唤醒最多晚 1 分钟；`host` 在 Init 阶段经 `notify` 的 `SetAnomalyStates` 把本模块交给 `notify`，`notify` 经 `AnomalyStates` 调用本模块，不导入本模块 |
+| [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知；`Shelved`，读取通知处理器搁置的变化；实现它声明的 `AnomalyStates`，方法 `Closed(tx, ids)` | 名单为空时不产生通知；提交之后不调用 notify 的任何方法，提交之后的信号由 notify 从变更日志得知提交之后发出；`host` 在 Init 阶段经 `notify` 的 `SetAnomalyStates` 把本模块交给 `notify`，`notify` 经 `AnomalyStates` 调用本模块，不导入本模块 |
 | [ledger](design-ledger.md) | 条目、事件和它们的自报内容、统计信息（含计划规模）、改动规模、改动身份、依赖、暂停的时段、平时用时、登记过的分支和提交，开着的等待记录，本机有没有进行中的工作，引入于、代码追溯的结果和缺陷来源的起点，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
 | [session](design-session.md) | 识别调用者，把会话编号换成名字 | 两个工具都先调用 `Require` |
 | [external](design-external.md) | 外部情况、读不到的时段、提交之间的关系、立即观察 | 查询提交和立即观察不在事务里调用 |
@@ -496,7 +496,7 @@ flowchart TB
 
 `external-unreadable` 由 `external.Outages` 里还没有恢复的时段得出，发给本项目所有条目的 owner，写明读不到什么、从什么时候起（REQ-operations-018）。`rules-invalid` 给每个项目各一条，发给本项目所有条目的 owner，写明文件里哪一处不对。
 
-`notification-shelved` 由 `notify` 的搁置表得出，搁置的规则见 [notify](design-notify.md)。每次核对在判定的只读事务里用 `notify.Shelved` 读取搁置的变化，有搁置的变化的项目各一条，发给本项目所有条目的 owner，没有宽限时间，写明搁置了几条、来自哪些来源、最早一次失败的时刻和最近一次的错误（REQ-reconcile-078）。它属于项目，`Item` 为空，所以立即核对不处理它。不依赖外部来源和规则文件，读不到外部系统、规则文件无效时都不冻结。它和 `external-unreadable`、`rules-invalid` 一样不能说明原因（REQ-reconcile-079）。搁置的变化由 `notify` 定时重试，一直失败的最终由 `notify` 丢弃并写错误日志，见 [notify](design-notify.md#搁置)；搁置表里这个项目的变化清空之后，不论是重试成功还是丢弃，下一次核对时它自动消失（REQ-reconcile-080）。train 关闭时，来源是 `train` 的搁置的变化不重试，仍在搁置表里，`Shelved` 照常返回它们，这条异常照常提出和保持，直到 train 重新启用之后重试成功，或者满 7 天被丢弃。[Dashboard](design-dashboard.md) 按这几点写它的下一步：查看服务日志，等待重试，一直失败的会被丢弃；消失条件：项目没有搁置的变化。`Shelved` 里 `Project` 为 0 的变化认不出项目，不提出异常，由 `notify` 写日志、在 Dashboard 上显示。这条异常与其他异常一样由本模块在自己的写事务里调用 `Publish` 保存为通知，提交之后调用 `Published()`，不经过通知处理器，所以不会被搁置的变化堵住。
+`notification-shelved` 由 `notify` 的搁置表得出，搁置的规则见 [notify](design-notify.md)。每次核对在判定的只读事务里用 `notify.Shelved` 读取搁置的变化，有搁置的变化的项目各一条，发给本项目所有条目的 owner，没有宽限时间，写明搁置了几条、来自哪些来源、最早一次失败的时刻和最近一次的错误（REQ-reconcile-078）。它属于项目，`Item` 为空，所以立即核对不处理它。不依赖外部来源和规则文件，读不到外部系统、规则文件无效时都不冻结。它和 `external-unreadable`、`rules-invalid` 一样不能说明原因（REQ-reconcile-079）。搁置的变化由 `notify` 定时重试，一直失败的最终由 `notify` 丢弃并写错误日志，见 [notify](design-notify.md#搁置)；搁置表里这个项目的变化清空之后，不论是重试成功还是丢弃，下一次核对时它自动消失（REQ-reconcile-080）。train 关闭时，来源是 `train` 的搁置的变化不重试，仍在搁置表里，`Shelved` 照常返回它们，这条异常照常提出和保持，直到 train 重新启用之后重试成功，或者满 7 天被丢弃。[Dashboard](design-dashboard.md) 按这几点写它的下一步：查看服务日志，等待重试，一直失败的会被丢弃；消失条件：项目没有搁置的变化。`Shelved` 里 `Project` 为 0 的变化认不出项目，不提出异常，由 `notify` 写日志、在 Dashboard 上显示。这条异常与其他异常一样由本模块在自己的写事务里调用 `Publish` 保存为通知，不经过通知处理器，所以不会被搁置的变化堵住。
 
 ### 与清单比较
 
@@ -796,7 +796,7 @@ flowchart TB
 ## 并发与事务边界
 
 - 定时核对和立即核对由同一个执行者逐次进行，不重叠。`external.Refresh`、查询提交和读取规则文件都在事务之外。立即核对之前的等待和 `external.Refresh` 也不占用执行者，一个项目的观察卡住时，其他项目照常核对。
-- 应用的写事务包含清单的改动、`notify.Publish` 和处理位置的前移。崩溃之后要么全部生效，要么重新核对，不会重复通知。事务提交之后调用 `notify.Published()`，事务撤销时不调用。
+- 应用的写事务包含清单的改动、`notify.Publish` 和处理位置的前移。崩溃之后要么全部生效，要么重新核对，不会重复通知。事务提交之后本模块不调用 `notify`：提交之后的信号由 `notify` 经变更日志的提交提示（`changelog.Log` 的 `Changed`）读出已经提交的通知得出，事务撤销的通知连同它的编号一起消失，不产生信号，见 [notify](design-notify.md)。
 - 定时核对的处理位置保存在数据库里，用来决定哪些已结束的条目要核对次序。立即核对从服务启动时最大的 `Seq` 开始读取账的变化，位置只放在内存里；它处理过的变化，定时核对仍会看到。
 - `reconcile.dismiss` 与应用先后执行。应用在写事务里重新读取清单，跳过判定之后才说明的异常，不会把刚说明的又提出来。
 

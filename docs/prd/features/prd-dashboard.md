@@ -14,14 +14,14 @@
 - 项目范围与 issue 文案：单页显示全部登记项目或选定一个项目；单项目上下文（`project` 参数非空，或已登记项目数为 1）中同项目条目的页面生成 issue 文案写 `#N` 并省略重复项目徽章，多项目视图写 `repo#N`（不带 owner）并保留项目徽章，仓库名超过 9 个字符时截短到 9 个字符；跨项目目标保留仓库名 `repo#N`，完整 `owner/repo#N` 保留在链接 `aria-label` 或文本引用 `title` 中；不解析自由文本，`issueHref` 不变。标题最多两行，会话名、target 名和项目名超长时截短，缘由和说明等自由文本允许在任意位置断行。
 - 界面语言切换：页头右侧有 EN 和中文两个按钮；缺省按浏览器语言（`navigator.language` 以 `zh` 开头用中文，否则用英文），手动选择保存到 `localStorage` 键 `devflow.dashboard.locale`，读写失败时本页使用当前选择且不报错；`<html lang>` 随语言设为 `en` 或 `zh-CN`；切换不改变 URL、查询参数和接口请求，不丢展开状态、分页位置和回放播放位置。只翻译页面自己生成的文字（标签、状态名、异常种类名、空状态、提示和悬停提示）；账上登记的内容（标题、缘由、问题、选项、说明文字、会话名、项目名）和服务返回的错误说明照原样显示。正式实现每条界面文字使用显式消息键和完整的中英文消息资源，不由 DOM 助手按字面量自动查目录；带数值的消息用具名占位符，英文单复数分条，中文可单条，中文术语按 [glossary](../../glossary.md)。时长、相对时间、数量、大数和日期随语言格式变化，完整时刻 `YYYY-MM-DD HH:MM:SS UTC±HH:MM` 不随语言变。主页面四视图和共享壳层必须使用目录；回放页的语言切换由独立回放任务实现，本任务组不改 `web/replay/`，允许暂时两页语言不一致。
 - 数据量大时的显示规则：每个列表先显示固定首屏条数，其余按页展开，展开到第几页跨自动刷新和语言切换保持；排序让需要留意的排在前面；无分页控件的位置保持固定条数并说明数量。各位置的首屏和每页条数、非分页规则（只登记一个项目且未选项目时页头显示单项目标签、登记项目超过 4 个时页头换下拉框、Merge train 空闲 target 折叠、跨项目最近落地合计 5 条、Stats 多项目对比表、跨项目 issue 截短、标题和名称截短、自由文本断行）按上述显示规则。
-- 页面只读，不提供修改；所有操作只发 GET 或不发请求。只读交互限于切换项目、切换视图、展开或收起内容、分页展开、界面语言切换、Plan 选择单元、筛选、图表键盘和悬停读数、暂停或恢复自动刷新、手动刷新、本地记录最后访问时间和语言选择、跳到主内容以及跳到 issue 和回放的链接。本地存储只使用约定的产品键 `devflow.dashboard.last-seen` 和 `devflow.dashboard.locale`（不带 prototype 前缀），读写失败时回退且不报错。数据来自现有 `GET /api/v1/dashboard`、observe 只读接口和 `GET /api/v1/replay`，本任务组不新增后端字段、路由、MCP 工具、OpenAPI、schema、错误码或 observe/notify 行为。`/api/v1/dashboard` 中 `shelved_changes[]`、`sessions[].last_queried_at`、`sessions[].wake` 按可选字段处理：存在时显示，缺失时省略对应项且不报错、不阻塞其他内容；API 由 #729 另立。
+- 页面只读，不提供修改；所有操作只发 GET 或不发请求。只读交互限于切换项目、切换视图、展开或收起内容、分页展开、界面语言切换、Plan 选择单元、筛选、图表键盘和悬停读数、暂停或恢复自动刷新、手动刷新、本地记录最后访问时间和语言选择、跳到主内容以及跳到 issue 和回放的链接。本地存储只使用约定的产品键 `devflow.dashboard.last-seen` 和 `devflow.dashboard.locale`（不带 prototype 前缀），读写失败时回退且不报错。数据来自 `GET /api/v1/dashboard`、observe 只读接口和 `GET /api/v1/replay`。`GET /api/v1/dashboard` 的 `sessions[]` 新增后端字段 `unread`、`oldest_unread_at`、`oldest_unoffered_at`，供会话卡片的[未读](../../glossary.md)条数和需要关注的条件使用，它们总是出现，页面按必有字段读取；除这些字段外，本任务组不新增后端字段、路由、MCP 工具、OpenAPI、schema、错误码或 observe/notify 行为。`/api/v1/dashboard` 中 `shelved_changes[]`、`sessions[].last_queried_at`、`sessions[].wake` 按可选字段处理：存在时显示，缺失时省略对应项且不报错、不阻塞其他内容；API 由 #729 另立。
 - 刷新按视图/面板的规范化数据、当前语言和实际显示文字计算签名，签名不变时不为不变化的节点构建、克隆或分配节点；变化时先离线构建，全部成功后按稳定键局部更新并复用未变子树，保持焦点、滚动、展开状态、分页展开页码、筛选、Plan 选择、选中文本、打开的 details/表格和原生提示；任一区块渲染失败时线上内容、状态、焦点和滚动全部不动并显示 stale。
 - 页头吸顶，读取状态和失败提示在任意滚动位置可见；页面保留 `Skip to content` 跳过链接、Replay 第五标签（唯一回放入口）、键盘可达和清晰焦点、可区分可访问名称、不每秒重写 `aria-live` 的读取状态、颜色不单独表达、有序色阶（Queued 灰、In progress/In review/Ready to land 三级蓝、Done 绿；琥珀/红只用于需关注且带图标和文字）、WCAG AA 对比度、38px 视觉行的命中区和焦点标准、强制颜色和减少动态效果。
 - 页面只加载随页面提供的共享/视图文件、语言资源和 `favicon.ico`，不引用外部资源、不执行外部或内联脚本；页面文件加载不完整时显示提示并按至少 60 秒节流自动重新加载；数据读取失败保留已显示内容并写 `Cannot reach the service` 和时间；项目未登记或无项目时给出对应提示。
 - 不增加移动端专项要求：不新增移动端断点、触控尺寸、列布局或移动端验收项，保留现有桌面布局和 360/400/820/1100/1440 宽度自然响应式且无横向溢出。
 - 演示专用件不进入产品：不使用 `server.py`、`web/sample.js`、`web/stress.js`、`?data=sample`、`?data=stress`、`/prototype-config.json`、主题/数据源开关、`#proto-bar`、`devflow.prototype.*` 存储键或演示 `smoke.mjs` 的硬编码 Playwright 路径。
 
-上面各范围条目的交叉引用为：首页四视图、页头与临时入口对应 REQ-dashboard-056；Now 视图对应 REQ-dashboard-057 和 REQ-dashboard-060；Work 视图对应 REQ-dashboard-058 和 REQ-dashboard-060；Audit 视图对应 REQ-dashboard-015 和 REQ-dashboard-012；Stats 视图对应 REQ-dashboard-041；项目范围与 issue 文案对应 REQ-dashboard-002、REQ-dashboard-003 和 REQ-dashboard-060；界面语言切换对应 REQ-dashboard-059；数据量大时的显示规则对应 REQ-dashboard-060；按视图和面板增量刷新对应 REQ-dashboard-044。
+上面各范围条目的交叉引用为：首页四视图、页头与临时入口对应 REQ-dashboard-056；Now 视图对应 REQ-dashboard-057 和 REQ-dashboard-060；Work 视图对应 REQ-dashboard-058 和 REQ-dashboard-060；Audit 视图对应 REQ-dashboard-015 和 REQ-dashboard-012；Stats 视图对应 REQ-dashboard-041；项目范围与 issue 文案对应 REQ-dashboard-002、REQ-dashboard-003 和 REQ-dashboard-060；界面语言切换对应 REQ-dashboard-059；数据量大时的显示规则对应 REQ-dashboard-060；按视图和面板增量刷新对应 REQ-dashboard-044；`sessions[]` 新增的后端字段，即会话的[未读](../../glossary.md)和[未交出](../../glossary.md)字段，对应 REQ-dashboard-039、REQ-dashboard-061 和 REQ-dashboard-062。
 
 ### 范围之外
 
@@ -29,7 +29,7 @@
 - Dashboard 上的回放页面，见[回放](prd-replay.md)；回放页的语言切换由独立回放任务实现，不在本需求内。
 - 主动提醒用户，例如邮件和系统通知。
 - 移动端专有适配：不新增移动端断点、触控尺寸、列布局或移动端验收项，只保留现有桌面布局和 360px 自然响应式行为。
-- 后端/API 改动：不增加字段、路由、MCP 工具、OpenAPI、schema、错误码或 observe/notify 行为；可选 notify 字段由 #729 另立。
+- 后端/API 改动：除 `sessions[]` 新增的 `unread`、`oldest_unread_at`、`oldest_unoffered_at` 外，不增加字段、路由、MCP 工具、OpenAPI、schema、错误码或 observe/notify 行为；可选 notify 字段由 #729 另立。
 - 演示专用文件和开关（见上）。
 
 ## 参与者
@@ -156,9 +156,9 @@ Decisions 位于 Audit 视图，默认不折叠、不显示条数折叠标题；
 
 ### REQ-dashboard-016
 
-Now 右栏的 Sessions 面板必须用紧凑卡片列出全部会话，需要关注的会话排在前面，不提供健康会话折叠控件；先显示 6 个会话，其余按每页 12 个展开并在刷新和切换语言后保持展开页码（REQ-dashboard-060）；卡片写作为 owner 和 assignee 负责的未结束单元数量、各状态的单元数量、它登记的、不属于任何条目的开着的等待记录、最近一次登记的时间；需要关注的会话（没有收到遥测、有开着的等待记录，或过滤后的 `owner_units`/`assignee_units` 中有 `Returned` 或 `Unboarded` 单元）在每个项目范围内按接口顺序排在其余会话之前，卡片保留（REQ-dashboard-021、REQ-dashboard-022）。没有需要关注的会话时仍列出全部会话；没有会话时显示 `None`。卡片展开明细显示登记名字的时间；可选字段 `last_queried_at` 和 `wake` 存在时显示 `Last queried: <本地时间>`/`Never` 和 `Wake: peers|ineffective|none`，缺失时省略对应元素且不报错、不影响其他内容（REQ-dashboard-053）。
+Now 右栏的 Sessions 面板必须用紧凑卡片列出全部会话，需要关注的会话排在前面，不提供健康会话折叠控件；先显示 6 个会话，其余按每页 12 个展开并在刷新和切换语言后保持展开页码（REQ-dashboard-060）；卡片写作为 owner 和 assignee 负责的未结束单元数量、各状态的单元数量、它登记的、不属于任何条目的开着的等待记录、最近一次登记的时间；需要关注的会话（没有收到遥测、有开着的等待记录、过滤后的 `owner_units`/`assignee_units` 中有 `Returned` 或 `Unboarded` 单元，或者发给会话的通知保存超过 10 分钟，还没有被任何一次查询交给它）在每个项目范围内按接口顺序排在其余会话之前，卡片保留（REQ-dashboard-021、REQ-dashboard-022、REQ-dashboard-062）。没有需要关注的会话时仍列出全部会话；没有会话时显示 `None`。卡片展开明细显示登记名字的时间；可选字段 `last_queried_at` 和 `wake` 存在时显示 `Last queried: <本地时间>`/`Never` 和 `Wake: subscription|peers|ineffective|none`，缺失时省略对应元素且不报错、不影响其他内容（REQ-dashboard-053）；卡片还显示[未读](../../glossary.md)条数（REQ-dashboard-061）。
 
-- **验收**：engineer-1 负责两个未结束的单元，卡片显示 owner 和 assignee 的数量、各状态的数量和最近一次登记的时间，不逐条列出单元标题；只登记了名字、还没有登记过账的会话也列出，展开明细显示登记名字的时间；需要关注的会话（无遥测、有等待记录、有 Returned 或 Unboarded 单元）排在其余会话之前，卡片字段和接口顺序不变；超过 6 个会话时先显示 6 个，控件写明剩余数量，每次再显示 12 个，刷新和切换语言后展开页码保持；没有需要关注的会话时全部会话仍可见，没有健康会话折叠控件或“No sessions need attention.”替代列表；没有会话时显示 `None`；`sessions[].last_queried_at`/`wake` 存在时卡片显示 `Last queried`/`Never` 和 `Wake: peers|ineffective|none`，字段缺失时省略对应项、不报错、不影响其他卡片字段。
+- **验收**：engineer-1 负责两个未结束的单元，卡片显示 owner 和 assignee 的数量、各状态的数量和最近一次登记的时间，不逐条列出单元标题；只登记了名字、还没有登记过账的会话也列出，展开明细显示登记名字的时间；需要关注的会话（无遥测、有等待记录、有 Returned 或 Unboarded 单元、有保存超过 10 分钟还没有被任何一次查询交给它的通知）排在其余会话之前，卡片字段和接口顺序不变；超过 6 个会话时先显示 6 个，控件写明剩余数量，每次再显示 12 个，刷新和切换语言后展开页码保持；没有需要关注的会话时全部会话仍可见，没有健康会话折叠控件或“No sessions need attention.”替代列表；没有会话时显示 `None`；`sessions[].last_queried_at`/`wake` 存在时卡片显示 `Last queried`/`Never` 和 `Wake: subscription|peers|ineffective|none`，字段缺失时省略对应项、不报错、不影响其他卡片字段。
 - **状态**：未实现
 - **端到端测试**：未实现
 
@@ -310,9 +310,9 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 
 ### REQ-dashboard-039
 
-Dashboard 的数据接口和兼容性约束：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；不新增请求、路由、字段、存储或写操作，`/api/v1/dashboard` 不因四视图新增字段。`observe` 只读 GET 见 REQ-dashboard-051、REQ-dashboard-052；四视图页面加载和交互约束见 REQ-dashboard-034、REQ-dashboard-001、REQ-dashboard-005；可选 notify 字段 `shelved_changes[]`、`sessions[].last_queried_at`、`sessions[].wake` 由 #729 另立后端改动，不属于本约束的现有字段。
+Dashboard 的数据接口和兼容性约束：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；`sessions[].unread`、`sessions[].oldest_unread_at`、`sessions[].oldest_unoffered_at` 是新增的后端字段，要求见 REQ-dashboard-061、REQ-dashboard-062；除这些会话字段外，不新增请求、路由、字段、存储或写操作，`/api/v1/dashboard` 不因四视图新增字段。`observe` 只读 GET 见 REQ-dashboard-051、REQ-dashboard-052；四视图页面加载和交互约束见 REQ-dashboard-034、REQ-dashboard-001、REQ-dashboard-005；可选 notify 字段 `shelved_changes[]`、`sessions[].last_queried_at`、`sessions[].wake` 由 #729 另立后端改动，不属于本约束的现有字段。
 
-- **验收**：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；新增的 `anomaly_summary`、`decisions[].category` 和 `decisions[].dismiss_anomaly_ids` 字段总是出现，数组为空时是 `[]`；`anomalies[]` 仍由接口提供；接口字段的旧测试继续通过；不新增接口路由、字段、存储或写操作，内容安全策略、`Host` 检查和不需登录的只读模型不变；页面请求、四视图加载和交互行为不在本需求验收范围，由只读交互、页面资源和四视图信息架构相关需求约束。
+- **验收**：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；新增的 `anomaly_summary`、`decisions[].category` 和 `decisions[].dismiss_anomaly_ids` 字段总是出现，数组为空时是 `[]`；`anomalies[]` 仍由接口提供；接口字段的旧测试继续通过；除 `sessions[].unread`、`sessions[].oldest_unread_at`、`sessions[].oldest_unoffered_at` 外不新增接口路由、字段、存储或写操作，内容安全策略、`Host` 检查和不需登录的只读模型不变；页面请求、四视图加载和交互行为不在本需求验收范围，由只读交互、页面资源和四视图信息架构相关需求约束。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -439,9 +439,9 @@ observe 缺省启用、显式关闭：加载配置时 `observe.enabled` 缺省 `
 
 ### REQ-dashboard-053
 
-Now 的 Sessions 面板每张会话卡片在字段存在时必须显示 `last_queried_at`（最近一次查询通知的时间，从未查询时写“Never”）和 `wake`（唤醒状态，只能是 `peers`、`ineffective`、`none` 之一）。这两个字段由 #729 提供；在 API 尚未提供时按可选字段处理：存在时按既有字段和文案显示，缺失时省略对应元素且不报错、不阻塞其他会话字段和内容。唤醒状态规则：服务启用 peers（[REF-peers](../../references.md)）时，会话的 peers 地址有效、服务已经登记到 peers、peers 唤醒没有判为失效的为 `peers`；地址有效，而服务没有登记到 peers 或者 peers 唤醒判为失效的为 `ineffective`；其余的为 `none`。服务没有启用 peers 时，不论会话有没有保存 peers 地址，都为 `none`。为 `none` 的会话没有[唤醒通道](../../glossary.md)。最近一次查询通知的时间只由这个会话自己查询通知的调用决定；一次查询没有取完发给它的新通知时，显示的时间只到这次取到的最后一条通知保存的时刻；显示的时间不得变早。
+Now 的 Sessions 面板每张会话卡片在字段存在时必须显示 `last_queried_at`（最近一次查询通知的时间，从未查询时写“Never”）和 `wake`（唤醒状态，只能是 `subscription`、`peers`、`ineffective`、`none` 之一）。这两个字段由 #729 提供；在 API 尚未提供时按可选字段处理：存在时按既有字段和文案显示，缺失时省略对应元素且不报错、不阻塞其他会话字段和内容。唤醒状态规则：会话有[有效的订阅](../../glossary.md)的为 `subscription`。没有有效的订阅的会话，服务启用 peers（[REF-peers](../../references.md)）时，会话的 peers 地址有效、服务已经登记到 peers、peers 唤醒没有判为失效的为 `peers`；地址有效，而服务没有登记到 peers 或者 peers 唤醒判为失效的为 `ineffective`；其余的为 `none`；服务没有启用 peers 时，不论会话有没有保存 peers 地址，都为 `none`。为 `none` 的会话没有[唤醒通道](../../glossary.md)。最近一次查询通知的时间只由这个会话自己查询通知的调用决定；一次查询没有取完发给它的新通知时，显示的时间只到这次取到的最后一条通知保存的时刻；显示的时间不得变早。
 
-- **验收**：字段存在时，engineer-1 2 分钟之前查询过通知，它的卡片按浏览器本地时间显示这次查询的时间（完整时刻规则见相对时长和完整本地时刻规则）；engineer-2 积压了 150 条新通知，查询一次只取到其中一部分，卡片显示的是这次取到的最后一条通知保存的时刻，不是这次查询的时刻，它再查询一次取完之后，卡片显示这次查询的时间；登记之后从未查询过通知的会话显示“Never”；没有 peers 地址的会话，以及地址已经失效的会话，显示 `Wake: none`；地址有效、服务已登记到 peers、唤醒没有判为失效的会话显示 `Wake: peers`；同样的会话在服务与 peers 断开、还没有重新登记时显示 `Wake: ineffective`，重新登记之后回到 `Wake: peers`；向它发送唤醒出错而地址没有判为失效之后，或者唤醒发出之后到了服务确认送达的期限仍没有带着唤醒编号的查询，显示 `Wake: ineffective`，之后它收到下一条唤醒、在确认送达的期限之内带着这条唤醒的编号查询一次，回到 `Wake: peers`；服务关闭 peers 之后重新启动，保存过 peers 地址、查询过一次通知的会话显示那次查询的时间和 `Wake: none`；只选一个项目时最近查询的时间和唤醒状态不变；字段缺失时卡片仍显示其他字段，不出现空标签、错误或阻塞，页面和刷新正常。
+- **验收**：字段存在时，engineer-1 2 分钟之前查询过通知，它的卡片按浏览器本地时间显示这次查询的时间（完整时刻规则见相对时长和完整本地时刻规则）；engineer-2 积压了 150 条新通知，查询一次只取到其中一部分，卡片显示的是这次取到的最后一条通知保存的时刻，不是这次查询的时刻，它再查询一次取完之后，卡片显示这次查询的时间；登记之后从未查询过通知的会话显示“Never”；下面判断唤醒状态的会话，除 engineer-3 外都没有有效的订阅：没有 peers 地址的会话，以及地址已经失效的会话，显示 `Wake: none`；地址有效、服务已登记到 peers、唤醒没有判为失效的会话显示 `Wake: peers`；同样的会话在服务与 peers 断开、还没有重新登记时显示 `Wake: ineffective`，重新登记之后回到 `Wake: peers`；向它发送唤醒出错而地址没有判为失效之后，或者唤醒发出之后到了服务确认送达的期限仍没有带着唤醒编号的查询，显示 `Wake: ineffective`，之后它收到下一条唤醒、在确认送达的期限之内带着这条唤醒的编号查询一次，回到 `Wake: peers`；服务关闭 peers 之后重新启动，保存过 peers 地址、查询过一次通知的会话显示那次查询的时间和 `Wake: none`；engineer-3 打开了有效的订阅，显示 `Wake: subscription`，没有 peers 地址时也一样；它的订阅判为失效或全部关闭之后，按 peers 的情况显示 `Wake: peers`、`Wake: ineffective` 或 `Wake: none`；只选一个项目时最近查询的时间和唤醒状态不变；字段缺失时卡片仍显示其他字段，不出现空标签、错误或阻塞，页面和刷新正常。
 - **状态**：未实现
 - **端到端测试**：未实现
 
@@ -483,7 +483,7 @@ Work 的 Plan 视图（`view=work&layout=plan`）按依赖步数排列，每个�
 
 ### REQ-dashboard-059
 
-Dashboard 主页面四视图和共享壳层必须支持界面语言切换（英文/中文），只读，不改变地址和接口。页头右侧有 EN 和中文两个按钮，当前语言按钮用 `aria-pressed` 表示，两个按钮有非空且可区分的可访问名称；缺省语言按浏览器语言（`navigator.language` 以 `zh` 开头用中文，否则用英文），手动选择保存到 `localStorage` 键 `devflow.dashboard.locale`，读写失败时本页使用当前选择且不报错；`<html lang>` 随语言设为 `en` 或 `zh-CN`；切换不改变 URL、查询参数、`view`/`layout`/`project` 和接口请求，不重置刷新周期，不丢失展开状态、分页位置、筛选、Plan 选择、焦点/滚动和回放播放位置。只翻译页面自己生成的文字，包括标签、状态名、异常种类名、空状态、提示和悬停提示；账上登记的内容（标题、缘由、问题、选项、说明文字、会话名、项目名）和服务返回的错误说明照原样显示，不查消息目录。正式实现每条界面文字使用显式消息键（例如 `t(key, params)`）引用完整的中英文消息资源（中文 519 条及完整译文参考第二版演示的 `web/locale-zh.js`，英文原文可作键或使用等效符号键但必须显式引用），账上内容使用原样文本节点，禁止演示中 DOM 助手按字面量自动查目录的捷径；密钥名、代码标识符、注释和测试保持英文；带数值的消息用具名占位符，英文单复数分条，中文可单条；中文术语按 [glossary](../../glossary.md)（owner、assignee、target、head、issue、token、Agent 照用英文）。随语言格式：时长 `18m`/`1h 20m`/`3d 4h` ↔ `18 分钟`/`1 小时 20 分`/`3 天 4 小时`；相对时间 `18m ago` ↔ `18 分钟前`；数量 `3 units` ↔ `3 个单元`；大数 `7.3B` ↔ `72.9 亿`；回放时间轴日期 `Dec 23` ↔ `12月23日`；完整时刻 `YYYY-MM-DD HH:MM:SS UTC±HH:MM` 不随语言变（REQ-dashboard-029）。主页面四视图和共享壳层必须全部使用消息目录；回放页的语言切换由独立回放任务实现，本任务组不修改 `web/replay/`，允许暂时两页语言不一致。
+Dashboard 主页面四视图和共享壳层必须支持界面语言切换（英文/中文），只读，不改变地址和接口。页头右侧有 EN 和中文两个按钮，当前语言按钮用 `aria-pressed` 表示，两个按钮有非空且可区分的可访问名称；缺省语言按浏览器语言（`navigator.language` 以 `zh` 开头用中文，否则用英文），手动选择保存到 `localStorage` 键 `devflow.dashboard.locale`，读写失败时本页使用当前选择且不报错；`<html lang>` 随语言设为 `en` 或 `zh-CN`；切换不改变 URL、查询参数、`view`/`layout`/`project` 和接口请求，不重置刷新周期，不丢失展开状态、分页位置、筛选、Plan 选择、焦点/滚动和回放播放位置。只翻译页面自己生成的文字，包括标签、状态名、异常种类名、空状态、提示和悬停提示；账上登记的内容（标题、缘由、问题、选项、说明文字、会话名、项目名）和服务返回的错误说明照原样显示，不查消息目录。正式实现每条界面文字使用显式消息键（例如 `t(key, params)`）引用完整的中英文消息资源（中文译文覆盖每一个消息键，参考第二版演示的 `web/locale-zh.js`，英文原文可作键或使用等效符号键但必须显式引用），账上内容使用原样文本节点，禁止演示中 DOM 助手按字面量自动查目录的捷径；密钥名、代码标识符、注释和测试保持英文；带数值的消息用具名占位符，英文单复数分条，中文可单条；中文术语按 [glossary](../../glossary.md)（owner、assignee、target、head、issue、token、Agent 照用英文）。随语言格式：时长 `18m`/`1h 20m`/`3d 4h` ↔ `18 分钟`/`1 小时 20 分`/`3 天 4 小时`；相对时间 `18m ago` ↔ `18 分钟前`；数量 `3 units` ↔ `3 个单元`；大数 `7.3B` ↔ `72.9 亿`；回放时间轴日期 `Dec 23` ↔ `12月23日`；完整时刻 `YYYY-MM-DD HH:MM:SS UTC±HH:MM` 不随语言变（REQ-dashboard-029）。主页面四视图和共享壳层必须全部使用消息目录；回放页的语言切换由独立回放任务实现，本任务组不修改 `web/replay/`，允许暂时两页语言不一致。
 
 - **验收**：页头右侧有 EN 和中文两个按钮，当前语言按钮的 `aria-pressed` 正确，按钮有可区分可访问名称；浏览器语言以 `zh` 开头时首次打开为中文，否则为英文；点击 EN/中文后 `html lang` 变为 `en`/`zh-CN`，手动选择写入 `devflow.dashboard.locale` 并在重新打开后保持，`localStorage` 读写抛错或值无效时按浏览器语言缺省显示且不报错；切换语言不改变 URL、查询参数和接口请求，不重置 5 秒刷新周期，展开的行/卡片/分组、分页展开页码、筛选、Plan 选择、焦点/滚动和回放播放位置保持（回放页位置由独立回放任务验证）；切换后界面标签、状态名、异常种类名、空状态、提示和悬停提示按语言显示，而标题、缘由、问题、选项、说明文字、会话名、项目名和服务错误说明即使文字与某条消息键相同也按原文显示；页面源码使用显式消息键引用中英文资源且有完整译文，不由 DOM 助手按字面量自动查目录，带数值消息用具名占位符，英文单复数分条、中文单条，中文术语符合 glossary，密钥名、代码标识符、注释和测试保持英文；时长、相对时间、数量、大数和日期按语言分别显示约定写法（例如 `18m`/`1h 20m`/`3d 4h` ↔ `18 分钟`/`1 小时 20 分`/`3 天 4 小时`，`18m ago` ↔ `18 分钟前`，`3 units` ↔ `3 个单元`，`7.3B` ↔ `72.9 亿`，`Dec 23` ↔ `12月23日`），完整时刻写法不变；四视图和共享壳层都使用目录，`web/replay/` 未被本任务组修改。
 - **状态**：未实现
@@ -494,5 +494,23 @@ Dashboard 主页面四视图和共享壳层必须支持界面语言切换（英�
 数据量大时，Dashboard 四视图的每个列表和面板必须按统一规则分页和截短，排序让需要留意的在前，页面不把全部数据一次画入 DOM。每个列表先显示固定首屏条数，其余按页展开，展开到第几页跨自动刷新和语言切换保持（REQ-dashboard-028、REQ-dashboard-059）；无分页控件的位置保持固定条数并说明数量。各位置首屏和每次再显示条数：Needs you 3 个全文和其余 10 个各一行 / 10；In flight 15 / 25；Tasks 6 / 10；Up next 的 `Ready to start` 和 `Next` 各 8 / 20，`Later` 收起、展开后 20 / 20；Sessions 6 / 12；Merge train 的项目组（多项目时）3 / 5；一个 target 排队的合并段失败的全部加队首 3 个（多项目时队首 1 个）/ 10；Now 里的异常分组 6，其余链接到 Audit / —；Latest 12 / —；Board 每一列 8 / 24；Plan 的任务 10、只展开一个 / 10，Plan 的每个步骤列 10 / 20；Decisions 的每个分组、异常说明的批次和一批里的决策 15 / 30；Audit 里的异常分组 12 / 24；一个异常分组里的异常 10 / 20；Top dismiss reasons 3 / 20；Rule improvement signals 4 / 20；单元明细里的 Unblocks 24，其余只写数量 / —。排序规则：In flight 和 Board 各列里退回、下车和超长单元在前；Sessions 里需要关注的在前；异常分组里没有接收者的和超过一天的在前；Merge train 里状态最差的项目在前；Plan 里选中的单元和与它有依赖关系的单元在前。非分页规则：只登记一个项目且地址未指定 `project` 时页头显示该项目名的单项目标签（见 REQ-dashboard-002），其余情况登记项目超过 4 个时页头的项目链接换成下拉框；Merge train 里空闲 target 折成一行，只写数量和名字（只有一个项目且 target 不超过 3 个时不折）；最近落地跨项目合计取 5 条；Stats 多个项目时用项目对比表加选中项目（REQ-dashboard-041）；跨项目显示 issue 时写 `repo#N`，仓库名超过 9 个字符时截短到 9 个字符，完整 issue 留在悬停提示和 `aria-label` 中；标题最多两行，会话名、target 名和项目名超长时截短；缘由、说明等自由文本允许在任意位置断行。第二版演示的页面高度和节点数、`web/sample.js`、`web/stress.js`、`?data=sample`、`?data=stress` 和演示开关只作性能与布局参考，不进入产品；正式页面用现有接口数据和真实浏览器测试覆盖上述条数、分页保持和排序；回放页的分页规则由独立回放任务实现。
 
 - **验收**：逐一核对上面列出的所有位置的首屏和每次再显示条数：有 14 个待定事项时最久 3 个全文、其余先显示 10 个一行并可再显示 10 个；In flight 40 个先显示 15 个、每次再显示 25 个；Tasks 16 个先显示 6 个、每次再显示 10 个；Up next 的 `Ready to start`、`Next` 各 30 个先显示 8 个、每次再显示 20 个，`Later` 默认收起、展开后 40 个先显示 20 个、每次再显示 20 个；Sessions 20 个先显示 6 个、每次再显示 12 个；多个项目 8 个 Merge train 项目组先显示 3 个、每次再显示 5 个；一个 target 排队的合并段先显示失败的全部加队首 3 个（多项目时队首 1 个）、每次再显示 10 个；Now 有 8 个异常分组时先显示 6 个，其余链接到 Audit；Latest 最多 12 条；Board 一列 40 个单元先显示 8 张、每次再显示 24 张；Plan 有 16 个任务时先显示 10 个且只展开一个、每次再显示 10 个，一个步骤列 35 个单元先显示 10 个、每次再显示 20 个；Decisions 一个分组 40 条先显示 15 条、每次再显示 30 条，异常说明批次和一批里的决策同样 15 / 30；Audit 异常分组 30 个先显示 12 个、每次再显示 24 个，一个分组 25 条异常先显示 10 条、每次再显示 20 条；`Top dismiss reasons` 25 条先显示 3 条、每次再显示 20 条；`Rule improvement signals` 25 条先显示 4 条、每次再显示 20 条；单元明细有 30 个 Unblocks 时显示前 24 个，其余只写数量；各展开控件写明剩余数量并可按页继续展开，展开页码在自动刷新和切换语言后保持，空列表显示各自空状态；需要留意的单元、会话、异常分组、Merge train 项目和相关 Plan 单元按上述排序规则排前；登记 5 个项目时页头为含全部项目和每个项目的下拉框，登记 4 个（多个项目）时仍为 `All projects` 和各项目链接，只登记一个项目且地址未指定 `project` 时显示该项目名的单项目标签；单项目且 3 个 target 不折空闲 target，多项目或超过 3 个 target 时折成一行只写数量和名字；多项目最近落地合计最多 5 条；多项目 Stats 先显示项目对比表和选中项目；跨项目仓库名超过 9 个字符时截短到 9 个字符且悬停提示保留完整 issue；标题最多两行，超长会话名、target 名和项目名截短，自由文本任意断行；页面不包含 `web/sample.js`、`web/stress.js`、`?data=sample`、`?data=stress` 或演示开关，测试只使用现有接口和真实浏览器。
+- **状态**：未实现
+- **端到端测试**：未实现
+
+### REQ-dashboard-061
+
+Now 的 Sessions 面板每张会话卡片必须在 `Last queried:` 和 `Wake:` 之后显示这个会话的[未读](../../glossary.md)条数，写作 `Unread: <N>`；N 大于 0 时接着显示最早一条未读通知保存了多久，写作 `, oldest <相对时间>`，写法与 `Last queried:` 的时间相同：正文是从 `now` 算起、按界面语言格式显示的相对时长，完整的本地时刻放在悬停提示里（REQ-dashboard-029）。已按保留期删除的通知不计入。只登记了名字、没有会话记录的卡片显示 `Unread: 0`。未读条数和最早未读的时刻不随选定的项目变化。`/api/v1/dashboard` 的每个会话总是带未读条数和最早未读时刻，没有未读时最早未读时刻为 `null`，页面按必有字段读取。
+
+- **验收**：依次进行。发给 engineer-1 的通知里有 3 条编号大于它的[已读位置](../../glossary.md)，卡片显示 `Unread: 3, oldest <相对时间>`，相对时间从 `now` 算到最早一条的保存时刻，悬停提示是这个时刻的完整本地时刻；切换界面语言之后相对时间随之改写，完整本地时刻不变。其中最早一条按保留期删除之后，卡片显示 `Unread: 2`，`oldest` 改为剩下两条里较早的一条。engineer-1 查询取到这 2 条，再带这份结果的 `last` 查询一次，卡片显示 `Unread: 0`，没有 `oldest`。只选一个项目时数和时刻不变；只登记了名字的会话显示 `Unread: 0`；接口里每个会话都有这两项，没有未读的会话未读条数为 0、最早未读时刻为 `null`。
+- **状态**：未实现
+- **端到端测试**：未实现
+
+本验收交叉引用：REQ-dashboard-029。
+
+### REQ-dashboard-062
+
+发给会话的通知使会话被标为需要关注的条件只有一条：通知保存超过 10 分钟，还没有被任何一次查询交给这个会话。“超过”是严格大于：保存恰好 10 分钟的不标记。已经被查询交给会话、会话还没有带编号确认的通知，不得使会话被标为需要关注；有[未读](../../glossary.md)不得使 Sessions 面板多列出会话。`/api/v1/dashboard` 的每个会话总是带最早一条还没有被查询交给它的通知的保存时刻，没有这样的通知时为 `null`，页面按必有字段读取。
+
+- **验收**：engineer-1 和 engineer-2 都收到过遥测，没有开着的等待记录，负责的单元里没有 `Returned` 或 `Unboarded`。一条发给 engineer-2 的通知还没有被查询交给它：保存之后恰好 10 分钟时，engineer-2 不排在需要关注的会话里；10 分钟零 1 秒时排在里面。engineer-1 查询取到发给它的通知之后开始一轮 30 分钟的工作，30 分钟之后才带编号确认，其间它的未读条数不为 0，它不排在需要关注的会话里。engineer-2 没有生效的唤醒通道，取到通知之后开始一轮 30 分钟的工作，其间不查询；其间新到的一条通知保存超过 10 分钟，engineer-2 排在需要关注的会话里，Sessions 面板标明的需要关注的会话数计入它，面板列出的会话与这条通知到来之前相同，没有因此多出会话。服务从不保存[已读位置](../../glossary.md)的版本升级之后还没有查询过的会话，升级之前的通知计入它的未读，它不因此排在需要关注的会话里。
 - **状态**：未实现
 - **端到端测试**：未实现

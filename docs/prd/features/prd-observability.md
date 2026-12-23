@@ -9,6 +9,7 @@
 - target 快照与单段阻塞原因。
 - 增量事件的按位置回读。
 - 已结束合并段的历史、报告与指标。
+- [通知](../../glossary.md)从保存到第一次交给接收会话的时延指标。
 - 生效配置与 target 来源。
 - observe 只读 HTTP 投影与缺省启用、显式关闭的装配边界。
 
@@ -108,6 +109,21 @@
 - **状态**：未实现
 - **端到端测试**：未实现
 
+### REQ-observability-011
+
+系统必须记录每条通知从保存到第一次交给每个接收会话的时延，按交付途径区分：订阅推送、会话因唤醒消息或推送的事件而来的查询、其余查询。每个接收会话对每条通知至多记一次，不论经哪条途径、以什么次序交出；不属于任何项目的通知不记。
+
+- **验收**：`observe.metrics` 开启时，engineer-1 查询取到单元 12 落地的通知，`devflow_notification_delivery_seconds` 在 `channel="poll"` 下多一个样本，带这条通知所属项目的 `project`；再次取到同一条，样本数不变。engineer-2 带唤醒编号的查询取到的通知记在 `channel="poll_after_wake"` 下。订阅推送给 engineer-3 的通知记在 `channel="subscription"` 下，engineer-3 随后因这次推送查询取到同一条，不再记。不属于任何项目的通知被取到之后，没有样本。服务升级之前已经产生的通知，升级之后被取到时不记样本。查询以错误结束、没有返回通知时，不记样本，之后成功取到这条通知时照常记一次。`observe.metrics` 关闭时，查询通知照常。
+- **状态**：未实现
+- **端到端测试**：未实现
+
+## 数据需求
+
+- 合并列车状态以 train 的 SQLite 表为准；observe 只读投影，不复制状态，不产生事件。观测视图从 train 的只读快照、事件与报告派生，不直接读取 GitHub。
+- 事件外封装包含 `cursor`、`schema`、`type`、`at`、`target`、`segment_id`、`known` 与 `payload`；事件 schema key 为 `devflow.observe.event/v`，payload 带正整数 `schema_version`，同一主版本只允许追加字段与新增事件类型，删除、改名、改类型或改语义必须进入新的主版本。已知事件类型的稳定字段按 train 事件类型固定，未知类型保留原 payload 并标 `known=false`。落地被保护规则拒绝时的 `segment_blocked` 和列车空出位置时的 `target_capacity_available` 也是已知类型，经 `observe.changes` 照常交付，它们的产生条件见[落地与断枝](prd-landing.md)和[提交与队列](prd-queue.md)。
+- 指标集合固定为 `devflow_*`（报告直方图与进程直方图）和 `devflow_observe_*`（observe 计数器），统一带 `project=owner/repo` 标签，标签值为已登记项目的规范名称；中间件与计数器只在项目解析为已登记项目后记录，未解析到已登记项目或格式不合法的请求不创建保留的指标系列；指标可由共享 `internal/metrics` 记录器收集，OTel 作用域为 `devflow`，`service.name` 缺省为 `devflow` 且可配置。Prometheus 输出按指标族排序并正确转义标签。
+- 观测请求、指标采样与日志不得泄露 GitHub 凭据；错误原因中的凭据脱敏，`train.config` 与观测视图不返回 token。
+
 ## 外部接口需求
 
 - observe 只提供只读 HTTP 端点，全部为 GET，路径前缀 `/api/v1/observe`：`observe.trains`（`GET /api/v1/observe/trains`）、`observe.train`（`GET /api/v1/observe/trains/{target}`）、`observe.changes`（`GET /api/v1/observe/trains/{target}/changes`）、`observe.report`（`GET /api/v1/observe/report`）和仅在有效的 `observe.enabled` 与 `observe.metrics` 同时为 true 时注册的 `observe.metrics`（`GET /api/v1/observe/metrics`）。前四个 JSON 路由的 `project` 必填且不使用会话默认项目；`observe.metrics` 的 `project` 可选，省略时采集全部已登记项目并带 `project` 标签。
@@ -116,13 +132,6 @@
 - 所有对外错误只用 `internal/apperr.Error`，`type` 为 `urn:devflow:<code>`，错误码来自最终 29-code 目录：参数或版本不合法返回 `invalid-argument`（400），项目或目标不存在返回 `not-found`（404），事件位置过期返回 `cursor-expired`（410），下游读取失败或超时返回 `external-unavailable`（502），等待超时返回 `timeout`（504），服务停止返回 `stopping`（503），其余按目录映射。共享 GitHub 客户端的内部错误只在 train 边界把 `github.Error` 映射为 `apperr.Error`，observe 不直接接触该类型。
 - observe 不新增 OpenAPI 路径、不在 Task 3 的 `/openapi.json` 注册端点；phase 4 的未来 fragment 使用 `devflow.observe.*` 名称、确认的 Accept 与头，并且不暴露 MCP 工具。MCP 调用方使用 `mcp__devflow__train_*` 工具。
 - 配置全部位于顶层 `observe.*`：`observe.enabled`（缺省 `true`，省略或空段落视为启用，显式 `false` 关闭）、`observe.page-size`（缺省 `200`，取 `1` 到 `1000`）、`observe.report-window`（缺省 `24h`，取 `1h` 到 `696h`）、`observe.metrics`（缺省 `false`，为 `true` 时要求 observe 有效启用；缺省 observe 启用时可直接设为 `true`，显式 `observe.enabled=false` 时按 `config-error` 拒绝）、`observe.metrics-timeout`（缺省 `2s`，必须大于 `0`）。配置即使在显式 `observe.enabled=false` 时也校验；有效的 `observe.enabled=true` 而 `train.enabled=false` 时按 `config-error` 拒绝启动，提示关闭 train 时必须同时设置 `observe.enabled: false`，不自动关闭 observe；其他非法配置同样按 `config-error` 拒绝启动。缺省配置（train 也缺省启用）装配 observe 模块、四个只读 JSON 路由与观察中间件，但不装配 metrics 模块或 OTel 回调（`observe.metrics` 缺省 `false`）；显式 `observe.enabled: false` 时不装配 observe 模块、路由、中间件、metrics 模块或 OTel 回调。Go 零值 `Config{}` 与测试 Harness 仍显式保持基线关闭，这是测试隔离基线，不是生产缺省。
-
-## 数据需求
-
-- 合并列车状态以 train 的 SQLite 表为准；observe 只读投影，不复制状态，不产生事件。观测视图从 train 的只读快照、事件与报告派生，不直接读取 GitHub。
-- 事件外封装包含 `cursor`、`schema`、`type`、`at`、`target`、`segment_id`、`known` 与 `payload`；事件 schema key 为 `devflow.observe.event/v`，payload 带正整数 `schema_version`，同一主版本只允许追加字段与新增事件类型，删除、改名、改类型或改语义必须进入新的主版本。已知事件类型的稳定字段按 train 事件类型固定，未知类型保留原 payload 并标 `known=false`。落地被保护规则拒绝时的 `segment_blocked` 和列车空出位置时的 `target_capacity_available` 也是已知类型，经 `observe.changes` 照常交付，它们的产生条件见[落地与断枝](prd-landing.md)和[提交与队列](prd-queue.md)。
-- 指标集合固定为 `devflow_*`（报告直方图与进程直方图）和 `devflow_observe_*`（observe 计数器），统一带 `project=owner/repo` 标签，标签值为已登记项目的规范名称；中间件与计数器只在项目解析为已登记项目后记录，未解析到已登记项目或格式不合法的请求不创建保留的指标系列；指标可由共享 `internal/metrics` 记录器收集，OTel 作用域为 `devflow`，`service.name` 缺省为 `devflow` 且可配置。Prometheus 输出按指标族排序并正确转义标签。
-- 观测请求、指标采样与日志不得泄露 GitHub 凭据；错误原因中的凭据脱敏，`train.config` 与观测视图不返回 token。
 
 ## 约束
 
