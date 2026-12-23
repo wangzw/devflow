@@ -3,6 +3,7 @@ package dbtx_test
 import (
 	"context"
 	"database/sql"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -90,11 +91,62 @@ func TestDSNPragmasOnEveryConnection(t *testing.T) {
 	}
 }
 
+// TestDSNShorthandParameters checks that the DSN carries only the four shorthand parameters and that a direct driver connection applies the three pragmas.
+func TestDSNShorthandParameters(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "shorthand.db")
+	dsn := dbtx.DSN(path)
+
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", dsn, err)
+	}
+	const wantQuery = "_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=1&_timezone=UTC"
+	if parsed.RawQuery != wantQuery {
+		t.Errorf("DSN(%q) query = %q, want %q", path, parsed.RawQuery, wantQuery)
+	}
+	if strings.Contains(dsn, "_pragma=") {
+		t.Errorf("DSN(%q) = %q, must not contain _pragma=", path, dsn)
+	}
+
+	sqlDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+
+	ctx := context.Background()
+	var foreignKeys, busyTimeout int
+	if err := sqlDB.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+		t.Fatalf("query foreign_keys: %v", err)
+	}
+	if foreignKeys != 1 {
+		t.Errorf("foreign_keys = %d, want 1", foreignKeys)
+	}
+	var journalMode string
+	if err := sqlDB.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		t.Fatalf("query journal_mode: %v", err)
+	}
+	if journalMode != "wal" {
+		t.Errorf("journal_mode = %q, want %q", journalMode, "wal")
+	}
+	if err := sqlDB.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		t.Fatalf("query busy_timeout: %v", err)
+	}
+	if busyTimeout != 5000 {
+		t.Errorf("busy_timeout = %d, want 5000", busyTimeout)
+	}
+}
+
 // TestDSNBusyTimeoutSettingTakesEffect checks that a busy_timeout set once in the DSN takes effect.
 func TestDSNBusyTimeoutSettingTakesEffect(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "busy-timeout.db")
-	dsn := strings.Replace(dbtx.DSN(path), "busy_timeout(5000)", "busy_timeout(200)", 1)
+	dsn := strings.Replace(dbtx.DSN(path), "_busy_timeout=5000", "_busy_timeout=200", 1)
 	_, sqlDB := openDB(t, dsn)
 
 	var timeout int

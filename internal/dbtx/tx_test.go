@@ -298,7 +298,7 @@ func TestReadPanicRollsBackAndReleasesConnection(t *testing.T) {
 func TestWriteLockTimeoutReturnsInternal(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "lock-timeout.db")
-	db, sqlDB := openDB(t, strings.Replace(dbtx.DSN(path), "busy_timeout(5000)", "busy_timeout(200)", 1))
+	db, sqlDB := openDB(t, strings.Replace(dbtx.DSN(path), "_busy_timeout=5000", "_busy_timeout=200", 1))
 	mustExec(t, db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

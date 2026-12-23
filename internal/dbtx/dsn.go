@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 )
 
-const dsnPragmas = "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_timezone=UTC"
+const dsnPragmas = "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=1&_timezone=UTC"
 
 // DSN returns the connection string for the speed db/sqlite module opening the
 // writable SQLite database at path. Every connection enables foreign keys and
