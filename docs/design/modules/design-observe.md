@@ -227,7 +227,7 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 | `segment_blocked` | `schema_version`、`blocked_by`、`detail` |
 | `segment_landed` | `schema_version`、`base`、`head`、`landed_at`、`duration_seconds` |
 | `target_breakage_opened` | `schema_version`、`since`、`failing`、`last_passed` |
-| `target_breakage_closed` | `schema_version`、`since`、`closed_at`、`fixed_by`（含 `segment_id` 与 `head`） |
+| `target_breakage_closed` | `schema_version`、`since`、`closed_at`、`fixed_by`（含 `segment_id` 与 `head`；断枝期间没有合并段落地时 `segment_id` 为 0，`head` 为通过的 target head） |
 | `target_paused` | `schema_version`、`since`、`reason`、`requested_by` |
 | `target_resumed` | `schema_version`、`since`、`reason`、`requested_by` |
 | `target_changed_externally` | `schema_version`、`previous_head`、`new_head`、`voided_segments` |
