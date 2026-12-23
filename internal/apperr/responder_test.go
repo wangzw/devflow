@@ -902,7 +902,7 @@ func dispatchResponderRequest(t *testing.T, dispatcher speedhttp.Dispatcher, end
 	return recorder
 }
 
-func decodeOTLPStatusResponse(t *testing.T, recorder *httptest.ResponseRecorder, wantStatus int, wantMessage string) statuspb.Status {
+func decodeOTLPStatusResponse(t *testing.T, recorder *httptest.ResponseRecorder, wantStatus int, wantMessage string) *statuspb.Status {
 	t.Helper()
 	if recorder.Code != wantStatus {
 		t.Errorf("status = %d, want %d; body %x", recorder.Code, wantStatus, recorder.Body.Bytes())
@@ -923,7 +923,7 @@ func decodeOTLPStatusResponse(t *testing.T, recorder *httptest.ResponseRecorder,
 	if decoded.GetMessage() != wantMessage {
 		t.Errorf("Status.message = %q, want %q", decoded.GetMessage(), wantMessage)
 	}
-	return decoded
+	return &decoded
 }
 
 // TestResponderWritesOTLPStatusOnOTLEndpoint checks that the otel endpoint writes google.rpc.Status bodies without causes, extensions or problem fields.
