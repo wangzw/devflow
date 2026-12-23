@@ -82,7 +82,14 @@ func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, q
 		if uniformAt, uniform := uniformUpdated(items, updated); uniform {
 			if uniformAt.After(currentSince) {
 				currentSince = uniformAt
-				pageQuery.Set("since", currentSince.Format(time.RFC3339))
+				if outerPage == 1 {
+					// Page one of the old base is page one of the new base: no
+					// earlier item exists to shift the pages, so continue at two.
+					outerPage = 2
+				} else {
+					outerPage = 1
+				}
+				continue
 			}
 		} else if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
 			currentSince = nextSince
@@ -128,6 +135,8 @@ func listUpdatedBounded[T any](ctx context.Context, c pageReader, path string, q
 			if uniformAt, uniform := uniformUpdated(items, updated); uniform {
 				if uniformAt.After(currentSince) {
 					currentSince = uniformAt
+					outerPage = 1
+					break
 				}
 				continue
 			}
