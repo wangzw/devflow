@@ -445,7 +445,7 @@ func addEventSummary(delta *dailyDelta, name string, attrs map[string]any, tools
 		}
 		tool.calls++
 		tool.durationMS += attrFloat(attrs, "duration_ms")
-		if success, ok := attrBool(attrs, "success"); ok && !success {
+		if success, ok := attrSuccess(attrs, "success"); ok && !success {
 			delta.toolFailures++
 			tool.failures++
 		}
@@ -788,9 +788,19 @@ func attrInt(attrs map[string]any, name string) int64 {
 	return int64(math.Round(value))
 }
 
-func attrBool(attrs map[string]any, name string) (bool, bool) {
-	value, ok := attrs[name].(bool)
-	return value, ok
+func attrSuccess(attrs map[string]any, name string) (bool, bool) {
+	switch value := attrs[name].(type) {
+	case bool:
+		return value, true
+	case string:
+		switch value {
+		case "true":
+			return true, true
+		case "false":
+			return false, true
+		}
+	}
+	return false, false
 }
 
 func metricCount(value float64) int64 {
