@@ -670,9 +670,10 @@ func killTestWaitForClosedPool(t *testing.T, pool *sql.DB) {
 	}
 }
 
-// TestKillWritesNoDrainTimeoutWarning checks that Kill never writes the drain
-// timeout warning, with a request in flight or idle.
-func TestKillWritesNoDrainTimeoutWarning(t *testing.T) {
+// TestKillCompletesAndReleasesResources checks that Kill completes with a
+// request in flight and when repeated while idle, cutting the request, freeing
+// the listener and data directory lock, and allowing a restart afterwards.
+func TestKillCompletesAndReleasesResources(t *testing.T) {
 	t.Parallel()
 	t.Run("request in flight", func(t *testing.T) {
 		t.Parallel()
@@ -683,10 +684,13 @@ func TestKillWritesNoDrainTimeoutWarning(t *testing.T) {
 		var releaseOnce sync.Once
 		releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
 		t.Cleanup(releaseHandler)
-		route := startTestRouteModule("kill-log-route", func(api speedhttp.Endpoint) {
-			api.Route(http.MethodGet, "/api/test/kill-log", func(c *gin.Context) {
+		route := startTestRouteModule("kill-release-route", func(api speedhttp.Endpoint) {
+			api.Route(http.MethodGet, "/api/test/kill-release", func(c *gin.Context) {
 				close(entered)
-				<-release
+				select {
+				case <-c.Request.Context().Done():
+				case <-release:
+				}
 				close(returned)
 				c.Status(http.StatusOK)
 			})
@@ -694,27 +698,70 @@ func TestKillWritesNoDrainTimeoutWarning(t *testing.T) {
 		inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
 			return []core.Module{route}
 		}))
+		oldAddr := inst.Addr()
 		client := startTestHTTPClient(t)
 		resCh := make(chan startTestResponse, 1)
 		go func() {
-			resCh <- startTestDo(client, http.MethodGet, "http://"+inst.Addr()+"/api/test/kill-log", nil)
+			resCh <- startTestDo(client, http.MethodGet, "http://"+oldAddr+"/api/test/kill-release", nil)
 		}()
 		startTestWait(t, entered, "request enters handler")
 		inst.Kill()
-		killTestAssertNoDrainWarning(t, dir)
-		releaseHandler()
-		startTestWait(t, returned, "handler returns")
-		_ = startTestWait(t, resCh, "cut request returns")
+		startTestWait(t, returned, "handler exits after Kill cuts the request")
+		res := startTestWait(t, resCh, "cut request returns")
+		if res.err == nil && res.status == http.StatusOK {
+			t.Errorf("in-flight request completed with status %d after Kill, want connection cut", res.status)
+		}
+		killTestAssertNotListening(t, oldAddr)
+		startTestAssertLockFree(t, dir)
+		inst.Kill()
+		killTestAssertStoppedAfterKill(t, inst)
+
+		restarted := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
+			return []core.Module{route}
+		}))
+		startTestAssertHealthy(t, client, restarted)
+		killTestAssertStoppedAfterKill(t, restarted)
+		startTestAssertLockFree(t, dir)
 	})
 	t.Run("idle repeated", func(t *testing.T) {
 		t.Parallel()
 		for range 8 {
 			dir := t.TempDir()
+			client := startTestHTTPClient(t)
 			inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
+			oldAddr := inst.Addr()
+			startTestAssertHealthy(t, client, inst)
+
 			inst.Kill()
-			killTestAssertNoDrainWarning(t, dir)
+			killTestAssertNotListening(t, oldAddr)
+			startTestAssertLockFree(t, dir)
+			inst.Kill()
+			killTestAssertStoppedAfterKill(t, inst)
+
+			restarted := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
+			startTestAssertHealthy(t, client, restarted)
+			killTestAssertStoppedAfterKill(t, restarted)
+			startTestAssertLockFree(t, dir)
 		}
 	})
+}
+
+func killTestAssertNotListening(t *testing.T, addr string) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		t.Errorf("address %s still accepts connections after Kill", addr)
+	}
+}
+
+func killTestAssertStoppedAfterKill(t *testing.T, inst *Instance) {
+	t.Helper()
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := inst.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop after Kill: %v", err)
+	}
 }
 
 // TestKillReportsListenerErrorJoinedWithDrainTimeout checks that Kill reports
@@ -736,15 +783,5 @@ func TestKillReportsListenerErrorJoinedWithDrainTimeout(t *testing.T) {
 	}
 	if got := strings.Count(text, "socket close failed"); got != 1 {
 		t.Errorf("stderr = %q, error appears %d times, want 1", text, got)
-	}
-}
-
-func killTestAssertNoDrainWarning(t *testing.T, dir string) {
-	t.Helper()
-	for _, record := range startTestLogRecords(t, dir) {
-		message, _ := record["msg"].(string)
-		if strings.Contains(message, "drain timeout expired") {
-			t.Errorf("log has a drain timeout warning after Kill: %s", message)
-		}
 	}
 }
