@@ -62,6 +62,7 @@ type sessionRow struct {
 	ProjectID    *int64    `gorm:"column:project_id"`
 	Directory    *string   `gorm:"column:directory"`
 	RegisteredAt time.Time `gorm:"column:registered_at"`
+	PeersAddress *string   `gorm:"column:peers_address"`
 }
 
 func (r sessionRow) session() Session {
@@ -75,6 +76,9 @@ func (r sessionRow) session() Session {
 	}
 	if r.Directory != nil {
 		s.Directory = *r.Directory
+	}
+	if r.PeersAddress != nil {
+		s.PeersAddress = *r.PeersAddress
 	}
 	return s
 }
