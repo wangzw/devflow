@@ -269,6 +269,10 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 			replayed = true
 			return nil
 		}
+		callerID, callerErr := s.setCallerSession(ctx, tx, b)
+		if callerErr != nil {
+			return callerErr
+		}
 		if mode == submitModeNormal {
 			seg := segmentRow{
 				Repo:        repo,
@@ -281,6 +285,7 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 				RequestedBy: req.RequestedBy,
 				State:       "accepted",
 				AcceptedAt:  now,
+				SessionID:   sessionIDPtr(callerID),
 			}
 			if err := s.store.insertSegment(tx, &seg); err != nil {
 				return submitInsertError(tx, repo, req.Branch, err)
@@ -349,6 +354,7 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 			RequestedBy: req.RequestedBy,
 			State:       "accepted",
 			AcceptedAt:  now,
+			SessionID:   sessionIDPtr(callerID),
 		}
 		if err := s.store.insertSegment(tx, &seg); err != nil {
 			return submitInsertError(tx, repo, req.Branch, err)

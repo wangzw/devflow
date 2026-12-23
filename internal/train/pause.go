@@ -44,6 +44,9 @@ func (s *Service) Pause(ctx context.Context, in PauseRequest) (PauseResponse, er
 			}
 			return nil
 		}
+		if _, callerErr := s.setCallerSession(ctx, tx, b); callerErr != nil {
+			return callerErr
+		}
 		now := s.clockNow()
 		row.Paused = true
 		row.PausedSince = &now
@@ -105,6 +108,9 @@ func (s *Service) Resume(ctx context.Context, in ResumeRequest) (ResumeResponse,
 		}
 		if !row.Paused {
 			return newInvalidStateProblem("target is not paused", "target is not paused", nil)
+		}
+		if _, callerErr := s.setCallerSession(ctx, tx, b); callerErr != nil {
+			return callerErr
 		}
 		now := s.clockNow()
 		pausedSince := pauseSinceOf(row)
