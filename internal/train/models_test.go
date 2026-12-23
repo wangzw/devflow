@@ -58,6 +58,7 @@ func TestModelsTableNamesRepoAndColumns(t *testing.T) {
 				"repo", "target", "target_head", "next_base", "last_landed_head", "last_cursor",
 				"cleaned_event_id", "observed_at", "invalid_at", "broken_at", "broken_head", "broken_detail",
 				"broken_last_passed", "fix_segment_id", "paused", "paused_since", "paused_reason", "updated",
+				"at_capacity",
 			},
 		},
 		{
@@ -67,6 +68,7 @@ func TestModelsTableNamesRepoAndColumns(t *testing.T) {
 				"id", "repo", "target", "branch", "kind", "base", "head", "tag", "requested_by",
 				"state", "check_pr", "accepted_at", "ended", "why", "accepted_failure",
 				"accept_reason", "failed_at", "diff_files", "check_wait_count", "check_wait_names",
+				"session_id", "void_reason", "void_reason_detail", "voided_at",
 			},
 		},
 		{
@@ -89,6 +91,7 @@ func TestModelsTableNamesRepoAndColumns(t *testing.T) {
 			table: "train_events",
 			columns: []string{
 				"id", "repo", "target", "at", "type", "payload",
+				"segment_branch", "segment_head", "segment_session_id", "actor_session_id",
 			},
 		},
 		{
