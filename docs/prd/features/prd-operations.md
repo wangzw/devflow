@@ -167,9 +167,9 @@
 
 ### REQ-operations-019
 
-服务读不到外部系统期间，Dashboard 必须显示这条异常。
+服务读不到外部系统期间，Dashboard 的 Audit 视图 Agent anomalies 面板必须显示这条异常。
 
-- **验收**：GitHub 登录失效，没有任何会话在运行，用户在 Dashboard 的 Agent anomalies 区块里看到这条异常，并标明由会话处理。
+- **验收**：GitHub 登录失效，没有任何会话在运行，用户在 Dashboard 的 Audit 视图 Agent anomalies 面板里看到这条异常，并标明由会话处理。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -185,7 +185,7 @@
 
 外部系统恢复可读之后，系统必须自动划掉这条异常并恢复核对。
 
-- **验收**：重新登录 GitHub，异常从清单和 Dashboard 上消失，期间漏掉的不一致随后提出。
+- **验收**：重新登录 GitHub，异常从清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上消失，期间漏掉的不一致随后提出。
 - **状态**：已实现
 - **端到端测试**：未实现
 

@@ -18,9 +18,9 @@
 6. architect-a 评审送审的提交，批准。
 7. engineer-1 马上构建合并段，通过 devflow 的合并列车提交上车，等待期间做下一个单元。
 8. 合并段落地，engineer-1 收到通知，清理并关闭单元的 issue。
-9. 其余单元同样落地。任务还有未结束单元时，Tasks 的任务行摘要显示 `Unit status: ...` 状态明细和“View units”链接，点击“View units”展开 Units 看板并聚焦对应单元卡片；architect-a 收到任务的单元全部结束的通知。
+9. 其余单元同样落地。任务还有未结束单元时，Now 视图的 Tasks 面板常驻，任务行摘要显示 `Unit status: ...` 状态明细和进度条旁与 `aria-label` 一致的可见文字明细，展开任务行可看到全部单元；architect-a 收到任务的单元全部结束的通知。
 10. architect-a 确认各单元已清理，对照完成标准验收，关闭任务的 issue，登记完成。
-11. architect-a 向用户报告结果。Dashboard 的“Done, last 7 days”列有卡片时默认收起，用户展开该列后看到任务和三个单元的卡片，任务进度条旁有可见的文字明细，页面自动刷新时保持已打开的卡片、焦点和滚动位置。
+11. architect-a 向用户报告结果。Dashboard 的 Work 视图 Board 的“Done, last 7 days”列默认展开，与其余列一样先显示 8 张卡片，用户看到任务和三个单元的卡片，任务进度条旁有可见的文字明细，页面自动刷新时保持已打开的单元行和卡片、焦点和滚动位置。
 
 ## 结果
 
@@ -87,7 +87,10 @@
 - `REQ-dashboard-043`
 - `REQ-dashboard-044`
 - `REQ-dashboard-046`
+- `REQ-dashboard-024`
 - `REQ-dashboard-047`
+- `REQ-dashboard-057`
+- `REQ-dashboard-060`
 - `REQ-operations-005`
 
 ## 端到端测试

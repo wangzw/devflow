@@ -16,8 +16,8 @@ engineer-1 正在实施单元 12，单元 13 已上车；architect-a 空闲。
 4. 用户启动服务。engineer-1 的重试成功，登记送审，改 issue，发消息给 architect-a，再查询通知。
 5. engineer-1 收到单元 13 落地的通知，清理它。
 6. 之后 GitHub 登录失效。architect-a 收到服务读不到 GitHub 的异常，登记只有用户能解决的待定事项。
-7. 用户在 Dashboard 顶部总览条看到 `Needs you` 和 `Active anomalies` 的计数；在 Needs you 区块（默认收起，标题显示条数）展开后看到待定事项，在 Agent anomalies 区块（默认收起，标题显示语义计数）展开后看到收敛汇总、按项目、种类和接收者折叠的分组和会话活动，这条异常标明由会话处理；未分配时区块说明写明等待会话接手。Sessions 默认列出需要关注的会话（如没有收到遥测、有等待记录或负责的单元为 Returned/Unboarded），健康会话收在默认收起的“Healthy sessions (N)”里，展开后仍显示原有字段。然后重新登录 GitHub。服务停着时页面保留原内容，页头吸顶，滚动到页面下方仍能看到读取状态；可以暂停自动刷新或手动刷新，手动刷新只发 GET。
-8. 异常自动消失，Agent anomalies 的标题计数、收敛汇总和顶部总览条计数随之变化；architect-a 登记待定事项已解决，Needs you 的条数和总览条计数相应变化。恢复后页面自动更新，已展开的区块、焦点和滚动位置保持。
+7. 用户在 Now 视图的状态横幅看到待定事项、未分配异常等关注项，流转条显示各阶段计数和 `Landed today`；Needs you 面板位于 Now 顶部并全文显示待定事项；Audit 视图的 Agent anomalies 面板显示说明、按项目、种类和接收者分组、可展开的当前异常以及收敛汇总、`Top dismiss reasons`、`Rule improvement signals`，这条异常标明由会话处理，未分配时说明写明等待会话接手。Now 的 Sessions 面板列出全部会话，需要关注的会话（没有收到遥测、有等待记录或负责的单元为 Returned/Unboarded）排在前面，没有健康会话折叠，其余会话照常显示原有字段。然后重新登录 GitHub。服务停着时页面保留原内容，页头吸顶，滚动到页面下方仍能看到读取状态；可以暂停自动刷新或手动刷新，手动刷新只发 GET。
+8. 异常自动消失，Audit 的 Agent anomalies 标题计数和 Convergence 收敛汇总随之变化；architect-a 登记待定事项已解决，Now 的 Needs you 面板和状态横幅关注项相应变化。恢复后页面自动更新，已展开的分组、批次、行和卡片、焦点和滚动位置保持，Now 的 Latest 用上次离开页面的本地时间标记更新的条目。
 
 ## 结果
 
@@ -54,6 +54,8 @@ engineer-1 正在实施单元 12，单元 13 已上车；architect-a 空闲。
 - `REQ-dashboard-044`
 - `REQ-dashboard-045`
 - `REQ-dashboard-047`
+- `REQ-dashboard-016`
+- `REQ-dashboard-057`
 
 ## 端到端测试
 
