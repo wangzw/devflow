@@ -329,7 +329,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 原始事件里，`compaction`、`mcp_server_connection`、`tool_result` 和 `user_prompt` 的上述数值属性是纯十进制整数字符串，`api_request` 的四类 token 和 `subagent_completed.duration_ms` 是 JSON 数字；没有看到带小数、科学记数法或非法的数值字符串。`telemetry_daily_tokens` 的 token 来自指标数据点的值，不是属性，不受这个问题影响。
 
-历史汇总只在写入时累加，清理不回改。修改前写入的 `telemetry_daily`、`telemetry_daily_tools`、`telemetry_link_tokens` 和 `telemetry_daily_split` 仍是旧值，数值字符串当时按 0 计入。仍保留原始事件的日期可以按 `0004_backfill_tool_failures.sql` 的带守卫方式从原始事件重算：事件按会话和 `telemetry_daily` 行的 `first_at` 到 `last_at` 区间归到原来的日期，区间重叠的会话整体跳过；`prompt_length` 要求映射到的 `user_prompt` 条数等于 `prompts`，压缩前后 token 要求 `compaction` 条数等于 `compactions`，`subagent_duration_ms` 要求条数等于 `subagents`，工具耗时要求每日和每工具调用数与 `tool_calls`、`telemetry_daily_tools.calls` 完全一致，token 合计要求 `api_request` 条数等于 `api_requests`；只有守卫通过的日期才替换。原始事件已过保留期、被清理或只剩部分的日期无法恢复，保留原来的汇总，不补造数据。当前修改没有新增重算迁移，因此历史汇总保持原值。
+历史汇总只在写入时累加，清理不回改。修改前写入的 `telemetry_daily`、`telemetry_daily_tools`、`telemetry_link_tokens` 和 `telemetry_daily_split` 仍是旧值，数值字符串当时按 0 计入。升级时，单向迁移 `0005_recompute_numeric_summaries.sql` 按 `0004_backfill_tool_failures.sql` 的带守卫方式，从仍保留的原始事件重算四类核心汇总：`telemetry_daily.prompt_length` 取 `user_prompt.prompt_length`，`telemetry_daily.compaction_pre_tokens` 和 `compaction_post_tokens` 取 `compaction.pre_tokens`、`post_tokens`，`telemetry_daily.subagent_duration_ms` 取 `subagent_completed.duration_ms`，`telemetry_daily_tools.duration_ms` 按工具名取 `tool_result.duration_ms`。事件按会话和 `telemetry_daily` 行的 `first_at` 到 `last_at` 区间归到原来的日期，不按当前时区重新分天；区间重叠、相接或时间无法解析的会话整体跳过，无法唯一归到一行的也跳过。迁移里的数值解析与 Go 的实现一致：接受 JSON 数字和有限数值字符串（十进制整数、小数和指数形式），首尾空白、空字符串、布尔值、非有限值和其他非法文本按缺失处理并计为 0；`attrInt` 的列先对每条属性按 `math.Round` 取整（.5 远离 0）再求和，`attrFloat` 的列直接累加。只有对应的映射条数守卫通过才替换：`prompt_length` 要求映射到的 `user_prompt` 条数等于 `prompts`，压缩前后 token 要求 `compaction` 条数等于 `compactions`，`subagent_duration_ms` 要求条数等于 `subagents`，工具耗时要求映射到的 `tool_result` 总数等于 `tool_calls`，且每工具调用数与 `telemetry_daily_tools.calls` 双向一致；某一项不匹配时只保留该项原值，其他守卫通过的列照常重算。原始事件默认保留 90 天（`telemetry.retention`），已过保留期、被清理或只剩部分的日期无法恢复，保留原来的汇总，不补造数据。`telemetry_link_tokens` 和 `telemetry_daily_split` 的 token 历史不在这次重算范围内，仍保持旧值；本地原始事件里 `api_request` 的四类 token 是 JSON 数字，没有观察到字符串形式。迁移不改变 schema 和原始事件，新增迁移文件会改变 schema 指纹，升级前按 host 的迁移流程保存迁移安全快照。
 
 ### token 的归属
 
@@ -405,7 +405,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 白名单和限量 | 已实现 | `internal/telemetry/whitelist.go`、`internal/telemetry/queue.go`、`internal/telemetry/receive.go` |
 | 批量写入和汇总 | 已实现 | `internal/telemetry/writer.go`、`internal/telemetry/store.go` |
 | 工具成败解析和历史失败重算 | 已实现 | `internal/telemetry/store.go`、`internal/telemetry/replay.go`、`internal/telemetry/migrations/sqlite/0004_backfill_tool_failures.sql`、`internal/dashboard/web/replay/sessions.js` |
-| 数值属性解析 | 已实现 | `internal/telemetry/store.go`、`internal/telemetry/attribution.go`、`internal/telemetry/replay.go` |
+| 数值属性解析和历史汇总重算 | 已实现 | `internal/telemetry/store.go`、`internal/telemetry/attribution.go`、`internal/telemetry/replay.go`、`internal/telemetry/migrations/sqlite/0005_recompute_numeric_summaries.sql` |
 | 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
 | `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
 | token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql`、`internal/telemetry/migrations/sqlite/0003_recompute_indexes.sql` |

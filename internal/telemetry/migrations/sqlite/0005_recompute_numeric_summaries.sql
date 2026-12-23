@@ -1,0 +1,482 @@
+-- Recompute core numeric summary values from retained raw events without
+-- changing the schema or raw event rows. Raw events are mapped to existing
+-- telemetry_daily rows by the session and the row's [first_at, last_at]
+-- interval, so historical day assignments stay independent of the current
+-- local timezone. Sessions with overlapping or invalid daily intervals and
+-- malformed raw event timestamps are skipped. Each summary column is updated
+-- only when the mapped event count matches the stored count, and tool durations
+-- require daily and per-tool call counts to match both ways. Days whose raw
+-- events are missing, partial or inconsistent keep their existing values.
+-- Link and split token history is intentionally not rebuilt.
+--
+-- Numeric parsing mirrors attrFloatValue and attrInt: JSON numbers and finite
+-- decimal numeric strings are accepted, invalid, boolean, empty and non-finite
+-- values contribute zero, and integer summaries round each attribute half away
+-- from zero before summing.
+
+DROP TABLE IF EXISTS temp._telemetry_numeric_skipped_sessions;
+DROP TABLE IF EXISTS temp._telemetry_numeric_mapped;
+DROP TABLE IF EXISTS temp._telemetry_numeric_raw;
+DROP TABLE IF EXISTS temp._telemetry_numeric_parsed;
+DROP TABLE IF EXISTS temp._telemetry_numeric_prompt_sums;
+DROP TABLE IF EXISTS temp._telemetry_numeric_compaction_sums;
+DROP TABLE IF EXISTS temp._telemetry_numeric_subagent_sums;
+DROP TABLE IF EXISTS temp._telemetry_numeric_tool_sums;
+DROP TABLE IF EXISTS temp._telemetry_numeric_tool_days;
+
+CREATE TEMP TABLE _telemetry_numeric_skipped_sessions (
+    session_id INTEGER NOT NULL PRIMARY KEY
+);
+
+INSERT OR IGNORE INTO temp._telemetry_numeric_skipped_sessions (session_id)
+SELECT a.session_id
+FROM telemetry_daily AS a
+JOIN telemetry_daily AS b
+  ON b.session_id = a.session_id
+ AND b.day > a.day
+WHERE julianday(a.first_at) <= julianday(b.last_at)
+  AND julianday(b.first_at) <= julianday(a.last_at);
+
+INSERT OR IGNORE INTO temp._telemetry_numeric_skipped_sessions (session_id)
+SELECT session_id
+FROM telemetry_daily
+WHERE julianday(first_at) IS NULL
+   OR julianday(last_at) IS NULL
+   OR julianday(first_at) > julianday(last_at);
+
+INSERT OR IGNORE INTO temp._telemetry_numeric_skipped_sessions (session_id)
+SELECT DISTINCT session_id
+FROM telemetry_events
+WHERE name IN ('user_prompt', 'compaction', 'subagent_completed', 'tool_result')
+  AND julianday(at) IS NULL;
+
+CREATE TEMP TABLE _telemetry_numeric_mapped (
+    event_id   INTEGER NOT NULL PRIMARY KEY,
+    session_id INTEGER NOT NULL,
+    day        TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    tool_name  TEXT NOT NULL
+);
+
+INSERT INTO temp._telemetry_numeric_mapped (event_id, session_id, day, name, tool_name)
+SELECT
+    e.id,
+    e.session_id,
+    d.day,
+    e.name,
+    CASE
+        WHEN e.name = 'tool_result'
+         AND json_valid(e.attrs)
+         AND json_type(e.attrs) = 'object'
+         AND json_type(e.attrs, '$.tool_name') = 'text'
+        THEN json_extract(e.attrs, '$.tool_name')
+        ELSE ''
+    END
+FROM telemetry_events AS e
+JOIN telemetry_daily AS d
+  ON d.session_id = e.session_id
+ AND julianday(e.at) >= julianday(d.first_at)
+ AND julianday(e.at) <= julianday(d.last_at)
+WHERE e.name IN ('user_prompt', 'compaction', 'subagent_completed', 'tool_result')
+  AND e.session_id NOT IN (
+      SELECT session_id
+      FROM temp._telemetry_numeric_skipped_sessions
+  );
+
+CREATE TEMP TABLE _telemetry_numeric_raw (
+    event_id   INTEGER NOT NULL,
+    session_id INTEGER NOT NULL,
+    day        TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    tool_name  TEXT NOT NULL,
+    attr       TEXT NOT NULL,
+    raw_type   TEXT,
+    raw_value
+);
+
+INSERT INTO temp._telemetry_numeric_raw
+SELECT
+    m.event_id,
+    m.session_id,
+    m.day,
+    m.name,
+    m.tool_name,
+    'prompt_length',
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_type(e.attrs, '$.prompt_length')
+    END,
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_extract(e.attrs, '$.prompt_length')
+    END
+FROM temp._telemetry_numeric_mapped AS m
+JOIN telemetry_events AS e ON e.id = m.event_id
+WHERE m.name = 'user_prompt'
+
+UNION ALL
+
+SELECT
+    m.event_id,
+    m.session_id,
+    m.day,
+    m.name,
+    m.tool_name,
+    'pre_tokens',
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_type(e.attrs, '$.pre_tokens')
+    END,
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_extract(e.attrs, '$.pre_tokens')
+    END
+FROM temp._telemetry_numeric_mapped AS m
+JOIN telemetry_events AS e ON e.id = m.event_id
+WHERE m.name = 'compaction'
+
+UNION ALL
+
+SELECT
+    m.event_id,
+    m.session_id,
+    m.day,
+    m.name,
+    m.tool_name,
+    'post_tokens',
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_type(e.attrs, '$.post_tokens')
+    END,
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_extract(e.attrs, '$.post_tokens')
+    END
+FROM temp._telemetry_numeric_mapped AS m
+JOIN telemetry_events AS e ON e.id = m.event_id
+WHERE m.name = 'compaction'
+
+UNION ALL
+
+SELECT
+    m.event_id,
+    m.session_id,
+    m.day,
+    m.name,
+    m.tool_name,
+    'duration_ms',
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_type(e.attrs, '$.duration_ms')
+    END,
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_extract(e.attrs, '$.duration_ms')
+    END
+FROM temp._telemetry_numeric_mapped AS m
+JOIN telemetry_events AS e ON e.id = m.event_id
+WHERE m.name = 'subagent_completed'
+
+UNION ALL
+
+SELECT
+    m.event_id,
+    m.session_id,
+    m.day,
+    m.name,
+    m.tool_name,
+    'duration_ms',
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_type(e.attrs, '$.duration_ms')
+    END,
+    CASE
+        WHEN json_valid(e.attrs) AND json_type(e.attrs) = 'object'
+        THEN json_extract(e.attrs, '$.duration_ms')
+    END
+FROM temp._telemetry_numeric_mapped AS m
+JOIN telemetry_events AS e ON e.id = m.event_id
+WHERE m.name = 'tool_result';
+
+CREATE TEMP TABLE _telemetry_numeric_parsed AS
+WITH raw AS (
+    SELECT
+        event_id,
+        session_id,
+        day,
+        name,
+        tool_name,
+        attr,
+        raw_type,
+        CASE
+            WHEN raw_type = 'text' THEN CAST(raw_value AS TEXT)
+            ELSE ''
+        END AS text_value,
+        CASE
+            WHEN raw_type IN ('integer', 'real') THEN CAST(raw_value AS REAL)
+        END AS number_value
+    FROM temp._telemetry_numeric_raw
+),
+normalized AS (
+    SELECT
+        *,
+        CASE
+            WHEN substr(text_value, 1, 1) IN ('+', '-') THEN substr(text_value, 2)
+            ELSE text_value
+        END AS unsigned
+    FROM raw
+),
+parts AS (
+    SELECT
+        *,
+        instr(upper(unsigned), 'E') AS exponent_pos
+    FROM normalized
+),
+split AS (
+    SELECT
+        *,
+        CASE
+            WHEN exponent_pos > 0 THEN substr(unsigned, 1, exponent_pos - 1)
+            ELSE unsigned
+        END AS mantissa,
+        CASE
+            WHEN exponent_pos > 0 THEN substr(unsigned, exponent_pos + 1)
+            ELSE ''
+        END AS exponent
+    FROM parts
+),
+validated AS (
+    SELECT
+        *,
+        CASE
+            WHEN raw_type = 'text'
+             AND text_value <> ''
+             AND text_value NOT GLOB '*[^0-9+.eE-]*'
+             AND replace(mantissa, '.', '') <> ''
+             AND replace(mantissa, '.', '') NOT GLOB '*[^0-9]*'
+             AND length(mantissa) - length(replace(mantissa, '.', '')) <= 1
+             AND (
+                exponent_pos = 0
+                OR (
+                    (
+                        CASE
+                            WHEN substr(exponent, 1, 1) IN ('+', '-') THEN substr(exponent, 2)
+                            ELSE exponent
+                        END
+                    ) <> ''
+                    AND (
+                        CASE
+                            WHEN substr(exponent, 1, 1) IN ('+', '-') THEN substr(exponent, 2)
+                            ELSE exponent
+                        END
+                    ) NOT GLOB '*[^0-9]*'
+                )
+             )
+            THEN CAST(text_value AS REAL)
+        END AS text_number
+    FROM split
+)
+SELECT
+    event_id,
+    session_id,
+    day,
+    name,
+    tool_name,
+    attr,
+    CASE
+        WHEN number_value BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308
+        THEN number_value
+        WHEN text_number BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308
+        THEN text_number
+        ELSE NULL
+    END AS value
+FROM validated;
+
+CREATE TEMP TABLE _telemetry_numeric_prompt_sums AS
+SELECT
+    session_id,
+    day,
+    COUNT(*) AS events,
+    SUM(COALESCE(CAST(ROUND(value) AS INTEGER), 0)) AS prompt_length
+FROM temp._telemetry_numeric_parsed
+WHERE name = 'user_prompt' AND attr = 'prompt_length'
+GROUP BY session_id, day;
+
+CREATE TEMP TABLE _telemetry_numeric_compaction_sums AS
+SELECT
+    session_id,
+    day,
+    SUM(CASE WHEN attr = 'pre_tokens' THEN 1 ELSE 0 END) AS events,
+    SUM(
+        CASE
+            WHEN attr = 'pre_tokens' THEN COALESCE(CAST(ROUND(value) AS INTEGER), 0)
+            ELSE 0
+        END
+    ) AS pre_tokens,
+    SUM(
+        CASE
+            WHEN attr = 'post_tokens' THEN COALESCE(CAST(ROUND(value) AS INTEGER), 0)
+            ELSE 0
+        END
+    ) AS post_tokens
+FROM temp._telemetry_numeric_parsed
+WHERE name = 'compaction' AND attr IN ('pre_tokens', 'post_tokens')
+GROUP BY session_id, day;
+
+CREATE TEMP TABLE _telemetry_numeric_subagent_sums AS
+SELECT
+    session_id,
+    day,
+    COUNT(*) AS events,
+    SUM(COALESCE(value, 0)) AS duration_ms
+FROM temp._telemetry_numeric_parsed
+WHERE name = 'subagent_completed' AND attr = 'duration_ms'
+GROUP BY session_id, day;
+
+CREATE TEMP TABLE _telemetry_numeric_tool_sums AS
+SELECT
+    session_id,
+    day,
+    tool_name,
+    COUNT(*) AS calls,
+    SUM(COALESCE(value, 0)) AS duration_ms
+FROM temp._telemetry_numeric_parsed
+WHERE name = 'tool_result' AND attr = 'duration_ms'
+GROUP BY session_id, day, tool_name;
+
+UPDATE telemetry_daily
+SET prompt_length = (
+    SELECT s.prompt_length
+    FROM temp._telemetry_numeric_prompt_sums AS s
+    WHERE s.session_id = telemetry_daily.session_id
+      AND s.day = telemetry_daily.day
+      AND s.events = telemetry_daily.prompts
+)
+WHERE EXISTS (
+    SELECT 1
+    FROM temp._telemetry_numeric_prompt_sums AS s
+    WHERE s.session_id = telemetry_daily.session_id
+      AND s.day = telemetry_daily.day
+      AND s.events = telemetry_daily.prompts
+);
+
+UPDATE telemetry_daily
+SET compaction_pre_tokens = (
+        SELECT s.pre_tokens
+        FROM temp._telemetry_numeric_compaction_sums AS s
+        WHERE s.session_id = telemetry_daily.session_id
+          AND s.day = telemetry_daily.day
+          AND s.events = telemetry_daily.compactions
+    ),
+    compaction_post_tokens = (
+        SELECT s.post_tokens
+        FROM temp._telemetry_numeric_compaction_sums AS s
+        WHERE s.session_id = telemetry_daily.session_id
+          AND s.day = telemetry_daily.day
+          AND s.events = telemetry_daily.compactions
+    )
+WHERE EXISTS (
+    SELECT 1
+    FROM temp._telemetry_numeric_compaction_sums AS s
+    WHERE s.session_id = telemetry_daily.session_id
+      AND s.day = telemetry_daily.day
+      AND s.events = telemetry_daily.compactions
+);
+
+UPDATE telemetry_daily
+SET subagent_duration_ms = (
+    SELECT s.duration_ms
+    FROM temp._telemetry_numeric_subagent_sums AS s
+    WHERE s.session_id = telemetry_daily.session_id
+      AND s.day = telemetry_daily.day
+      AND s.events = telemetry_daily.subagents
+)
+WHERE EXISTS (
+    SELECT 1
+    FROM temp._telemetry_numeric_subagent_sums AS s
+    WHERE s.session_id = telemetry_daily.session_id
+      AND s.day = telemetry_daily.day
+      AND s.events = telemetry_daily.subagents
+);
+
+CREATE TEMP TABLE _telemetry_numeric_tool_days (
+    session_id INTEGER NOT NULL,
+    day        TEXT NOT NULL,
+    PRIMARY KEY (session_id, day)
+);
+
+INSERT OR IGNORE INTO temp._telemetry_numeric_tool_days (session_id, day)
+SELECT d.session_id, d.day
+FROM telemetry_daily AS d
+WHERE EXISTS (
+        SELECT 1
+        FROM temp._telemetry_numeric_tool_sums AS b
+        WHERE b.session_id = d.session_id
+          AND b.day = d.day
+    )
+  AND d.tool_calls = (
+        SELECT SUM(x.calls)
+        FROM temp._telemetry_numeric_tool_sums AS x
+        WHERE x.session_id = d.session_id
+          AND x.day = d.day
+    )
+  AND NOT EXISTS (
+        SELECT 1
+        FROM temp._telemetry_numeric_tool_sums AS b2
+        LEFT JOIN telemetry_daily_tools AS t
+          ON t.session_id = b2.session_id
+         AND t.day = b2.day
+         AND t.tool_name = b2.tool_name
+        WHERE b2.session_id = d.session_id
+          AND b2.day = d.day
+          AND (t.calls IS NULL OR t.calls != b2.calls)
+    )
+  AND NOT EXISTS (
+        SELECT 1
+        FROM telemetry_daily_tools AS t
+        WHERE t.session_id = d.session_id
+          AND t.day = d.day
+          AND t.calls != 0
+          AND NOT EXISTS (
+              SELECT 1
+              FROM temp._telemetry_numeric_tool_sums AS b3
+              WHERE b3.session_id = t.session_id
+                AND b3.day = t.day
+                AND b3.tool_name = t.tool_name
+                AND b3.calls = t.calls
+          )
+    );
+
+UPDATE telemetry_daily_tools
+SET duration_ms = (
+    SELECT b.duration_ms
+    FROM temp._telemetry_numeric_tool_sums AS b
+    WHERE b.session_id = telemetry_daily_tools.session_id
+      AND b.day = telemetry_daily_tools.day
+      AND b.tool_name = telemetry_daily_tools.tool_name
+      AND b.calls = telemetry_daily_tools.calls
+)
+WHERE EXISTS (
+    SELECT 1
+    FROM temp._telemetry_numeric_tool_days AS f
+    WHERE f.session_id = telemetry_daily_tools.session_id
+      AND f.day = telemetry_daily_tools.day
+)
+  AND EXISTS (
+    SELECT 1
+    FROM temp._telemetry_numeric_tool_sums AS b
+    WHERE b.session_id = telemetry_daily_tools.session_id
+      AND b.day = telemetry_daily_tools.day
+      AND b.tool_name = telemetry_daily_tools.tool_name
+      AND b.calls = telemetry_daily_tools.calls
+);
+
+DROP TABLE IF EXISTS temp._telemetry_numeric_skipped_sessions;
+DROP TABLE IF EXISTS temp._telemetry_numeric_mapped;
+DROP TABLE IF EXISTS temp._telemetry_numeric_raw;
+DROP TABLE IF EXISTS temp._telemetry_numeric_parsed;
+DROP TABLE IF EXISTS temp._telemetry_numeric_prompt_sums;
+DROP TABLE IF EXISTS temp._telemetry_numeric_compaction_sums;
+DROP TABLE IF EXISTS temp._telemetry_numeric_subagent_sums;
+DROP TABLE IF EXISTS temp._telemetry_numeric_tool_sums;
+DROP TABLE IF EXISTS temp._telemetry_numeric_tool_days;

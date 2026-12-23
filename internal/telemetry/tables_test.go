@@ -835,7 +835,7 @@ func TestMigrationUpgradeFrom0001(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -973,7 +973,7 @@ func TestMigrationUpgradeFrom0002(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -1185,7 +1185,7 @@ func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -1288,4 +1288,579 @@ func TestToolFailureBackfillMigrationBoundaries(t *testing.T) {
 		{SessionID: 2, Day: "2026-12-01", ToolName: "Read"}: {1, 0},
 	}
 	assertBackfillRows(t, handle, wantDaily, wantTools)
+}
+
+type numericSummaryValue struct {
+	PromptLength         int64
+	CompactionPreTokens  int64
+	CompactionPostTokens int64
+	SubagentDurationMS   float64
+}
+
+type numericToolValue struct {
+	Calls      int64
+	DurationMS float64
+}
+
+type numericDailySeed struct {
+	SessionID          int64
+	Day                string
+	FirstAt            time.Time
+	LastAt             time.Time
+	Prompts            int64
+	PromptLength       int64
+	Compactions        int64
+	CompactionPre      int64
+	CompactionPost     int64
+	Subagents          int64
+	SubagentDurationMS float64
+	ToolCalls          int64
+}
+
+func seedNumericDaily(t *testing.T, handle *gorm.DB, seed numericDailySeed) {
+	t.Helper()
+	if err := handle.Exec(
+		`INSERT INTO telemetry_daily (
+			session_id, day, first_at, last_at, prompts, prompt_length, compactions,
+			compaction_pre_tokens, compaction_post_tokens, subagents, subagent_duration_ms,
+			tool_calls, tool_failures
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		seed.SessionID, seed.Day, normalizeTime(seed.FirstAt), normalizeTime(seed.LastAt),
+		seed.Prompts, seed.PromptLength, seed.Compactions, seed.CompactionPre, seed.CompactionPost,
+		seed.Subagents, seed.SubagentDurationMS, seed.ToolCalls,
+	).Error; err != nil {
+		t.Fatalf("seed numeric daily %d/%s: %v", seed.SessionID, seed.Day, err)
+	}
+}
+
+func seedNumericTool(t *testing.T, handle *gorm.DB, sid int64, day, toolName string, calls int64, durationMS float64) {
+	t.Helper()
+	if err := handle.Exec(
+		`INSERT INTO telemetry_daily_tools (session_id, day, tool_name, calls, failures, duration_ms)
+		 VALUES (?, ?, ?, ?, 0, ?)`,
+		sid, day, toolName, calls, durationMS,
+	).Error; err != nil {
+		t.Fatalf("seed numeric tool %d/%s/%s: %v", sid, day, toolName, err)
+	}
+}
+
+func numericSummaryMaps(t testing.TB, handle *gorm.DB) (map[backfillDayKey]numericSummaryValue, map[backfillToolKey]numericToolValue) {
+	t.Helper()
+	var dailyRows []struct {
+		SessionID            int64   `gorm:"column:session_id"`
+		Day                  string  `gorm:"column:day"`
+		PromptLength         int64   `gorm:"column:prompt_length"`
+		CompactionPreTokens  int64   `gorm:"column:compaction_pre_tokens"`
+		CompactionPostTokens int64   `gorm:"column:compaction_post_tokens"`
+		SubagentDurationMS   float64 `gorm:"column:subagent_duration_ms"`
+	}
+	if err := handle.Raw(
+		`SELECT session_id, day, prompt_length, compaction_pre_tokens,
+			compaction_post_tokens, subagent_duration_ms
+		 FROM telemetry_daily ORDER BY session_id, day`,
+	).Scan(&dailyRows).Error; err != nil {
+		t.Fatalf("read numeric daily summaries: %v", err)
+	}
+	daily := make(map[backfillDayKey]numericSummaryValue, len(dailyRows))
+	for _, row := range dailyRows {
+		daily[backfillDayKey{SessionID: row.SessionID, Day: row.Day}] = numericSummaryValue{
+			PromptLength:         row.PromptLength,
+			CompactionPreTokens:  row.CompactionPreTokens,
+			CompactionPostTokens: row.CompactionPostTokens,
+			SubagentDurationMS:   row.SubagentDurationMS,
+		}
+	}
+	var toolRows []struct {
+		SessionID  int64   `gorm:"column:session_id"`
+		Day        string  `gorm:"column:day"`
+		ToolName   string  `gorm:"column:tool_name"`
+		Calls      int64   `gorm:"column:calls"`
+		DurationMS float64 `gorm:"column:duration_ms"`
+	}
+	if err := handle.Raw(
+		`SELECT session_id, day, tool_name, calls, duration_ms
+		 FROM telemetry_daily_tools ORDER BY session_id, day, tool_name`,
+	).Scan(&toolRows).Error; err != nil {
+		t.Fatalf("read numeric tool summaries: %v", err)
+	}
+	tools := make(map[backfillToolKey]numericToolValue, len(toolRows))
+	for _, row := range toolRows {
+		tools[backfillToolKey{SessionID: row.SessionID, Day: row.Day, ToolName: row.ToolName}] = numericToolValue{
+			Calls:      row.Calls,
+			DurationMS: row.DurationMS,
+		}
+	}
+	return daily, tools
+}
+
+func assertNumericSummaries(t testing.TB, handle *gorm.DB, wantDaily map[backfillDayKey]numericSummaryValue, wantTools map[backfillToolKey]numericToolValue) {
+	t.Helper()
+	gotDaily, gotTools := numericSummaryMaps(t, handle)
+	if !reflect.DeepEqual(gotDaily, wantDaily) {
+		t.Errorf("numeric daily summaries = %v, want %v", gotDaily, wantDaily)
+	}
+	if !reflect.DeepEqual(gotTools, wantTools) {
+		t.Errorf("numeric tool summaries = %v, want %v", gotTools, wantTools)
+	}
+}
+
+type rawEventSnapshot struct {
+	ID         int64  `gorm:"column:id"`
+	RunID      int64  `gorm:"column:run_id"`
+	SessionID  int64  `gorm:"column:session_id"`
+	Name       string `gorm:"column:name"`
+	Sequence   int64  `gorm:"column:sequence"`
+	At         string `gorm:"column:at"`
+	ReceivedAt string `gorm:"column:received_at"`
+	Attrs      string `gorm:"column:attrs"`
+}
+
+func rawEventsSnapshot(t testing.TB, handle *gorm.DB) []rawEventSnapshot {
+	t.Helper()
+	rows := make([]rawEventSnapshot, 0)
+	if err := handle.Raw(
+		`SELECT id, run_id, session_id, name, sequence,
+			CAST(at AS TEXT) AS at, CAST(received_at AS TEXT) AS received_at, attrs
+		 FROM telemetry_events ORDER BY id`,
+	).Scan(&rows).Error; err != nil {
+		t.Fatalf("snapshot raw events: %v", err)
+	}
+	return rows
+}
+
+func seedRawEventWithTimeText(t *testing.T, handle *gorm.DB, runID, sid, seq int64, name, atText, attrs string) {
+	t.Helper()
+	if err := handle.Exec(
+		`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		runID, sid, name, seq, atText, atText, attrs,
+	).Error; err != nil {
+		t.Fatalf("seed raw event with time text %s: %v", atText, err)
+	}
+}
+
+// TestMigrationUpgradeFrom0004RecomputesNumericSummaries checks upgrading a
+// 0004 database recomputes only the guarded core numeric summaries from
+// retained raw events, maps days by inclusive daily intervals, rounds integer
+// attributes half away from zero, preserves skipped or mismatched rows and
+// leaves raw events untouched.
+func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openTelemetryMigrationsAt(t, path, telemetryMigrationsThrough(t, "0004_backfill_tool_failures.sql"))
+
+	// Session 1: eligible day whose label predates an ingest-time timezone
+	// change. Stored summaries are wrong and must be replaced, not incremented.
+	base1 := time.Date(2026, 12, 21, 11, 55, 0, 0, time.UTC)
+	run1 := seedBackfillRun(t, old, 1, base1)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 1, Day: "2026-12-01", FirstAt: base1, LastAt: base1.Add(10 * time.Minute),
+		Prompts: 14, PromptLength: 999, Compactions: 4, CompactionPre: 777, CompactionPost: 888,
+		Subagents: 3, SubagentDurationMS: 999.5, ToolCalls: 6,
+	})
+	seedNumericTool(t, old, 1, "2026-12-01", "Read", 3, 999)
+	seedNumericTool(t, old, 1, "2026-12-01", "Bash", 2, 999)
+	seedNumericTool(t, old, 1, "2026-12-01", "", 1, 999)
+	session1Events := []struct {
+		name  string
+		at    time.Time
+		attrs string
+	}{
+		{"user_prompt", base1, `{"prompt_length":"123"}`},
+		{"user_prompt", base1.Add(1 * time.Minute), `{"prompt_length":100}`},
+		{"user_prompt", base1.Add(2 * time.Minute), `{"prompt_length":"12.5"}`},
+		{"user_prompt", base1.Add(3 * time.Minute), `{"prompt_length":"-12.5"}`},
+		{"user_prompt", base1.Add(4 * time.Minute), `{"prompt_length":"1.25e2"}`},
+		{"user_prompt", base1.Add(5 * time.Minute), `{"prompt_length":"0"}`},
+		{"user_prompt", base1.Add(6 * time.Minute), `{}`},
+		{"user_prompt", base1.Add(6*time.Minute + 30*time.Second), `{"prompt_length":"abc"}`},
+		{"user_prompt", base1.Add(7 * time.Minute), `{"prompt_length":""}`},
+		{"user_prompt", base1.Add(7*time.Minute + 30*time.Second), `{"prompt_length":true}`},
+		{"user_prompt", base1.Add(8 * time.Minute), `{"prompt_length":"NaN"}`},
+		{"user_prompt", base1.Add(8*time.Minute + 30*time.Second), `{"prompt_length":"Infinity"}`},
+		{"user_prompt", base1.Add(9 * time.Minute), `{"prompt_length":" 123 "}`},
+		{"user_prompt", base1.Add(10 * time.Minute), `{"prompt_length":"1e400"}`},
+		{"user_prompt", base1.Add(-1 * time.Second), `{"prompt_length":10000}`},
+		{"user_prompt", base1.Add(10*time.Minute + time.Second), `{"prompt_length":10000}`},
+		{"compaction", base1.Add(2 * time.Minute), `{"pre_tokens":"1000","post_tokens":"200"}`},
+		{"compaction", base1.Add(5 * time.Minute), `{"pre_tokens":300,"post_tokens":"50"}`},
+		{"compaction", base1.Add(7 * time.Minute), `{"pre_tokens":"12.5","post_tokens":"-12.5"}`},
+		{"compaction", base1.Add(9*time.Minute + 30*time.Second), `{"pre_tokens":true,"post_tokens":"NaN"}`},
+		{"subagent_completed", base1.Add(3 * time.Minute), `{"duration_ms":"5000.5"}`},
+		{"subagent_completed", base1.Add(6 * time.Minute), `{"duration_ms":100}`},
+		{"subagent_completed", base1.Add(8 * time.Minute), `{"duration_ms":"Infinity"}`},
+		{"tool_result", base1.Add(1 * time.Minute), `{"tool_name":"Read","duration_ms":"12.5","success":true}`},
+		{"tool_result", base1.Add(2 * time.Minute), `{"tool_name":"Read","duration_ms":7.5,"success":true}`},
+		{"tool_result", base1.Add(3 * time.Minute), `{"tool_name":"Read","duration_ms":"abc","success":true}`},
+		{"tool_result", base1.Add(4 * time.Minute), `{"tool_name":"Bash","duration_ms":"123","success":true}`},
+		{"tool_result", base1.Add(5 * time.Minute), `{"tool_name":"Bash","duration_ms":"0.5","success":true}`},
+		{"tool_result", base1.Add(6 * time.Minute), `{"duration_ms":"5","success":true}`},
+	}
+	for i, ev := range session1Events {
+		seedBackfillEvent(t, old, run1, 1, int64(i+1), ev.name, ev.at, ev.attrs)
+	}
+
+	// Session 2: overlapping intervals skip the whole session.
+	base2 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	run2 := seedBackfillRun(t, old, 2, base2)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 2, Day: "2026-12-01", FirstAt: base2, LastAt: base2.Add(30 * time.Minute),
+		Prompts: 1, PromptLength: 111, Compactions: 1, CompactionPre: 111, CompactionPost: 111,
+		Subagents: 1, SubagentDurationMS: 111.5, ToolCalls: 1,
+	})
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 2, Day: "2026-12-02", FirstAt: base2.Add(20 * time.Minute), LastAt: base2.Add(40 * time.Minute),
+		Prompts: 1, PromptLength: 222, Compactions: 1, CompactionPre: 222, CompactionPost: 222,
+		Subagents: 1, SubagentDurationMS: 222.5, ToolCalls: 1,
+	})
+	seedNumericTool(t, old, 2, "2026-12-01", "Read", 1, 111.1)
+	seedNumericTool(t, old, 2, "2026-12-02", "Read", 1, 222.2)
+	session2Events := []struct {
+		at     time.Time
+		events []struct {
+			name  string
+			attrs string
+		}
+	}{
+		{base2.Add(5 * time.Minute), []struct {
+			name  string
+			attrs string
+		}{
+			{"user_prompt", `{"prompt_length":"10"}`},
+			{"compaction", `{"pre_tokens":"10","post_tokens":"10"}`},
+			{"subagent_completed", `{"duration_ms":"10"}`},
+			{"tool_result", `{"tool_name":"Read","duration_ms":"10"}`},
+		}},
+		{base2.Add(35 * time.Minute), []struct {
+			name  string
+			attrs string
+		}{
+			{"user_prompt", `{"prompt_length":"20"}`},
+			{"compaction", `{"pre_tokens":"20","post_tokens":"20"}`},
+			{"subagent_completed", `{"duration_ms":"20"}`},
+			{"tool_result", `{"tool_name":"Read","duration_ms":"20"}`},
+		}},
+	}
+	seq := int64(0)
+	for _, group := range session2Events {
+		for _, ev := range group.events {
+			seq++
+			seedBackfillEvent(t, old, run2, 2, seq, ev.name, group.at, ev.attrs)
+		}
+	}
+
+	// Session 3: prompt count mismatch preserves prompt_length while matching
+	// compaction and subagent summaries are still recomputed.
+	base3 := time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC)
+	run3 := seedBackfillRun(t, old, 3, base3)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 3, Day: "2026-12-01", FirstAt: base3, LastAt: base3.Add(10 * time.Minute),
+		Prompts: 5, PromptLength: 111, Compactions: 1, CompactionPre: 222, CompactionPost: 333,
+		Subagents: 1, SubagentDurationMS: 444.5,
+	})
+	seedBackfillEvent(t, old, run3, 3, 1, "user_prompt", base3.Add(time.Minute), `{"prompt_length":"10"}`)
+	seedBackfillEvent(t, old, run3, 3, 2, "user_prompt", base3.Add(2*time.Minute), `{"prompt_length":"20"}`)
+	seedBackfillEvent(t, old, run3, 3, 3, "compaction", base3.Add(3*time.Minute), `{"pre_tokens":"100","post_tokens":"200"}`)
+	seedBackfillEvent(t, old, run3, 3, 4, "subagent_completed", base3.Add(4*time.Minute), `{"duration_ms":"300.5"}`)
+
+	// Session 4: compaction count mismatch preserves both compaction token
+	// columns while prompt and subagent summaries are recomputed.
+	base4 := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	run4 := seedBackfillRun(t, old, 4, base4)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 4, Day: "2026-12-01", FirstAt: base4, LastAt: base4.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 111, Compactions: 2, CompactionPre: 222, CompactionPost: 333,
+		Subagents: 1, SubagentDurationMS: 444.5,
+	})
+	seedBackfillEvent(t, old, run4, 4, 1, "user_prompt", base4.Add(time.Minute), `{"prompt_length":"77"}`)
+	seedBackfillEvent(t, old, run4, 4, 2, "compaction", base4.Add(2*time.Minute), `{"pre_tokens":"1000","post_tokens":"500"}`)
+	seedBackfillEvent(t, old, run4, 4, 3, "subagent_completed", base4.Add(3*time.Minute), `{"duration_ms":"50"}`)
+
+	// Session 5: subagent count mismatch preserves subagent_duration_ms while
+	// prompt and compaction summaries are recomputed.
+	base5 := time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC)
+	run5 := seedBackfillRun(t, old, 5, base5)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 5, Day: "2026-12-01", FirstAt: base5, LastAt: base5.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 111, Compactions: 1, CompactionPre: 222, CompactionPost: 333,
+		Subagents: 2, SubagentDurationMS: 444.5,
+	})
+	seedBackfillEvent(t, old, run5, 5, 1, "user_prompt", base5.Add(time.Minute), `{"prompt_length":"55"}`)
+	seedBackfillEvent(t, old, run5, 5, 2, "compaction", base5.Add(2*time.Minute), `{"pre_tokens":"10","post_tokens":"20"}`)
+	seedBackfillEvent(t, old, run5, 5, 3, "subagent_completed", base5.Add(3*time.Minute), `{"duration_ms":"60"}`)
+
+	// Session 6: tool guards reject a per-tool mismatch, a daily mismatch, a
+	// stored nonzero tool row absent from raw events, and a raw tool group
+	// absent from stored rows. Each day keeps all stored tool durations.
+	base6 := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	run6 := seedBackfillRun(t, old, 6, base6)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 6, Day: "2026-12-01", FirstAt: base6, LastAt: base6.Add(10 * time.Minute), ToolCalls: 2,
+	})
+	seedNumericTool(t, old, 6, "2026-12-01", "Read", 2, 111.1)
+	seedBackfillEvent(t, old, run6, 6, 1, "tool_result", base6.Add(time.Minute), `{"tool_name":"Read","duration_ms":"10"}`)
+	seedBackfillEvent(t, old, run6, 6, 2, "tool_result", base6.Add(2*time.Minute), `{"tool_name":"Bash","duration_ms":"20"}`)
+
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 6, Day: "2026-12-02", FirstAt: base6.Add(20 * time.Minute), LastAt: base6.Add(30 * time.Minute), ToolCalls: 3,
+	})
+	seedNumericTool(t, old, 6, "2026-12-02", "Read", 2, 222.2)
+	seedBackfillEvent(t, old, run6, 6, 3, "tool_result", base6.Add(21*time.Minute), `{"tool_name":"Read","duration_ms":"10"}`)
+	seedBackfillEvent(t, old, run6, 6, 4, "tool_result", base6.Add(22*time.Minute), `{"tool_name":"Read","duration_ms":"20"}`)
+
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 6, Day: "2026-12-03", FirstAt: base6.Add(40 * time.Minute), LastAt: base6.Add(50 * time.Minute), ToolCalls: 2,
+	})
+	seedNumericTool(t, old, 6, "2026-12-03", "Read", 2, 333.3)
+	seedNumericTool(t, old, 6, "2026-12-03", "Bash", 1, 333.3)
+	seedBackfillEvent(t, old, run6, 6, 5, "tool_result", base6.Add(41*time.Minute), `{"tool_name":"Read","duration_ms":"10"}`)
+	seedBackfillEvent(t, old, run6, 6, 6, "tool_result", base6.Add(42*time.Minute), `{"tool_name":"Read","duration_ms":"20"}`)
+
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 6, Day: "2026-12-04", FirstAt: base6.Add(60 * time.Minute), LastAt: base6.Add(70 * time.Minute), ToolCalls: 3,
+	})
+	seedNumericTool(t, old, 6, "2026-12-04", "Read", 2, 444.4)
+	seedBackfillEvent(t, old, run6, 6, 7, "tool_result", base6.Add(61*time.Minute), `{"tool_name":"Read","duration_ms":"10"}`)
+	seedBackfillEvent(t, old, run6, 6, 8, "tool_result", base6.Add(62*time.Minute), `{"tool_name":"Read","duration_ms":"20"}`)
+	seedBackfillEvent(t, old, run6, 6, 9, "tool_result", base6.Add(63*time.Minute), `{"tool_name":"Bash","duration_ms":"30"}`)
+
+	// Session 7: missing raw events and partially deleted raw events keep the
+	// stored summaries because counts no longer match.
+	base7 := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	run7 := seedBackfillRun(t, old, 7, base7)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 7, Day: "2026-12-01", FirstAt: base7, LastAt: base7.Add(10 * time.Minute),
+		Prompts: 2, PromptLength: 111, Compactions: 1, CompactionPre: 222, CompactionPost: 333,
+		Subagents: 1, SubagentDurationMS: 444.5, ToolCalls: 2,
+	})
+	seedNumericTool(t, old, 7, "2026-12-01", "Read", 2, 555.5)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 7, Day: "2026-12-02", FirstAt: base7.Add(20 * time.Minute), LastAt: base7.Add(30 * time.Minute),
+		Prompts: 3, PromptLength: 666, Compactions: 2, CompactionPre: 777, CompactionPost: 888,
+		Subagents: 2, SubagentDurationMS: 999.5, ToolCalls: 2,
+	})
+	seedNumericTool(t, old, 7, "2026-12-02", "Read", 2, 123.4)
+	seedBackfillEvent(t, old, run7, 7, 1, "user_prompt", base7.Add(21*time.Minute), `{"prompt_length":"10"}`)
+	seedBackfillEvent(t, old, run7, 7, 2, "user_prompt", base7.Add(22*time.Minute), `{"prompt_length":"20"}`)
+	seedBackfillEvent(t, old, run7, 7, 3, "compaction", base7.Add(23*time.Minute), `{"pre_tokens":"10","post_tokens":"20"}`)
+	seedBackfillEvent(t, old, run7, 7, 4, "subagent_completed", base7.Add(24*time.Minute), `{"duration_ms":"30"}`)
+	seedBackfillEvent(t, old, run7, 7, 5, "tool_result", base7.Add(25*time.Minute), `{"tool_name":"Read","duration_ms":"40"}`)
+
+	// Session 8: a malformed daily interval timestamp skips the session.
+	base8 := time.Date(2026, 12, 22, 19, 0, 0, 0, time.UTC)
+	run8 := seedBackfillRun(t, old, 8, base8)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 8, Day: "2026-12-01", FirstAt: base8, LastAt: base8.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 123,
+	})
+	if err := old.Exec(`UPDATE telemetry_daily SET first_at = 'not-a-time' WHERE session_id = 8 AND day = '2026-12-01'`).Error; err != nil {
+		t.Fatalf("corrupt daily timestamp: %v", err)
+	}
+	seedBackfillEvent(t, old, run8, 8, 1, "user_prompt", base8.Add(time.Minute), `{"prompt_length":"456"}`)
+
+	// Session 9: a malformed raw event timestamp skips the session even when a
+	// valid raw event would otherwise pass the count guard.
+	base9 := time.Date(2026, 12, 22, 19, 30, 0, 0, time.UTC)
+	run9 := seedBackfillRun(t, old, 9, base9)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 9, Day: "2026-12-01", FirstAt: base9, LastAt: base9.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 789,
+	})
+	seedBackfillEvent(t, old, run9, 9, 1, "user_prompt", base9.Add(time.Minute), `{"prompt_length":"10"}`)
+	seedRawEventWithTimeText(t, old, run9, 9, 2, "user_prompt", "bad-time", `{"prompt_length":"20"}`)
+
+	// Session 10: touching intervals are ambiguous, so the session is skipped.
+	base10 := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	run10 := seedBackfillRun(t, old, 10, base10)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 10, Day: "2026-12-01", FirstAt: base10, LastAt: base10.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 111,
+	})
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 10, Day: "2026-12-02", FirstAt: base10.Add(10 * time.Minute), LastAt: base10.Add(20 * time.Minute),
+		Prompts: 1, PromptLength: 222,
+	})
+	seedBackfillEvent(t, old, run10, 10, 1, "user_prompt", base10.Add(5*time.Minute), `{"prompt_length":"10"}`)
+	seedBackfillEvent(t, old, run10, 10, 2, "user_prompt", base10.Add(15*time.Minute), `{"prompt_length":"20"}`)
+
+	// Session 11: an already correct row stays unchanged.
+	base11 := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	run11 := seedBackfillRun(t, old, 11, base11)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 11, Day: "2026-12-01", FirstAt: base11, LastAt: base11.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 42, Compactions: 1, CompactionPre: 10, CompactionPost: 20,
+		Subagents: 1, SubagentDurationMS: 7.5, ToolCalls: 1,
+	})
+	seedNumericTool(t, old, 11, "2026-12-01", "Read", 1, 3.5)
+	seedBackfillEvent(t, old, run11, 11, 1, "user_prompt", base11.Add(time.Minute), `{"prompt_length":42}`)
+	seedBackfillEvent(t, old, run11, 11, 2, "compaction", base11.Add(2*time.Minute), `{"pre_tokens":10,"post_tokens":20}`)
+	seedBackfillEvent(t, old, run11, 11, 3, "subagent_completed", base11.Add(3*time.Minute), `{"duration_ms":7.5}`)
+	seedBackfillEvent(t, old, run11, 11, 4, "tool_result", base11.Add(4*time.Minute), `{"tool_name":"Read","duration_ms":3.5}`)
+
+	beforeRaw := rawEventsSnapshot(t, old)
+	closeOld()
+
+	handle, _ := openTelemetryMigrationsAt(t, path, loadMigrationFiles(t))
+	var applied []string
+	if err := handle.Raw(
+		`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, telemetryMigrationsModuleName,
+	).Scan(&applied).Error; err != nil {
+		t.Fatalf("read applied migrations: %v", err)
+	}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql"}
+	if !slices.Equal(applied, wantApplied) {
+		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
+	}
+
+	wantDaily := map[backfillDayKey]numericSummaryValue{
+		{SessionID: 1, Day: "2026-12-01"}:  {PromptLength: 348, CompactionPreTokens: 1313, CompactionPostTokens: 237, SubagentDurationMS: 5100.5},
+		{SessionID: 2, Day: "2026-12-01"}:  {PromptLength: 111, CompactionPreTokens: 111, CompactionPostTokens: 111, SubagentDurationMS: 111.5},
+		{SessionID: 2, Day: "2026-12-02"}:  {PromptLength: 222, CompactionPreTokens: 222, CompactionPostTokens: 222, SubagentDurationMS: 222.5},
+		{SessionID: 3, Day: "2026-12-01"}:  {PromptLength: 111, CompactionPreTokens: 100, CompactionPostTokens: 200, SubagentDurationMS: 300.5},
+		{SessionID: 4, Day: "2026-12-01"}:  {PromptLength: 77, CompactionPreTokens: 222, CompactionPostTokens: 333, SubagentDurationMS: 50},
+		{SessionID: 5, Day: "2026-12-01"}:  {PromptLength: 55, CompactionPreTokens: 10, CompactionPostTokens: 20, SubagentDurationMS: 444.5},
+		{SessionID: 6, Day: "2026-12-01"}:  {},
+		{SessionID: 6, Day: "2026-12-02"}:  {},
+		{SessionID: 6, Day: "2026-12-03"}:  {},
+		{SessionID: 6, Day: "2026-12-04"}:  {},
+		{SessionID: 7, Day: "2026-12-01"}:  {PromptLength: 111, CompactionPreTokens: 222, CompactionPostTokens: 333, SubagentDurationMS: 444.5},
+		{SessionID: 7, Day: "2026-12-02"}:  {PromptLength: 666, CompactionPreTokens: 777, CompactionPostTokens: 888, SubagentDurationMS: 999.5},
+		{SessionID: 8, Day: "2026-12-01"}:  {PromptLength: 123},
+		{SessionID: 9, Day: "2026-12-01"}:  {PromptLength: 789},
+		{SessionID: 10, Day: "2026-12-01"}: {PromptLength: 111},
+		{SessionID: 10, Day: "2026-12-02"}: {PromptLength: 222},
+		{SessionID: 11, Day: "2026-12-01"}: {PromptLength: 42, CompactionPreTokens: 10, CompactionPostTokens: 20, SubagentDurationMS: 7.5},
+	}
+	wantTools := map[backfillToolKey]numericToolValue{
+		{SessionID: 1, Day: "2026-12-01", ToolName: "Read"}:  {Calls: 3, DurationMS: 20},
+		{SessionID: 1, Day: "2026-12-01", ToolName: "Bash"}:  {Calls: 2, DurationMS: 123.5},
+		{SessionID: 1, Day: "2026-12-01", ToolName: ""}:      {Calls: 1, DurationMS: 5},
+		{SessionID: 2, Day: "2026-12-01", ToolName: "Read"}:  {Calls: 1, DurationMS: 111.1},
+		{SessionID: 2, Day: "2026-12-02", ToolName: "Read"}:  {Calls: 1, DurationMS: 222.2},
+		{SessionID: 6, Day: "2026-12-01", ToolName: "Read"}:  {Calls: 2, DurationMS: 111.1},
+		{SessionID: 6, Day: "2026-12-02", ToolName: "Read"}:  {Calls: 2, DurationMS: 222.2},
+		{SessionID: 6, Day: "2026-12-03", ToolName: "Read"}:  {Calls: 2, DurationMS: 333.3},
+		{SessionID: 6, Day: "2026-12-03", ToolName: "Bash"}:  {Calls: 1, DurationMS: 333.3},
+		{SessionID: 6, Day: "2026-12-04", ToolName: "Read"}:  {Calls: 2, DurationMS: 444.4},
+		{SessionID: 7, Day: "2026-12-01", ToolName: "Read"}:  {Calls: 2, DurationMS: 555.5},
+		{SessionID: 7, Day: "2026-12-02", ToolName: "Read"}:  {Calls: 2, DurationMS: 123.4},
+		{SessionID: 11, Day: "2026-12-01", ToolName: "Read"}: {Calls: 1, DurationMS: 3.5},
+	}
+	assertNumericSummaries(t, handle, wantDaily, wantTools)
+
+	afterRaw := rawEventsSnapshot(t, handle)
+	if !reflect.DeepEqual(afterRaw, beforeRaw) {
+		t.Errorf("raw events changed during migration:\n got %+v\nwant %+v", afterRaw, beforeRaw)
+	}
+
+	if err := handle.Exec(loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]).Error; err != nil {
+		t.Fatalf("rerun numeric summary migration: %v", err)
+	}
+	assertNumericSummaries(t, handle, wantDaily, wantTools)
+}
+
+// TestNumericSummaryBackfillMigrationBoundaries checks inclusive interval
+// boundaries, per-attribute half-away rounding, accepted and rejected numeric
+// string forms, malformed and complex JSON values, non-text tool names, and
+// temporary table cleanup.
+func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	run1 := seedBackfillRun(t, handle, 1, time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC))
+	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	seedNumericDaily(t, handle, numericDailySeed{
+		SessionID: 1, Day: "2026-12-01", FirstAt: start, LastAt: start.Add(2 * time.Second),
+		Prompts: 4, PromptLength: 0, Compactions: 2, CompactionPre: 0, CompactionPost: 0,
+		Subagents: 2, SubagentDurationMS: 0, ToolCalls: 3,
+	})
+	seedNumericTool(t, handle, 1, "2026-12-01", "Read", 2, 0)
+	seedNumericTool(t, handle, 1, "2026-12-01", "", 1, 0)
+	seedBackfillEvent(t, handle, run1, 1, 1, "user_prompt", start, `{"prompt_length":"+.5"}`)
+	seedBackfillEvent(t, handle, run1, 1, 2, "user_prompt", start.Add(time.Second), `{"prompt_length":".5"}`)
+	seedBackfillEvent(t, handle, run1, 1, 3, "user_prompt", start.Add(2*time.Second), `{"prompt_length":"1.e2"}`)
+	seedBackfillEvent(t, handle, run1, 1, 4, "user_prompt", start.Add(time.Second), "not-json")
+	seedBackfillEvent(t, handle, run1, 1, 5, "user_prompt", start.Add(3*time.Second), `{"prompt_length":9999}`)
+	seedBackfillEvent(t, handle, run1, 1, 6, "compaction", start.Add(time.Second), `{"pre_tokens":"-2.5","post_tokens":"+2.5"}`)
+	seedBackfillEvent(t, handle, run1, 1, 7, "compaction", start.Add(2*time.Second), `{"pre_tokens":"01","post_tokens":"1.25e2"}`)
+	seedBackfillEvent(t, handle, run1, 1, 8, "subagent_completed", start, `{"duration_ms":"-12.5"}`)
+	seedBackfillEvent(t, handle, run1, 1, 9, "subagent_completed", start.Add(2*time.Second), `{"duration_ms":"1.e2"}`)
+	seedBackfillEvent(t, handle, run1, 1, 10, "tool_result", start, `{"tool_name":"Read","duration_ms":"0.5"}`)
+	seedBackfillEvent(t, handle, run1, 1, 11, "tool_result", start.Add(time.Second), `{"tool_name":"Read","duration_ms":".5"}`)
+	seedBackfillEvent(t, handle, run1, 1, 12, "tool_result", start.Add(2*time.Second), `{"tool_name":123,"duration_ms":"1e2"}`)
+
+	// Session 2: invalid, boolean, empty, array, object and non-finite values
+	// are treated as absent and contribute zero.
+	run2 := seedBackfillRun(t, handle, 2, time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC))
+	start2 := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
+	seedNumericDaily(t, handle, numericDailySeed{
+		SessionID: 2, Day: "2026-12-01", FirstAt: start2, LastAt: start2.Add(20 * time.Minute),
+		Prompts: 6, PromptLength: 999, Compactions: 3, CompactionPre: 999, CompactionPost: 999,
+		Subagents: 3, SubagentDurationMS: 999, ToolCalls: 2,
+	})
+	seedNumericTool(t, handle, 2, "2026-12-01", "Read", 2, 999)
+	session2Events := []struct {
+		name  string
+		attrs string
+	}{
+		{"user_prompt", `{"prompt_length":true}`},
+		{"user_prompt", `{"prompt_length":{}}`},
+		{"user_prompt", `{"prompt_length":[]}`},
+		{"user_prompt", `{"prompt_length":null}`},
+		{"user_prompt", `{"prompt_length":"12abc"}`},
+		{"user_prompt", `{"prompt_length":" 123 "}`},
+		{"compaction", `{"pre_tokens":"NaN","post_tokens":"Infinity"}`},
+		{"compaction", `{"pre_tokens":"-Inf","post_tokens":"1e400"}`},
+		{"compaction", `{}`},
+		{"subagent_completed", `{"duration_ms":true}`},
+		{"subagent_completed", `{"duration_ms":"-Inf"}`},
+		{"subagent_completed", `{"duration_ms":"1e400"}`},
+		{"tool_result", `{"tool_name":"Read","duration_ms":false}`},
+		{"tool_result", `{"tool_name":"Read","duration_ms":"Infinity"}`},
+	}
+	for i, ev := range session2Events {
+		seedBackfillEvent(t, handle, run2, 2, int64(i+1), ev.name, start2.Add(time.Duration(i+1)*time.Minute), ev.attrs)
+	}
+
+	if err := handle.Exec(loadMigrationFiles(t)["0004_backfill_tool_failures.sql"]).Error; err != nil {
+		t.Fatalf("run tool failure backfill migration: %v", err)
+	}
+	if err := handle.Exec(loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]).Error; err != nil {
+		t.Fatalf("run numeric summary migration: %v", err)
+	}
+	var tempTables int64
+	if err := handle.Raw(
+		`SELECT COUNT(*) FROM sqlite_temp_master WHERE type = 'table' AND name LIKE '_telemetry_numeric%'`,
+	).Scan(&tempTables).Error; err != nil {
+		t.Fatalf("count temporary tables: %v", err)
+	}
+	if tempTables != 0 {
+		t.Errorf("temporary numeric backfill tables = %d, want 0", tempTables)
+	}
+
+	wantDaily := map[backfillDayKey]numericSummaryValue{
+		{SessionID: 1, Day: "2026-12-01"}: {PromptLength: 102, CompactionPreTokens: -2, CompactionPostTokens: 128, SubagentDurationMS: 87.5},
+		{SessionID: 2, Day: "2026-12-01"}: {},
+	}
+	wantTools := map[backfillToolKey]numericToolValue{
+		{SessionID: 1, Day: "2026-12-01", ToolName: "Read"}: {Calls: 2, DurationMS: 1},
+		{SessionID: 1, Day: "2026-12-01", ToolName: ""}:     {Calls: 1, DurationMS: 100},
+		{SessionID: 2, Day: "2026-12-01", ToolName: "Read"}: {Calls: 2, DurationMS: 0},
+	}
+	assertNumericSummaries(t, handle, wantDaily, wantTools)
+}
+
+// TestNumericSummaryBackfillMigrationEmptyDatabase checks running the numeric
+// summary migration on an empty database succeeds without touching rows.
+func TestNumericSummaryBackfillMigrationEmptyDatabase(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	if err := handle.Exec(loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]).Error; err != nil {
+		t.Fatalf("run numeric summary migration on empty database: %v", err)
+	}
+	if daily := readDaily(t, handle); len(daily) != 0 {
+		t.Errorf("empty database daily rows = %+v, want none", daily)
+	}
+	if tools := readTools(t, handle); len(tools) != 0 {
+		t.Errorf("empty database tool rows = %+v, want none", tools)
+	}
 }
