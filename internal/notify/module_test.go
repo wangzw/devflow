@@ -449,14 +449,14 @@ func TestMigrationCreatesTables(t *testing.T) {
 	if got := reads["session_id"].PK; got != 1 {
 		t.Errorf("notify_reads.session_id pk = %d, want 1", got)
 	}
-	for _, name := range []string{"session_id", "queried_at"} {
+	for name, wantNotNull := range map[string]int{"session_id": 1, "queried_at": 0} {
 		col, ok := reads[name]
 		if !ok {
 			t.Errorf("notify_reads has no column %q", name)
 			continue
 		}
-		if col.NotNull != 1 {
-			t.Errorf("notify_reads.%s notnull = %d, want 1", name, col.NotNull)
+		if col.NotNull != wantNotNull {
+			t.Errorf("notify_reads.%s notnull = %d, want %d", name, col.NotNull, wantNotNull)
 		}
 	}
 	var readCount int
@@ -473,8 +473,8 @@ func TestMigrationCreatesTables(t *testing.T) {
 	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, ?)", 5, queriedAt).Error; err == nil {
 		t.Error("inserting a duplicate notify_reads session_id succeeded")
 	}
-	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)", 6).Error; err == nil {
-		t.Error("inserting a null notify_reads queried_at succeeded")
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)", 6).Error; err != nil {
+		t.Errorf("inserting a null notify_reads queried_at failed: %v", err)
 	}
 	if err := db.Exec("DELETE FROM notifications WHERE number = ?", 1).Error; err != nil {
 		t.Fatalf("delete notification 1: %v", err)
@@ -482,8 +482,8 @@ func TestMigrationCreatesTables(t *testing.T) {
 	if err := db.Raw("SELECT count(*) FROM notify_reads").Scan(&readCount).Error; err != nil {
 		t.Fatalf("count notify_reads after notification delete: %v", err)
 	}
-	if readCount != 1 {
-		t.Errorf("notify_reads count after deleting notification = %d, want 1", readCount)
+	if readCount != 2 {
+		t.Errorf("notify_reads count after deleting notification = %d, want 2", readCount)
 	}
 }
 
@@ -852,8 +852,8 @@ func TestMigrationNotifyReadsUpgrade(t *testing.T) {
 	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, ?)", 5, queriedAt).Error; err == nil {
 		t.Error("inserting a duplicate notify_reads session_id succeeded")
 	}
-	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)", 9).Error; err == nil {
-		t.Error("inserting a null notify_reads queried_at succeeded")
+	if err := db.Exec("INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)", 9).Error; err != nil {
+		t.Errorf("inserting a null notify_reads queried_at failed: %v", err)
 	}
 	if err := db.Exec("DELETE FROM notifications WHERE number = ?", 2).Error; err != nil {
 		t.Fatalf("delete notification 2: %v", err)
@@ -866,17 +866,33 @@ func TestMigrationNotifyReadsUpgrade(t *testing.T) {
 		t.Fatalf("remaining notifications = %v, want none", got)
 	}
 	type readRow struct {
-		SessionID int64     `gorm:"column:session_id"`
-		QueriedAt time.Time `gorm:"column:queried_at"`
+		SessionID int64      `gorm:"column:session_id"`
+		QueriedAt *time.Time `gorm:"column:queried_at"`
 	}
 	var reads []readRow
 	if err := db.Raw("SELECT session_id, queried_at FROM notify_reads ORDER BY session_id").Scan(&reads).Error; err != nil {
 		t.Fatalf("read notify_reads: %v", err)
 	}
-	wantReads := []readRow{{SessionID: 5, QueriedAt: queriedAt}, {SessionID: 8, QueriedAt: queriedAt}}
-	if len(reads) != len(wantReads) || reads[0].SessionID != 5 || reads[1].SessionID != 8 ||
-		!reads[0].QueriedAt.Equal(queriedAt) || !reads[1].QueriedAt.Equal(queriedAt) {
-		t.Errorf("notify_reads after notification deletion and retention = %+v, want %+v", reads, wantReads)
+	if len(reads) != 3 {
+		t.Fatalf("notify_reads after notification deletion and retention = %+v, want 3 rows", reads)
+	}
+	for i, want := range []struct {
+		sessionID int64
+		queriedAt *time.Time
+	}{{5, &queriedAt}, {8, &queriedAt}, {9, nil}} {
+		row := reads[i]
+		if row.SessionID != want.sessionID {
+			t.Errorf("notify_reads[%d].session_id = %d, want %d", i, row.SessionID, want.sessionID)
+		}
+		if want.queriedAt == nil {
+			if row.QueriedAt != nil {
+				t.Errorf("notify_reads[%d].queried_at = %v, want NULL", i, *row.QueriedAt)
+			}
+			continue
+		}
+		if row.QueriedAt == nil || !row.QueriedAt.Equal(*want.queriedAt) {
+			t.Errorf("notify_reads[%d].queried_at = %v, want %v", i, row.QueriedAt, *want.queriedAt)
+		}
 	}
 }
 

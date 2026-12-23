@@ -28,7 +28,8 @@ func validateEventsInput(in notifyEventsInput) error {
 // updateQueriedAt records the caller's most recent query time. When the page
 // has more notifications, the time is the last returned notification's
 // created_at; otherwise it is the current time. A stored later or equal value
-// is kept, and a session's first query inserts its row.
+// is kept, and a session's first query inserts its row. A NULL stored value
+// counts as no prior value and is replaced.
 func (m *module) updateQueriedAt(tx *gorm.DB, id session.SessionID, result page) error {
 	at := m.clock.Now().UTC()
 	if result.More && !result.LastCreatedAt.IsZero() {
@@ -37,7 +38,7 @@ func (m *module) updateQueriedAt(tx *gorm.DB, id session.SessionID, result page)
 	return tx.Exec(
 		`INSERT INTO notify_reads (session_id, queried_at) VALUES (?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET queried_at = excluded.queried_at
-		WHERE excluded.queried_at > notify_reads.queried_at`,
+		WHERE notify_reads.queried_at IS NULL OR excluded.queried_at > notify_reads.queried_at`,
 		int64(id), at,
 	).Error
 }

@@ -49,6 +49,13 @@ func insertNotifyRead(t *testing.T, tx *gorm.DB, id session.SessionID, at time.T
 	}
 }
 
+func insertNotifyReadNull(t *testing.T, tx *gorm.DB, id session.SessionID) {
+	t.Helper()
+	if err := tx.Exec(`INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)`, id).Error; err != nil {
+		t.Fatalf("insert null notify_reads for session %d: %v", id, err)
+	}
+}
+
 // TestReadStatesEmptySessions checks that no sessions yields an empty result through the caller transaction.
 func TestReadStatesEmptySessions(t *testing.T) {
 	t.Parallel()
@@ -125,6 +132,45 @@ func TestReadStatesMultiSessionsAndRows(t *testing.T) {
 	}
 	if count != 2 {
 		t.Errorf("notify_reads rows after ReadStates = %d, want 2", count)
+	}
+}
+
+// TestReadStatesExistingNullRow checks an existing notify_reads row with a
+// NULL queried_at reports nil LastQueriedAt, like a session with no row.
+func TestReadStatesExistingNullRow(t *testing.T) {
+	t.Parallel()
+	f := newReadStateFixture(t)
+	f.session.setSessions(session.Session{ID: 1}, session.Session{ID: 2})
+	insertNotifyReadNull(t, f.db, 1)
+
+	got, err := f.mod.ReadStates(f.db)
+	if err != nil {
+		t.Fatalf("ReadStates: %v", err)
+	}
+	bySession := readStatesBySession(t, got)
+	if len(bySession) != 2 {
+		t.Fatalf("ReadStates returned %d rows, want 2", len(bySession))
+	}
+	for _, id := range []session.SessionID{1, 2} {
+		state, ok := bySession[id]
+		if !ok {
+			t.Errorf("ReadStates has no row for session %d", id)
+			continue
+		}
+		if state.LastQueriedAt != nil {
+			t.Errorf("session %d LastQueriedAt = %v, want nil for NULL queried_at", id, *state.LastQueriedAt)
+		}
+		if state.Wake != WakeNone {
+			t.Errorf("session %d Wake = %q, want %q", id, state.Wake, WakeNone)
+		}
+	}
+
+	var count int64
+	if err := f.db.Raw(`SELECT COUNT(*) FROM notify_reads`).Scan(&count).Error; err != nil {
+		t.Fatalf("count notify_reads: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("notify_reads rows after ReadStates = %d, want 1", count)
 	}
 }
 

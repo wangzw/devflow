@@ -10,11 +10,12 @@ import (
 
 type notifyReadRow struct {
 	SessionID session.SessionID `gorm:"column:session_id"`
-	QueriedAt time.Time         `gorm:"column:queried_at"`
+	QueriedAt *time.Time        `gorm:"column:queried_at"`
 }
 
 // ReadStates returns the read state of every session in the caller's
-// transaction. Sessions without a notify_reads row have a nil LastQueriedAt.
+// transaction. Sessions without a notify_reads row or with a NULL queried_at
+// have a nil LastQueriedAt.
 func (m *module) ReadStates(tx *gorm.DB) ([]ReadState, error) {
 	sessions, err := m.session.All(tx)
 	if err != nil {
@@ -47,7 +48,10 @@ func readNotifyReads(tx *gorm.DB) (map[session.SessionID]time.Time, error) {
 	}
 	reads := make(map[session.SessionID]time.Time, len(rows))
 	for _, row := range rows {
-		reads[row.SessionID] = row.QueriedAt
+		if row.QueriedAt == nil {
+			continue
+		}
+		reads[row.SessionID] = *row.QueriedAt
 	}
 	return reads, nil
 }

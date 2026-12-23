@@ -794,6 +794,49 @@ func TestEventsQueriedAtRules(t *testing.T) {
 		}
 	})
 
+	t.Run("existing null row is written on first query", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCaller(1, "engineer-1")
+		insertNotifyReadNull(t, f.db, 1)
+		f.seed(t, eventsToolSeed{
+			CreatedAt:  start.Add(-time.Hour),
+			Recipients: []session.SessionID{1},
+		})
+		f.clock.Advance(2 * time.Hour)
+
+		f.events(t, 0)
+		at, ok := eventsQueriedAt(t, f.db, 1)
+		if !ok || !at.Equal(start.Add(2*time.Hour)) {
+			t.Errorf("queried_at over existing null row = %v (present %t), want current time %v", at, ok, start.Add(2*time.Hour))
+		}
+	})
+
+	t.Run("existing null row with more uses last returned created_at", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCaller(1, "engineer-1")
+		insertNotifyReadNull(t, f.db, 1)
+		for i := range 105 {
+			f.seed(t, eventsToolSeed{
+				CreatedAt:  start.Add(time.Duration(i) * time.Minute),
+				Text:       fmt.Sprintf("body-%03d", i),
+				Recipients: []session.SessionID{1},
+			})
+		}
+		f.clock.Advance(10 * time.Hour)
+
+		first := f.events(t, 0)
+		if first.More == nil || !*first.More {
+			t.Fatalf("first page more = %v, want true", first.More)
+		}
+		wantFirst := start.Add(99 * time.Minute)
+		at, ok := eventsQueriedAt(t, f.db, 1)
+		if !ok || !at.Equal(wantFirst) {
+			t.Errorf("queried_at over existing null row with more = %v (present %t), want last returned created_at %v", at, ok, wantFirst)
+		}
+	})
+
 	t.Run("more uses last returned created_at", func(t *testing.T) {
 		t.Parallel()
 		f := newEventsToolFixture(t)
