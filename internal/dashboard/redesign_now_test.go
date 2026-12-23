@@ -2119,7 +2119,7 @@ func TestRedesignNowUpNext(t *testing.T) {
   eq(malformedError, "", "malformed model does not throw");
   if (malformedError === "") {
     eq(malformedBlocks.map((block) => block.key),
-      ["banner", "needs", "flow", "flight", "tasks", "queue"], "malformed block keys");
+      ["banner", "needs", "flow", "flight", "tasks", "queue", "sessions", "trains", "anomalies", "activity"], "malformed block keys");
     eq(malformedBlocks.find((block) => block.key === "flight").build()
       .querySelector(".empty").textContent,
       "No unit is in progress, in review or ready to land.", "malformed flight empty");
@@ -3671,7 +3671,7 @@ func TestRedesignNowAnomalies(t *testing.T) {
     ui: patch.createUiStore(), locale: "en", navigate() {},
   });
   eq(malformedBlocks.map((block) => block.key),
-    ["banner", "needs", "flow", "anomalies", "activity"], "malformed block keys");
+    ["banner", "needs", "flow", "flight", "tasks", "queue", "sessions", "trains", "anomalies", "activity"], "malformed block keys");
   const malformedPanel = malformedBlocks.find((block) => block.key === "anomalies").build();
   check(malformedPanel.classList.contains("now-block"), "malformed anomaly now-block");
   eq(malformedPanel.querySelector(".panel-head .count").textContent, "0",
