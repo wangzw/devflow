@@ -27,6 +27,16 @@ const DASHBOARD_URL = "/api/v1/dashboard";
 const DASHBOARD_ACCEPT = "application/json";
 const UNKNOWN_PROJECT_TYPE = "urn:devflow:unknown-project";
 const OBSERVE_FAILED_RE = /^Observe request failed \(HTTP (\d+)\)$/;
+const EMPTY_VIEW = Object.freeze({
+  key: "__empty",
+  label: "",
+  badge() {
+    return null;
+  },
+  blocks() {
+    return [];
+  },
+});
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -145,6 +155,7 @@ export function createController(options = {}) {
 
   const state = {
     project: "",
+    projects: [],
     view: "now",
     layout: "board",
     paused: false,
@@ -166,10 +177,8 @@ export function createController(options = {}) {
   let dashboardRequest = null;
   let requestEpoch = 0;
   let observeInFlight = null;
-  let statusKindCache = null;
-  let statusTextCache = null;
-  let statusTimeTextCache = null;
-  let statusTimeTitleCache = null;
+  let observeEpoch = 0;
+  let unsubscribeLocale = null;
   const detailInFlight = new Map();
   const observeControllers = new Set();
   const listeners = [];
@@ -553,7 +562,7 @@ export function createController(options = {}) {
     if (state.model && Array.isArray(state.model.projects)) {
       return uniqueStrings(state.model.projects);
     }
-    return [];
+    return uniqueStrings(state.projects);
   }
 
   function renderProjects(projects) {
@@ -562,7 +571,8 @@ export function createController(options = {}) {
       return;
     }
     container.setAttribute("aria-label", t("Projects"));
-    const hasData = state.raw !== null || state.model !== null || state.unknownProject || state.noProjects;
+    const hasData = state.raw !== null || state.model !== null || state.unknownProject || state.noProjects
+      || state.projects.length > 0;
     if (!hasData) {
       const link = make("a", "nav-link", t("All projects"));
       link.setAttribute("href", urlFor({ project: "" }));
@@ -717,7 +727,7 @@ export function createController(options = {}) {
   }
 
   function computeStatusKind() {
-    if (state.statusIssue === "render") {
+    if (state.statusIssue === "render" || state.statusIssue === "network") {
       return "stale";
     }
     if (state.unknownProject) {
@@ -725,9 +735,6 @@ export function createController(options = {}) {
     }
     if (state.noProjects) {
       return "no-projects";
-    }
-    if (state.statusIssue === "network") {
-      return "stale";
     }
     if (state.contentAt === 0) {
       return "loading";
@@ -768,13 +775,11 @@ export function createController(options = {}) {
     }
     const kind = computeStatusKind();
     const text = statusTextFor(kind);
-    if (statusKindCache !== kind) {
+    if (status.getAttribute("data-state") !== kind) {
       status.setAttribute("data-state", kind);
-      statusKindCache = kind;
     }
-    if (statusTextCache !== text) {
+    if (status.textContent !== text) {
       status.textContent = text;
-      statusTextCache = text;
     }
   }
 
@@ -794,21 +799,27 @@ export function createController(options = {}) {
         : t("updated {d} ago", { d: shown });
       title = absTime(state.contentAt);
     }
-    if (statusTimeTextCache !== text) {
+    if (time.textContent !== text) {
       time.textContent = text;
-      statusTimeTextCache = text;
     }
-    if (statusTimeTitleCache !== title) {
-      if (title === "") {
+    const currentTitle = time.getAttribute("title");
+    if (title === "") {
+      if (currentTitle !== null) {
         time.removeAttribute("title");
-      } else {
-        time.setAttribute("title", title);
       }
-      statusTimeTitleCache = title;
+    } else if (currentTitle !== title) {
+      time.setAttribute("title", title);
     }
   }
 
   // ---- rendering ------------------------------------------------------------
+
+  function clearContent() {
+    if (stopped) {
+      return;
+    }
+    renderer.render(EMPTY_VIEW, null, makeCtx(null));
+  }
 
   function renderViews({ header = false } = {}) {
     if (stopped) {
@@ -841,6 +852,7 @@ export function createController(options = {}) {
       return true;
     }
     if (!state.raw) {
+      clearContent();
       return true;
     }
     const model = buildCurrentModel(state.raw);
@@ -873,17 +885,17 @@ export function createController(options = {}) {
     if (existing !== undefined) {
       return existing;
     }
+    const epoch = observeEpoch;
     const entry = ensureObserveEntry(project);
     entry.loading[target] = true;
     delete entry.detailErrors[target];
     renderViews({ header: false });
     const work = (async () => {
       const result = await requestObserveTrain(project, target, observeTransport);
-      entry.loading[target] = false;
-      delete entry.loading[target];
-      if (stopped) {
+      if (stopped || epoch !== observeEpoch) {
         return null;
       }
+      delete entry.loading[target];
       if (result.kind === "ok") {
         const detail = normalizeTrainView(result.body);
         entry.details[target] = detail;
@@ -899,7 +911,9 @@ export function createController(options = {}) {
       renderViews({ header: true });
       return hasOwn(entry.details, target) ? entry.details[target] : null;
     })().catch(() => {
-      entry.loading[target] = false;
+      if (stopped || epoch !== observeEpoch) {
+        return null;
+      }
       delete entry.loading[target];
       return null;
     }).finally(() => {
@@ -929,12 +943,35 @@ export function createController(options = {}) {
     return startDetailRequest(project, target);
   }
 
+  function targetBusy(target) {
+    return isObject(target) && typeof target.target === "string" && target.target !== "" &&
+      (Number(target.open_segments) > 0 || Number(target.failed_segments) > 0);
+  }
+
+  function pruneDetailErrors(entry) {
+    if (!entry.fleet || !Array.isArray(entry.fleet.targets)) {
+      return;
+    }
+    const busy = new Set();
+    for (const target of entry.fleet.targets) {
+      if (targetBusy(target)) {
+        busy.add(target.target);
+      }
+    }
+    for (const target of Object.keys(entry.detailErrors)) {
+      if (!busy.has(target)) {
+        delete entry.detailErrors[target];
+      }
+    }
+  }
+
   function applyObserveStreams(entry, fleetResult, reportResult) {
     const flags = { fleetUnavailable: false, reportUnavailable: false };
     let anyOk = false;
     if (fleetResult.kind === "ok") {
       entry.fleet = normalizeFleetView(fleetResult.body);
       entry.fleetError = "";
+      pruneDetailErrors(entry);
       anyOk = true;
     } else if (fleetResult.kind === "unavailable") {
       flags.fleetUnavailable = true;
@@ -971,12 +1008,13 @@ export function createController(options = {}) {
   }
 
   async function refreshObserveProject(project) {
+    const epoch = observeEpoch;
     const entry = ensureObserveEntry(project);
     const [fleetResult, reportResult] = await Promise.all([
       requestObserveFleet(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
       requestObserveReport(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
     ]);
-    if (stopped) {
+    if (stopped || epoch !== observeEpoch) {
       return;
     }
     applyObserveStreams(entry, fleetResult, reportResult);
@@ -984,11 +1022,28 @@ export function createController(options = {}) {
     if (fleetResult.kind !== "ok" || !entry.fleet) {
       return;
     }
-    const busy = entry.fleet.targets.filter(
-      (target) => target.target !== "" &&
-        (Number(target.open_segments) > 0 || Number(target.failed_segments) > 0),
-    );
+    const busy = entry.fleet.targets.filter(targetBusy);
     await Promise.all(busy.map((target) => startDetailRequest(project, target.target)));
+  }
+
+  function cancelObserve() {
+    observeEpoch += 1;
+    observeInFlight = null;
+    for (const controller of Array.from(observeControllers)) {
+      try {
+        controller.abort();
+      } catch (_) {
+        // The request may already have finished.
+      }
+    }
+    observeControllers.clear();
+    detailInFlight.clear();
+    for (const project of Object.keys(state.observe)) {
+      const entry = state.observe[project];
+      for (const target of Object.keys(entry.loading)) {
+        delete entry.loading[target];
+      }
+    }
   }
 
   function triggerObserveRound(raw, selectedProject) {
@@ -1088,6 +1143,7 @@ export function createController(options = {}) {
         return false;
       }
       state.raw = raw;
+      state.projects = uniqueStrings(raw.projects);
       state.model = null;
       state.unknownProject = false;
       state.noProjects = true;
@@ -1114,6 +1170,7 @@ export function createController(options = {}) {
       return false;
     }
     state.raw = raw;
+    state.projects = uniqueStrings(raw.projects);
     state.model = model;
     state.unknownProject = false;
     state.noProjects = false;
@@ -1259,20 +1316,30 @@ export function createController(options = {}) {
     }
   }
 
+  function resetProjectForLoad() {
+    // Project-scoped raw data and notices must not render under another project.
+    state.raw = null;
+    state.model = null;
+    state.contentAt = 0;
+    state.statusIssue = "";
+    state.unknownProject = false;
+    state.noProjects = false;
+    clearContent();
+    renderHeader();
+    updateStatus();
+    updateStatusTime();
+  }
+
   function switchProject(project) {
     const next = typeof project === "string" ? project : "";
     if (next === state.project) {
       return;
     }
-    state.project = next;
-    state.unknownProject = false;
-    state.noProjects = false;
-    syncUrl();
-    renderHeader();
-    renderViews({ header: false });
-    updateStatus();
-    updateStatusTime();
     cancelDashboardRequest();
+    cancelObserve();
+    state.project = next;
+    resetProjectForLoad();
+    syncUrl();
     requestDashboard();
   }
 
@@ -1283,22 +1350,23 @@ export function createController(options = {}) {
     const parsed = parseLocation();
     const projectChanged = parsed.project !== state.project;
     const viewChanged = parsed.view !== state.view || parsed.layout !== state.layout;
-    state.project = parsed.project;
+    if (projectChanged) {
+      cancelDashboardRequest();
+      cancelObserve();
+      state.project = parsed.project;
+      state.view = parsed.view;
+      state.layout = parsed.layout;
+      resetProjectForLoad();
+      requestDashboard();
+      return;
+    }
     state.view = parsed.view;
     state.layout = parsed.layout;
-    if (projectChanged) {
-      state.unknownProject = false;
-      state.noProjects = false;
-    }
-    if (projectChanged || viewChanged) {
+    if (viewChanged) {
       renderHeader();
       renderViews({ header: false });
       updateStatus();
       updateStatusTime();
-    }
-    if (projectChanged) {
-      cancelDashboardRequest();
-      requestDashboard();
     }
   }
 
@@ -1443,7 +1511,7 @@ export function createController(options = {}) {
     addListener(doc, "visibilitychange", handleVisibilityChange);
     addListener(win, "popstate", handlePopState);
     addListener(win, "pagehide", handlePageHide);
-    onLocale(handleLocaleChange);
+    unsubscribeLocale = onLocale(handleLocaleChange);
   }
 
   function start() {
@@ -1481,15 +1549,16 @@ export function createController(options = {}) {
       clockTimer = 0;
     }
     cancelDashboardRequest();
-    for (const controller of Array.from(observeControllers)) {
+    cancelObserve();
+    removeListeners();
+    if (typeof unsubscribeLocale === "function") {
       try {
-        controller.abort();
+        unsubscribeLocale();
       } catch (_) {
-        // The request may already have finished.
+        // The listener may already have been removed.
       }
     }
-    observeControllers.clear();
-    removeListeners();
+    unsubscribeLocale = null;
   }
 
   return {

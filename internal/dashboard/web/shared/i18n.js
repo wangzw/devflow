@@ -72,9 +72,13 @@ export function setLocale(next) {
 }
 
 export function onLocale(listener) {
-  if (typeof listener === "function") {
-    listeners.add(listener);
+  if (typeof listener !== "function") {
+    return () => {};
   }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function applyDocumentLanguage() {
