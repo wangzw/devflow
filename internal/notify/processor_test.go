@@ -1660,10 +1660,10 @@ func TestProcessorShelvingRollsBackOnWriteFailure(t *testing.T) {
 	e.clock.Advance(10*time.Minute + time.Second)
 
 	m.background = []background{p}
+	fault.Arm(1)
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
 
-	fault.Arm(1)
 	if call := nextProcessorCall(t, h); call.stream != streamLedger || call.seq != 1 {
 		t.Fatalf("handled %+v, want ledger change 1", call)
 	}
@@ -2064,11 +2064,12 @@ func TestShelvedRetryOrdersByFirstFailureAcrossSources(t *testing.T) {
 	e.setPosition(t, streamExternal, 2)
 	e.setPosition(t, streamLedger, 2)
 	first := base.Add(-time.Hour)
+	last := first.Add(4 * time.Minute)
 	seed := []ShelvedChange{
-		{Project: 1, Source: streamExternal, Seq: 1, Attempts: 1, LastError: "old one", FirstFailedAt: first.Add(2 * time.Minute), LastFailedAt: first},
-		{Project: 1, Source: streamLedger, Seq: 1, Attempts: 1, LastError: "old one", FirstFailedAt: first, LastFailedAt: first},
-		{Project: 1, Source: streamExternal, Seq: 2, Attempts: 1, LastError: "old two", FirstFailedAt: first.Add(time.Minute), LastFailedAt: first},
-		{Project: 1, Source: streamLedger, Seq: 2, Attempts: 1, LastError: "old two", FirstFailedAt: first.Add(3 * time.Minute), LastFailedAt: first},
+		{Project: 1, Source: streamExternal, Seq: 1, Attempts: 1, LastError: "old one", FirstFailedAt: first.Add(2 * time.Minute), LastFailedAt: last},
+		{Project: 1, Source: streamLedger, Seq: 1, Attempts: 1, LastError: "old one", FirstFailedAt: first, LastFailedAt: last},
+		{Project: 1, Source: streamExternal, Seq: 2, Attempts: 1, LastError: "old two", FirstFailedAt: first.Add(time.Minute), LastFailedAt: last},
+		{Project: 1, Source: streamLedger, Seq: 2, Attempts: 1, LastError: "old two", FirstFailedAt: first.Add(3 * time.Minute), LastFailedAt: last},
 	}
 	for _, row := range seed {
 		seedProcessorShelved(t, e.db, row)
