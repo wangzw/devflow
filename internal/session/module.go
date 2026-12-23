@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/peers"
 )
 
 // ModuleName is the name of the session module in the speed registry.
@@ -50,7 +51,7 @@ var (
 )
 
 // Module returns the session module descriptor. It requires the database,
-// router and external service, with an optional logger, and provides Service.
+// router and external service, with optional peers and logger, and provides Service.
 func Module(o Options) core.Module {
 	return core.Module{
 		Name: ModuleName,
@@ -58,6 +59,7 @@ func Module(o Options) core.Module {
 			{Token: (*db.Database)(nil)},
 			{Token: (*speedhttp.Router)(nil)},
 			{Token: (*external.Service)(nil)},
+			{Token: (*peers.Service)(nil), Optional: true},
 			{Token: (*log.Logger)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
@@ -78,7 +80,13 @@ func Module(o Options) core.Module {
 			if err != nil {
 				return nil, err
 			}
-			return newService(database.DB(), ext, o.Clock), nil
+			svc := newService(database.DB(), ext, o.Clock)
+			if peerService, err := core.Resolve[peers.Service](reg); err == nil {
+				svc.topicSource = peerService
+			} else if !errors.Is(err, core.ErrMissingProvider) {
+				return nil, err
+			}
+			return svc, nil
 		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {
 			svc, ok := instance.(*service)
