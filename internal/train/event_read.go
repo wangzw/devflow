@@ -88,9 +88,13 @@ func (s *Service) ReadEvents(ctx context.Context, q EventsQuery) (EventsPage, er
 		if params.wait > 0 && actorDone(actor) {
 			// A read transaction that overlapped target retirement or a commit
 			// can still hold an older WAL snapshot. Re-read outside that
-			// snapshot with an uncancelled context so the final state decides,
-			// then report caller cancellation before the result.
-			page, _, txErr = s.readEventsSnapshot(context.WithoutCancel(ctx), q.Target, params)
+			// snapshot so the final state decides, but only while the caller is
+			// still waiting: the fresh read keeps the caller's context so
+			// cancellation bounds connection acquisition and the query too.
+			if err := ctx.Err(); err != nil {
+				return EventsPage{}, contextProblem(s, err)
+			}
+			page, _, txErr = s.readEventsSnapshot(ctx, q.Target, params)
 			if err := ctx.Err(); err != nil {
 				return EventsPage{}, contextProblem(s, err)
 			}
