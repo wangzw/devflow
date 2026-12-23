@@ -32,6 +32,38 @@
         ],
         "type": "object"
       },
+      "notifyEventsOutput": {
+        "properties": {
+          "last": {
+            "description": "Highest number returned by this call",
+            "type": "integer"
+          },
+          "more": {
+            "description": "Present as true only when more notifications remain unreturned",
+            "type": "boolean"
+          },
+          "notifications": {
+            "description": "Notifications returned by this query, ordered by number ascending",
+            "items": {
+              "$ref": "#/components/schemas/notifyNotification"
+            },
+            "type": "array"
+          },
+          "report_peers_address": {
+            "description": "Present as true when the session should report its peers address again",
+            "type": "boolean"
+          },
+          "wake": {
+            "description": "Whether the session can be woken",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "notifications",
+          "wake"
+        ],
+        "type": "object"
+      },
       "notifyItem": {
         "properties": {
           "id": {
@@ -52,26 +84,6 @@
           },
           "title": {
             "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "notifyListOutput": {
-        "properties": {
-          "last": {
-            "description": "Highest number returned by this call",
-            "type": "integer"
-          },
-          "more": {
-            "description": "Whether more notifications remain unreturned",
-            "type": "boolean"
-          },
-          "notifications": {
-            "description": "Notifications returned by this query, ordered by number ascending",
-            "items": {
-              "$ref": "#/components/schemas/notifyNotification"
-            },
-            "type": "array"
           }
         },
         "type": "object"
@@ -132,15 +144,24 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/notify/list": {
+    "/notify/events": {
       "get": {
-        "description": "Immediately return notifications sent to this session with a number greater than after; does not wait for new notifications. last is the highest number returned by this call, to pass as after in the next query. When there are no new notifications, only an empty list is returned, without last or more. When after is omitted or greater than the highest existing number, all notifications within the retention period are returned.",
-        "operationId": "notify.list",
+        "description": "Immediately return notifications sent to this session with a number greater than after; does not wait for new notifications. last is the highest number returned by this call, to pass as after in the next query. more is present as true only when more notifications remain unreturned. wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. woken confirms a wake message number without changing which notifications are returned. When after is omitted or greater than the highest existing number, all notifications within the retention period are returned.",
+        "operationId": "notify.events",
         "parameters": [
           {
             "description": "Notification number; returns notifications with a greater number. When omitted or greater than the highest existing number, returns all notifications within the retention period",
             "in": "query",
             "name": "after",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive",
+            "in": "query",
+            "name": "woken",
             "schema": {
               "format": "int64",
               "type": "integer"
@@ -152,7 +173,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/notifyListOutput"
+                  "$ref": "#/components/schemas/notifyEventsOutput"
                 }
               }
             },

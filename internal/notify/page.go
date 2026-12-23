@@ -22,6 +22,7 @@ type page struct {
 	Notifications []notifyNotification
 	Last          int64
 	More          bool
+	LastCreatedAt time.Time
 }
 
 type notifyNotification struct {
@@ -44,12 +45,13 @@ type notifyItem struct {
 }
 
 type pageRow struct {
-	Number int64     `gorm:"column:number"`
-	ItemID int64     `gorm:"column:item_id"`
-	Event  string    `gorm:"column:event"`
-	At     time.Time `gorm:"column:at"`
-	Text   string    `gorm:"column:text"`
-	Data   string    `gorm:"column:data"`
+	Number    int64     `gorm:"column:number"`
+	ItemID    int64     `gorm:"column:item_id"`
+	Event     string    `gorm:"column:event"`
+	At        time.Time `gorm:"column:at"`
+	Text      string    `gorm:"column:text"`
+	Data      string    `gorm:"column:data"`
+	CreatedAt time.Time `gorm:"column:created_at"`
 }
 
 func maxNumber(tx *gorm.DB) (int64, error) {
@@ -63,7 +65,7 @@ func maxNumber(tx *gorm.DB) (int64, error) {
 func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page, error) {
 	var rows []pageRow
 	if err := tx.Raw(
-		`SELECT n.number, n.item_id, n.event, n.at, n.text, n.data
+		`SELECT n.number, n.item_id, n.event, n.at, n.text, n.data, n.created_at
 		FROM notifications n
 		JOIN notification_recipients r ON r.number = n.number
 		WHERE r.session_id = ? AND r.number > ?
@@ -102,6 +104,7 @@ func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page,
 		numbers = append(numbers, row.Number)
 	}
 	result.Last = result.Notifications[len(result.Notifications)-1].Number
+	result.LastCreatedAt = chosen[len(chosen)-1].CreatedAt
 
 	var recipientRows []struct {
 		Number    int64 `gorm:"column:number"`

@@ -62,12 +62,12 @@ func Module(o Options) core.Module {
 		},
 		Resources: []any{
 			db.Migrations{FS: migrationFS()},
-			speedhttp.Operations{notifyListOperation},
+			speedhttp.Operations{notifyEventsOperation},
 			speedhttp.Spec{
 				Endpoint: apiEndpoint,
 				Prefix:   "api",
 				Version:  "v1",
-				Document: notifyListDocument,
+				Document: notifyEventsDocument,
 			},
 		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
@@ -93,8 +93,8 @@ func Module(o Options) core.Module {
 			if err != nil {
 				return err
 			}
-			endpoint.Route(notifyListOperation.Method, listRoutePath,
-				notifyListOperation.Handle(apperr.Handler(m.list)))
+			endpoint.Route(notifyEventsOperation.Method, eventsRoutePath,
+				notifyEventsOperation.Handle(apperr.Handler(m.events)))
 			return nil
 		},
 		Start: func(ctx context.Context, _ *core.Registry, instance any) error {
