@@ -49,12 +49,6 @@ func (f *fakeAnomalyStates) setClosed(ids ...int64) {
 	f.closed = append([]int64(nil), ids...)
 }
 
-func (f *fakeAnomalyStates) setErr(err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.err = err
-}
-
 // TestAnomalyStatesUnsetAndSet checks SetAnomalyStates storage, closedAnomalies dispatch, nil reset, and unset behavior.
 func TestAnomalyStatesUnsetAndSet(t *testing.T) {
 	t.Parallel()

@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -192,7 +193,7 @@ func TestReadStatesReflectsCommittedRows(t *testing.T) {
 		}
 	}
 
-	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+	if err = dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
 		return tx.Exec(`INSERT INTO notify_reads (session_id, queried_at) VALUES (1, ?)`, first).Error
 	}); err != nil {
 		t.Fatalf("write notify_reads: %v", err)
@@ -209,7 +210,7 @@ func TestReadStatesReflectsCommittedRows(t *testing.T) {
 		t.Errorf("session 2 LastQueriedAt = %v, want nil", *state.LastQueriedAt)
 	}
 
-	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+	if err = dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
 		return tx.Exec(`UPDATE notify_reads SET queried_at = ? WHERE session_id = 1`, later).Error
 	}); err != nil {
 		t.Fatalf("update notify_reads: %v", err)
@@ -303,13 +304,13 @@ func TestReadStatesCallerTxWithoutCacheOrCommit(t *testing.T) {
 		t.Fatalf("ReadStates after insert = %+v, want LastQueriedAt %v", after, at)
 	}
 
-	if err := tx.Rollback().Error; err != nil {
+	if err = tx.Rollback().Error; err != nil {
 		t.Fatalf("rollback transaction: %v", err)
 	}
 	rolledBack = true
 
 	var count int64
-	if err := f.db.Raw(`SELECT COUNT(*) FROM notify_reads`).Scan(&count).Error; err != nil {
+	if err = f.db.Raw(`SELECT COUNT(*) FROM notify_reads`).Scan(&count).Error; err != nil {
 		t.Fatalf("count notify_reads: %v", err)
 	}
 	if count != 0 {
@@ -335,8 +336,8 @@ func TestReadStatesPropagatesErrors(t *testing.T) {
 		f.session.setAllErr(want)
 
 		_, err := f.mod.ReadStates(f.db)
-		if err != want {
-			t.Errorf("ReadStates error = %v, want the exact session.All error %v", err, want)
+		if !errors.Is(err, want) {
+			t.Errorf("ReadStates error = %v, want the session.All error %v", err, want)
 		}
 	})
 

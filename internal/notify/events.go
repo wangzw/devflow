@@ -64,7 +64,7 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		if err != nil {
 			return err
 		}
-		if err := validateEventsInput(in); err != nil {
+		if err = validateEventsInput(in); err != nil {
 			return err
 		}
 		after := in.After
@@ -79,11 +79,11 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		if err != nil {
 			return err
 		}
-		if err := m.updateQueriedAt(tx, caller.Session.ID, result); err != nil {
+		if err = m.updateQueriedAt(tx, caller.Session.ID, result); err != nil {
 			return err
 		}
 		if in.Woken > 0 {
-			if err := m.confirmWake(tx, caller, in.Woken); err != nil {
+			if err = m.confirmWake(tx, caller, in.Woken); err != nil {
 				return err
 			}
 		}

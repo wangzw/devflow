@@ -1505,8 +1505,8 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 			t.Errorf("empty HTTP body %s differs from MCP body %s", emptyHTTP, emptyMCP)
 		}
 
-		if status, oldBody := eventsToolDispatch(t, dispatcher, http.MethodGet, "/api/v1/notify/list", nil, nil); status != http.StatusNotFound {
-			t.Errorf("GET removed /api/v1/notify/list answered %d, want 404; body %s", status, oldBody)
+		if removedStatus, oldBody := eventsToolDispatch(t, dispatcher, http.MethodGet, "/api/v1/notify/list", nil, nil); removedStatus != http.StatusNotFound {
+			t.Errorf("GET removed /api/v1/notify/list answered %d, want 404; body %s", removedStatus, oldBody)
 		}
 		encoded, err := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
