@@ -1166,4 +1166,19 @@ func TestSegmentQueryOpenAPISchema(t *testing.T) {
 			t.Errorf("SegmentVoided property %q is not required", name)
 		}
 	}
+	voidedProperties, ok := voidedSchema["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("SegmentVoided properties = %#v", voidedSchema["properties"])
+	}
+	reasonSchema, ok := voidedProperties["reason"].(map[string]any)
+	if !ok {
+		t.Fatalf("SegmentVoided.reason schema = %#v", voidedProperties["reason"])
+	}
+	wantReasons := make([]any, 0, len(contractFixtureSegmentVoidedReasons))
+	for _, reason := range contractFixtureSegmentVoidedReasons {
+		wantReasons = append(wantReasons, reason)
+	}
+	if !reflect.DeepEqual(reasonSchema["enum"], wantReasons) {
+		t.Errorf("SegmentVoided.reason enum = %#v, want %#v", reasonSchema["enum"], wantReasons)
+	}
 }

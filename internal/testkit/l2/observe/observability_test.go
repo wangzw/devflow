@@ -450,8 +450,8 @@ func TestObservabilityBlockedByPriority(t *testing.T) {
 	})
 }
 
-// TestObservabilitySyncReturnsCursor checks sync returns the current event
-// cursor and observation time without appending an audit event.
+// TestObservabilitySyncReturnsCursor checks sync reports observation time while
+// observe.train reports the current event cursor, without appending a duplicate event.
 func TestObservabilitySyncReturnsCursor(t *testing.T) {
 	f := startObserveL2Fixture(t)
 	initial, _ := observabilityTrainView(t, f, f.A.Name, observeL2TargetMain)

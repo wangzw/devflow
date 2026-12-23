@@ -108,6 +108,25 @@ func TestToolsGeneratedSchemasAcceptContractValues(t *testing.T) {
 	if err := resolvedSegment.Validate(failedWithoutEvidence); err != nil {
 		t.Errorf("train.segment output schema rejects failed=true without failure evidence: %v", err)
 	}
+	upgradedVoidedWithoutReason := map[string]any{
+		"segment_id":       float64(7),
+		"target":           "main",
+		"branch":           "segment/7",
+		"base":             "base",
+		"head":             "head",
+		"tag":              "",
+		"state":            "voided",
+		"accepted_failure": false,
+		"failed":           false,
+		"voided": map[string]any{
+			"reason":        "",
+			"reason_detail": "",
+			"at":            "2026-12-14T09:00:00Z",
+		},
+	}
+	if err := resolvedSegment.Validate(upgradedVoidedWithoutReason); err != nil {
+		t.Errorf("train.segment output schema rejects upgraded voided segment with empty reason: %v", err)
+	}
 	for _, name := range []string{"train.status", "train.submit", "train.cancel", "train.retry", "train.accept", "train.sync"} {
 		tool, ok := byName[name]
 		if !ok {

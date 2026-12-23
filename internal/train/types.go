@@ -141,8 +141,9 @@ type SegmentResponse struct {
 
 // SegmentVoided describes why and when a merge segment was voided.
 type SegmentVoided struct {
-	// Reason is the void reason.
-	Reason string `json:"reason" required:"true" enum:"cancelled,superseded,timeout,target_changed,urgent_insert,branch_changed,target_missing" description:"Void reason."`
+	// Reason is the void reason; empty when an upgraded voided segment has no
+	// retained segment_voided event to backfill it from.
+	Reason string `json:"reason" required:"true" enum:",cancelled,superseded,timeout,target_changed,urgent_insert,branch_changed,target_missing" description:"Void reason; empty when an upgraded voided segment has no retained segment_voided event to backfill it from."`
 	// ReasonDetail is the free-form detail explaining the void.
 	ReasonDetail string `json:"reason_detail" required:"true" description:"Free-form detail explaining the void."`
 	// At is when the segment was voided, in UTC.

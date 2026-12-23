@@ -911,7 +911,7 @@ var observeBehaviorHandoffEntries = []observeBehaviorHandoff{
 		Tests:           []string{"TestObservabilitySyncReturnsCursor"},
 		PRDRequirements: []string{"REQ-observability-007"},
 		ReferenceTests:  []string{"TestObservabilitySyncReturnsCursor"},
-		Notes:           "Pause and resume flows check sync returns the current event cursor and observation time without appending a duplicate audit event.",
+		Notes:           "Pause and resume flows check sync observation time and the observe.train event cursor without appending a duplicate event.",
 	},
 	{
 		ID:              "observe-response-token-exclusion",

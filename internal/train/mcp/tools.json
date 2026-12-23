@@ -285,8 +285,9 @@
                 "type": "string"
               },
               "reason": {
-                "description": "Void reason.",
+                "description": "Void reason; empty when an upgraded voided segment has no retained segment_voided event to backfill it from.",
                 "enum": [
+                  "",
                   "cancelled",
                   "superseded",
                   "timeout",

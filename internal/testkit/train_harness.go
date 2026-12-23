@@ -132,7 +132,7 @@ func (h *Harness) SyncTrain(project, target string) {
 }
 
 // WaitTrainIdle waits until every project registered through Harness.Register
-// has no pending train actor, commit, watcher or background extension work. It
+// has no pending train actor, commit or background extension work. It
 // resolves each project's train service on demand and calls Service.WaitIdle,
 // bounded by ten seconds widened by coretest.Scale, or by the limit set with
 // WithTimeout, which is used as given. Failures fail the test. It requires the
@@ -162,7 +162,7 @@ func (h *Harness) WaitTrainIdle() {
 // with WithTimeout, which is used as given. It uses the project's registered
 // target (or the project default target when Register was not used through the
 // Harness), ensures the target exists, and reads events through the in-process
-// train service rather than the MCP event stream. pred must not be nil. Errors
+// train service. pred must not be nil. Errors
 // and timeouts fail the test and return the zero Event.
 func (h *Harness) WaitForEvent(project string, pred func(Event) bool) Event {
 	h.t.Helper()
