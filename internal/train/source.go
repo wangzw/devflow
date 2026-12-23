@@ -102,13 +102,6 @@ func (m *Manager) SourceBounds(tx *gorm.DB) (oldest, latest int64, err error) {
 	return newStore(m.db).sourceBounds(tx)
 }
 
-// Subscribe signals after an event-writing transaction commits.
-func (m *Manager) Subscribe() <-chan struct{} {
-	// WI6 replaces this placeholder with a capacity-1 channel signalled on
-	// event commit.
-	return nil
-}
-
 func parseSourceRepo(repo string) (external.ProjectID, error) {
 	const prefix = "project:"
 	if !strings.HasPrefix(repo, prefix) {

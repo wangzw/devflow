@@ -144,6 +144,9 @@ type Manager struct {
 	syncDone        chan struct{}
 	lifecycleCtx    context.Context
 	lifecycleCancel context.CancelFunc
+
+	subMu sync.Mutex
+	subs  map[chan struct{}]struct{}
 }
 
 func newManagerLifecycleContext() (context.Context, context.CancelFunc) {
@@ -296,6 +299,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	if m.state == managerStateStopped && len(m.runtimes) == 0 {
 		m.mu.Unlock()
+		m.closeSubscribers()
 		return nil
 	}
 	m.state = managerStateStopping
@@ -309,6 +313,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 		}
 	}
 	m.mu.Unlock()
+	m.closeSubscribers()
 
 	stopCtx, cancelStop := context.WithTimeout(ctx, managerCleanupTimeout)
 	defer cancelStop()
@@ -349,6 +354,53 @@ func (m *Manager) Stop(ctx context.Context) error {
 	m.state = managerStateStopped
 	m.mu.Unlock()
 	return nil
+}
+
+// Subscribe returns a new capacity-1 channel that receives an empty signal
+// after each event-writing transaction commits. Signals coalesce while unread.
+// Stop closes channels that are current at the time and clears the table;
+// Subscribe remains usable after Stop and for a later Start.
+func (m *Manager) Subscribe() <-chan struct{} {
+	ch := make(chan struct{}, 1)
+	if m == nil {
+		return ch
+	}
+	m.subMu.Lock()
+	if m.subs == nil {
+		m.subs = make(map[chan struct{}]struct{})
+	}
+	m.subs[ch] = struct{}{}
+	m.subMu.Unlock()
+	return ch
+}
+
+// notifyEventCommitted signals every current subscriber without blocking.
+func (m *Manager) notifyEventCommitted() {
+	if m == nil {
+		return
+	}
+	m.subMu.Lock()
+	for ch := range m.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	m.subMu.Unlock()
+}
+
+// closeSubscribers closes every current subscriber channel and clears the
+// table under the same lock used for sends.
+func (m *Manager) closeSubscribers() {
+	if m == nil {
+		return
+	}
+	m.subMu.Lock()
+	for ch := range m.subs {
+		close(ch)
+	}
+	m.subs = nil
+	m.subMu.Unlock()
 }
 
 func (m *Manager) projectSyncLoop(ctx context.Context, ready chan<- struct{}) {
@@ -635,6 +687,7 @@ func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Pr
 	if err != nil {
 		return nil, fmt.Errorf("creating service: %w", err)
 	}
+	svc.onEventsCommitted = m.notifyEventCommitted
 	if err := svc.Start(m.lifecycleContext()); err != nil {
 		m.stopFailedRuntime(m.lifecycleContext(), svc)
 		return nil, fmt.Errorf("starting service: %w", err)

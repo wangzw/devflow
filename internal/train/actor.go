@@ -434,6 +434,9 @@ func (a *targetActor) commitWithHooks(ctx context.Context, fn func(tx *gorm.DB, 
 		a.noteCursor(cursor)
 		a.deliverEvents(events)
 		a.wakeEvents()
+		if len(events) > 0 {
+			a.s.eventCommitted()
+		}
 		if post != nil {
 			result.HookErr = post(hookCtx, result)
 		}

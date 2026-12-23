@@ -57,6 +57,10 @@ type Service struct {
 	githubClient  github.Client
 	githubFactory github.Factory
 
+	// onEventsCommitted runs outside a write transaction after it commits at
+	// least one event; it must not block.
+	onEventsCommitted func()
+
 	extensions        []backgroundService
 	startedExtensions []backgroundService
 	tickExtension     tickExtension
@@ -252,6 +256,13 @@ func (s *Service) failureArbiter() failureArbiterRuntime {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.arb
+}
+
+func (s *Service) eventCommitted() {
+	if s == nil || s.onEventsCommitted == nil {
+		return
+	}
+	s.onEventsCommitted()
 }
 
 func (s *Service) failureActionExecutor() actionRuntime {

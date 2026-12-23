@@ -1354,3 +1354,109 @@ func TestActorTickSeamDispatchDefaults(t *testing.T) {
 		t.Errorf("bootstrapRuntime args = (%v, %v), want service/ctx", bootstrapped, bootstrapCtx)
 	}
 }
+
+// TestActorCommitEventCommittedHook checks that the service event callback runs
+// once outside a committed event transaction, skips empty and rolled back
+// transactions, and coexists with eventSignal waiters.
+func TestActorCommitEventCommittedHook(t *testing.T) {
+	svc, db, actor := actorTestNewEnv(t)
+	ctx := context.Background()
+	var calls int32
+	var eventsAtCall int32
+	svc.onEventsCommitted = func() {
+		atomic.AddInt32(&calls, 1)
+		events, err := svc.store.eventsAfter(db, svc.repoKey(), "main", 0, 0, 10)
+		if err != nil {
+			atomic.StoreInt32(&eventsAtCall, -1)
+			return
+		}
+		atomic.StoreInt32(&eventsAtCall, int32(len(events)))
+	}
+
+	signal := actor.eventSignal()
+	result, err := actor.commit(ctx, func(_ *gorm.DB, b *eventBatch) error {
+		if got := atomic.LoadInt32(&calls); got != 0 {
+			return errors.New("event callback ran inside the transaction")
+		}
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(time.Second), "hook"))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("commit event: %v", err)
+	}
+	if len(result.Events) != 1 {
+		t.Fatalf("commit events = %d, want 1", len(result.Events))
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("event callback calls = %d, want 1", got)
+	}
+	if got := atomic.LoadInt32(&eventsAtCall); got != 1 {
+		t.Fatalf("events visible in callback = %d, want 1 committed event", got)
+	}
+	actorTestWaitSignal(t, signal, "event waiter wake on event commit")
+
+	signal = actor.eventSignal()
+	emptyResult, err := actor.commit(ctx, func(_ *gorm.DB, _ *eventBatch) error {
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("empty commit: %v", err)
+	}
+	if len(emptyResult.Events) != 0 {
+		t.Fatalf("empty commit events = %d, want 0", len(emptyResult.Events))
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("event callback calls after empty commit = %d, want 1", got)
+	}
+	actorTestWaitSignal(t, signal, "event waiter wake on empty commit")
+
+	boom := errors.New("boom")
+	signal = actor.eventSignal()
+	_, err = actor.commitWithHooks(ctx, func(_ *gorm.DB, b *eventBatch) error {
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(2*time.Second), "rollback"))
+		return boom
+	}, nil)
+	if !errors.Is(err, boom) {
+		t.Fatalf("rolled back commit error = %v, want %v", err, boom)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("event callback calls after rollback = %d, want 1", got)
+	}
+	select {
+	case <-signal:
+		t.Fatal("event waiter woken by rolled back commit")
+	default:
+	}
+
+	postErr := errors.New("post hook failed")
+	result, err = actor.commitWithHooks(ctx, func(_ *gorm.DB, b *eventBatch) error {
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(3*time.Second), "post-error"))
+		return nil
+	}, func(context.Context, commitResult) error {
+		return postErr
+	})
+	if err != nil {
+		t.Fatalf("commit with post hook error: %v", err)
+	}
+	if !errors.Is(result.HookErr, postErr) {
+		t.Fatalf("HookErr = %v, want %v", result.HookErr, postErr)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("event callback calls after post hook error = %d, want 2", got)
+	}
+
+	result, err = actor.commit(ctx, func(_ *gorm.DB, b *eventBatch) error {
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(4*time.Second), "two-a"))
+		b.Add(actorTestPausedDraft(storeTestBaseTime.Add(5*time.Second), "two-b"))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("multi-event commit: %v", err)
+	}
+	if len(result.Events) != 2 {
+		t.Fatalf("multi-event commit events = %d, want 2", len(result.Events))
+	}
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Fatalf("event callback calls after multi-event commit = %d, want 3", got)
+	}
+}
