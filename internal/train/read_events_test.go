@@ -142,14 +142,13 @@ func readEventsInstallControlledActor(t *testing.T, env *eventsTestEnv) *targetA
 		t.Fatalf("stopping original actor: %v", err)
 	}
 	controlled := &targetActor{
-		s:        env.svc,
-		target:   env.actor.target,
-		repo:     env.repo,
-		ready:    make(chan struct{}),
-		done:     make(chan struct{}),
-		watchers: make(map[watcher]struct{}),
-		change:   make(chan struct{}),
-		eventCh:  make(chan struct{}),
+		s:       env.svc,
+		target:  env.actor.target,
+		repo:    env.repo,
+		ready:   make(chan struct{}),
+		done:    make(chan struct{}),
+		change:  make(chan struct{}),
+		eventCh: make(chan struct{}),
 	}
 	env.svc.mu.Lock()
 	env.svc.actors[controlled.target] = controlled

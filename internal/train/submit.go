@@ -123,7 +123,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 		return SubmitResponse{}, decisionProblem
 	}
 	if plan.Replay != nil {
-		return submitReplayResponse(facts.Target, facts.Open, *plan.Replay), nil
+		return submitReplayResponse(facts.Open, *plan.Replay), nil
 	}
 	state, lperr := s.validateSubmitLinear(ctx, req)
 	if lperr != nil {
@@ -265,7 +265,7 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 			return decisionProblem
 		}
 		if plan.Replay != nil {
-			resp = submitReplayResponse(facts.Target, facts.Open, *plan.Replay)
+			resp = submitReplayResponse(facts.Open, *plan.Replay)
 			replayed = true
 			return nil
 		}
@@ -408,7 +408,7 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 		}
 		return nil
 	}
-	result, err := actor.commitWithHooks(ctx, commitFn, post)
+	_, err := actor.commitWithHooks(ctx, commitFn, post)
 	if err != nil {
 		if errors.Is(err, errActorStopped) {
 			return SubmitResponse{}, err
@@ -418,10 +418,6 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 		}
 		return SubmitResponse{}, submitCommitProblem(s, repo, mode, latestFacts.Target, latestFacts.Open, req, err)
 	}
-	if replayed {
-		return resp, nil
-	}
-	resp.Cursor = result.Cursor
 	return resp, nil
 }
 
@@ -571,14 +567,13 @@ func submitRemainingAfterVoid(open []segmentRow, voidFromID int64) []segmentRow 
 	return remaining
 }
 
-func submitReplayResponse(target targetRow, open []segmentRow, seg segmentRow) SubmitResponse {
+func submitReplayResponse(open []segmentRow, seg segmentRow) SubmitResponse {
 	return SubmitResponse{
 		SegmentID:      seg.ID,
 		State:          seg.State,
 		Position:       openPosition(open, seg.ID),
 		AcceptedAt:     seg.AcceptedAt.UTC(),
 		VoidedSegments: []int64{},
-		Cursor:         target.LastCursor,
 	}
 }
 

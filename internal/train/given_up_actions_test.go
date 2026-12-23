@@ -149,8 +149,8 @@ func TestCancelCascadeContinuesWhenContextCanceledAfterLastCheck(t *testing.T) {
 	if len(events) != 2 || events[0].Type != "segment_voided" || events[1].Type != "segment_voided" {
 		t.Fatalf("events after cancel = %+v, want two segment_voided", events)
 	}
-	if resp.Cursor != events[1].ID {
-		t.Errorf("Cancel cursor = %d, want %d", resp.Cursor, events[1].ID)
+	if target := wi1LoadTarget(t, env, "main"); target.LastCursor != events[1].ID {
+		t.Errorf("target last_cursor = %d, want %d", target.LastCursor, events[1].ID)
 	}
 }
 
@@ -355,12 +355,15 @@ func TestRetryCanceledDuringCommitReturnsTrueResult(t *testing.T) {
 	if err := givenUpAssertOperationWaitsForCommit(t, "Retry", started, unblock, done); err != nil {
 		t.Fatalf("Retry with a canceled context: %v", err)
 	}
-	if resp.State != "checking" || resp.Cursor == 0 {
-		t.Errorf("Retry response = %+v, want checking with cursor", resp)
+	if resp.State != "checking" {
+		t.Errorf("Retry response = %+v, want checking", resp)
 	}
 	events := env.events()
-	if len(events) != 1 || events[0].Type != "segment_retry_requested" || resp.Cursor != events[0].ID {
-		t.Errorf("events after canceled retry = %+v, cursor = %d", events, resp.Cursor)
+	if len(events) != 1 || events[0].Type != "segment_retry_requested" {
+		t.Errorf("events after canceled retry = %+v, want segment_retry_requested", events)
+	}
+	if target := wi2TargetRow(t, env); target.LastCursor != events[0].ID {
+		t.Errorf("target last_cursor = %d, want %d", target.LastCursor, events[0].ID)
 	}
 	got := env.segment(seg.ID)
 	if got.State != "checking" || got.FailedAt != nil {
@@ -404,7 +407,7 @@ func TestRetryCanceledBeforeLastCheckRollsBack(t *testing.T) {
 	if code != apperr.ProblemType(apperr.Internal) || status != http.StatusInternalServerError || len(ext) != 0 {
 		t.Errorf("problem = %q/%d ext=%v, want base 500", code, status, ext)
 	}
-	if resp.State != "" || resp.Cursor != 0 {
+	if resp.State != "" {
 		t.Errorf("Retry response = %+v, want zero value", resp)
 	}
 	got := env.segment(seg.ID)
@@ -447,12 +450,15 @@ func TestAcceptCanceledDuringCommitReturnsTrueResult(t *testing.T) {
 	if err := givenUpAssertOperationWaitsForCommit(t, "Accept", started, unblock, done); err != nil {
 		t.Fatalf("Accept with a canceled context: %v", err)
 	}
-	if resp.State != "passed" || resp.Cursor == 0 {
-		t.Errorf("Accept response = %+v, want passed with cursor", resp)
+	if resp.State != "passed" {
+		t.Errorf("Accept response = %+v, want passed", resp)
 	}
 	events := env.events()
-	if len(events) != 1 || events[0].Type != "segment_passed" || resp.Cursor != events[0].ID {
-		t.Errorf("events after canceled accept = %+v, cursor = %d", events, resp.Cursor)
+	if len(events) != 1 || events[0].Type != "segment_passed" {
+		t.Errorf("events after canceled accept = %+v, want segment_passed", events)
+	}
+	if target := wi2TargetRow(t, env); target.LastCursor != events[0].ID {
+		t.Errorf("target last_cursor = %d, want %d", target.LastCursor, events[0].ID)
 	}
 	got := env.segment(seg.ID)
 	if got.State != "passed" || !got.AcceptedFailure || got.AcceptReason != "known flaky" || got.FailedAt != nil {
@@ -489,19 +495,19 @@ func TestSubmitNormalCanceledDuringCommitReturnsTrueResult(t *testing.T) {
 	if err := givenUpAssertOperationWaitsForCommit(t, "Submit", started, unblock, done); err != nil {
 		t.Fatalf("Submit with a canceled context: %v", err)
 	}
-	if resp.SegmentID == 0 || resp.State != "accepted" || resp.Position != 1 || resp.Cursor == 0 {
-		t.Errorf("Submit response = %+v, want accepted at position 1 with cursor", resp)
+	if resp.SegmentID == 0 || resp.State != "accepted" || resp.Position != 1 {
+		t.Errorf("Submit response = %+v, want accepted at position 1", resp)
 	}
 	if len(resp.VoidedSegments) != 0 {
 		t.Errorf("Submit voided_segments = %v, want none", resp.VoidedSegments)
 	}
 	events := submitStoredEvents(t, env.db, env.svc.repoKey(), "main")
-	if len(events) != 1 || events[0].Type != "segment_accepted" || resp.Cursor != events[0].ID {
-		t.Fatalf("events after canceled submit = %+v, cursor = %d", events, resp.Cursor)
+	if len(events) != 1 || events[0].Type != "segment_accepted" {
+		t.Fatalf("events after canceled submit = %+v, want segment_accepted", events)
 	}
 	target, found, err := env.svc.store.targetByKey(env.db, env.svc.repoKey(), "main")
-	if err != nil || !found || target.NextBase != seg1 || target.LastCursor != resp.Cursor {
-		t.Errorf("target after canceled submit = %+v found=%v err=%v, want next_base %s", target, found, err, seg1)
+	if err != nil || !found || target.NextBase != seg1 || target.LastCursor != events[0].ID {
+		t.Errorf("target after canceled submit = %+v found=%v err=%v, want next_base %s last_cursor %d", target, found, err, seg1, events[0].ID)
 	}
 	seg, found, err := env.svc.store.segmentByID(env.db, env.svc.repoKey(), resp.SegmentID)
 	if err != nil || !found || seg.State != "accepted" || seg.Head != seg1 || seg.Tag != "issue-83" {
@@ -556,8 +562,8 @@ func TestSubmitUrgentCanceledDuringCommitReturnsTrueResult(t *testing.T) {
 	if err := givenUpAssertOperationWaitsForCommit(t, "Submit urgent", started, unblock, done); err != nil {
 		t.Fatalf("Urgent submit with a canceled context: %v", err)
 	}
-	if resp.SegmentID == 0 || resp.State != "accepted" || resp.Position != 1 || resp.Cursor == 0 {
-		t.Errorf("Urgent submit response = %+v, want accepted at position 1 with cursor", resp)
+	if resp.SegmentID == 0 || resp.State != "accepted" || resp.Position != 1 {
+		t.Errorf("Urgent submit response = %+v, want accepted at position 1", resp)
 	}
 	wantVoided := []int64{open[0].SegmentID, open[1].SegmentID}
 	if !slices.Equal(resp.VoidedSegments, wantVoided) {
@@ -571,12 +577,9 @@ func TestSubmitUrgentCanceledDuringCommitReturnsTrueResult(t *testing.T) {
 	if newEvents[0].Type != "segment_voided" || newEvents[1].Type != "segment_voided" || newEvents[2].Type != "segment_accepted" {
 		t.Fatalf("events after seeding = %+v, want two segment_voided then segment_accepted", newEvents)
 	}
-	if resp.Cursor != newEvents[2].ID {
-		t.Errorf("Urgent submit cursor = %d, want event id %d", resp.Cursor, newEvents[2].ID)
-	}
 	target, found, err := env.svc.store.targetByKey(env.db, env.svc.repoKey(), "main")
-	if err != nil || !found || target.NextBase != urgentHead || target.LastCursor != resp.Cursor {
-		t.Errorf("target after canceled urgent submit = %+v found=%v err=%v, want next_base %s last_cursor %d", target, found, err, urgentHead, resp.Cursor)
+	if err != nil || !found || target.NextBase != urgentHead || target.LastCursor != newEvents[2].ID {
+		t.Errorf("target after canceled urgent submit = %+v found=%v err=%v, want next_base %s last_cursor %d", target, found, err, urgentHead, newEvents[2].ID)
 	}
 	for _, id := range wantVoided {
 		voidedSeg, voidedFound, voidedErr := env.svc.store.segmentByID(env.db, env.svc.repoKey(), id)

@@ -48,7 +48,7 @@ func (s *Service) Retry(ctx context.Context, in RetryRequest) (RetryResponse, er
 	var segmentKind string
 	var acceptedAt time.Time
 	applied := false
-	result, err := actor.commitWithHooks(ctx, func(tx *gorm.DB, b *eventBatch) error {
+	_, err := actor.commitWithHooks(ctx, func(tx *gorm.DB, b *eventBatch) error {
 		now = s.clockNow()
 		cur, ok, err := s.store.segmentByID(tx, repo, in.ID)
 		if err != nil {
@@ -137,7 +137,7 @@ func (s *Service) Retry(ctx context.Context, in RetryRequest) (RetryResponse, er
 	if err != nil {
 		return RetryResponse{}, failureActionProblem(s, "retrying segment", err)
 	}
-	return RetryResponse{State: "checking", Cursor: result.Cursor}, nil
+	return RetryResponse{State: "checking"}, nil
 }
 
 // Accept marks a failed segment as passed without rerunning checks, records
@@ -169,7 +169,7 @@ func (s *Service) Accept(ctx context.Context, in AcceptRequest) (AcceptResponse,
 	if actorErr != nil {
 		return AcceptResponse{}, failureActionActorProblem(s, actorErr)
 	}
-	result, err := actor.commit(ctx, func(tx *gorm.DB, b *eventBatch) error {
+	_, err := actor.commit(ctx, func(tx *gorm.DB, b *eventBatch) error {
 		now := s.clockNow()
 		cur, ok, err := s.store.segmentByID(tx, repo, in.ID)
 		if err != nil {
@@ -223,5 +223,5 @@ func (s *Service) Accept(ctx context.Context, in AcceptRequest) (AcceptResponse,
 	if err != nil {
 		return AcceptResponse{}, failureActionProblem(s, "accepting failed segment", err)
 	}
-	return AcceptResponse{State: "passed", Cursor: result.Cursor}, nil
+	return AcceptResponse{State: "passed"}, nil
 }

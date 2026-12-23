@@ -173,7 +173,7 @@ func TestRetryOnlyAcceptsFailedSegments(t *testing.T) {
 			env.seedTarget(nil)
 			seg := env.seedSegment("train/main/"+state, "head-"+state, "segment", state, nil, nil)
 			resp, err := env.svc.Retry(context.Background(), RetryRequest{ID: seg.ID, RequestedBy: "ops"})
-			if err == nil || resp.State != "" || resp.Cursor != 0 {
+			if err == nil || resp.State != "" {
 				t.Fatalf("Retry(%s) resp=%+v err=%v, want invalid-state", state, resp, err)
 			}
 			wi2RequireProblem(t, err, 409, errorCodeInvalidState)
@@ -289,8 +289,8 @@ func TestRetryRejectsPausedAndBrokenTargetsExceptUrgentUnderBreakage(t *testing.
 		if err != nil {
 			t.Fatalf("Retry broken urgent: %v", err)
 		}
-		if resp.State != "checking" || resp.Cursor != 1 {
-			t.Fatalf("Retry broken urgent resp = %+v, want checking cursor 1", resp)
+		if resp.State != "checking" {
+			t.Fatalf("Retry broken urgent resp = %+v, want checking", resp)
 		}
 		if got := env.segment(seg.ID); got.State != "checking" {
 			t.Fatalf("segment state = %q, want checking", got.State)
@@ -370,9 +370,6 @@ func TestRetryMultiRunCreatesSingleEventAndPerRunActions(t *testing.T) {
 	events := env.events()
 	if len(events) != 1 || events[0].Type != "segment_retry_requested" {
 		t.Fatalf("events = %v, want one segment_retry_requested", events)
-	}
-	if resp.Cursor != events[0].ID {
-		t.Fatalf("cursor = %d, want event id %d", resp.Cursor, events[0].ID)
 	}
 	ev := events[0]
 	if ev.SegmentID != seg.ID || ev.RequestedBy != "ops" || ev.Target != env.target ||
@@ -705,8 +702,8 @@ func TestRetryProjectIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Retry A: %v", err)
 	}
-	if respA.State != "checking" || respA.Cursor == 0 {
-		t.Fatalf("Retry A resp = %+v, want checking with cursor", respA)
+	if respA.State != "checking" {
+		t.Fatalf("Retry A resp = %+v, want checking", respA)
 	}
 	if got := envA.segment(segA.ID); got.State != "checking" || got.FailedAt != nil {
 		t.Fatalf("segment A after retry = %+v, want checking", got)
@@ -771,9 +768,6 @@ func TestAcceptMovesFailedToPassedAndStopsTimeout(t *testing.T) {
 	events := env.events()
 	if len(events) != 1 || events[0].Type != "segment_passed" {
 		t.Fatalf("events = %v, want one segment_passed", events)
-	}
-	if resp.Cursor != events[0].ID {
-		t.Fatalf("cursor = %d, want event id %d", resp.Cursor, events[0].ID)
 	}
 	ev := events[0]
 	if ev.SegmentID != seg.ID || !ev.AcceptedFailure || ev.Reason != reason ||

@@ -587,7 +587,6 @@ func TestSeamContractFrozenInterfacesAndHooks(t *testing.T) {
 	tGorm := reflect.TypeOf((*gorm.DB)(nil))
 	tArb := reflect.TypeOf((*failureArbiterRuntime)(nil)).Elem()
 	tAct := reflect.TypeOf((*actionRuntime)(nil)).Elem()
-	tEvent := reflect.TypeOf(Event{})
 	tSegmentRow := reflect.TypeOf(segmentRow{})
 	tTargetRow := reflect.TypeOf(targetRow{})
 	tCandidate := reflect.TypeOf(segmentCandidate{})
@@ -614,7 +613,6 @@ func TestSeamContractFrozenInterfacesAndHooks(t *testing.T) {
 	tTickExtension := reflect.TypeOf((*tickExtension)(nil)).Elem()
 	tTickStages := reflect.TypeOf((*tickStages)(nil)).Elem()
 	tStatusSource := reflect.TypeOf((*statusSource)(nil)).Elem()
-	tWatcher := reflect.TypeOf((*watcher)(nil)).Elem()
 	tVoidedHook := reflect.TypeOf((*voidedSegmentHook)(nil)).Elem()
 	tPendingHook := reflect.TypeOf((*pendingActionHook)(nil)).Elem()
 	tMissingHook := reflect.TypeOf((*targetMissingCleanupHook)(nil)).Elem()
@@ -633,10 +631,6 @@ func TestSeamContractFrozenInterfacesAndHooks(t *testing.T) {
 	for _, name := range []string{"Start", "Stop", "WaitIdle"} {
 		seamContractRequireMethod(t, tBackground, name, []reflect.Type{tCtx}, []reflect.Type{tErr})
 	}
-
-	seamContractRequireMethods(t, tWatcher, []string{"enqueue", "close"})
-	seamContractRequireMethod(t, tWatcher, "enqueue", []reflect.Type{tEvent}, []reflect.Type{tBool})
-	seamContractRequireMethod(t, tWatcher, "close", nil, nil)
 
 	seamContractRequireMethods(t, tTickExtension, []string{"ExtendTick"})
 	seamContractRequireMethod(t, tTickExtension, "ExtendTick",

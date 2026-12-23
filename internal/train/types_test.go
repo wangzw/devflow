@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const wi1ProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session and train.event subscriptions must provide it."
+const wi1ProjectDescription = "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."
 
 func wi1IntPtr(v int) *int          { return &v }
 func wi1Int64Ptr(v int64) *int64    { return &v }
@@ -105,8 +105,7 @@ func TestTypesRequestProjectScope(t *testing.T) {
 		{"CancelRequest", CancelRequest{}, []string{"id"}, []string{"project"}, []string{"reason", "requested_by"}},
 		{"RetryRequest", RetryRequest{}, []string{"id"}, []string{"project"}, []string{"requested_by"}},
 		{"AcceptRequest", AcceptRequest{}, []string{"id"}, []string{"project"}, []string{"reason", "requested_by"}},
-		{"EventsRequest", EventsRequest{}, []string{"target"}, []string{"limit", "project", "since", "until", "wait"}, nil},
-		{"WatchRequest", WatchRequest{}, []string{"target"}, []string{"project"}, nil},
+		{"SegmentRequest", SegmentRequest{}, []string{"id"}, []string{"project"}, nil},
 		{"ReportRequest", ReportRequest{}, []string{"target"}, []string{"limit", "project", "since"}, nil},
 		{"SyncRequest", SyncRequest{}, []string{"target"}, []string{"project"}, nil},
 		{"PauseRequest", PauseRequest{}, []string{"target"}, []string{"project"}, []string{"reason", "requested_by"}},
@@ -289,7 +288,6 @@ func TestTypesStatusResponseWire(t *testing.T) {
 		},
 		Paused:     PausedStatus{Paused: true, Since: at.Add(-time.Hour), Reason: "incident"},
 		ObservedAt: at,
-		Cursor:     1843,
 	}
 	encoded, err := json.Marshal(response)
 	if err != nil {
@@ -297,7 +295,7 @@ func TestTypesStatusResponseWire(t *testing.T) {
 	}
 	fields := wi1Decode(t, encoded)
 	wantKeys := []string{
-		"broken", "cursor", "next_base", "observed_at", "paused",
+		"broken", "next_base", "observed_at", "paused",
 		"resources", "segments", "target", "target_head",
 	}
 	if got := wi1MapKeys(fields); !slices.Equal(got, wantKeys) {
@@ -323,7 +321,7 @@ func TestTypesStatusResponseWire(t *testing.T) {
 	if err = json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatalf("unmarshalling StatusResponse: %v", err)
 	}
-	if decoded.Target != "main" || decoded.Cursor != 1843 || !decoded.ObservedAt.Equal(at) {
+	if decoded.Target != "main" || !decoded.ObservedAt.Equal(at) {
 		t.Errorf("StatusResponse decoded = %+v", decoded)
 	}
 	if len(decoded.Segments) != 1 || decoded.Segments[0].Failure == nil || decoded.Segments[0].Failure.Checks[0].Check != "unit" {
@@ -477,13 +475,12 @@ func TestTypesResponsePayloads(t *testing.T) {
 		value    any
 		wantKeys []string
 	}{
-		{"SubmitResponse", SubmitResponse{}, []string{"accepted_at", "cursor", "position", "segment_id", "state", "voided_segments"}},
-		{"CancelResponse", CancelResponse{}, []string{"cursor", "next_base", "voided_segments"}},
-		{"RetryResponse", RetryResponse{}, []string{"cursor", "state"}},
-		{"AcceptResponse", AcceptResponse{}, []string{"cursor", "state"}},
-		{"EventsResponse", EventsResponse{}, []string{"events", "has_more", "next_cursor"}},
+		{"SubmitResponse", SubmitResponse{}, []string{"accepted_at", "position", "segment_id", "state", "voided_segments"}},
+		{"CancelResponse", CancelResponse{}, []string{"next_base", "voided_segments"}},
+		{"RetryResponse", RetryResponse{}, []string{"state"}},
+		{"AcceptResponse", AcceptResponse{}, []string{"state"}},
 		{"ResumeResponse", ResumeResponse{}, []string{"state"}},
-		{"SyncResponse", SyncResponse{}, []string{"cursor", "observed_at"}},
+		{"SyncResponse", SyncResponse{}, []string{"observed_at"}},
 	}
 	for _, testCase := range responses {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -504,7 +501,6 @@ func TestTypesResponsePayloads(t *testing.T) {
 		Position:       1,
 		AcceptedAt:     at,
 		VoidedSegments: []int64{},
-		Cursor:         9,
 	}
 	encoded, err := json.Marshal(submit)
 	if err != nil {
@@ -541,15 +537,6 @@ func TestTypesResponsePayloads(t *testing.T) {
 		t.Errorf("PauseResponse landing_segment_id = %#v, want 42", fields["landing_segment_id"])
 	}
 
-	events := EventsResponse{Events: []Event{}, NextCursor: 10, HasMore: false}
-	encoded, err = json.Marshal(events)
-	if err != nil {
-		t.Fatalf("marshalling EventsResponse: %v", err)
-	}
-	fields = wi1Decode(t, encoded)
-	if list, ok := fields["events"].([]any); !ok || len(list) != 0 {
-		t.Errorf("EventsResponse events = %#v, want empty array", fields["events"])
-	}
 }
 
 func TestTypesReportPayloads(t *testing.T) {
@@ -770,18 +757,8 @@ func TestTypesErrorBodyPayloads(t *testing.T) {
 			wantKeys: []string{"detail", "instance", "status", "title", "type"},
 		},
 		{
-			name:     "EventsInvalidRequestErrorBody",
-			value:    EventsInvalidRequestErrorBody{ErrorBody: ErrorBody{Type: "urn:devflow:invalid-argument", Status: 400}},
-			wantKeys: []string{"detail", "instance", "status", "title", "type"},
-		},
-		{
 			name:     "ConflictErrorBody",
 			value:    ConflictErrorBody{ErrorBody: ErrorBody{Type: "urn:devflow:conflict", Status: 409}},
-			wantKeys: []string{"detail", "instance", "status", "title", "type"},
-		},
-		{
-			name:     "CursorExpiredErrorBody",
-			value:    CursorExpiredErrorBody{ErrorBody: ErrorBody{Type: "urn:devflow:cursor-expired", Status: 410}},
 			wantKeys: []string{"detail", "instance", "status", "title", "type"},
 		},
 	}

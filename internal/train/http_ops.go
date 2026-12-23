@@ -58,15 +58,6 @@ func (o httpOperations) accept(ctx context.Context, in AcceptRequest) (AcceptRes
 	})
 }
 
-func (o httpOperations) events(ctx context.Context, in EventsRequest) (EventsResponse, error) {
-	in.Target = decodeTargetPath(in.Target)
-	project := in.Project
-	in.Project = ""
-	return withResolvedService(ctx, o.handler, project, func(svc *Service) (EventsResponse, error) {
-		return svc.Events(ctx, in)
-	})
-}
-
 func (o httpOperations) segment(ctx context.Context, in SegmentRequest) (SegmentResponse, error) {
 	project := in.Project
 	in.Project = ""

@@ -3,7 +3,6 @@ package train
 import (
 	"context"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -14,11 +13,11 @@ import (
 	"github.com/wangzw/devflow/internal/metrics"
 )
 
-func eventsWaitAsync(t *testing.T, svc *Service, ctx context.Context, req EventsRequest) <-chan eventsTestResult {
+func eventsWaitAsync(t *testing.T, svc *Service, ctx context.Context, req EventsQuery) <-chan eventsTestResult {
 	t.Helper()
 	ch := make(chan eventsTestResult, 1)
 	go func() {
-		resp, err := svc.Events(ctx, req)
+		resp, err := svc.ReadEvents(ctx, req)
 		ch <- eventsTestResult{resp: resp, err: err}
 	}()
 	return ch
@@ -30,7 +29,7 @@ func TestEventsWaitTimeoutAndMeter(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		ctx, cancel := context.WithTimeout(metrics.WithWaitMeter(context.Background(), meter), eventsTestHangTimeout)
 		defer cancel()
-		ch := eventsWaitAsync(t, env.svc, ctx, EventsRequest{Target: "main", Wait: "30"})
+		ch := eventsWaitAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
 
 		if d := env.clk.waitForAfter(t); d != 30*time.Second {
 			t.Fatalf("wait timer = %v, want 30s", d)
@@ -54,7 +53,7 @@ func TestEventsWaitTimeoutAndMeter(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		ctx := metrics.WithWaitMeter(context.Background(), meter)
 
-		resp, err := env.svc.Events(ctx, EventsRequest{Target: "main", Wait: "1"})
+		resp, err := env.svc.ReadEvents(ctx, EventsQuery{Target: "main", Wait: time.Second})
 		if err != nil {
 			t.Fatalf("Events wait timeout: %v", err)
 		}
@@ -73,7 +72,7 @@ func TestEventsWaitWakesOnCommitAndAccumulates(t *testing.T) {
 
 	ctx1, cancel1 := context.WithTimeout(metrics.WithWaitMeter(context.Background(), meter), eventsTestHangTimeout)
 	defer cancel1()
-	ch := eventsWaitAsync(t, env.svc, ctx1, EventsRequest{Target: "main", Wait: "30"})
+	ch := eventsWaitAsync(t, env.svc, ctx1, EventsQuery{Target: "main", Wait: 30 * time.Second})
 	if d := env.clk.waitForAfter(t); d != 30*time.Second {
 		t.Fatalf("wait timer = %v, want 30s", d)
 	}
@@ -99,10 +98,10 @@ func TestEventsWaitWakesOnCommitAndAccumulates(t *testing.T) {
 	ctx2, cancel2 := context.WithTimeout(metrics.WithWaitMeter(context.Background(), meter), eventsTestHangTimeout)
 	defer cancel2()
 	since := result.resp.NextCursor
-	ch = eventsWaitAsync(t, env.svc, ctx2, EventsRequest{
+	ch = eventsWaitAsync(t, env.svc, ctx2, EventsQuery{
 		Target: "main",
-		Since:  strconv.FormatInt(since, 10),
-		Wait:   "30",
+		Since:  &since,
+		Wait:   30 * time.Second,
 	})
 	if d := env.clk.waitForAfter(t); d != 30*time.Second {
 		t.Fatalf("second wait timer = %v, want 30s", d)
@@ -126,7 +125,7 @@ func TestEventsWaitContextCancelAccumulatesMeter(t *testing.T) {
 	meter := metrics.NewWaitMeter()
 	ctx, cancel := context.WithCancel(metrics.WithWaitMeter(context.Background(), meter))
 	defer cancel()
-	ch := eventsWaitAsync(t, env.svc, ctx, EventsRequest{Target: "main", Wait: "30"})
+	ch := eventsWaitAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
 
 	env.clk.waitForAfter(t)
 	env.clk.Advance(2 * time.Second)
@@ -142,7 +141,7 @@ func TestEventsWaitDeadlineExceededAccumulatesMeter(t *testing.T) {
 	env := newEventsTestEnv(t, nil)
 	meter := metrics.NewWaitMeter()
 	ctx := newEventsTestDeadlineContext(metrics.WithWaitMeter(context.Background(), meter))
-	ch := eventsWaitAsync(t, env.svc, ctx, EventsRequest{Target: "main", Wait: "30"})
+	ch := eventsWaitAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
 
 	env.clk.waitForAfter(t)
 	env.clk.Advance(2 * time.Second)
@@ -161,7 +160,7 @@ func TestEventsNoWaitDoesNotRecordMeter(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		ctx := metrics.WithWaitMeter(context.Background(), meter)
 
-		resp, err := env.svc.Events(ctx, EventsRequest{Target: "main", Since: "0", Wait: "30"})
+		resp, err := env.svc.ReadEvents(ctx, EventsQuery{Target: "main", Since: readEventsInt64Ptr(0), Wait: 30 * time.Second})
 		if err != nil {
 			t.Fatalf("Events: %v", err)
 		}
@@ -178,7 +177,7 @@ func TestEventsNoWaitDoesNotRecordMeter(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		ctx := metrics.WithWaitMeter(context.Background(), meter)
 
-		resp, err := env.svc.Events(ctx, EventsRequest{Target: "main", Wait: "0"})
+		resp, err := env.svc.ReadEvents(ctx, EventsQuery{Target: "main"})
 		if err != nil {
 			t.Fatalf("Events: %v", err)
 		}
@@ -195,7 +194,7 @@ func TestEventsNoWaitDoesNotRecordMeter(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		ctx := metrics.WithWaitMeter(context.Background(), meter)
 
-		_, err := env.svc.Events(ctx, EventsRequest{Target: "main", Wait: "31"})
+		_, err := env.svc.ReadEvents(ctx, EventsQuery{Target: "main", Wait: 31 * time.Second})
 		code, status, _ := eventsTestProblem(t, err)
 		if code != "urn:devflow:invalid-argument" || status != 400 {
 			t.Fatalf("error = %s status %d, want invalid-argument 400", code, status)
@@ -213,7 +212,7 @@ func TestEventsNoWaitDoesNotRecordMeter(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		ctx := metrics.WithWaitMeter(context.Background(), meter)
 
-		_, err := env.svc.Events(ctx, EventsRequest{Target: "main", Wait: "30"})
+		_, err := env.svc.ReadEvents(ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
 		eventsTestRequireBaseProblem(t, err)
 		if got := meter.Total(); got != 0 {
 			t.Errorf("meter total = %v, want 0", got)
@@ -227,7 +226,7 @@ func TestEventsNilMeterAndNilContextSafe(t *testing.T) {
 		seeded := eventsTestSeed(t, env, 1)
 
 		var nilCtx context.Context
-		resp, err := env.svc.Events(nilCtx, EventsRequest{Target: "main", Since: "0", Wait: "30"})
+		resp, err := env.svc.ReadEvents(nilCtx, EventsQuery{Target: "main", Since: readEventsInt64Ptr(0), Wait: 30 * time.Second})
 		if err != nil {
 			t.Fatalf("Events with nil context: %v", err)
 		}
@@ -235,7 +234,7 @@ func TestEventsNilMeterAndNilContextSafe(t *testing.T) {
 			t.Errorf("events ids = %v, want %v", got, want)
 		}
 
-		resp, err = env.svc.Events(nilCtx, EventsRequest{Target: "main", Wait: "0"})
+		resp, err = env.svc.ReadEvents(nilCtx, EventsQuery{Target: "main"})
 		if err != nil {
 			t.Fatalf("Events with nil context and zero wait: %v", err)
 		}
@@ -248,7 +247,7 @@ func TestEventsNilMeterAndNilContextSafe(t *testing.T) {
 		env := newEventsTestEnv(t, nil)
 		ctx, cancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
 		defer cancel()
-		ch := eventsWaitAsync(t, env.svc, ctx, EventsRequest{Target: "main", Wait: "30"})
+		ch := eventsWaitAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
 
 		env.clk.waitForAfter(t)
 		env.clk.Advance(30 * time.Second)
@@ -269,7 +268,7 @@ func TestEventsNilMeterAndNilContextSafe(t *testing.T) {
 			eventsTestHangTimeout,
 		)
 		defer cancel()
-		ch := eventsWaitAsync(t, env.svc, ctx, EventsRequest{Target: "main", Wait: "30"})
+		ch := eventsWaitAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 30 * time.Second})
 
 		env.clk.waitForAfter(t)
 		env.clk.Advance(30 * time.Second)
@@ -291,7 +290,7 @@ func TestEventsWaitMeterOnlyWithExplicitContextMeter(t *testing.T) {
 		plainEnv := newEventsTestEnv(t, nil)
 		plainCtx, plainCancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
 		defer plainCancel()
-		plainCh := eventsWaitAsync(t, plainEnv.svc, plainCtx, EventsRequest{Target: "main", Wait: "5"})
+		plainCh := eventsWaitAsync(t, plainEnv.svc, plainCtx, EventsQuery{Target: "main", Wait: 5 * time.Second})
 		plainEnv.clk.waitForAfter(t)
 		plainEnv.clk.Advance(5 * time.Second)
 		plainResult := eventsTestWaitResult(t, plainCh)
@@ -300,7 +299,7 @@ func TestEventsWaitMeterOnlyWithExplicitContextMeter(t *testing.T) {
 		meter := metrics.NewWaitMeter()
 		meterCtx, meterCancel := context.WithTimeout(metrics.WithWaitMeter(context.Background(), meter), eventsTestHangTimeout)
 		defer meterCancel()
-		meterCh := eventsWaitAsync(t, meterEnv.svc, meterCtx, EventsRequest{Target: "main", Wait: "5"})
+		meterCh := eventsWaitAsync(t, meterEnv.svc, meterCtx, EventsQuery{Target: "main", Wait: 5 * time.Second})
 		meterEnv.clk.waitForAfter(t)
 		meterEnv.clk.Advance(5 * time.Second)
 		meterResult := eventsTestWaitResult(t, meterCh)
@@ -327,7 +326,7 @@ func TestEventsWaitMeterOnlyWithExplicitContextMeter(t *testing.T) {
 			eventsTestHangTimeout,
 		)
 		defer cancel()
-		ch := eventsWaitAsync(t, env.svc, ctx, EventsRequest{Target: "main", Wait: "5"})
+		ch := eventsWaitAsync(t, env.svc, ctx, EventsQuery{Target: "main", Wait: 5 * time.Second})
 
 		env.clk.waitForAfter(t)
 		env.clk.Advance(5 * time.Second)

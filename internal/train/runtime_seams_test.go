@@ -247,7 +247,6 @@ func TestSeamTypesFrozenSurface(t *testing.T) {
 	_ = actor.activeCommits
 	_ = actor.stopping
 	_ = actor.stopped
-	_ = actor.watchers
 	_ = actor.change
 	_ = actor.eventCh
 	_ = &actor.cursorMu
@@ -256,7 +255,6 @@ func TestSeamTypesFrozenSurface(t *testing.T) {
 	_ = actor.stopCursorSet
 
 	_ = commitResult{Events: []Event{}, Cursor: 1, HookErr: nil}
-	_ = watchSubscription{Target: "main", Cursor: 1, ObservedAt: time.Time{}}
 	_ = targetAutoRegister
 	_ = targetExistingOnly
 	_ = actorTaskQueued
@@ -308,9 +306,6 @@ func TestSeamTypesFrozenSurface(t *testing.T) {
 	_ = (*Service).bootstrapRuntime
 	_ = (*targetActor).eventSignal
 	_ = (*targetActor).isStopping
-	_ = (*targetActor).subscribeWatch
-	_ = (*targetActor).unsubscribeWatch
-	_ = (*targetActor).closeWatchers
 	_ = (*targetActor).captureFinalCursor
 	_ = (*targetActor).finalCursor
 	_ = (*targetActor).commitWithHooks

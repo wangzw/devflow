@@ -305,8 +305,8 @@ func waitServiceChan(ctx context.Context, ch <-chan struct{}) error {
 	}
 }
 
-// WaitIdle waits until background extensions, actor mailboxes, commits and
-// watchers are all empty.
+// WaitIdle waits until background extensions, actor mailboxes and commits are
+// all empty.
 func (s *Service) WaitIdle(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -939,7 +939,6 @@ func (s *Service) registrationTargetMissing(ctx context.Context, target string, 
 		return nil, perr
 	}
 	repo := s.repoKey()
-	marked := false
 	_, runErr := a.commit(ctx, func(tx *gorm.DB, _ *eventBatch) error {
 		if s.contextStopped(ctx) {
 			return errServiceStopping
@@ -963,7 +962,6 @@ func (s *Service) registrationTargetMissing(ctx context.Context, target string, 
 		}); err != nil {
 			return err
 		}
-		marked = true
 		return nil
 	})
 	if runErr != nil {
@@ -977,9 +975,6 @@ func (s *Service) registrationTargetMissing(ctx context.Context, target string, 
 			return nil, perr
 		}
 		return nil, newStoreProblem(s, "marking target invalid", runErr)
-	}
-	if marked {
-		a.closeWatchers()
 	}
 	return nil, newNotFoundProblem("target not found", "target branch does not exist")
 }

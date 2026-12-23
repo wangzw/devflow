@@ -352,7 +352,6 @@ func (a *targetActor) tickTargetMissing(ctx context.Context, snapshot targetSnap
 			return nil
 		}
 		a.s.retireActor(a)
-		a.closeWatchersGraceful()
 		hookErr := a.s.runVoidHooks(hookCtx, a.target, outcome)
 		st := &tickState{Target: updatedTarget, Open: []segmentRow{}, At: now, ObservedAt: now}
 		if loaded, loadErr := a.committedTickState(now); loadErr != nil {

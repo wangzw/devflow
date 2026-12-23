@@ -287,43 +287,6 @@ func (a *engineTestArbiter) setQueued(n int) {
 	a.mu.Unlock()
 }
 
-type engineTestWatcher struct {
-	mu       sync.Mutex
-	closed   bool
-	closedCh chan struct{}
-	events   int
-}
-
-func newEngineTestWatcher() *engineTestWatcher {
-	return &engineTestWatcher{closedCh: make(chan struct{})}
-}
-
-func (w *engineTestWatcher) enqueue(Event) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return false
-	}
-	w.events++
-	return true
-}
-
-func (w *engineTestWatcher) close() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return
-	}
-	w.closed = true
-	close(w.closedCh)
-}
-
-func (w *engineTestWatcher) isClosed() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.closed
-}
-
 func engineTestProject() external.Project {
 	return external.Project{ID: 7, Name: "acme/app", Target: "main"}
 }
@@ -821,19 +784,15 @@ func TestServiceStopBeforeStartAndIdempotent(t *testing.T) {
 	}
 }
 
-// TestServiceStopDrainsActorsAndClosesWaiters checks Stop refuses new actor
-// work, waits for in-flight work, closes watchers and wakes event waiters.
-func TestServiceStopDrainsActorsAndClosesWaiters(t *testing.T) {
+// TestServiceStopDrainsActorsAndWakesWaiters checks Stop refuses new actor
+// work, waits for in-flight work and wakes event waiters.
+func TestServiceStopDrainsActorsAndWakesWaiters(t *testing.T) {
 	db := newStoreTestDB(t)
 	svc := engineTestNewService(t, engineTestConfig(), db, newEngineTestGitHub(map[string]string{"main": "head-main"}))
 	engineTestStart(t, svc)
 	actor, ok := svc.actorByTarget("main")
 	if !ok {
 		t.Fatal("default actor missing after Start")
-	}
-	watcher := newEngineTestWatcher()
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
 	}
 	signal := actor.eventSignal()
 
@@ -882,9 +841,6 @@ func TestServiceStopDrainsActorsAndClosesWaiters(t *testing.T) {
 		}
 	case <-time.After(engineTestHang):
 		t.Fatal("Stop did not return after actor drained")
-	}
-	if !watcher.isClosed() {
-		t.Error("watcher was not closed by Stop")
 	}
 	select {
 	case <-signal:
@@ -972,7 +928,7 @@ func TestServiceStopTimeoutKeepsActorTracked(t *testing.T) {
 }
 
 // TestWaitIdleActorExtensionRoundAndArbiterWork checks WaitIdle covers actor
-// watchers, actor tasks, extensions, tracked rounds and arbiter queue work.
+// tasks, extensions, tracked rounds and arbiter queue work.
 func TestWaitIdleActorExtensionRoundAndArbiterWork(t *testing.T) {
 	db := newStoreTestDB(t)
 	svc := engineTestNewService(t, engineTestConfig(), db, newEngineTestGitHub(map[string]string{"main": "head-main"}))
@@ -987,18 +943,6 @@ func TestWaitIdleActorExtensionRoundAndArbiterWork(t *testing.T) {
 	if err := svc.WaitIdle(quickCtx); err != nil {
 		t.Fatalf("WaitIdle on idle service error = %v", err)
 	}
-
-	watcher := newEngineTestWatcher()
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
-	blockedCtx, cancelBlocked := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	err := svc.WaitIdle(blockedCtx)
-	cancelBlocked()
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("WaitIdle with witness watcher error = %v, want deadline exceeded", err)
-	}
-	actor.unsubscribeWatch(watcher)
 
 	blockerStarted := make(chan struct{})
 	blockerRelease := make(chan struct{})
@@ -1019,7 +963,7 @@ func TestWaitIdleActorExtensionRoundAndArbiterWork(t *testing.T) {
 		t.Fatal("actor blocker did not start")
 	}
 	taskCtx, cancelTask := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	err = svc.WaitIdle(taskCtx)
+	err := svc.WaitIdle(taskCtx)
 	cancelTask()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("WaitIdle with actor task error = %v, want deadline exceeded", err)
@@ -1119,11 +1063,6 @@ func TestServiceStopConcurrentWithWaitIdle(t *testing.T) {
 	if !ok {
 		t.Fatal("default actor missing after Start")
 	}
-	watcher := newEngineTestWatcher()
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
-
 	taskStarted := make(chan struct{})
 	taskRelease := make(chan struct{})
 	var releaseOnce sync.Once
@@ -1196,9 +1135,6 @@ func TestServiceStopConcurrentWithWaitIdle(t *testing.T) {
 		}
 	case <-time.After(engineTestHang):
 		t.Fatal("WaitIdle did not return after Stop")
-	}
-	if !watcher.isClosed() {
-		t.Error("watcher was not closed by Stop")
 	}
 	started, stopping, actors, tickDone := engineTestServiceState(svc)
 	if started || stopping || actors != 0 || tickDone != nil {
@@ -1918,11 +1854,6 @@ func TestEngineRetireActorTracksRetiringUntilLoopExit(t *testing.T) {
 	if !ok {
 		t.Fatal("default actor missing after Start")
 	}
-	watcher := newEngineTestWatcher()
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
-
 	svc.retireActor(actor)
 	if _, ok := svc.actorByTarget("main"); ok {
 		t.Error("actor remained in active map after retireActor")
@@ -1938,9 +1869,6 @@ func TestEngineRetireActorTracksRetiringUntilLoopExit(t *testing.T) {
 	case <-actor.done:
 	case <-time.After(engineTestHang):
 		t.Fatal("retired actor loop did not exit")
-	}
-	if !watcher.isClosed() {
-		t.Error("retired actor did not close watcher")
 	}
 	engineTestWaitFor(t, "retired actor cleanup", func() bool {
 		svc.mu.Lock()

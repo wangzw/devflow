@@ -156,99 +156,11 @@ func actorTestWaitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-type actorTestWatcher struct {
-	mu         sync.Mutex
-	max        int
-	events     []Event
-	closed     bool
-	closedCh   chan struct{}
-	closeCalls int
-}
-
-func newActorTestWatcher(max int) *actorTestWatcher {
-	if max <= 0 {
-		max = 64
-	}
-	return &actorTestWatcher{max: max, closedCh: make(chan struct{})}
-}
-
-func (w *actorTestWatcher) enqueue(event Event) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed || len(w.events) >= w.max {
-		return false
-	}
-	w.events = append(w.events, event)
-	return true
-}
-
-func (w *actorTestWatcher) markClosedLocked() {
-	if w.closed {
-		return
-	}
-	w.closed = true
-	close(w.closedCh)
-}
-
-func (w *actorTestWatcher) close() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.closeCalls++
-	w.markClosedLocked()
-}
-
-func (w *actorTestWatcher) markClosed() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.markClosedLocked()
-}
-
-func (w *actorTestWatcher) snapshot() []Event {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return append([]Event(nil), w.events...)
-}
-
-func (w *actorTestWatcher) isClosed() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.closed
-}
-
-func (w *actorTestWatcher) closeCount() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.closeCalls
-}
-
-type actorTestGracefulWatcher struct {
-	*actorTestWatcher
-	gracefulCalls atomic.Int32
-}
-
-func (w *actorTestGracefulWatcher) closeGraceful() {
-	w.gracefulCalls.Add(1)
-	w.markClosed()
-}
-
 // TestActorCommitDeliversEventsAndWakesWaiters checks commit event append,
-// cursor update, watcher delivery and event signal wakeups.
+// cursor update and event signal wakeups.
 func TestActorCommitDeliversEventsAndWakesWaiters(t *testing.T) {
 	svc, db, actor := actorTestNewEnv(t)
 	ctx := context.Background()
-
-	watcher := newActorTestWatcher(10)
-	sub, ok := actor.subscribeWatch(ctx, watcher)
-	if !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
-	if sub.Target != "main" || sub.Cursor != 0 || !sub.ObservedAt.Equal(storeTestBaseTime) {
-		t.Errorf("subscription = %+v, want target main cursor 0 observed %v", sub, storeTestBaseTime)
-	}
-	watcher2 := newActorTestWatcher(10)
-	if _, ok := actor.subscribeWatch(ctx, watcher2); !ok {
-		t.Fatal("second subscribeWatch returned false")
-	}
 
 	signal := actor.eventSignal()
 	firstAt := storeTestBaseTime.Add(time.Second)
@@ -283,15 +195,6 @@ func TestActorCommitDeliversEventsAndWakesWaiters(t *testing.T) {
 		t.Errorf("committed event = %+v", event)
 	}
 	actorTestWaitSignal(t, signal, "event waiter wake on commit")
-	for i, w := range []*actorTestWatcher{watcher, watcher2} {
-		events := w.snapshot()
-		if len(events) != 1 || events[0].ID != event.ID || events[0].Type != "target_paused" {
-			t.Errorf("watcher %d events = %+v, want delivered event", i, events)
-		}
-		if w.isClosed() {
-			t.Errorf("watcher %d unexpectedly closed", i)
-		}
-	}
 	row, found, err := svc.store.targetByKey(db, svc.repoKey(), "main")
 	if err != nil || !found {
 		t.Fatalf("loading target row: found=%v err=%v", found, err)
@@ -319,10 +222,6 @@ func TestActorCommitRollbackSkipsDelivery(t *testing.T) {
 	svc, db, actor := actorTestNewEnv(t)
 	ctx := context.Background()
 
-	watcher := newActorTestWatcher(10)
-	if _, ok := actor.subscribeWatch(ctx, watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
 	signal := actor.eventSignal()
 	before, found, err := svc.store.targetByKey(db, svc.repoKey(), "main")
 	if err != nil || !found {
@@ -358,9 +257,6 @@ func TestActorCommitRollbackSkipsDelivery(t *testing.T) {
 	}
 	if after.NextBase != before.NextBase || after.LastCursor != before.LastCursor {
 		t.Errorf("target changed after rollback: before=%+v after=%+v", before, after)
-	}
-	if events := watcher.snapshot(); len(events) != 0 {
-		t.Errorf("watcher received %d events on rollback", len(events))
 	}
 	select {
 	case <-signal:
@@ -653,147 +549,17 @@ func TestActorMailboxWithdrawOnCancel(t *testing.T) {
 	}
 }
 
-// TestActorWatcherSubscribeDeliverUnsubscribeClose checks watcher subscription
-// metadata, delivery, overflow removal, unsubscribe and closeWatchers.
-func TestActorWatcherSubscribeDeliverUnsubscribeClose(t *testing.T) {
-	svc, db, actor := actorTestNewEnv(t)
-	ctx := context.Background()
-
-	overflow := newActorTestWatcher(1)
-	healthy := newActorTestWatcher(5)
-	unsubscribed := newActorTestWatcher(5)
-	for _, w := range []*actorTestWatcher{overflow, healthy, unsubscribed} {
-		if _, ok := actor.subscribeWatch(ctx, w); !ok {
-			t.Fatal("subscribeWatch returned false")
-		}
-	}
-	actor.unsubscribeWatch(unsubscribed)
-
-	addEvent := func(at time.Time, reason string) Event {
-		t.Helper()
-		result, err := actor.commit(ctx, func(tx *gorm.DB, b *eventBatch) error {
-			b.Add(actorTestPausedDraft(at, reason))
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("commit %s: %v", reason, err)
-		}
-		if len(result.Events) != 1 {
-			t.Fatalf("commit %s returned %d events", reason, len(result.Events))
-		}
-		return result.Events[0]
-	}
-	first := addEvent(storeTestBaseTime, "first")
-	if events := overflow.snapshot(); len(events) != 1 || events[0].ID != first.ID {
-		t.Fatalf("overflow watcher after first event = %+v", events)
-	}
-	if overflow.isClosed() {
-		t.Fatal("overflow watcher closed before overflowing")
-	}
-
-	second := addEvent(storeTestBaseTime.Add(time.Second), "second")
-	if !overflow.isClosed() {
-		t.Fatal("overflow watcher was not closed after its buffer filled")
-	}
-	if events := overflow.snapshot(); len(events) != 1 || events[0].ID != first.ID {
-		t.Errorf("overflow watcher events after overflow = %+v, want only first", events)
-	}
-	if overflow.closeCount() != 1 {
-		t.Errorf("overflow close count = %d, want 1", overflow.closeCount())
-	}
-	healthyEvents := healthy.snapshot()
-	if len(healthyEvents) != 2 || healthyEvents[0].ID != first.ID || healthyEvents[1].ID != second.ID {
-		t.Errorf("healthy watcher events = %+v, want both in order", healthyEvents)
-	}
-	if events := unsubscribed.snapshot(); len(events) != 0 {
-		t.Errorf("unsubscribed watcher received %d events", len(events))
-	}
-
-	canceledCtx, cancel := context.WithCancel(ctx)
-	cancel()
-	rejected := newActorTestWatcher(5)
-	if _, ok := actor.subscribeWatch(canceledCtx, rejected); ok {
-		t.Fatal("subscribeWatch accepted a canceled context")
-	}
-	addEvent(storeTestBaseTime.Add(2*time.Second), "third")
-	if events := rejected.snapshot(); len(events) != 0 {
-		t.Errorf("rejected watcher received %d events", len(events))
-	}
-
-	invalidAt := storeTestBaseTime.Add(time.Minute)
-	actorTestSeedTarget(t, svc, db, "invalid", nil, &invalidAt)
-	missingActor := actorTestStartActor(t, svc, "missing")
-	invalidActor := actorTestStartActor(t, svc, "invalid")
-	for _, tc := range []struct {
-		name  string
-		actor *targetActor
-	}{
-		{name: "missing", actor: missingActor},
-		{name: "invalid", actor: invalidActor},
-	} {
-		w := newActorTestWatcher(5)
-		if _, ok := tc.actor.subscribeWatch(ctx, w); ok {
-			t.Errorf("%s target subscribeWatch returned true", tc.name)
-		}
-	}
-
-	actor.closeWatchers()
-	if !healthy.isClosed() {
-		t.Error("closeWatchers did not close healthy watcher")
-	}
-	actor.mu.Lock()
-	remaining := len(actor.watchers)
-	actor.mu.Unlock()
-	if remaining != 0 {
-		t.Errorf("watchers after closeWatchers = %d, want 0", remaining)
-	}
-	if events := healthy.snapshot(); len(events) != 3 {
-		t.Errorf("healthy watcher events after close = %d, want 3", len(events))
-	}
-}
-
-// TestActorWatcherGracefulClose checks graceful watcher closing both directly
-// and reentrantly after beginning a stop on the actor goroutine.
-func TestActorWatcherGracefulClose(t *testing.T) {
+// TestActorBeginStopWakesEventWaiter checks beginning a stop wakes event
+// waiters, including when called reentrantly on the actor goroutine.
+func TestActorBeginStopWakesEventWaiter(t *testing.T) {
 	_, _, actor := actorTestNewEnv(t)
 	ctx := context.Background()
 
-	gracefulWatcher := &actorTestGracefulWatcher{actorTestWatcher: newActorTestWatcher(5)}
-	plainWatcher := newActorTestWatcher(5)
-	if _, ok := actor.subscribeWatch(ctx, gracefulWatcher); !ok {
-		t.Fatal("graceful watcher subscribe failed")
-	}
-	if _, ok := actor.subscribeWatch(ctx, plainWatcher); !ok {
-		t.Fatal("plain watcher subscribe failed")
-	}
-	actor.closeWatchersGraceful()
-	if got := gracefulWatcher.gracefulCalls.Load(); got != 1 {
-		t.Errorf("graceful close calls = %d, want 1", got)
-	}
-	if gracefulWatcher.closeCount() != 0 {
-		t.Errorf("graceful watcher close() calls = %d, want 0", gracefulWatcher.closeCount())
-	}
-	if !gracefulWatcher.isClosed() || !plainWatcher.isClosed() {
-		t.Error("graceful close did not close both watchers")
-	}
-	if plainWatcher.closeCount() != 1 {
-		t.Errorf("plain watcher close() calls = %d, want 1", plainWatcher.closeCount())
-	}
-
-	gracefulSecond := &actorTestGracefulWatcher{actorTestWatcher: newActorTestWatcher(5)}
-	plainSecond := newActorTestWatcher(5)
-	if _, ok := actor.subscribeWatch(ctx, gracefulSecond); !ok {
-		t.Fatal("second graceful watcher subscribe failed")
-	}
-	if _, ok := actor.subscribeWatch(ctx, plainSecond); !ok {
-		t.Fatal("second plain watcher subscribe failed")
-	}
 	signal := actor.eventSignal()
 	taskDone := make(chan error, 1)
 	go func() {
 		taskDone <- actor.run(ctx, func() error {
 			actor.beginStop()
-			actor.closeWatchersGraceful()
 			return nil
 		})
 	}()
@@ -806,15 +572,6 @@ func TestActorWatcherGracefulClose(t *testing.T) {
 		t.Fatal("actor stop task did not finish")
 	}
 	<-actor.done
-	if !gracefulSecond.isClosed() || !plainSecond.isClosed() {
-		t.Error("reentrant graceful close did not close watchers")
-	}
-	if got := gracefulSecond.gracefulCalls.Load(); got != 1 || gracefulSecond.closeCount() != 0 {
-		t.Errorf("second graceful watcher graceful=%d close=%d, want 1/0", got, gracefulSecond.closeCount())
-	}
-	if plainSecond.closeCount() != 1 {
-		t.Errorf("second plain watcher close calls = %d, want 1", plainSecond.closeCount())
-	}
 	select {
 	case <-signal:
 	default:
@@ -822,16 +579,12 @@ func TestActorWatcherGracefulClose(t *testing.T) {
 	}
 }
 
-// TestActorStopDrainsAndClosesWatchers checks graceful stop drains queued
-// work, closes watchers, rejects new work and returns only after loop exit.
-func TestActorStopDrainsAndClosesWatchers(t *testing.T) {
+// TestActorStopDrains checks graceful stop drains queued work, rejects new
+// work and returns only after loop exit.
+func TestActorStopDrains(t *testing.T) {
 	_, _, actor := actorTestNewEnv(t)
 	ctx := context.Background()
 
-	watcher := newActorTestWatcher(10)
-	if _, ok := actor.subscribeWatch(ctx, watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
 	signal := actor.eventSignal()
 
 	started := make(chan struct{})
@@ -900,9 +653,6 @@ func TestActorStopDrainsAndClosesWatchers(t *testing.T) {
 	case <-time.After(actorTestHangTimeout):
 		t.Fatal("actor done channel not closed")
 	}
-	if !watcher.isClosed() {
-		t.Error("watcher was not closed by stop")
-	}
 	select {
 	case <-signal:
 	default:
@@ -931,22 +681,14 @@ func TestActorStopDrainsAndClosesWatchers(t *testing.T) {
 	}
 }
 
-// TestActorIdleStateTracksWorkAndWatchers checks idle state accounts for
-// pending mailbox work, active commits and subscribed watchers.
-func TestActorIdleStateTracksWorkAndWatchers(t *testing.T) {
+// TestActorIdleStateTracksWork checks idle state accounts for pending mailbox
+// work and active commits.
+func TestActorIdleStateTracksWork(t *testing.T) {
 	_, _, actor := actorTestNewEnv(t)
 	ctx := context.Background()
 
 	if idle, change := actor.idleState(); !idle || change == nil {
 		t.Fatalf("idleState() on fresh actor = (%v, %v), want (true, non-nil)", idle, change)
-	}
-
-	watcher := newActorTestWatcher(5)
-	if _, ok := actor.subscribeWatch(ctx, watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
-	if idle, _ := actor.idleState(); idle {
-		t.Error("idleState() = true with a subscribed watcher")
 	}
 
 	started := make(chan struct{})
@@ -971,9 +713,8 @@ func TestActorIdleStateTracksWorkAndWatchers(t *testing.T) {
 		t.Fatalf("blocking task: %v", err)
 	}
 
-	actor.unsubscribeWatch(watcher)
 	if idle, _ := actor.idleState(); !idle {
-		t.Error("idleState() = false after removing pending work and watchers")
+		t.Error("idleState() = false after removing pending work")
 	}
 }
 
@@ -1067,11 +808,6 @@ func TestActorStopVsCommitRace(t *testing.T) {
 	svc, db, actor := actorTestNewEnv(t)
 	ctx := context.Background()
 
-	watcher := newActorTestWatcher(10)
-	if _, ok := actor.subscribeWatch(ctx, watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
-
 	commitEntered := make(chan struct{})
 	releaseCommit := make(chan struct{})
 	var releaseOnce sync.Once
@@ -1153,9 +889,6 @@ func TestActorStopVsCommitRace(t *testing.T) {
 	if row.LastCursor != events[1].ID {
 		t.Errorf("target last_cursor = %d, want %d", row.LastCursor, events[1].ID)
 	}
-	if got := len(watcher.snapshot()); got != 2 {
-		t.Errorf("watcher events = %d, want 2", got)
-	}
 	if cursor, ok := actor.finalCursor(); !ok || cursor > row.LastCursor {
 		t.Errorf("finalCursor = (%d, %v), want captured cursor <= %d", cursor, ok, row.LastCursor)
 	}
@@ -1178,16 +911,6 @@ func TestActorCommitProjectScopedEventBatch(t *testing.T) {
 	if actorA.repo != "project:7" || actorB.repo != "project:8" {
 		t.Fatalf("actor repos = %q/%q, want project:7/project:8", actorA.repo, actorB.repo)
 	}
-	watcherA := newActorTestWatcher(10)
-	watcherB := newActorTestWatcher(10)
-	subA, ok := actorA.subscribeWatch(ctx, watcherA)
-	if !ok || subA.Cursor != 0 || !subA.ObservedAt.Equal(observedA) {
-		t.Fatalf("subscribe A = (%+v, %v)", subA, ok)
-	}
-	subB, ok := actorB.subscribeWatch(ctx, watcherB)
-	if !ok || subB.Cursor != 0 || !subB.ObservedAt.Equal(observedB) {
-		t.Fatalf("subscribe B = (%+v, %v)", subB, ok)
-	}
 
 	resultA, err := actorA.commit(ctx, func(tx *gorm.DB, b *eventBatch) error {
 		b.Add(actorTestPausedDraft(storeTestBaseTime, "from-a"))
@@ -1195,12 +918,6 @@ func TestActorCommitProjectScopedEventBatch(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("commit A: %v", err)
-	}
-	if len(watcherA.snapshot()) != 1 {
-		t.Errorf("watcher A events = %d, want 1", len(watcherA.snapshot()))
-	}
-	if got := len(watcherB.snapshot()); got != 0 {
-		t.Errorf("watcher B events after commit A = %d, want 0", got)
 	}
 	rowA, found, err := svcA.store.targetByKey(db, "project:7", "main")
 	if err != nil || !found {
@@ -1251,12 +968,6 @@ func TestActorCommitProjectScopedEventBatch(t *testing.T) {
 	}
 	if rowB.LastCursor != resultB.Cursor {
 		t.Errorf("target B last_cursor = %d, want %d", rowB.LastCursor, resultB.Cursor)
-	}
-	if events := watcherA.snapshot(); len(events) != 1 || events[0].Reason != "from-a" {
-		t.Errorf("watcher A events after commit B = %+v, want only from-a", events)
-	}
-	if events := watcherB.snapshot(); len(events) != 1 || events[0].Reason != "from-b" {
-		t.Errorf("watcher B events = %+v, want only from-b", events)
 	}
 	eventsA, err = svcA.store.eventsAfter(db, "project:7", "main", 0, 0, 10)
 	if err != nil {

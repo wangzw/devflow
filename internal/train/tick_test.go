@@ -680,40 +680,6 @@ func (a *tickTestAction) Kick() {
 	a.mu.Unlock()
 }
 
-type tickTestWatcher struct {
-	mu     sync.Mutex
-	closed bool
-	events []Event
-}
-
-func (w *tickTestWatcher) enqueue(event Event) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return false
-	}
-	w.events = append(w.events, event)
-	return true
-}
-
-func (w *tickTestWatcher) close() {
-	w.mu.Lock()
-	w.closed = true
-	w.mu.Unlock()
-}
-
-func (w *tickTestWatcher) isClosed() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.closed
-}
-
-func (w *tickTestWatcher) snapshot() []Event {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return append([]Event(nil), w.events...)
-}
-
 type tickTestLogWriter struct {
 	mu  sync.Mutex
 	buf strings.Builder
@@ -739,11 +705,6 @@ func TestTickTargetInitializeAndObserve(t *testing.T) {
 	env.gh.setBranch("main", "head-init")
 	ext := &tickTestExtension{}
 	env.svc.tickExtension = ext
-	watcher := &tickTestWatcher{}
-	actor := env.ensureActor("main")
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
-	}
 
 	if err := env.svc.TickNow(context.Background(), "main"); err != nil {
 		t.Fatalf("TickNow: %v", err)
@@ -760,9 +721,6 @@ func TestTickTargetInitializeAndObserve(t *testing.T) {
 	}
 	if events := env.events("main"); len(events) != 0 {
 		t.Errorf("events = %+v, want none", events)
-	}
-	if watcher.isClosed() || len(watcher.snapshot()) != 0 {
-		t.Errorf("watcher closed=%v events=%+v, want open empty", watcher.isClosed(), watcher.snapshot())
 	}
 	calls, states := ext.snapshot()
 	if calls != 1 || len(states) != 1 {
@@ -1216,9 +1174,9 @@ func TestTickErrorLogging(t *testing.T) {
 }
 
 // TestTickTargetMissing checks target_missing updates state, voids segments,
-// runs hooks, closes watchers and records events.
+// runs hooks, retires the actor and records events.
 func TestTickTargetMissing(t *testing.T) {
-	t.Run("voids segments runs hooks and closes watchers", func(t *testing.T) {
+	t.Run("voids segments runs hooks and retires actor", func(t *testing.T) {
 		env := newTickTestEnv(t)
 		oldObserved := tickTestBase.Add(-time.Hour)
 		env.seedBaselineTarget("main", "head-0", oldObserved)
@@ -1234,15 +1192,11 @@ func TestTickTargetMissing(t *testing.T) {
 		env.svc.voidSegmentHook = hooks
 		env.svc.pendingActionHook = hooks
 		env.svc.targetMissingHook = cleanup
-		watcher := &tickTestWatcher{}
 		actor := env.ensureActor("main")
-		if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-			t.Fatal("subscribeWatch returned false")
-		}
 		signal := actor.eventSignal()
-		cleanup.fn = func(_ context.Context, _ *targetActor, st *tickState, outcome voidOutcome) error {
-			if !watcher.isClosed() {
-				t.Error("watcher was not closed before cleanup hook")
+		cleanup.fn = func(_ context.Context, a *targetActor, st *tickState, outcome voidOutcome) error {
+			if a == nil || !a.isStopping() {
+				t.Error("actor was not retired before cleanup hook")
 			}
 			if st.Target.InvalidAt == nil || st.Target.NextBase != "head-0" || len(st.Open) != 0 {
 				t.Errorf("cleanup state = %+v", st)
@@ -1327,9 +1281,6 @@ func TestTickTargetMissing(t *testing.T) {
 			len(cleanupOutcomes[0].VoidedSegments) != 2 || len(cleanupOutcomes[0].ActionIDs) != 2 {
 			t.Errorf("cleanup calls=%d outcomes=%+v", cleanupCalls, cleanupOutcomes)
 		}
-		if received := watcher.snapshot(); len(received) != 3 || received[2].Type != "target_missing" {
-			t.Errorf("watcher events = %+v, want three ending target_missing", received)
-		}
 		select {
 		case <-signal:
 		default:
@@ -1404,11 +1355,7 @@ func TestTickTargetMissing(t *testing.T) {
 		cleanup := &tickTestTargetMissingHook{err: hookErr}
 		env.svc.targetMissingHook = cleanup
 		env.svc.pendingActionHook = nil
-		watcher := &tickTestWatcher{}
-		actor := env.ensureActor("main")
-		if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-			t.Fatal("subscribeWatch returned false")
-		}
+		env.ensureActor("main")
 		err := env.svc.TickNow(context.Background(), "main")
 		if !errors.Is(err, hookErr) {
 			t.Fatalf("TickNow error = %v, want %v", err, hookErr)
@@ -1424,9 +1371,6 @@ func TestTickTargetMissing(t *testing.T) {
 		events := env.events("main")
 		if len(events) != 2 || events[0].Type != "segment_voided" || events[1].Type != "target_missing" {
 			t.Errorf("events = %+v, want segment_voided then target_missing", events)
-		}
-		if received := watcher.snapshot(); len(received) != 2 || !watcher.isClosed() {
-			t.Errorf("watcher events=%+v closed=%v", received, watcher.isClosed())
 		}
 		if _, ok := env.svc.actorByTarget("main"); ok {
 			t.Error("actor still registered after cleanup hook error")
@@ -1546,11 +1490,6 @@ func TestTickJudgeTargetHead(t *testing.T) {
 		hooks := &tickTestVoidHooks{}
 		env.svc.voidSegmentHook = hooks
 		env.svc.pendingActionHook = hooks
-		watcher := &tickTestWatcher{}
-		actor := env.ensureActor("main")
-		if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-			t.Fatal("subscribeWatch returned false")
-		}
 
 		if err := env.svc.TickNow(context.Background(), "main"); err != nil {
 			t.Fatalf("TickNow: %v", err)
@@ -1598,12 +1537,6 @@ func TestTickJudgeTargetHead(t *testing.T) {
 		var cancelIntent cancelRunIntent
 		if err := json.Unmarshal([]byte(actions[1].Intent), &cancelIntent); err != nil || cancelIntent.RunID != run.GitHubRunID {
 			t.Errorf("cancel intent = %+v err=%v", cancelIntent, err)
-		}
-		if watcher.isClosed() {
-			t.Error("watcher closed on external change")
-		}
-		if received := watcher.snapshot(); len(received) != 3 || received[2].Type != "target_changed_externally" {
-			t.Errorf("watcher events = %+v", received)
 		}
 		if calls := hooks.snapshot(); len(calls) != 2 || calls[0].kind != "segments" || calls[1].kind != "actions" {
 			t.Errorf("void hook calls = %+v", calls)

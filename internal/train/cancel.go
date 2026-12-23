@@ -40,7 +40,7 @@ func (s *Service) Cancel(ctx context.Context, in CancelRequest) (CancelResponse,
 	}
 
 	var outcome voidOutcome
-	result, commitErr := actor.commitWithHooks(ctx, func(tx *gorm.DB, b *eventBatch) error {
+	_, commitErr := actor.commitWithHooks(ctx, func(tx *gorm.DB, b *eventBatch) error {
 		now := s.clockNow()
 		current, ok, err := s.store.segmentByID(tx, repo, in.ID)
 		if err != nil {
@@ -105,7 +105,6 @@ func (s *Service) Cancel(ctx context.Context, in CancelRequest) (CancelResponse,
 	return CancelResponse{
 		VoidedSegments: outcome.VoidedSegments,
 		NextBase:       outcome.NextBase,
-		Cursor:         result.Cursor,
 	}, nil
 }
 

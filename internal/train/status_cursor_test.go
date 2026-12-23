@@ -65,8 +65,8 @@ func TestStatusWithCursorSnapshotAndCursor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("StatusWithCursor: %v", err)
 		}
-		if cursor != 1842 || withCursor.Cursor != cursor {
-			t.Errorf("cursor=%d response.cursor=%d, want 1842", cursor, withCursor.Cursor)
+		if cursor != 1842 {
+			t.Errorf("cursor=%d, want 1842", cursor)
 		}
 		if withCursor.Target != "main" || withCursor.TargetHead != "head-main" || !withCursor.ObservedAt.Equal(observed) {
 			t.Errorf("snapshot = %+v, want main/head-main at %v", withCursor, observed)
@@ -97,7 +97,7 @@ func TestStatusWithCursorSnapshotAndCursor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("StatusWithCursor empty target: %v", err)
 		}
-		if resp.Target != "main" || resp.TargetHead != "head-main" || cursor != 0 || resp.Cursor != 0 {
+		if resp.Target != "main" || resp.TargetHead != "head-main" || cursor != 0 {
 			t.Errorf("default snapshot = %+v cursor=%d, want main/head-main/0", resp, cursor)
 		}
 		if calls := env.gh.branchHeadCalls("main"); calls != 1 {
@@ -114,7 +114,7 @@ func TestStatusWithCursorSnapshotAndCursor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("StatusWithCursor explicit target: %v", err)
 		}
-		if resp.Target != "integ/release" || resp.TargetHead != "head-release" || cursor != 0 || resp.Cursor != 0 {
+		if resp.Target != "integ/release" || resp.TargetHead != "head-release" || cursor != 0 {
 			t.Errorf("explicit snapshot = %+v cursor=%d, want integ/release/head-release/0", resp, cursor)
 		}
 		if calls := env.gh.branchHeadCalls("integ/release"); calls != 1 {
@@ -201,8 +201,8 @@ func TestStatusWithCursorSnapshotAndCursor(t *testing.T) {
 		if !committed {
 			t.Fatal("concurrent commit did not run between target and segment reads")
 		}
-		if cursor != 41 || resp.Cursor != 41 {
-			t.Errorf("cursor=%d response.cursor=%d, want 41 from the same snapshot", cursor, resp.Cursor)
+		if cursor != 41 {
+			t.Errorf("cursor=%d, want 41 from the same snapshot", cursor)
 		}
 		if resp.TargetHead != oldHead || resp.NextBase != oldSegmentHead || !resp.ObservedAt.Equal(oldObserved) {
 			t.Errorf("snapshot = %+v, want old head/next_base/cursor/observed_at", resp)
@@ -261,7 +261,7 @@ func TestStatusWithCursorSnapshotAndCursor(t *testing.T) {
 			resp, cursor, err = env.svc.StatusWithCursor(ctx, StatusRequest{Target: "main"})
 			return err
 		})
-		if cursor != 23 || resp.Cursor != 23 || resp.Target != "main" {
+		if cursor != 23 || resp.Target != "main" {
 			t.Errorf("snapshot = %+v cursor=%d, want main/23", resp, cursor)
 		}
 	})
@@ -284,8 +284,8 @@ func TestStatusWithCursorSnapshotAndCursor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("StatusWithCursor with injected source: %v", err)
 		}
-		if cursor != 12 || resp.Cursor != 12 {
-			t.Errorf("cursor=%d response.cursor=%d, want 12", cursor, resp.Cursor)
+		if cursor != 12 {
+			t.Errorf("cursor=%d, want 12", cursor)
 		}
 		if _, ok := resp.Resources["custom"]; !ok {
 			t.Errorf("resources = %+v, want custom from injected source", resp.Resources)
@@ -421,10 +421,10 @@ func TestStatusWithCursorErrorParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("project B StatusWithCursor: %v", err)
 		}
-		if respA.TargetHead != "target-head" || cursorA != 101 || respA.Cursor != 101 {
+		if respA.TargetHead != "target-head" || cursorA != 101 {
 			t.Errorf("project A = %+v cursor=%d, want target-head and cursor 101", respA, cursorA)
 		}
-		if respB.TargetHead != "target-head" || cursorB != 202 || respB.Cursor != 202 {
+		if respB.TargetHead != "target-head" || cursorB != 202 {
 			t.Errorf("project B = %+v cursor=%d, want target-head and cursor 202", respB, cursorB)
 		}
 	})
@@ -458,7 +458,7 @@ func TestStatusWithCursorConcurrentReads(t *testing.T) {
 				errs <- fmt.Errorf("worker %d: %w", i, err)
 				return
 			}
-			if cursor != 55 || resp.Cursor != 55 || resp.TargetHead != "concurrent-head" {
+			if cursor != 55 || resp.TargetHead != "concurrent-head" {
 				errs <- fmt.Errorf("worker %d: snapshot=%+v cursor=%d", i, resp, cursor)
 				return
 			}

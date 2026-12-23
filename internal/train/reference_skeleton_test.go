@@ -244,7 +244,7 @@ func TestReferenceSkeletonVoidMissingTarget(t *testing.T) {
 
 // TestReferenceSkeletonBackgroundExtensionStopOrder ports the extension
 // lifecycle ordering from reference actor_test.go: extensions start and stop in
-// order, and extensions stop before actors are shut down or watchers closed.
+// order, and extensions stop before actors are shut down.
 func TestReferenceSkeletonBackgroundExtensionStopOrder(t *testing.T) {
 	db := newStoreTestDB(t)
 	svc := engineTestNewService(t, engineTestConfig(), db, newEngineTestGitHub(map[string]string{"main": "head-main"}))
@@ -252,16 +252,9 @@ func TestReferenceSkeletonBackgroundExtensionStopOrder(t *testing.T) {
 	var stopChecked atomic.Bool
 	extA := &engineTestBackground{name: "a", log: log}
 	extA.stopFn = func(context.Context) error {
-		actor, ok := svc.actorByTarget("main")
-		if !ok || actor == nil {
+		if actor, ok := svc.actorByTarget("main"); !ok || actor == nil {
 			t.Error("actor removed before extensions stopped")
 			return nil
-		}
-		actor.mu.Lock()
-		watchers := len(actor.watchers)
-		actor.mu.Unlock()
-		if watchers != 1 {
-			t.Errorf("watchers during extension Stop = %d, want 1", watchers)
 		}
 		stopChecked.Store(true)
 		return nil
@@ -272,13 +265,8 @@ func TestReferenceSkeletonBackgroundExtensionStopOrder(t *testing.T) {
 	if got := log.snapshot(); !reflect.DeepEqual(got, []string{"start:a", "start:b"}) {
 		t.Errorf("Start order = %v, want [start:a start:b]", got)
 	}
-	actor, ok := svc.actorByTarget("main")
-	if !ok || actor == nil {
+	if actor, ok := svc.actorByTarget("main"); !ok || actor == nil {
 		t.Fatal("default actor missing after Start")
-	}
-	watcher := newEngineTestWatcher()
-	if _, ok := actor.subscribeWatch(context.Background(), watcher); !ok {
-		t.Fatal("subscribeWatch returned false")
 	}
 
 	stopCtx, cancelStop := context.WithTimeout(context.Background(), engineTestHang)
@@ -291,9 +279,6 @@ func TestReferenceSkeletonBackgroundExtensionStopOrder(t *testing.T) {
 	}
 	if !stopChecked.Load() {
 		t.Error("extension Stop callback did not run before actor shutdown")
-	}
-	if !watcher.isClosed() {
-		t.Error("watcher was not closed by Stop")
 	}
 	if _, ok := svc.actorByTarget("main"); ok {
 		t.Error("actor remained registered after Stop")

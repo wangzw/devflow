@@ -1,7 +1,6 @@
 package train
 
 import (
-	"bufio"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -66,8 +65,6 @@ func TestTrainRoutesRegisterAllOperations(t *testing.T) {
 		{http.MethodPost, "/api/v1/trains/segments/:id/retry"},
 		{http.MethodPost, "/api/v1/trains/segments/:id/accept"},
 		{http.MethodGet, "/api/v1/trains/segments/:id"},
-		{http.MethodGet, "/api/v1/trains/:target/events"},
-		{http.MethodGet, "/api/v1/trains/:target/watch"},
 		{http.MethodGet, "/api/v1/trains/targets/:target/report"},
 		{http.MethodPost, "/api/v1/trains/targets/:target/sync"},
 		{http.MethodPost, "/api/v1/trains/targets/:target/pause"},
@@ -102,6 +99,11 @@ func TestTrainRoutesRegisterAllOperations(t *testing.T) {
 		}
 		if strings.Contains(route.path, "/mcp/train") {
 			t.Errorf("legacy merge-train route registered: %s", key)
+		}
+		for _, removed := range []string{"/events", "/watch"} {
+			if strings.HasSuffix(route.path, removed) {
+				t.Errorf("removed event route registered: %s", key)
+			}
 		}
 		for _, legacy := range legacyTargetRoutes {
 			if route.method == legacy.method && route.path == legacy.path {
@@ -230,66 +232,4 @@ func TestTrainRoutesMatchGeneratedSpec(t *testing.T) {
 			t.Errorf("registered route %s has no generated operation at %s", key, openAPIPath(relPath))
 		}
 	}
-}
-
-// TestTrainHandlerWatchUsesManager checks the registered watch route installs
-// the Manager-backed watch handler and resolves projects through the manager.
-func TestTrainHandlerWatchUsesManager(t *testing.T) {
-	watchHandler := func(t *testing.T, env *watchTestEnv) gin.HandlerFunc {
-		t.Helper()
-		endpoint := &routesTestEndpoint{}
-		registerRoutes(endpoint, trainSpec, env.manager)
-		handler := endpoint.handler(trainWatchOperation.Method, trainSpec.ResolvePath(trainWatchOperation.Path))
-		if handler == nil {
-			t.Fatal("watch route is not registered")
-		}
-		return handler
-	}
-
-	t.Run("unknown project returns manager problem", func(t *testing.T) {
-		env := newWatchTestManager(t, nil, nil)
-		handler := watchHandler(t, env)
-		ctx, cancel := watchTestContext(t)
-		defer cancel()
-		srv := newWatchTestServer(t, handler)
-		resp := srv.openProject(t, ctx, "main", "acme/unknown")
-		doc := assertWatchProblem(t, resp, http.StatusNotFound, "urn:devflow:not-found")
-		if doc["title"] != "project not found" {
-			t.Errorf("problem title = %v, want project not found", doc["title"])
-		}
-		srv.waitDone(t)
-	})
-
-	t.Run("invalid project returns manager problem", func(t *testing.T) {
-		env := newWatchTestManager(t, nil, nil)
-		handler := watchHandler(t, env)
-		ctx, cancel := watchTestContext(t)
-		defer cancel()
-		srv := newWatchTestServer(t, handler)
-		resp := srv.openProject(t, ctx, "main", "invalid")
-		assertWatchProblem(t, resp, http.StatusBadRequest, "urn:devflow:invalid-argument")
-		srv.waitDone(t)
-	})
-
-	t.Run("session default project streams ready frame", func(t *testing.T) {
-		env, _ := newWatchTestEnv(t, nil)
-		handler := watchHandler(t, env)
-		ctx, cancel := watchTestContext(t)
-		srv := newWatchTestServer(t, handler)
-		resp := srv.open(t, ctx, "main")
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("watch status = %d, want 200", resp.StatusCode)
-		}
-		if got := resp.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/event-stream") {
-			t.Errorf("Content-Type = %q, want text/event-stream", got)
-		}
-		frame := readWatchMessageFrame(t, bufio.NewReader(resp.Body))
-		ready := decodeWatchReady(t, frame)
-		if ready.Target != "main" {
-			t.Errorf("ready target = %q, want main", ready.Target)
-		}
-		cancel()
-		srv.waitDone(t)
-	})
 }

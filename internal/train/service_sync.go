@@ -320,7 +320,7 @@ func (s *Service) syncResponse(target string) (SyncResponse, error) {
 	if row.ObservedAt != nil {
 		observed = row.ObservedAt.UTC()
 	}
-	return SyncResponse{Cursor: row.LastCursor, ObservedAt: observed}, nil
+	return SyncResponse{ObservedAt: observed}, nil
 }
 
 func syncTargetProblem(s *Service, ctx context.Context, err error) error {
