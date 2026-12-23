@@ -1205,3 +1205,210 @@ func TestEventsReadOnlyTransaction(t *testing.T) {
 		}
 	})
 }
+
+// TestEventsWrapperValidationBoundaries checks that the legacy Events wrapper
+// keeps the string query parameter validation rules while delegating to
+// ReadEvents.
+func TestEventsWrapperValidationBoundaries(t *testing.T) {
+	env := newEventsTestEnv(t, nil)
+	seeded := eventsTestSeed(t, env, 2)
+	latest := seeded[len(seeded)-1].ID
+
+	invalidCases := []struct {
+		name        string
+		req         EventsRequest
+		wantDetail  string
+		wantLatest  bool
+		wantExtKeys int
+	}{
+		{"limit zero", EventsRequest{Target: "main", Since: "0", Limit: "0"}, "limit must be an integer between 1 and 1000", false, 0},
+		{"limit negative", EventsRequest{Target: "main", Since: "0", Limit: "-1"}, "limit must be an integer between 1 and 1000", false, 0},
+		{"limit above maximum", EventsRequest{Target: "main", Since: "0", Limit: "1001"}, "limit must be an integer between 1 and 1000", false, 0},
+		{"malformed since", EventsRequest{Target: "main", Since: "abc"}, "since must be an integer cursor", true, 1},
+		{"negative since", EventsRequest{Target: "main", Since: "-1"}, "since is outside the cursor range", true, 1},
+		{"since above latest", EventsRequest{Target: "main", Since: strconv.FormatInt(latest+1, 10)}, "since is outside the cursor range", true, 1},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := env.svc.Events(context.Background(), tc.req)
+			code, status, ext := eventsTestProblem(t, err)
+			if code != "urn:devflow:invalid-argument" || status != 400 {
+				t.Fatalf("error = %s status %d, want invalid-argument 400", code, status)
+			}
+			var perr *apperr.Error
+			if errors.As(err, &perr) && perr.Detail != tc.wantDetail {
+				t.Errorf("detail = %q, want %q", perr.Detail, tc.wantDetail)
+			}
+			if tc.wantLatest {
+				if ext["latest_cursor"] != latest {
+					t.Errorf("latest_cursor ext = %v, want %d", ext["latest_cursor"], latest)
+				}
+			}
+			if len(ext) != tc.wantExtKeys {
+				t.Errorf("extensions = %v, want %d keys", ext, tc.wantExtKeys)
+			}
+		})
+	}
+
+	t.Run("until zero returns empty page", func(t *testing.T) {
+		resp, err := env.svc.Events(context.Background(), EventsRequest{Target: "main", Since: "0", Until: "0"})
+		if err != nil {
+			t.Fatalf("Events until zero: %v", err)
+		}
+		if resp.Events == nil || len(resp.Events) != 0 || resp.NextCursor != 0 || resp.HasMore {
+			t.Errorf("until zero response = %+v, want non-nil empty at 0", resp)
+		}
+		resp, err = env.svc.Events(context.Background(), EventsRequest{Target: "main", Until: "0"})
+		if err != nil {
+			t.Fatalf("Events omitted since until zero: %v", err)
+		}
+		if resp.Events == nil || len(resp.Events) != 0 || resp.NextCursor != latest || resp.HasMore {
+			t.Errorf("omitted since until zero response = %+v, want non-nil empty at %d", resp, latest)
+		}
+	})
+
+	t.Run("wait boundaries", func(t *testing.T) {
+		resp, err := env.svc.Events(context.Background(), EventsRequest{Target: "main", Wait: "0"})
+		if err != nil {
+			t.Fatalf("Events wait zero: %v", err)
+		}
+		if resp.Events == nil || len(resp.Events) != 0 || resp.NextCursor != latest || resp.HasMore {
+			t.Errorf("wait zero response = %+v, want non-nil empty at %d", resp, latest)
+		}
+		resp, err = env.svc.Events(context.Background(), EventsRequest{Target: "main", Since: "0", Wait: "30"})
+		if err != nil {
+			t.Fatalf("Events wait thirty: %v", err)
+		}
+		if got, want := eventsTestIDs(resp.Events), eventsTestIDs(seeded); !slices.Equal(got, want) {
+			t.Errorf("wait thirty event ids = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("project is ignored", func(t *testing.T) {
+		withoutProject, err := env.svc.Events(context.Background(), EventsRequest{Target: "main", Since: "0"})
+		if err != nil {
+			t.Fatalf("Events without project: %v", err)
+		}
+		withProject, err := env.svc.Events(context.Background(), EventsRequest{
+			Target:  "main",
+			Since:   "0",
+			Project: "other/project",
+		})
+		if err != nil {
+			t.Fatalf("Events with project: %v", err)
+		}
+		if got, want := eventsTestIDs(withProject.Events), eventsTestIDs(withoutProject.Events); !slices.Equal(got, want) {
+			t.Errorf("project events ids = %v, want %v", got, want)
+		}
+		if withProject.NextCursor != withoutProject.NextCursor || withProject.HasMore != withoutProject.HasMore {
+			t.Errorf("project response = %+v, want %+v", withProject, withoutProject)
+		}
+	})
+}
+
+// TestEventsWrapperMatchesReadEvents checks that the legacy Events response
+// mirrors the page returned by ReadEvents for equivalent queries.
+func TestEventsWrapperMatchesReadEvents(t *testing.T) {
+	env := newEventsTestEnv(t, nil)
+	seeded := eventsTestSeed(t, env, 5)
+	e1, e3, e4 := seeded[0].ID, seeded[2].ID, seeded[3].ID
+
+	cases := []struct {
+		name  string
+		req   EventsRequest
+		query EventsQuery
+	}{
+		{
+			name:  "empty page omitted since",
+			req:   EventsRequest{Target: "main"},
+			query: EventsQuery{Target: "main"},
+		},
+		{
+			name:  "first page limited",
+			req:   EventsRequest{Target: "main", Since: "0", Limit: "2"},
+			query: EventsQuery{Target: "main", Since: func() *int64 { v := int64(0); return &v }(), Limit: 2},
+		},
+		{
+			name:  "until window",
+			req:   EventsRequest{Target: "main", Since: "0", Limit: "10", Until: strconv.FormatInt(e3, 10)},
+			query: EventsQuery{Target: "main", Since: func() *int64 { v := int64(0); return &v }(), Limit: 10, Until: func() *int64 { v := e3; return &v }()},
+		},
+		{
+			name:  "until reached empty page",
+			req:   EventsRequest{Target: "main", Since: strconv.FormatInt(e3, 10), Until: strconv.FormatInt(e3, 10)},
+			query: EventsQuery{Target: "main", Since: func() *int64 { v := e3; return &v }(), Until: func() *int64 { v := e3; return &v }()},
+		},
+		{
+			name:  "until zero",
+			req:   EventsRequest{Target: "main", Since: strconv.FormatInt(e1, 10), Until: "0"},
+			query: EventsQuery{Target: "main", Since: func() *int64 { v := e1; return &v }(), Until: func() *int64 { v := int64(0); return &v }()},
+		},
+		{
+			name:  "continuation after event",
+			req:   EventsRequest{Target: "main", Since: strconv.FormatInt(e4, 10)},
+			query: EventsQuery{Target: "main", Since: func() *int64 { v := e4; return &v }()},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := env.svc.Events(context.Background(), tc.req)
+			if err != nil {
+				t.Fatalf("Events: %v", err)
+			}
+			page, err := env.svc.ReadEvents(context.Background(), tc.query)
+			if err != nil {
+				t.Fatalf("ReadEvents: %v", err)
+			}
+			if resp.Events == nil {
+				t.Fatal("EventsResponse.Events = nil, want non-nil slice")
+			}
+			if got, want := eventsTestIDs(resp.Events), eventsTestIDs(page.Events); !slices.Equal(got, want) {
+				t.Errorf("event ids = %v, want %v", got, want)
+			}
+			if resp.NextCursor != page.NextCursor || resp.HasMore != page.HasMore {
+				t.Errorf("response next_cursor=%d has_more=%v, page next_cursor=%d has_more=%v",
+					resp.NextCursor, resp.HasMore, page.NextCursor, page.HasMore)
+			}
+		})
+	}
+}
+
+// TestEventsWaitActorStopIsStopping checks that an actor stopping during a
+// legacy Events wait returns the stopping problem wrapping errActorStopped.
+func TestEventsWaitActorStopIsStopping(t *testing.T) {
+	env := newEventsTestEnv(t, nil)
+	ch := make(chan eventsTestResult, 1)
+	go func() {
+		resp, err := env.svc.Events(context.Background(), EventsRequest{Target: "main", Wait: "30"})
+		ch <- eventsTestResult{resp: resp, err: err}
+	}()
+	if d := env.clk.waitForAfter(t); d != 30*time.Second {
+		t.Fatalf("wait timer = %v, want 30s", d)
+	}
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), eventsTestHangTimeout)
+	defer stopCancel()
+	if err := env.actor.stop(stopCtx); err != nil {
+		t.Fatalf("stopping actor: %v", err)
+	}
+	result := eventsTestWaitResult(t, ch)
+	if result.err == nil {
+		t.Fatal("Events after actor stop returned nil error")
+	}
+	if !errors.Is(result.err, errActorStopped) {
+		t.Errorf("errors.Is(error, errActorStopped) = false, error = %v", result.err)
+	}
+	var perr *apperr.Error
+	if !errors.As(result.err, &perr) || perr == nil {
+		t.Fatalf("error %T %v is not *apperr.Error", result.err, result.err)
+	}
+	if perr.Code != apperr.Stopping {
+		t.Errorf("problem code = %s, want stopping", perr.Code)
+	}
+	wire := apperr.Problem(perr)
+	if wire.Status != 503 || wire.Type != "urn:devflow:stopping" {
+		t.Errorf("problem = %+v, want 503 urn:devflow:stopping", wire)
+	}
+	if !errors.Is(perr.Cause, errActorStopped) {
+		t.Errorf("cause = %v, want errActorStopped", perr.Cause)
+	}
+}
