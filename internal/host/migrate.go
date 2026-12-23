@@ -130,20 +130,20 @@ func driveMigrations(ctx context.Context, paths dataPaths, c Config, modules []c
 		return &StartError{Kind: StartModule, Detail: "failed to build migration configuration: " + err.Error(), Err: err}
 	}
 	reg := core.New()
-	reg.Register(guardModulePanics(speedconfig.Module()))
-	reg.Register(guardModulePanics(jsonformat.Module()))
+	reg.Register(speedconfig.Module())
+	reg.Register(jsonformat.Module())
 	reg.Register(core.Module{
 		Name:      startConfigSourceModule,
 		Resources: []any{speedconfig.Source(memoryConfigSource{document: document})},
 	})
-	reg.Register(guardModulePanics(speedlog.Module()))
-	reg.Register(guardModulePanics(sqlite.Module()))
+	reg.Register(speedlog.Module())
+	reg.Register(sqlite.Module())
 	var declarations []core.Declaration
 	for _, module := range modules {
 		if !moduleDeclaresMigrations(module) {
 			continue
 		}
-		reg.Register(guardModulePanics(module))
+		reg.Register(module)
 		declarations = append(declarations, core.Declaration{Name: module.Name, AllResources: true})
 	}
 	reader, err := speedconfig.Load(ctx, reg, []string{"--config", configSourceLocator})
