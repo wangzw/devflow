@@ -6,9 +6,13 @@ import (
 	nethttp "net/http"
 
 	speedhttp "github.com/vislake/speed/pkg/http"
+	statuspb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
-// Responder writes problem documents, including extensions and headers of an *Error Cause.
+const otlpMediaType = "application/x-protobuf"
+
+// Responder writes error responses in the shape of the request's entry endpoint, including extensions and headers of an *Error Cause.
 type Responder struct{}
 
 type problemBody struct {
@@ -19,8 +23,8 @@ type problemBody struct {
 	Instance string `json:"instance,omitempty"`
 }
 
-// RespondError writes p to w with the default problem shape, merged extensions and headers.
-func (Responder) RespondError(w nethttp.ResponseWriter, _ *nethttp.Request, p speedhttp.Problem) {
+// RespondError writes p to w in the error shape of r's entry endpoint, with merged extensions and headers.
+func (Responder) RespondError(w nethttp.ResponseWriter, r *nethttp.Request, p speedhttp.Problem) {
 	ext, headers := problemMetadata(p)
 	header := w.Header()
 	for name, value := range headers {
@@ -32,6 +36,12 @@ func (Responder) RespondError(w nethttp.ResponseWriter, _ *nethttp.Request, p sp
 	status := p.Status
 	if status < nethttp.StatusOK || status > 599 {
 		status = nethttp.StatusInternalServerError
+	}
+	if r != nil {
+		if entry, ok := speedhttp.EntryOf(r.Context()); ok && entry.Endpoint == OTLPEndpointName {
+			writeOTLPStatus(w, status, otlpMessage(p, status))
+			return
+		}
 	}
 	body := problemBody{Type: p.Type, Title: p.Title, Status: status, Detail: p.Detail, Instance: p.Instance}
 	if body.Type == "" {
@@ -47,9 +57,30 @@ func (Responder) RespondError(w nethttp.ResponseWriter, _ *nethttp.Request, p sp
 	_, _ = w.Write(encoded)
 }
 
-// WriteError writes p through the single problem responder for raw handlers.
+// WriteError writes p through the single responder for raw handlers in the error shape of the request's entry endpoint.
 func WriteError(w nethttp.ResponseWriter, r *nethttp.Request, p speedhttp.Problem) {
 	Responder{}.RespondError(w, r, p)
+}
+
+func otlpMessage(p speedhttp.Problem, status int) string {
+	switch {
+	case p.Detail != "":
+		return p.Detail
+	case p.Title != "":
+		return p.Title
+	default:
+		return nethttp.StatusText(status)
+	}
+}
+
+func writeOTLPStatus(w nethttp.ResponseWriter, status int, message string) {
+	encoded, err := proto.Marshal(&statuspb.Status{Message: message})
+	if err != nil {
+		encoded = nil
+	}
+	w.Header().Set("Content-Type", otlpMediaType)
+	w.WriteHeader(status)
+	_, _ = w.Write(encoded)
 }
 
 func encodeBody(body problemBody, ext Extensions) []byte {

@@ -10,6 +10,7 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/log"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dashboard"
 	"github.com/wangzw/devflow/internal/external"
 )
@@ -19,7 +20,7 @@ const (
 	mainListenerName          = "main"
 	endpointAPIName           = "api"
 	endpointOpsName           = "ops"
-	endpointOtelName          = "otel"
+	endpointOtelName          = apperr.OTLPEndpointName
 	endpointDashboardName     = "dashboard"
 	mcpServerName             = "devflow"
 	mcpServerPath             = "/mcp"
