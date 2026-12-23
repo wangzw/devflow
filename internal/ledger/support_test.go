@@ -94,17 +94,24 @@ func newFakeSessions(ext *fakeExternal) *fakeSessions {
 	}
 }
 
-func (f *fakeSessions) add(name string, project external.ProjectID) session.SessionID {
+func (f *fakeSessions) add(name string, project external.ProjectID, peersAddress ...string) session.SessionID {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if existing, ok := f.byName[name]; ok {
 		existing.Project = project
+		if len(peersAddress) > 0 {
+			existing.PeersAddress = peersAddress[0]
+		}
 		f.byName[name] = existing
 		f.byID[existing.ID] = existing
 		return existing.ID
 	}
 	f.nextID++
-	s := session.Session{ID: f.nextID, Name: name, Project: project}
+	address := ""
+	if len(peersAddress) > 0 {
+		address = peersAddress[0]
+	}
+	s := session.Session{ID: f.nextID, Name: name, Project: project, PeersAddress: address}
 	f.byName[name] = s
 	f.byID[s.ID] = s
 	return s.ID
@@ -194,6 +201,33 @@ func (f *fakeSessions) All(tx *gorm.DB) ([]session.Session, error) {
 		}
 		return out[i].ID < out[j].ID
 	})
+	return out, nil
+}
+
+func (f *fakeSessions) PeersAddress(tx *gorm.DB, id session.SessionID) (string, error) {
+	f.mu.Lock()
+	s, ok := f.byID[id]
+	f.mu.Unlock()
+	if !ok {
+		return "", apperr.New(apperr.UnknownSession, "no session with ID %d", id)
+	}
+	return s.PeersAddress, nil
+}
+
+func (f *fakeSessions) PeersAddresses(tx *gorm.DB) (map[session.SessionID]string, error) {
+	f.mu.Lock()
+	ids := make([]session.SessionID, 0, len(f.byID))
+	for id := range f.byID {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make(map[session.SessionID]string, len(ids))
+	for _, id := range ids {
+		if address := f.byID[id].PeersAddress; address != "" {
+			out[id] = address
+		}
+	}
+	f.mu.Unlock()
 	return out, nil
 }
 
