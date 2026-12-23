@@ -23,6 +23,9 @@ const CLOCK_MS = 1000;
 const TIMEOUT_MS = 10000;
 const PROJECT_LINK_LIMIT = 4;
 const NARROW_PROJECT_WIDTH = 760;
+// Header project links need a comfortable minimum budget; below it use the
+// select so platform font metric differences cannot force overlap.
+const PROJECT_LINK_MIN_BUDGET = 280;
 const LAST_SEEN_KEY = "devflow.dashboard.last-seen";
 const DASHBOARD_URL = "/api/v1/dashboard";
 const DASHBOARD_ACCEPT = "application/json";
@@ -777,6 +780,9 @@ export function createController(options = {}) {
     const measured = projectNavAvailableWidth();
     const fallback = Math.max(0, width - (width <= 900 ? 340 : width <= 1200 ? 560 : 700));
     const budget = measured !== null ? measured : fallback;
+    if (budget < PROJECT_LINK_MIN_BUDGET) {
+      return true;
+    }
     return needed > budget;
   }
 

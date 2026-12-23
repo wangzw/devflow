@@ -955,7 +955,7 @@ func TestRedesignKernel(t *testing.T) {
     if (url.startsWith("/api/v1/dashboard")) {
       if (mode === "http500") return jsonResponse(500, {});
       if (mode === "network") return Promise.reject(new Error("offline"));
-      if (mode === "404other") return jsonResponse(404, { type: "urn:devflow:other" });
+      if (mode === "404other") return jsonResponse(404, { type: "urn:devflow:not-found" });
       if (mode === "badjson") return badJSONResponse(200);
       if (mode === "badshape") return jsonResponse(200, { projects: [] });
       if (mode === "badactive") {
@@ -1170,7 +1170,7 @@ func TestRedesignKernel(t *testing.T) {
   await h2.cleanup();
 
   const h3 = makeHarness({ search: "?project=ghost%2Fapp" });
-  h3.setResponder(baseResponder({ dashboard: () => jsonResponse(404, { type: "urn:devflow:other" }) }));
+  h3.setResponder(baseResponder({ dashboard: () => jsonResponse(404, { type: "urn:devflow:not-found" }) }));
   const controller3 = h3.create();
   controller3.start();
   await h3.flush();
@@ -3237,12 +3237,24 @@ func TestRedesignKernelProjectNavLayout(t *testing.T) {
 		count      int
 		wantSelect bool
 	}{
-		{820, 2, true}, {820, 3, true}, {820, 4, true},
-		{1100, 2, true}, {1100, 3, true}, {1100, 4, true},
-		{1101, 2, true}, {1101, 3, true}, {1101, 4, true},
-		{1280, 2, true}, {1280, 3, true}, {1280, 4, true},
-		{1366, 2, true}, {1366, 3, true}, {1366, 4, true},
-		{1440, 2, false}, {1440, 3, true}, {1440, 4, true},
+		{820, 2, true},
+		{820, 3, true},
+		{820, 4, true},
+		{1100, 2, true},
+		{1100, 3, true},
+		{1100, 4, true},
+		{1101, 2, true},
+		{1101, 3, true},
+		{1101, 4, true},
+		{1280, 2, true},
+		{1280, 3, true},
+		{1280, 4, true},
+		{1366, 2, true},
+		{1366, 3, true},
+		{1366, 4, true},
+		{1440, 2, false},
+		{1440, 3, true},
+		{1440, 4, true},
 	}
 	for _, tc := range cases {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 900)); err != nil {

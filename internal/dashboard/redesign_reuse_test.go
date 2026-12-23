@@ -674,10 +674,10 @@ func TestSharedReuse(t *testing.T) {
 			const missing = await trains.requestObserveFleet("example/app", {});
 			const unavailable = await trains.requestObserveFleet("example/app", respond(404, null));
 			const urn = await trains.requestObserveReport("example/app", respond(400, {
-				type: "urn:devflow:bad-request", detail: "missing project",
+				type: "urn:devflow:invalid-argument", detail: "missing project",
 			}));
 			const urnNoDetail = await trains.requestObserveReport("example/app", respond(400, {
-				type: "urn:devflow:bad-request", detail: "",
+				type: "urn:devflow:invalid-argument", detail: "",
 			}));
 			const httpError = await trains.requestObserveReport("example/app", respond(500, {
 				type: "Other", detail: "boom",
@@ -740,10 +740,10 @@ func TestSharedReuse(t *testing.T) {
 			t.Errorf("404 result = kind %q keys %q, want unavailable without extras",
 				errors.UnavailableKind, errors.UnavailableKeys)
 		}
-		if errors.URNMessage != "urn:devflow:bad-request: missing project" {
+		if errors.URNMessage != "urn:devflow:invalid-argument: missing project" {
 			t.Errorf("URN error message = %q", errors.URNMessage)
 		}
-		if errors.URNNoDetailMessage != "urn:devflow:bad-request" {
+		if errors.URNNoDetailMessage != "urn:devflow:invalid-argument" {
 			t.Errorf("URN error message without detail = %q", errors.URNNoDetailMessage)
 		}
 		if errors.HTTPMessage != "Observe request failed (HTTP 500)" {

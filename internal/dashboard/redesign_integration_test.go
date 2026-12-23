@@ -1602,11 +1602,11 @@ func redesignBlockingProxy(t *testing.T, targetBase string, block func(*http.Req
 	if err != nil {
 		t.Fatalf("parsing proxy target %q: %v", targetBase, err)
 	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	director := proxy.Director
-	proxy.Director = func(request *http.Request) {
-		director(request)
-		request.Host = target.Host
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.SetURL(target)
+			request.Out.Host = target.Host
+		},
 	}
 	loads := newRedesignLoadCounter()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1970,6 +1970,7 @@ func TestRedesignBoot(t *testing.T) {
 		redesignAssertClean(t, ctx)
 	})
 }
+
 func TestRedesignStatusNarrowVisibility(t *testing.T) {
 	h := redesignHarness(t, false, "example/app")
 	initial := time.UnixMilli(1_765_000_000_000)
@@ -2592,7 +2593,7 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				restKeys = append(restKeys, key)
 			}
 		}
-		wantKeys := restKeys
+		var wantKeys []string
 		if layout.SelectPresent {
 			wantKeys = append([]string{"project-select"}, restKeys...)
 		} else {

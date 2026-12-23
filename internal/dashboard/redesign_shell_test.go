@@ -99,7 +99,7 @@ func redesignContains(parent, target *htmlNode) bool {
 	return false
 }
 
-func checkRedesignCss(t *testing.T) {
+func checkRedesignCSS(t *testing.T) {
 	t.Helper()
 	css := readSharedWebFile(t, "redesign/style.css")
 	for _, want := range []string{
@@ -500,7 +500,7 @@ func TestRedesignShell(t *testing.T) {
 			}
 		}
 
-		checkRedesignCss(t)
+		checkRedesignCSS(t)
 		checkRedesignScripts(t)
 	})
 

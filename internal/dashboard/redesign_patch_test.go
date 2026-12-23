@@ -2468,5 +2468,4 @@ func TestRedesignRenderer(t *testing.T) {
   document.removeEventListener("devflow:render-commit", onCommit);
 `)
 	})
-
 }
