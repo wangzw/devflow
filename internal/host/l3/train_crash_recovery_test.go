@@ -154,7 +154,7 @@ func (c *crashRun) capture() {
 
 func (c *crashRun) syncOK() {
 	c.t.Helper()
-	res := c.f.Request(http.MethodPost, crashProjectPath("/api/v1/trains/main/sync"), nil, nil)
+	res := c.f.Request(http.MethodPost, crashProjectPath("/api/v1/trains/targets/main/sync"), nil, nil)
 	if res.Status != http.StatusOK {
 		c.fatalf("train.sync status = %d, want 200; body=%s", res.Status, res.Body)
 	}
@@ -162,7 +162,7 @@ func (c *crashRun) syncOK() {
 
 func (c *crashRun) triggerSyncAsync() <-chan error {
 	c.t.Helper()
-	path := crashProjectPath("/api/v1/trains/main/sync")
+	path := crashProjectPath("/api/v1/trains/targets/main/sync")
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.f.DoRequest(http.MethodPost, path, nil, nil)
@@ -284,7 +284,7 @@ func (c *crashRun) events() []train.Event {
 			return all
 		}
 		if page.NextCursor <= since {
-			c.fatalf("train.events cursor did not advance: since=%d next=%d", since, page.NextCursor)
+			c.fatalf("observe.changes cursor did not advance: since=%d next=%d", since, page.NextCursor)
 		}
 		since = page.NextCursor
 	}

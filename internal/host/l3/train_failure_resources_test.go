@@ -76,7 +76,7 @@ func wi436Segment(status train.StatusResponse, id int64) (train.SegmentStatus, b
 
 func wi436TryStatus(f *trainFixture, project, target string) (train.StatusResponse, bool) {
 	target = f.resolveTarget(project, target)
-	path := wi436ProjectPath("/api/v1/trains/"+wi436TargetPath(target)+"/status", project)
+	path := wi436ProjectPath("/api/v1/trains/targets/"+wi436TargetPath(target)+"/status", project)
 	res, err := f.DoRequest(http.MethodGet, path, nil, nil)
 	if err != nil || res.Status != http.StatusOK {
 		return train.StatusResponse{}, false
@@ -309,7 +309,7 @@ func TestAcceptFailure(t *testing.T) {
 	wi436SegmentAction(t, f, project, submitted1.SegmentID, "accept", map[string]any{
 		"reason": reason, "requested_by": "engineer/session-b",
 	}, &accepted)
-	if accepted.State != "passed" || accepted.Cursor <= 0 {
+	if accepted.State != "passed" {
 		t.Fatalf("accept response = %+v, want passed", accepted)
 	}
 
@@ -497,7 +497,7 @@ func TestRetryFailure(t *testing.T) {
 	wi436SegmentAction(t, f, project, submitted.SegmentID, "retry", map[string]any{
 		"requested_by": "engineer/session-a",
 	}, &retried)
-	if retried.State != "checking" || retried.Cursor <= 0 {
+	if retried.State != "checking" {
 		t.Fatalf("retry response = %+v, want checking", retried)
 	}
 	f.WaitTrainIdle()

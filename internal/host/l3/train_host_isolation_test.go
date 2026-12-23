@@ -322,7 +322,7 @@ func TestIsolationGlobalDirectoriesAndRelocation(t *testing.T) {
 		f := newTrainFixture(t, withTrainWritable(wi445Alpha), withTrainFixtureTimeout(20*time.Second))
 		f.Start()
 		f.Register(wi445Alpha, wi445Target)
-		pauseRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/main/pause", wi445Alpha), nil, map[string]any{
+		pauseRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Alpha), nil, map[string]any{
 			"reason":       "relocation hold",
 			"requested_by": "operator-460",
 		})
@@ -465,13 +465,13 @@ func TestIsolationNoGitHubCredentials(t *testing.T) {
 		return res
 	}
 
-	statusPath := trainFixtureProjectPath("/api/v1/trains/main/status", wi445Alpha)
+	statusPath := trainFixtureProjectPath("/api/v1/trains/targets/main/status", wi445Alpha)
 	configPath := trainFixtureProjectPath("/api/v1/trains/config", wi445Alpha)
-	eventsPath := trainFixtureProjectPath("/api/v1/trains/main/events?since=0&limit=1000", wi445Alpha)
-	reportPath := trainFixtureProjectPath("/api/v1/trains/main/report", wi445Alpha)
-	syncPath := trainFixtureProjectPath("/api/v1/trains/main/sync", wi445Alpha)
-	pausePath := trainFixtureProjectPath("/api/v1/trains/main/pause", wi445Alpha)
-	resumePath := trainFixtureProjectPath("/api/v1/trains/main/resume", wi445Alpha)
+	eventsPath := trainFixtureProjectPath("/api/v1/observe/trains/main/changes?cursor=0", wi445Alpha)
+	reportPath := trainFixtureProjectPath("/api/v1/trains/targets/main/report", wi445Alpha)
+	syncPath := trainFixtureProjectPath("/api/v1/trains/targets/main/sync", wi445Alpha)
+	pausePath := trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Alpha)
+	resumePath := trainFixtureProjectPath("/api/v1/trains/targets/main/resume", wi445Alpha)
 
 	collect(f.Request(http.MethodPost, syncPath, nil, nil), http.StatusOK, "train.sync")
 	f.WaitTrainIdle()
@@ -491,7 +491,7 @@ func TestIsolationNoGitHubCredentials(t *testing.T) {
 	})
 	collect(f.Request(http.MethodGet, statusPath, nil, nil), http.StatusOK, "train.status")
 	collect(f.Request(http.MethodGet, configPath, nil, nil), http.StatusOK, "train.config")
-	collect(f.Request(http.MethodGet, eventsPath, nil, nil), http.StatusOK, "train.events")
+	collect(f.Request(http.MethodGet, eventsPath, nil, nil), http.StatusOK, "observe.changes")
 	collect(f.Request(http.MethodGet, reportPath, nil, nil), http.StatusOK, "train.report")
 	missingCaller := f.Request(http.MethodPost, pausePath, nil, map[string]any{
 		"reason": "missing caller",

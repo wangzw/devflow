@@ -819,7 +819,7 @@ func (f *trainFixture) Target(project string) string {
 func (f *trainFixture) Status(project, target string) train.StatusResponse {
 	f.t.Helper()
 	target = f.resolveTarget(project, target)
-	path := trainFixtureProjectPath("/api/v1/trains/"+trainFixtureTargetPath(target)+"/status", project)
+	path := trainFixtureProjectPath("/api/v1/trains/targets/"+trainFixtureTargetPath(target)+"/status", project)
 	res := f.Request(http.MethodGet, path, nil, nil)
 	if res.Status != http.StatusOK {
 		f.t.Fatalf("train.status %s/%s answered %d: %s", project, target, res.Status, res.Body)
@@ -841,26 +841,145 @@ func (f *trainFixture) Config(project string) train.ConfigResponse {
 	return out
 }
 
-// Events fetches one train.events page for project and target. A non-positive
-// limit uses 1000.
-func (f *trainFixture) Events(project, target string, since int64, limit int) train.EventsResponse {
+// trainFixtureChangePage mirrors the subset of observe.changes used by the
+// train fixture event helpers.
+type trainFixtureChangePage struct {
+	Schema     string               `json:"schema"`
+	Cursor     int64                `json:"cursor"`
+	NextCursor int64                `json:"next_cursor"`
+	HasMore    bool                 `json:"has_more"`
+	Events     []trainFixtureChange `json:"events"`
+}
+
+// trainFixtureChange is one observe.changes event.
+type trainFixtureChange struct {
+	Cursor    int64          `json:"cursor"`
+	Type      string         `json:"type"`
+	At        time.Time      `json:"at"`
+	Target    string         `json:"target"`
+	SegmentID *int64         `json:"segment_id"`
+	Known     bool           `json:"known"`
+	Payload   map[string]any `json:"payload"`
+}
+
+// event reconstructs the train.Event shape from the observe change envelope
+// and payload.
+func (c trainFixtureChange) event(t *testing.T) train.Event {
+	t.Helper()
+	fields := make(map[string]any, len(c.Payload)+5)
+	for key, value := range c.Payload {
+		fields[key] = value
+	}
+	fields["id"] = c.Cursor
+	fields["type"] = c.Type
+	fields["at"] = c.At
+	fields["target"] = c.Target
+	if c.SegmentID != nil {
+		fields["segment_id"] = *c.SegmentID
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encoding observe change %d: %v", c.Cursor, err)
+	}
+	var event train.Event
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatalf("decoding observe change %d as train event: %v", c.Cursor, err)
+	}
+	return event
+}
+
+// observeChanges fetches one observe.changes page for project and target.
+func (f *trainFixture) observeChanges(project, target string, cursor *int64, wait time.Duration) trainFixtureChangePage {
+	f.t.Helper()
+	query := url.Values{}
+	query.Set("project", project)
+	if cursor != nil {
+		query.Set("cursor", strconv.FormatInt(*cursor, 10))
+	}
+	if wait > 0 {
+		query.Set("wait", strconv.Itoa(int(wait/time.Second)))
+	}
+	path := "/api/v1/observe/trains/" + trainFixtureTargetPath(target) + "/changes?" + query.Encode()
+	res := f.Request(http.MethodGet, path, nil, nil)
+	if res.Status != http.StatusOK {
+		f.t.Fatalf("observe.changes %s/%s answered %d: %s", project, target, res.Status, res.Body)
+	}
+	var out trainFixtureChangePage
+	res.DecodeJSON(f.t, &out)
+	if out.Schema != "devflow.observe.changes/v1" {
+		f.t.Fatalf("observe.changes %s/%s schema = %q", project, target, out.Schema)
+	}
+	return out
+}
+
+// EventCursor fetches the target's current cursor through observe.train.
+func (f *trainFixture) EventCursor(project, target string) int64 {
+	f.t.Helper()
+	target = f.resolveTarget(project, target)
+	path := trainFixtureProjectPath("/api/v1/observe/trains/"+trainFixtureTargetPath(target), project)
+	res := f.Request(http.MethodGet, path, nil, nil)
+	if res.Status != http.StatusOK {
+		f.t.Fatalf("observe.train %s/%s answered %d: %s", project, target, res.Status, res.Body)
+	}
+	var view struct {
+		Schema string `json:"schema"`
+		Target string `json:"target"`
+		Cursor int64  `json:"cursor"`
+	}
+	res.DecodeJSON(f.t, &view)
+	if view.Schema != "devflow.observe.train/v1" || view.Target != target {
+		f.t.Fatalf("observe.train %s/%s returned schema %q target %q", project, target, view.Schema, view.Target)
+	}
+	return view.Cursor
+}
+
+// Segment fetches train.segment for project and segment id through the HTTP API.
+func (f *trainFixture) Segment(project string, id int64) train.SegmentResponse {
+	f.t.Helper()
+	path := trainFixtureProjectPath("/api/v1/trains/segments/"+strconv.FormatInt(id, 10), project)
+	res := f.Request(http.MethodGet, path, nil, nil)
+	if res.Status != http.StatusOK {
+		f.t.Fatalf("train.segment %s/%d answered %d: %s", project, id, res.Status, res.Body)
+	}
+	var out train.SegmentResponse
+	res.DecodeJSON(f.t, &out)
+	return out
+}
+
+// Events fetches retained events for project and target through
+// observe.changes, paging as needed. A non-positive limit uses 1000.
+func (f *trainFixture) Events(project, target string, since int64, limit int) train.EventsPage {
 	f.t.Helper()
 	target = f.resolveTarget(project, target)
 	if limit <= 0 {
 		limit = 1000
 	}
-	query := url.Values{}
-	query.Set("project", project)
-	query.Set("since", strconv.FormatInt(since, 10))
-	query.Set("limit", strconv.Itoa(limit))
-	path := "/api/v1/trains/" + trainFixtureTargetPath(target) + "/events?" + query.Encode()
-	res := f.Request(http.MethodGet, path, nil, nil)
-	if res.Status != http.StatusOK {
-		f.t.Fatalf("train.events %s/%s answered %d: %s", project, target, res.Status, res.Body)
+	out := train.EventsPage{Events: []train.Event{}, NextCursor: since}
+	cursor := since
+	for {
+		page := f.observeChanges(project, target, &cursor, 0)
+		for _, change := range page.Events {
+			if len(out.Events) >= limit {
+				out.HasMore = true
+				return out
+			}
+			out.Events = append(out.Events, change.event(f.t))
+			out.NextCursor = change.Cursor
+		}
+		if page.HasMore {
+			if len(out.Events) >= limit {
+				out.HasMore = true
+				return out
+			}
+			if page.NextCursor <= cursor && len(page.Events) == 0 {
+				f.t.Fatalf("observe.changes cursor did not advance: cursor=%d next=%d", cursor, page.NextCursor)
+			}
+			cursor = page.NextCursor
+			continue
+		}
+		out.NextCursor = page.NextCursor
+		return out
 	}
-	var out train.EventsResponse
-	res.DecodeJSON(f.t, &out)
-	return out
 }
 
 // WaitForEvent returns the first event of project and target matching pred,
@@ -884,7 +1003,7 @@ func (f *trainFixture) WaitForEvent(project, target string, pred func(testkit.Ev
 		}
 		if page.HasMore {
 			if page.NextCursor <= since {
-				f.t.Fatalf("train.events cursor did not advance: since=%d next=%d", since, page.NextCursor)
+				f.t.Fatalf("observe.changes cursor did not advance: since=%d next=%d", since, page.NextCursor)
 				return testkit.Event{}
 			}
 			since = page.NextCursor
@@ -957,7 +1076,7 @@ func (f *trainFixture) SyncTrain(project, target string) train.SyncResponse {
 	f.t.Helper()
 	f.requireRunning("SyncTrain")
 	target = f.resolveTarget(project, target)
-	path := trainFixtureProjectPath("/api/v1/trains/"+trainFixtureTargetPath(target)+"/sync", project)
+	path := trainFixtureProjectPath("/api/v1/trains/targets/"+trainFixtureTargetPath(target)+"/sync", project)
 	res := f.Request(http.MethodPost, path, nil, nil)
 	if res.Status != http.StatusOK {
 		f.t.Fatalf("train.sync %s/%s answered %d: %s", project, target, res.Status, res.Body)

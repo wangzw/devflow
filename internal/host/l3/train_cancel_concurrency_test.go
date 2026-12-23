@@ -53,7 +53,7 @@ func wi435Status(t *testing.T, f *trainFixture) train.StatusResponse {
 	return f.Status(wi435Project, wi435Target)
 }
 
-func wi435Events(t *testing.T, f *trainFixture, since int64, limit int) train.EventsResponse {
+func wi435Events(t *testing.T, f *trainFixture, since int64, limit int) train.EventsPage {
 	t.Helper()
 	return f.Events(wi435Project, wi435Target, since, limit)
 }
@@ -464,7 +464,7 @@ func TestCancelCascade(t *testing.T) {
 		if !slices.Equal(cancelled.VoidedSegments, []int64{id2, id3}) {
 			t.Fatalf("cancel voided_segments = %v, want [%d %d]", cancelled.VoidedSegments, id2, id3)
 		}
-		if cancelled.NextBase != head1 || cancelled.Cursor <= 0 {
+		if cancelled.NextBase != head1 {
 			t.Fatalf("cancel response = %+v, want next_base %s", cancelled, head1)
 		}
 		f.WaitTrainIdle()
@@ -653,7 +653,7 @@ func TestCancelCascade(t *testing.T) {
 		if !slices.Equal(cancelled.VoidedSegments, []int64{id1, id2, id3}) {
 			t.Fatalf("cancel voided_segments = %v, want [%d %d %d]", cancelled.VoidedSegments, id1, id2, id3)
 		}
-		if cancelled.NextBase != base || cancelled.Cursor <= 0 {
+		if cancelled.NextBase != base {
 			t.Fatalf("cancel response = %+v, want next_base target head %s", cancelled, base)
 		}
 		f.WaitTrainIdle()
@@ -824,7 +824,7 @@ func TestConcurrentSubmitStaleBaseLinearAndBranchInvariants(t *testing.T) {
 			t.Fatalf("decoding winner submit %q: %v", winner.body, err)
 		}
 		if winnerResponse.SegmentID <= 0 || winnerResponse.State != "accepted" || winnerResponse.Position != 1 ||
-			len(winnerResponse.VoidedSegments) != 0 || winnerResponse.Cursor <= 0 {
+			len(winnerResponse.VoidedSegments) != 0 {
 			t.Fatalf("winner response = %+v, want accepted segment at position 1", winnerResponse)
 		}
 		doc := wi435RequireProblem(t, trainFixtureResponse{
@@ -884,13 +884,14 @@ func TestConcurrentSubmitStaleBaseLinearAndBranchInvariants(t *testing.T) {
 		nonlinearHead := session.commit(nonlinearBranch, map[string]string{"concurrent/nonlinear.txt": "diverged\n"})
 		session.push(nonlinearBranch)
 		before := wi435Status(t, f)
+		beforeCursor := f.EventCursor(wi435Project, wi435Target)
 		res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/submit", wi435SubmitBodyFor(nonlinearBranch, nonlinearHead, winnerHead, "", "session-nonlinear"))
 		doc := wi435RequireProblem(t, res, apperr.Conflict)
 		if doc["title"] != "head is not a linear descendant of base" || doc["detail"] != "base must be an ancestor of head" {
 			t.Fatalf("non-linear problem = %v, want linear descendant conflict", doc)
 		}
 		after := wi435Status(t, f)
-		if after.Cursor != before.Cursor || len(after.Segments) != 1 || after.Segments[0].Head != winnerHead || after.NextBase != winnerHead {
+		if f.EventCursor(wi435Project, wi435Target) != beforeCursor || len(after.Segments) != 1 || after.Segments[0].Head != winnerHead || after.NextBase != winnerHead {
 			t.Fatalf("status changed after non-linear rejection: before=%+v after=%+v", before, after)
 		}
 	})
@@ -911,13 +912,14 @@ func TestConcurrentSubmitStaleBaseLinearAndBranchInvariants(t *testing.T) {
 		}
 		session.push(mergeBranch)
 		before := wi435Status(t, f)
+		beforeCursor := f.EventCursor(wi435Project, wi435Target)
 		res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/submit", wi435SubmitBodyFor(mergeBranch, mergeHead, base, "", "session-merge"))
 		doc := wi435RequireProblem(t, res, apperr.Conflict)
 		if doc["title"] != "history contains a merge commit" || doc["detail"] != "base..head must not contain merge commits" {
 			t.Fatalf("merge commit problem = %v, want merge commit conflict", doc)
 		}
 		after := wi435Status(t, f)
-		if after.Cursor != before.Cursor || len(after.Segments) != 0 || after.NextBase != base {
+		if f.EventCursor(wi435Project, wi435Target) != beforeCursor || len(after.Segments) != 0 || after.NextBase != base {
 			t.Fatalf("status changed after merge commit rejection: before=%+v after=%+v", before, after)
 		}
 	})
@@ -935,6 +937,7 @@ func TestConcurrentSubmitStaleBaseLinearAndBranchInvariants(t *testing.T) {
 		head2 := session.commit(branch, map[string]string{"concurrent/same.txt": "two\n"})
 		session.push(branch)
 		before := wi435Status(t, f)
+		beforeCursor := f.EventCursor(wi435Project, wi435Target)
 		if len(before.Segments) != 1 {
 			t.Fatalf("open segments before head mismatch = %+v, want one", before.Segments)
 		}
@@ -952,7 +955,7 @@ func TestConcurrentSubmitStaleBaseLinearAndBranchInvariants(t *testing.T) {
 			t.Fatalf("head mismatch branch_in_flight = %d, want %d", got, firstID)
 		}
 		afterHeadMismatch := wi435Status(t, f)
-		if afterHeadMismatch.Cursor != before.Cursor || len(afterHeadMismatch.Segments) != 1 {
+		if f.EventCursor(wi435Project, wi435Target) != beforeCursor || len(afterHeadMismatch.Segments) != 1 {
 			t.Fatalf("status changed after head mismatch: before=%+v after=%+v", before, afterHeadMismatch)
 		}
 
@@ -965,7 +968,7 @@ func TestConcurrentSubmitStaleBaseLinearAndBranchInvariants(t *testing.T) {
 			t.Fatalf("branch_in_flight = %d, want %d", got, firstID)
 		}
 		after := wi435Status(t, f)
-		if after.Cursor != before.Cursor || len(after.Segments) != 1 || after.Segments[0].SegmentID != firstID ||
+		if f.EventCursor(wi435Project, wi435Target) != beforeCursor || len(after.Segments) != 1 || after.Segments[0].SegmentID != firstID ||
 			after.Segments[0].Head != head1 || after.NextBase != head1 {
 			t.Fatalf("status changed after branch in flight rejection: before=%+v after=%+v", before, after)
 		}
@@ -977,7 +980,7 @@ func TestConcurrentSubmitStaleBaseLinearAndBranchInvariants(t *testing.T) {
 
 func wi435Pause(t *testing.T, f *trainFixture, reason, requestedBy string) train.PauseResponse {
 	t.Helper()
-	res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/main/pause", map[string]any{
+	res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/targets/main/pause", map[string]any{
 		"reason": reason, "requested_by": requestedBy,
 	})
 	if res.Status != http.StatusOK {
@@ -997,7 +1000,7 @@ func wi435Resume(t *testing.T, f *trainFixture, reason, requestedBy string) trai
 	if reason != "" {
 		body["reason"] = reason
 	}
-	res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/main/resume", body)
+	res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/targets/main/resume", body)
 	if res.Status != http.StatusOK {
 		t.Fatalf("resume = %d body=%s, want 200", res.Status, res.Body)
 	}
@@ -1027,12 +1030,12 @@ func TestPauseResumePauseIntakeSchedulingAndLanding(t *testing.T) {
 		t.Fatal("target is paused before any pause request")
 	}
 
-	res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/main/resume", map[string]any{"requested_by": "operator-1"})
+	res := wi435Do(t, f, http.MethodPost, "/api/v1/trains/targets/main/resume", map[string]any{"requested_by": "operator-1"})
 	doc := wi435RequireProblem(t, res, apperr.InvalidState)
 	if text, _ := doc["title"].(string); !strings.Contains(strings.ToLower(text+" "+wi435DocString(t, doc, "detail")), "paused") {
 		t.Fatalf("resume on running target problem = %v, want paused explanation", doc)
 	}
-	res = wi435Do(t, f, http.MethodPost, "/api/v1/trains/main/resume", map[string]any{"reason": "missing caller"})
+	res = wi435Do(t, f, http.MethodPost, "/api/v1/trains/targets/main/resume", map[string]any{"reason": "missing caller"})
 	wi435RequireProblem(t, res, apperr.InvalidArgument)
 	if count := len(wi435EventsOfType(wi435Events(t, f, 0, 1000).Events, "target_resumed")); count != 0 {
 		t.Fatalf("target_resumed events after rejected resumes = %d, want 0", count)
@@ -1096,7 +1099,7 @@ func TestPauseResumePauseIntakeSchedulingAndLanding(t *testing.T) {
 	if !status.Paused.Paused || status.Paused.Reason != "maintenance window" || !status.Paused.Since.Equal(firstPause.Since) {
 		t.Fatalf("paused status = %+v, want paused with reason and since %v", status.Paused, firstPause.Since)
 	}
-	cursorAfterPause := status.Cursor
+	cursorAfterPause := f.EventCursor(wi435Project, wi435Target)
 	for _, segment := range []train.SegmentStatus{wi435FindSegment(t, status, seg1.SegmentID), wi435FindSegment(t, status, seg2.SegmentID)} {
 		if segment.BlockedBy != "paused" {
 			t.Fatalf("segment %d blocked_by = %q while paused, want paused", segment.SegmentID, segment.BlockedBy)
@@ -1111,8 +1114,8 @@ func TestPauseResumePauseIntakeSchedulingAndLanding(t *testing.T) {
 	if len(eventsAfterSecondPause) != len(eventsAfterPause) {
 		t.Fatalf("repeated pause changed event count from %d to %d", len(eventsAfterPause), len(eventsAfterSecondPause))
 	}
-	if status = wi435Status(t, f); status.Cursor != cursorAfterPause {
-		t.Fatalf("cursor after repeated pause = %d, want unchanged %d", status.Cursor, cursorAfterPause)
+	if status = wi435Status(t, f); f.EventCursor(wi435Project, wi435Target) != cursorAfterPause {
+		t.Fatalf("cursor after repeated pause = %d, want unchanged %d", f.EventCursor(wi435Project, wi435Target), cursorAfterPause)
 	}
 
 	f.GitHub().CompleteCheck(wi435Project, head1, 7101, "success")
@@ -1144,7 +1147,7 @@ func TestPauseResumePauseIntakeSchedulingAndLanding(t *testing.T) {
 		t.Fatal("segment_passed event for in-flight seg1 was not recorded")
 	}
 
-	cursorBeforeRejects := status.Cursor
+	cursorBeforeRejects := f.EventCursor(wi435Project, wi435Target)
 	res = wi435Do(t, f, http.MethodPost, "/api/v1/trains/submit", wi435SubmitBodyFor("train/main/pause-rejected", rejectHead, head2, "rejected", "pause-test"))
 	normalProblem := wi435RequireProblem(t, res, apperr.InvalidState)
 	if !strings.Contains(strings.ToLower(normalProblem["title"].(string)+" "+normalProblem["detail"].(string)), "paused") {
@@ -1159,9 +1162,9 @@ func TestPauseResumePauseIntakeSchedulingAndLanding(t *testing.T) {
 		t.Fatalf("urgent submit while paused problem = %v, want paused explanation", urgentProblem)
 	}
 	status = wi435Status(t, f)
-	if status.Cursor != cursorBeforeRejects || len(status.Segments) != 2 || status.NextBase != head2 {
+	if f.EventCursor(wi435Project, wi435Target) != cursorBeforeRejects || len(status.Segments) != 2 || status.NextBase != head2 {
 		t.Fatalf("status after paused rejects = cursor %d (want %d), %d segments, next_base %q (want %q)",
-			status.Cursor, cursorBeforeRejects, len(status.Segments), status.NextBase, head2)
+			f.EventCursor(wi435Project, wi435Target), cursorBeforeRejects, len(status.Segments), status.NextBase, head2)
 	}
 
 	resumed := wi435Resume(t, f, "maintenance done", "operator-1")
