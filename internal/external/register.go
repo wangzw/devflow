@@ -403,6 +403,9 @@ func (m *module) saveRegistration(ctx context.Context, job registerJob) (Project
 				if err := m.clearTarget(tx, existing.ID); err != nil {
 					return err
 				}
+				if err := writeCIBaseline(tx, existing.ID, job.now); err != nil {
+					return err
+				}
 			}
 			var out projectRecord
 			if err := tx.Where("id = ?", existing.ID).Take(&out).Error; err != nil {
@@ -428,6 +431,9 @@ func (m *module) saveRegistration(ctx context.Context, job registerJob) (Project
 			return err
 		}
 		if err := setRegistrationCommentPositions(tx, record.ID, job.now); err != nil {
+			return err
+		}
+		if err := writeCIBaseline(tx, record.ID, job.now); err != nil {
 			return err
 		}
 		if err := clearOtherProjectClones(tx, record.ID, job.clone); err != nil {

@@ -255,6 +255,16 @@ func (m *module) clearTarget(tx *gorm.DB, id ProjectID) error {
 			return err
 		}
 	}
+	for _, table := range []string{"external_ci_attempts", "external_ci_tracked", "external_ci_carried"} {
+		if err = tx.Raw(`SELECT EXISTS(SELECT 1 FROM `+table+` WHERE project_id = ?)`, id).Row().Scan(&present); err != nil {
+			return err
+		}
+		if present != 0 {
+			if err = tx.Exec(`DELETE FROM `+table+` WHERE project_id = ?`, id).Error; err != nil {
+				return err
+			}
+		}
+	}
 
 	var sources []string
 	if err = tx.Raw(`SELECT source FROM external_positions WHERE project_id = ? ORDER BY source`, id).Scan(&sources).Error; err != nil {

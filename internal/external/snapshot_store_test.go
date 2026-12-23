@@ -2546,13 +2546,26 @@ func TestSnapshotRegisterTargetClearsTarget(t *testing.T) {
 			if err := w.SetCIFailing(&next.CIRound, t2); err != nil {
 				return err
 			}
-			for key, value := range map[string]string{"ci.last": ciLast, "ci.processed": ciProcessed} {
+			if err := w.SetPosition("ci.last", ciLast); err != nil {
+				return err
+			}
+			if err := w.SetPosition("ci.processed", ciProcessed); err != nil {
+				return err
+			}
+			for key, value := range map[string]string{
+				ciJudgedPositionKey: "-",
+				ciBaselineKey:       timeText(t1),
+				ciSinceKey:          timeText(t1.Add(-time.Hour)),
+				ciWindowKey:         timeText(t2),
+				ciRecheckKey:        "old",
+			} {
 				if err := w.SetPosition(key, value); err != nil {
 					return err
 				}
 			}
 			return nil
 		})
+		insertCIHistoryRows(t, m.db, id, t1)
 		if err := m.db.Exec(
 			`UPDATE external_positions SET read_at = ?, failures = 2, first_failure_at = ? WHERE project_id = ? AND source = ?`,
 			timeText(t1), timeText(t2), id, string(SourceGitHub),
@@ -2562,23 +2575,44 @@ func TestSnapshotRegisterTargetClearsTarget(t *testing.T) {
 	}
 	seedOther()
 	seedTarget("tip-main", "base-main", round, "c1", "p1")
+	if err := m.db.Exec(
+		`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq)
+		 VALUES (?, 501, 7, ?, 9)`, id, timeText(t1),
+	).Error; err != nil {
+		t.Fatalf("insert external_issue_comments: %v", err)
+	}
+	wantComments := []issueCommentRow{{ProjectID: id, CommentID: 501, Issue: 7, CreatedAt: timeText(t1), Seq: 9}}
 
 	beforeOther, err := m.Facts(m.db, id)
 	if err != nil {
 		t.Fatalf("Facts before target change: %v", err)
 	}
-	job := func(name, target, tip string) registerJob {
+	t3 := t2.Add(time.Hour)
+	job := func(name, target, tip string, now time.Time) registerJob {
 		return registerJob{
 			repoID: repoID, fullName: name, defaultBranch: "main",
-			target: target, tip: tip, clone: clone, now: t1,
+			target: target, tip: tip, clone: clone, now: now,
 		}
 	}
-	changed, err := m.saveRegistration(t.Context(), job("example/app", "release", "release-tip"))
+	changed, err := m.saveRegistration(t.Context(), job("example/app", "release", "release-tip", t3))
 	if err != nil {
 		t.Fatalf("saveRegistration target change: %v", err)
 	}
 	if changed.Target != "release" || changed.Baseline != "release-tip" {
 		t.Errorf("changed project = %+v, want release and release-tip", changed)
+	}
+	if got := countCIHistoryRows(t, m.db, id); got["external_ci_attempts"] != 0 || got["external_ci_tracked"] != 0 || got["external_ci_carried"] != 0 {
+		t.Errorf("CI history rows after target change = %v, want all zero", got)
+	}
+	if got := readIssueCommentRows(t, m.db); !reflect.DeepEqual(got, wantComments) {
+		t.Errorf("external_issue_comments after target change = %+v, want %+v", got, wantComments)
+	}
+	changedRow, err := loadPositionRow(m.db, id, string(SourceGitHub))
+	if err != nil {
+		t.Fatalf("load github position after target change: %v", err)
+	}
+	if changedRow.readAt != timeText(t1) || changedRow.failures != 2 || changedRow.firstFailureAt != timeText(t2) {
+		t.Errorf("read state after target change = read_at %q failures %d first %q", changedRow.readAt, changedRow.failures, changedRow.firstFailureAt)
 	}
 	afterChange, err := m.Facts(m.db, id)
 	if err != nil {
@@ -2609,10 +2643,19 @@ func TestSnapshotRegisterTargetClearsTarget(t *testing.T) {
 			t.Errorf("position %s was cleared by target change", key)
 		}
 	}
-	for _, key := range []string{"ci.last", "ci.processed"} {
+	for _, key := range []string{"ci.last", "ci.processed", ciJudgedPositionKey, ciWindowKey} {
 		if _, ok := positions[key]; ok {
 			t.Errorf("position %s was kept by target change", key)
 		}
+	}
+	if positions[ciBaselineKey] != timeText(t3) {
+		t.Errorf("ci.baseline after target change = %q, want %q", positions[ciBaselineKey], timeText(t3))
+	}
+	if positions[ciSinceKey] != timeText(t3.Add(-ciBaselineSpan)) {
+		t.Errorf("ci.since after target change = %q, want %q", positions[ciSinceKey], timeText(t3.Add(-ciBaselineSpan)))
+	}
+	if positions[ciRecheckKey] != ciRecheckPending {
+		t.Errorf("ci.recheck after target change = %q, want %q", positions[ciRecheckKey], ciRecheckPending)
 	}
 
 	seedTarget("tip-release", "release-tip", round2, "c3", "p3")
@@ -2628,7 +2671,8 @@ func TestSnapshotRegisterTargetClearsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readPositionKeys before repeat registrations: %v", err)
 	}
-	for _, tc := range []struct {
+	beforeRepeatCounts := countCIHistoryRows(t, m.db, id)
+	for i, tc := range []struct {
 		label    string
 		fullName string
 		target   string
@@ -2638,7 +2682,8 @@ func TestSnapshotRegisterTargetClearsTarget(t *testing.T) {
 		{"empty target", "example/app", "", "example/app"},
 		{"renamed", "example/renamed", "", "example/renamed"},
 	} {
-		got, registerErr := m.saveRegistration(t.Context(), job(tc.fullName, tc.target, "ignored-tip"))
+		now := t3.Add(time.Duration(i+1) * time.Hour)
+		got, registerErr := m.saveRegistration(t.Context(), job(tc.fullName, tc.target, "ignored-tip", now))
 		if registerErr != nil {
 			t.Fatalf("%s registration: %v", tc.label, registerErr)
 		}
@@ -2665,6 +2710,9 @@ func TestSnapshotRegisterTargetClearsTarget(t *testing.T) {
 		}
 		if !reflect.DeepEqual(gotPositions, beforeRepeatPositions) {
 			t.Errorf("%s changed positions\nbefore: %+v\nafter:  %+v", tc.label, beforeRepeatPositions, gotPositions)
+		}
+		if gotCounts := countCIHistoryRows(t, m.db, id); !reflect.DeepEqual(gotCounts, beforeRepeatCounts) {
+			t.Errorf("%s changed CI history rows: got %v, want %v", tc.label, gotCounts, beforeRepeatCounts)
 		}
 	}
 }
@@ -2724,6 +2772,11 @@ func TestSnapshotClearTarget(t *testing.T) {
 			"pulls.since":       "p",
 			"ci.last":           "c1",
 			"ci.processed":      "x",
+			ciJudgedPositionKey: "-",
+			ciBaselineKey:       timeText(t1),
+			ciSinceKey:          timeText(t1.Add(-time.Hour)),
+			ciWindowKey:         timeText(t2),
+			ciRecheckKey:        ciRecheckPending,
 			"remote.since":      "r",
 			"clone.since":       "l",
 		} {
@@ -2733,6 +2786,13 @@ func TestSnapshotClearTarget(t *testing.T) {
 		}
 		return nil
 	})
+	insertCIHistoryRows(t, m.db, id, t1)
+	if err := m.db.Exec(
+		`INSERT INTO external_issue_comments (project_id, comment_id, issue, created_at, seq)
+		 VALUES (?, 502, 7, ?, 11)`, id, timeText(t1),
+	).Error; err != nil {
+		t.Fatalf("insert external_issue_comments: %v", err)
+	}
 	if err := m.db.Exec(
 		`UPDATE external_positions SET read_at = ?, failures = 2, first_failure_at = ? WHERE project_id = ? AND source = ?`,
 		timeText(t1), timeText(t2), id, string(SourceGitHub),
@@ -2745,6 +2805,13 @@ func TestSnapshotClearTarget(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("clearTarget: %v", err)
+	}
+	if got := countCIHistoryRows(t, m.db, id); got["external_ci_attempts"] != 0 || got["external_ci_tracked"] != 0 || got["external_ci_carried"] != 0 {
+		t.Errorf("CI history rows after clear = %v, want all zero", got)
+	}
+	wantComments := []issueCommentRow{{ProjectID: id, CommentID: 502, Issue: 7, CreatedAt: timeText(t1), Seq: 11}}
+	if got := readIssueCommentRows(t, m.db); !reflect.DeepEqual(got, wantComments) {
+		t.Errorf("external_issue_comments after clear = %+v, want %+v", got, wantComments)
 	}
 
 	commits, err := m.TargetCommits(m.db, id)
@@ -2799,7 +2866,9 @@ func TestSnapshotClearTarget(t *testing.T) {
 			t.Errorf("position %s was cleared", key)
 		}
 	}
-	for _, key := range []string{"ci.last", "ci.processed"} {
+	for _, key := range []string{
+		"ci.last", "ci.processed", ciJudgedPositionKey, ciBaselineKey, ciSinceKey, ciWindowKey, ciRecheckKey,
+	} {
 		if got := in.Positions.Get(key); got != "" {
 			t.Errorf("position %s = %q after clear, want empty", key, got)
 		}

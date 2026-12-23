@@ -15,9 +15,144 @@ import (
 	speeddb "github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
+
+func insertCIHistoryRows(t *testing.T, db *gorm.DB, id ProjectID, at time.Time) {
+	t.Helper()
+	stamp := timeText(at)
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO external_ci_attempts (project_id, "run", attempt, "commit", created_at) VALUES (?, 1, 1, 'c1', ?)`, []any{id, stamp}},
+		{`INSERT INTO external_ci_tracked (project_id, "run", "commit", created_at) VALUES (?, 1, 'c1', ?)`, []any{id, stamp}},
+		{`INSERT INTO external_ci_carried (project_id, "commit", created_at) VALUES (?, 'c1', ?)`, []any{id, stamp}},
+	}
+	for _, statement := range statements {
+		if err := db.Exec(statement.query, statement.args...).Error; err != nil {
+			t.Fatalf("insert CI history row with %q: %v", statement.query, err)
+		}
+	}
+}
+
+func countCIHistoryRows(t *testing.T, db *gorm.DB, id ProjectID) map[string]int {
+	t.Helper()
+	out := make(map[string]int, 3)
+	for _, table := range []string{"external_ci_attempts", "external_ci_tracked", "external_ci_carried"} {
+		var count int
+		if err := db.Raw("SELECT count(*) FROM "+table+" WHERE project_id = ?", id).Scan(&count).Error; err != nil {
+			t.Fatalf("count %s rows: %v", table, err)
+		}
+		out[table] = count
+	}
+	return out
+}
+
+func TestExternalCIWriteBaseline(t *testing.T) {
+	t.Parallel()
+
+	t.Run("creates github row", func(t *testing.T) {
+		t.Parallel()
+
+		m := openModule(t, Options{Clock: testclock.New(testSnapshotStart)})
+		id := addProject(t, m, Project{
+			Name: "example/app", Target: "main", Baseline: "base", RegisteredAt: testSnapshotStart,
+		}, "/clone")
+		at := testSnapshotStart.Add(123 * time.Millisecond)
+		if err := dbtx.Write(t.Context(), m.db, func(tx *gorm.DB) error {
+			return writeCIBaseline(tx, id, at)
+		}); err != nil {
+			t.Fatalf("writeCIBaseline: %v", err)
+		}
+		row, err := loadPositionRow(m.db, id, string(SourceGitHub))
+		if err != nil {
+			t.Fatalf("loadPositionRow: %v", err)
+		}
+		if !row.exists {
+			t.Fatal("writeCIBaseline did not create the github position row")
+		}
+		keys, err := decodePositions(row.positions)
+		if err != nil {
+			t.Fatalf("decode positions: %v", err)
+		}
+		want := map[string]string{
+			ciBaselineKey: timeText(at),
+			ciSinceKey:    timeText(at.Add(-ciBaselineSpan)),
+			ciRecheckKey:  ciRecheckPending,
+		}
+		if !reflect.DeepEqual(keys, want) {
+			t.Errorf("positions = %v, want %v", keys, want)
+		}
+	})
+
+	t.Run("preserves columns and keys", func(t *testing.T) {
+		t.Parallel()
+
+		m := openModule(t, Options{Clock: testclock.New(testSnapshotStart)})
+		id := addProject(t, m, Project{
+			Name: "example/app", Target: "main", Baseline: "base", RegisteredAt: testSnapshotStart,
+		}, "/clone")
+		t1 := testSnapshotStart
+		t2 := t1.Add(time.Hour)
+		oldKeys, err := encodePositions(map[string]string{
+			commentsSinceKey:    "comments-since",
+			commentsBaselineKey: "comments-baseline",
+			"issues.since":      "issues-since",
+			"pulls.since":       "pulls-since",
+			ciJudgedPositionKey: "42",
+			ciWindowKey:         timeText(t1),
+			ciBaselineKey:       timeText(t1),
+			ciSinceKey:          timeText(t1.Add(-time.Hour)),
+			ciRecheckKey:        "old",
+		})
+		if err != nil {
+			t.Fatalf("encode old positions: %v", err)
+		}
+		if err := m.db.Exec(
+			`INSERT INTO external_positions
+				(project_id, source, read_at, failures, first_failure_at, positions, target_head, ci_failing, ci_failing_since)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, string(SourceGitHub), timeText(t1), 2, timeText(t2), oldKeys, "tip",
+			`{"commit":"c1"}`, timeText(t2),
+		).Error; err != nil {
+			t.Fatalf("insert github position: %v", err)
+		}
+		at := t2.Add(456 * time.Millisecond)
+		if err := dbtx.Write(t.Context(), m.db, func(tx *gorm.DB) error {
+			return writeCIBaseline(tx, id, at)
+		}); err != nil {
+			t.Fatalf("writeCIBaseline: %v", err)
+		}
+		row, err := loadPositionRow(m.db, id, string(SourceGitHub))
+		if err != nil {
+			t.Fatalf("loadPositionRow: %v", err)
+		}
+		if row.readAt != timeText(t1) || row.failures != 2 || row.firstFailureAt != timeText(t2) ||
+			row.targetHead != "tip" || row.ciFailing != `{"commit":"c1"}` || row.ciFailingSince != timeText(t2) {
+			t.Errorf("position columns changed: %+v", row)
+		}
+		keys, err := decodePositions(row.positions)
+		if err != nil {
+			t.Fatalf("decode positions: %v", err)
+		}
+		want := map[string]string{
+			commentsSinceKey:    "comments-since",
+			commentsBaselineKey: "comments-baseline",
+			"issues.since":      "issues-since",
+			"pulls.since":       "pulls-since",
+			ciJudgedPositionKey: "42",
+			ciBaselineKey:       timeText(at),
+			ciSinceKey:          timeText(at.Add(-ciBaselineSpan)),
+			ciRecheckKey:        ciRecheckPending,
+		}
+		if !reflect.DeepEqual(keys, want) {
+			t.Errorf("positions = %v, want %v", keys, want)
+		}
+	})
+}
 
 type ciHistoryColumn struct {
 	Name       string
