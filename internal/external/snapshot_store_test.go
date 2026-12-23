@@ -794,7 +794,7 @@ func TestSnapshotMigrationCommentHistoryUpgrade(t *testing.T) {
 
 	oldStart := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	oldCommentAt := oldStart.Add(time.Minute)
-	oldSince := oldCommentAt.Add(time.Second)
+	oldSince := oldCommentAt
 	startupAt := oldStart.Add(time.Hour)
 	const (
 		repoID     = 77
