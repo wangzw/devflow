@@ -153,6 +153,45 @@ func TestIssueCommentsLargeExclusionAndTimeErrors(t *testing.T) {
 	}
 }
 
+func TestIssueCommentsExclusionAboveParameterLimitAndBatches(t *testing.T) {
+	t.Parallel()
+	db, m := commentsQueryModule(t)
+	insertCommentsQueryProject(t, db, 1, "example/one")
+	const total = 1200
+	for seq := int64(1); seq <= total; seq++ {
+		insertCommentsQueryRow(t, db, 1, seq, 7, commentsQueryAt(int(seq)), seq)
+	}
+
+	excludedSeqs := []int64{1, 500, 501, 1000, 1200}
+	except := make([]int64, 0, 33000+len(excludedSeqs))
+	for seq := int64(1); seq <= 33000; seq++ {
+		except = append(except, -seq)
+	}
+	except = append(except, excludedSeqs...)
+
+	got, err := IssueComments(db, 1, 7, 0, total, except)
+	if err != nil {
+		t.Fatalf("IssueComments parameter limit except: %v", err)
+	}
+	if got.Count != total-len(excludedSeqs) {
+		t.Fatalf("Count = %d, want %d", got.Count, total-len(excludedSeqs))
+	}
+	wantLatest := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC).Add((total - 1) * time.Minute)
+	if !got.Latest.Equal(wantLatest) {
+		t.Fatalf("Latest = %v, want %v", got.Latest, wantLatest)
+	}
+	viaService, err := m.IssueComments(db, 1, 7, 0, total, except)
+	if err != nil || viaService != got {
+		t.Fatalf("Service.IssueComments = %+v, %v; want %+v", viaService, err, got)
+	}
+
+	// A malformed creation time in a later batch still reaches the caller.
+	insertCommentsQueryRow(t, db, 1, 2000, 7, "not-a-time", 1201)
+	if _, err := IssueComments(db, 1, 7, 0, 1201, nil); err == nil {
+		t.Fatal("IssueComments with malformed created_at in later batch returned nil error")
+	}
+}
+
 func TestIssueCommentsReadOnlyTransactionNoWritesOrWake(t *testing.T) {
 	t.Parallel()
 	db, m := commentsQueryModule(t)
