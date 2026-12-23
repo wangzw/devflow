@@ -1206,6 +1206,11 @@ func TestAttrNumericValueParsing(t *testing.T) {
 		{name: "numeric zero string", attrs: map[string]any{"value": "0"}, wantFloat: 0, wantOK: true, wantInt: 0},
 		{name: "numeric scientific string", attrs: map[string]any{"value": "1.25e2"}, wantFloat: 125, wantOK: true, wantInt: 125},
 		{name: "signed positive exponent string", attrs: map[string]any{"value": "1e+2"}, wantFloat: 100, wantOK: true, wantInt: 100},
+		{name: "19 significant digits string", attrs: map[string]any{"value": "0.4999999999999999723"}, wantFloat: 0.5, wantOK: true, wantInt: 1},
+		{name: "20 significant digits string", attrs: map[string]any{"value": "0.49999999999999997225"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "20 significant digits trailing zero string", attrs: map[string]any{"value": "1.0000000000000000000"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "20 digit integer string", attrs: map[string]any{"value": "12345678901234567890"}, wantFloat: 0, wantOK: false, wantInt: 0},
+		{name: "leading zeros are not significant", attrs: map[string]any{"value": "00000000000000000001"}, wantFloat: 1, wantOK: true, wantInt: 1},
 		{name: "signed negative exponent string", attrs: map[string]any{"value": "1e-2"}, wantFloat: 0.01, wantOK: true, wantInt: 0},
 		{name: "leading dot string", attrs: map[string]any{"value": "+.5"}, wantFloat: 0.5, wantOK: true, wantInt: 1},
 		{name: "trailing dot exponent string", attrs: map[string]any{"value": "1.e2"}, wantFloat: 100, wantOK: true, wantInt: 100},
@@ -1335,6 +1340,9 @@ func TestStoreBatchNumericAttributeStrings(t *testing.T) {
 			"cache_read_tokens":     StringValue(""),
 			"cache_creation_tokens": StringValue("NaN"),
 		}),
+		event(30, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("0.49999999999999997225")}),
+		event(31, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("0.4999999999999999723")}),
+		event(32, "subagent_completed", map[string]AttributeValue{"duration_ms": StringValue("0.49999999999999997225")}),
 	}
 	mustStoreBatch(t, handle, Batch{Events: events}, nil)
 
@@ -1343,17 +1351,17 @@ func TestStoreBatchNumericAttributeStrings(t *testing.T) {
 		SessionID:            1,
 		Day:                  day,
 		FirstAt:              at(1),
-		LastAt:               at(29),
+		LastAt:               at(32),
 		APIRequests:          2,
 		ToolCalls:            11,
 		ToolFailures:         1,
 		Compactions:          4,
 		CompactionPreTokens:  1300,
 		CompactionPostTokens: 250,
-		Subagents:            3,
+		Subagents:            4,
 		SubagentDurationMS:   5100.5,
-		Prompts:              9,
-		PromptLength:         236,
+		Prompts:              11,
+		PromptLength:         237,
 	}
 	if len(daily) != 1 || !sameDaily(daily[0], wantDaily) {
 		t.Fatalf("daily = %+v, want %+v", daily, wantDaily)
@@ -1375,7 +1383,8 @@ func TestStoreBatchNumericAttributeStrings(t *testing.T) {
 }
 
 // TestStoreBatchNumericInt64RangeAndSaturation checks integer summaries ignore
-// values outside int64, round half boundaries like math.Round and saturate
+// values outside int64, round half boundaries like math.Round with positive and
+// negative boundaries in separate columns so they cannot cancel, and saturate
 // sums at the int64 limits.
 func TestStoreBatchNumericInt64RangeAndSaturation(t *testing.T) {
 	t.Parallel()
@@ -1394,12 +1403,13 @@ func TestStoreBatchNumericInt64RangeAndSaturation(t *testing.T) {
 		event(3, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("9223372036854774784")}),
 		event(4, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("-9223372036854775808")}),
 		event(5, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("0.49999999999999994")}),
-		event(6, "user_prompt", map[string]AttributeValue{"prompt_length": StringValue("-0.49999999999999994")}),
+		event(6, "compaction", map[string]AttributeValue{"pre_tokens": StringValue("-0.49999999999999994"), "post_tokens": StringValue("0")}),
 	}
 	mustStoreBatch(t, handle, Batch{Events: events}, nil)
 	daily := readDaily(t, handle)
-	if len(daily) != 1 || daily[0].Prompts != 6 || daily[0].PromptLength != -1024 {
-		t.Fatalf("daily prompt summary = %+v, want 6 prompts and prompt_length -1024", daily)
+	if len(daily) != 1 || daily[0].Prompts != 5 || daily[0].PromptLength != -1024 ||
+		daily[0].Compactions != 1 || daily[0].CompactionPreTokens != 0 {
+		t.Fatalf("daily summary = %+v, want 5 prompts, prompt_length -1024, 1 compaction and pre_tokens 0", daily)
 	}
 
 	saturated := openTelemetryTestDB(t)
@@ -1425,9 +1435,10 @@ func TestStoreBatchNumericInt64RangeAndSaturation(t *testing.T) {
 	}
 }
 
-// TestStoreBatchFloatSummationSequential confirms the store still adds float
-// duration attributes sequentially, unlike the compensated SQLite SUM used by
-// the numeric summary backfill.
+// TestStoreBatchFloatSummationSequential confirms the store still sums float
+// duration attributes sequentially within a batch and then adds the batch
+// delta to the stored row, unlike the compensated SQLite SUM used by the
+// numeric summary backfill.
 func TestStoreBatchFloatSummationSequential(t *testing.T) {
 	t.Parallel()
 	handle := openTelemetryTestDB(t)

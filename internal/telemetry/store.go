@@ -817,6 +817,10 @@ func attrJSONFloatValue(attrs map[string]any, name string) (float64, bool) {
 	return value, true
 }
 
+// maxDecimalSignificantDigits bounds numeric strings to values where SQLite's
+// text-to-REAL conversion matches strconv.ParseFloat.
+const maxDecimalSignificantDigits = 19
+
 func parseDecimalNumberString(text string) (float64, bool) {
 	if text == "" {
 		return 0, false
@@ -826,18 +830,28 @@ func parseDecimalNumberString(text string) (float64, bool) {
 		i++
 	}
 	digits := 0
-	for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+	significant := 0
+	started := false
+	consumeDigit := func() {
+		if text[i] != '0' {
+			started = true
+		}
+		if started {
+			significant++
+		}
 		i++
 		digits++
+	}
+	for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+		consumeDigit()
 	}
 	if i < len(text) && text[i] == '.' {
 		i++
 		for i < len(text) && text[i] >= '0' && text[i] <= '9' {
-			i++
-			digits++
+			consumeDigit()
 		}
 	}
-	if digits == 0 {
+	if digits == 0 || significant > maxDecimalSignificantDigits {
 		return 0, false
 	}
 	if i < len(text) && (text[i] == 'e' || text[i] == 'E') {

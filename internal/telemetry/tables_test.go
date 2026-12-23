@@ -1736,6 +1736,18 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	seedBackfillEvent(t, old, run6, 6, 14, "tool_result", base6.Add(102*time.Minute), `{"tool_name":"Read","duration_ms":"20"}`)
 	seedBackfillEvent(t, old, run6, 6, 15, "tool_result", base6.Add(103*time.Minute), `{"tool_name":"Bash","duration_ms":"30"}`)
 
+	// Day 7: daily and raw per-tool totals match, and a stored zero-call Bash
+	// row has no raw events. Only the stored-to-raw guard ignores zero-call
+	// rows, so the matching Read duration is recomputed while Bash keeps its
+	// stored duration.
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 6, Day: "2026-12-07", FirstAt: base6.Add(120 * time.Minute), LastAt: base6.Add(130 * time.Minute), ToolCalls: 2,
+	})
+	seedNumericTool(t, old, 6, "2026-12-07", "Read", 2, 1111.1)
+	seedNumericTool(t, old, 6, "2026-12-07", "Bash", 0, 2222.2)
+	seedBackfillEvent(t, old, run6, 6, 16, "tool_result", base6.Add(121*time.Minute), `{"tool_name":"Read","duration_ms":"10"}`)
+	seedBackfillEvent(t, old, run6, 6, 17, "tool_result", base6.Add(122*time.Minute), `{"tool_name":"Read","duration_ms":"20"}`)
+
 	// Session 7: missing raw events and partially deleted raw events keep the
 	// stored summaries because counts no longer match.
 	base7 := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
@@ -1795,7 +1807,8 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	seedBackfillEvent(t, old, run10, 10, 1, "user_prompt", base10.Add(5*time.Minute), `{"prompt_length":"10"}`)
 	seedBackfillEvent(t, old, run10, 10, 2, "user_prompt", base10.Add(15*time.Minute), `{"prompt_length":"20"}`)
 
-	// Session 11: an already correct row stays unchanged.
+	// Session 11: an already correct row with exactly representable values
+	// stays unchanged.
 	base11 := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
 	run11 := seedBackfillRun(t, old, 11, base11)
 	seedNumericDaily(t, old, numericDailySeed{
@@ -1842,6 +1855,24 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 		Prompts: 1, PromptLength: 2222,
 	})
 	seedBackfillEvent(t, old, run13, 13, 1, "user_prompt", base13.Add(35*time.Minute), `{"prompt_length":"55"}`)
+
+	// Session 14: a malformed first_at skips the whole session. The valid second
+	// day has a matching raw event that would update it without the first_at
+	// invalid-interval guard, so removing that clause changes the day.
+	base14 := time.Date(2026, 12, 22, 23, 0, 0, 0, time.UTC)
+	run14 := seedBackfillRun(t, old, 14, base14)
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 14, Day: "2026-12-01", FirstAt: base14, LastAt: base14.Add(10 * time.Minute),
+		Prompts: 1, PromptLength: 1111,
+	})
+	seedNumericDaily(t, old, numericDailySeed{
+		SessionID: 14, Day: "2026-12-02", FirstAt: base14.Add(20 * time.Minute), LastAt: base14.Add(30 * time.Minute),
+		Prompts: 1, PromptLength: 2222,
+	})
+	if err := old.Exec(`UPDATE telemetry_daily SET first_at = 'not-a-time' WHERE session_id = 14 AND day = '2026-12-01'`).Error; err != nil {
+		t.Fatalf("corrupt daily first_at timestamp: %v", err)
+	}
+	seedBackfillEvent(t, old, run14, 14, 1, "user_prompt", base14.Add(25*time.Minute), `{"prompt_length":"77"}`)
 
 	// Token rows use sentinel values different from raw recomputation and must
 	// survive both the upgrade and a rerun of the numeric migration unchanged.
@@ -1918,6 +1949,7 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 		{SessionID: 6, Day: "2026-12-04"}:  {},
 		{SessionID: 6, Day: "2026-12-05"}:  {},
 		{SessionID: 6, Day: "2026-12-06"}:  {},
+		{SessionID: 6, Day: "2026-12-07"}:  {},
 		{SessionID: 7, Day: "2026-12-01"}:  {PromptLength: 111, CompactionPreTokens: 222, CompactionPostTokens: 333, SubagentDurationMS: 444.5},
 		{SessionID: 7, Day: "2026-12-02"}:  {PromptLength: 666, CompactionPreTokens: 777, CompactionPostTokens: 888, SubagentDurationMS: 999.5},
 		{SessionID: 8, Day: "2026-12-01"}:  {PromptLength: 123},
@@ -1929,6 +1961,8 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 		{SessionID: 12, Day: "2026-12-02"}: {PromptLength: 5678},
 		{SessionID: 13, Day: "2026-12-01"}: {PromptLength: 1111},
 		{SessionID: 13, Day: "2026-12-02"}: {PromptLength: 2222},
+		{SessionID: 14, Day: "2026-12-01"}: {PromptLength: 1111},
+		{SessionID: 14, Day: "2026-12-02"}: {PromptLength: 2222},
 	}
 	wantTools := map[backfillToolKey]numericToolValue{
 		{SessionID: 1, Day: "2026-12-01", ToolName: "Read"}:  {Calls: 3, DurationMS: 20},
@@ -1945,6 +1979,8 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 		{SessionID: 6, Day: "2026-12-05", ToolName: "Bash"}:  {Calls: 2, DurationMS: 666.6},
 		{SessionID: 6, Day: "2026-12-06", ToolName: "Read"}:  {Calls: 2, DurationMS: 777.7},
 		{SessionID: 6, Day: "2026-12-06", ToolName: "Bash"}:  {Calls: 0, DurationMS: 888.8},
+		{SessionID: 6, Day: "2026-12-07", ToolName: "Read"}:  {Calls: 2, DurationMS: 30},
+		{SessionID: 6, Day: "2026-12-07", ToolName: "Bash"}:  {Calls: 0, DurationMS: 2222.2},
 		{SessionID: 7, Day: "2026-12-01", ToolName: "Read"}:  {Calls: 2, DurationMS: 555.5},
 		{SessionID: 7, Day: "2026-12-02", ToolName: "Read"}:  {Calls: 2, DurationMS: 123.4},
 		{SessionID: 11, Day: "2026-12-01", ToolName: "Read"}: {Calls: 1, DurationMS: 3.5},
@@ -1993,16 +2029,16 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 	seedBackfillEvent(t, handle, run1, 1, 11, "tool_result", start.Add(time.Second), `{"tool_name":"Read","duration_ms":".5"}`)
 	seedBackfillEvent(t, handle, run1, 1, 12, "tool_result", start.Add(2*time.Second), `{"tool_name":123,"duration_ms":"1e2"}`)
 
-	// Session 2: invalid, boolean, empty, array, object and non-finite values
-	// are treated as absent and contribute zero.
+	// Session 2: invalid, boolean, empty, array, object, non-finite and
+	// overlong decimal values are treated as absent and contribute zero.
 	run2 := seedBackfillRun(t, handle, 2, time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC))
 	start2 := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
 	seedNumericDaily(t, handle, numericDailySeed{
 		SessionID: 2, Day: "2026-12-01", FirstAt: start2, LastAt: start2.Add(20 * time.Minute),
-		Prompts: 6, PromptLength: 999, Compactions: 3, CompactionPre: 999, CompactionPost: 999,
-		Subagents: 3, SubagentDurationMS: 999, ToolCalls: 2,
+		Prompts: 8, PromptLength: 999, Compactions: 3, CompactionPre: 999, CompactionPost: 999,
+		Subagents: 4, SubagentDurationMS: 999, ToolCalls: 3,
 	})
-	seedNumericTool(t, handle, 2, "2026-12-01", "Read", 2, 999)
+	seedNumericTool(t, handle, 2, "2026-12-01", "Read", 3, 999)
 	session2Events := []struct {
 		name  string
 		attrs string
@@ -2021,33 +2057,41 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 		{"subagent_completed", `{"duration_ms":"1e400"}`},
 		{"tool_result", `{"tool_name":"Read","duration_ms":false}`},
 		{"tool_result", `{"tool_name":"Read","duration_ms":"Infinity"}`},
+		{"user_prompt", `{"prompt_length":"1.0000000000000000000"}`},
+		{"user_prompt", `{"prompt_length":"0.49999999999999997225"}`},
+		{"subagent_completed", `{"duration_ms":"0.49999999999999997225"}`},
+		{"tool_result", `{"tool_name":"Read","duration_ms":"0.49999999999999997225"}`},
 	}
 	for i, ev := range session2Events {
 		seedBackfillEvent(t, handle, run2, 2, int64(i+1), ev.name, start2.Add(time.Duration(i+1)*time.Minute), ev.attrs)
 	}
 
-	// Session 3: signed exponents are accepted, rejected underscore and hex
-	// forms contribute zero, and half-boundary rounding matches math.Round.
+	// Session 3: signed positive and negative exponents are observably
+	// accepted, observable rejected underscore and hex forms contribute zero,
+	// half-boundary rounding matches math.Round with the positive and negative
+	// boundaries in separate columns so they cannot cancel, and strings at the
+	// 19-significant-digit limit are accepted while longer strings are absent.
 	run3 := seedBackfillRun(t, handle, 3, time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
 	start3 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	seedNumericDaily(t, handle, numericDailySeed{
 		SessionID: 3, Day: "2026-12-01", FirstAt: start3, LastAt: start3.Add(80 * time.Second),
-		Prompts: 8, PromptLength: 999, Compactions: 2, CompactionPre: 999, CompactionPost: 999,
+		Prompts: 9, PromptLength: 999, Compactions: 2, CompactionPre: 999, CompactionPost: 999,
 	})
 	session3Events := []struct {
 		name  string
 		attrs string
 	}{
 		{"user_prompt", `{"prompt_length":"1e+2"}`},
-		{"user_prompt", `{"prompt_length":"1e-2"}`},
+		{"user_prompt", `{"prompt_length":"5e-1"}`},
 		{"user_prompt", `{"prompt_length":"0.49999999999999994"}`},
-		{"user_prompt", `{"prompt_length":"-0.49999999999999994"}`},
 		{"user_prompt", `{"prompt_length":"1.4999999999999998"}`},
-		{"user_prompt", `{"prompt_length":"1_000"}`},
+		{"user_prompt", `{"prompt_length":"4_0"}`},
 		{"user_prompt", `{"prompt_length":"0x1p4"}`},
 		{"user_prompt", `{"prompt_length":"1e1_0"}`},
-		{"compaction", `{"pre_tokens":"1e+2","post_tokens":"-1e-2"}`},
-		{"compaction", `{"pre_tokens":"1_000","post_tokens":"0x1.8p1"}`},
+		{"user_prompt", `{"prompt_length":"0.4999999999999999723"}`},
+		{"user_prompt", `{"prompt_length":"0.49999999999999997225"}`},
+		{"compaction", `{"pre_tokens":"1e+2","post_tokens":"-5e-1"}`},
+		{"compaction", `{"pre_tokens":"-0.49999999999999994","post_tokens":"0x1.8p1"}`},
 	}
 	for i, ev := range session3Events {
 		seedBackfillEvent(t, handle, run3, 3, int64(i+1), ev.name, start3.Add(time.Duration(i)*time.Second), ev.attrs)
@@ -2111,17 +2155,71 @@ func TestNumericSummaryBackfillMigrationBoundaries(t *testing.T) {
 	wantDaily := map[backfillDayKey]numericSummaryValue{
 		{SessionID: 1, Day: "2026-12-01"}: {PromptLength: 102, CompactionPreTokens: -2, CompactionPostTokens: 128, SubagentDurationMS: 87.5},
 		{SessionID: 2, Day: "2026-12-01"}: {},
-		{SessionID: 3, Day: "2026-12-01"}: {PromptLength: 101, CompactionPreTokens: 100, CompactionPostTokens: 0},
+		{SessionID: 3, Day: "2026-12-01"}: {PromptLength: 103, CompactionPreTokens: 100, CompactionPostTokens: -1},
 		{SessionID: 4, Day: "2026-12-01"}: {PromptLength: -1024, CompactionPreTokens: math.MaxInt64, CompactionPostTokens: math.MinInt64},
 		{SessionID: 5, Day: "2026-12-01"}: {SubagentDurationMS: 0.6},
 	}
 	wantTools := map[backfillToolKey]numericToolValue{
 		{SessionID: 1, Day: "2026-12-01", ToolName: "Read"}: {Calls: 2, DurationMS: 1},
 		{SessionID: 1, Day: "2026-12-01", ToolName: ""}:     {Calls: 1, DurationMS: 100},
-		{SessionID: 2, Day: "2026-12-01", ToolName: "Read"}: {Calls: 2, DurationMS: 0},
+		{SessionID: 2, Day: "2026-12-01", ToolName: "Read"}: {Calls: 3, DurationMS: 0},
 		{SessionID: 5, Day: "2026-12-01", ToolName: "Read"}: {Calls: 3, DurationMS: 0.6},
 	}
 	assertNumericSummaries(t, handle, wantDaily, wantTools)
+}
+
+// TestNumericStringPrecisionParity checks decimal strings at and beyond the
+// 19-significant-digit limit produce the same values through Go parsing and
+// the 0005 migration for integer prompts, floating subagent durations and
+// floating tool durations.
+func TestNumericStringPrecisionParity(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	start := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		text      string
+		wantFloat float64
+		wantInt   int64
+		wantOK    bool
+	}{
+		{name: "19 significant digits", text: "0.4999999999999999723", wantFloat: 0.5, wantInt: 1, wantOK: true},
+		{name: "20 significant digits half boundary", text: "0.49999999999999997225", wantFloat: 0, wantInt: 0, wantOK: false},
+		{name: "20 significant digits trailing zero", text: "1.0000000000000000000", wantFloat: 0, wantInt: 0, wantOK: false},
+	}
+	for i, tc := range cases {
+		sid := int64(i + 1)
+		runID := seedBackfillRun(t, handle, sid, start)
+		seedNumericDaily(t, handle, numericDailySeed{
+			SessionID: sid, Day: "2026-12-01", FirstAt: start, LastAt: start.Add(time.Minute),
+			Prompts: 1, PromptLength: 999, Subagents: 1, SubagentDurationMS: 999, ToolCalls: 1,
+		})
+		seedNumericTool(t, handle, sid, "2026-12-01", "Read", 1, 999)
+		seedBackfillEvent(t, handle, runID, sid, 1, "user_prompt", start.Add(10*time.Second), `{"prompt_length":"`+tc.text+`"}`)
+		seedBackfillEvent(t, handle, runID, sid, 2, "subagent_completed", start.Add(20*time.Second), `{"duration_ms":"`+tc.text+`"}`)
+		seedBackfillEvent(t, handle, runID, sid, 3, "tool_result", start.Add(30*time.Second), `{"tool_name":"Read","duration_ms":"`+tc.text+`"}`)
+	}
+	if err := handle.Exec(loadMigrationFiles(t)["0005_recompute_numeric_summaries.sql"]).Error; err != nil {
+		t.Fatalf("run numeric summary migration: %v", err)
+	}
+	daily, tools := numericSummaryMaps(t, handle)
+	for i, tc := range cases {
+		sid := int64(i + 1)
+		attrs := map[string]any{"value": tc.text}
+		gotFloat, gotOK := attrFloatValue(attrs, "value")
+		if gotFloat != tc.wantFloat || gotOK != tc.wantOK || attrInt(attrs, "value") != tc.wantInt {
+			t.Errorf("%s Go parsing = (float %v, ok %v, int %d), want (%v, %v, %d)",
+				tc.name, gotFloat, gotOK, attrInt(attrs, "value"), tc.wantFloat, tc.wantOK, tc.wantInt)
+		}
+		dk := backfillDayKey{SessionID: sid, Day: "2026-12-01"}
+		if got := daily[dk]; got.PromptLength != tc.wantInt || got.SubagentDurationMS != tc.wantFloat {
+			t.Errorf("%s SQL daily = %+v, want prompt %d and subagent duration %v", tc.name, got, tc.wantInt, tc.wantFloat)
+		}
+		tk := backfillToolKey{SessionID: sid, Day: "2026-12-01", ToolName: "Read"}
+		if got := tools[tk]; got.DurationMS != tc.wantFloat {
+			t.Errorf("%s SQL tool = %+v, want duration %v", tc.name, got, tc.wantFloat)
+		}
+	}
 }
 
 // TestNumericSummaryBackfillMigrationEmptyDatabase checks running the numeric

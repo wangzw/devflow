@@ -773,7 +773,8 @@ func TestReplayReadsEmptyInputsAndCallerTransaction(t *testing.T) {
 // TestBucketsFractionalBoundariesAndWholeSecondWidths checks exact per-bucket
 // counts and tokens around fractional from times, including width-1ns in
 // bucket 0 and width in bucket 1, widths not dividing a day, sub-second widths,
-// and cached attribute values shared by different event names.
+// cached attribute values shared by different event names, and string token
+// attributes remaining ignored in bucket token sums.
 func TestBucketsFractionalBoundariesAndWholeSecondWidths(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

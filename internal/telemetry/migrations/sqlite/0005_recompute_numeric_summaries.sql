@@ -5,15 +5,21 @@
 -- local timezone. Sessions with overlapping or invalid daily intervals and
 -- malformed raw event timestamps are skipped. Each summary column is updated
 -- only when the mapped event count matches the stored count, and tool durations
--- require daily and per-tool call counts to match both ways. Days whose raw
--- events are missing, partial or inconsistent keep their existing values.
--- Link and split token history is intentionally not rebuilt.
+-- require daily and per-tool call counts to match both ways; stored zero-call
+-- tool rows are ignored by the stored-to-raw count check. Days whose raw events
+-- are missing, partial or inconsistent keep their existing values. Integer
+-- summaries are unaffected by this difference, non-target columns and token
+-- tables stay unchanged, while floating duration sums can differ in the last
+-- bit because SQLite SUM uses compensated summation instead of Go's per-batch
+-- accumulation. Link and split token history is intentionally not rebuilt.
 --
 -- Numeric parsing mirrors attrFloatValue and attrInt: JSON numbers and finite
--- decimal numeric strings are accepted, invalid, boolean, empty and non-finite
--- values contribute zero, integer summaries reject values outside the int64
--- range and round half away from zero before saturating integer sums at the
--- int64 limits. SQLite SUM uses compensated summation for floating durations.
+-- decimal numeric strings with at most 19 significant mantissa digits (from
+-- the first nonzero digit through the end, excluding leading zeros, sign,
+-- decimal point and exponent) are accepted; invalid, boolean, empty, non-finite
+-- and longer strings contribute zero, integer summaries reject values outside
+-- the int64 range and round half away from zero before saturating integer sums
+-- at the int64 limits.
 
 DROP TABLE IF EXISTS temp._telemetry_numeric_skipped_sessions;
 DROP TABLE IF EXISTS temp._telemetry_numeric_mapped;
@@ -258,6 +264,7 @@ validated AS (
              AND replace(mantissa, '.', '') <> ''
              AND replace(mantissa, '.', '') NOT GLOB '*[^0-9]*'
              AND length(mantissa) - length(replace(mantissa, '.', '')) <= 1
+             AND length(ltrim(replace(mantissa, '.', ''), '0')) <= 19
              AND (
                 exponent_pos = 0
                 OR (
@@ -517,6 +524,8 @@ WHERE EXISTS (
           AND (t.calls IS NULL OR t.calls != b2.calls)
     )
   AND NOT EXISTS (
+        -- Stored zero-call rows are ignored in the reverse check and keep
+        -- their duration because the update requires a matching raw group.
         SELECT 1
         FROM telemetry_daily_tools AS t
         WHERE t.session_id = d.session_id
