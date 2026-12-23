@@ -48,6 +48,7 @@ const (
 	childLeakStatusEnv      = "DEVFLOW_L3_CHILD_LEAK_STATUS"
 	childLeakFixtureEnv     = "DEVFLOW_L3_CHILD_LEAK_FIXTURE"
 	childLeakAbortEnv       = "DEVFLOW_L3_CHILD_LEAK_ABORT"
+	childLeakGateEnv        = "DEVFLOW_L3_CHILD_LEAK_GATE"
 )
 
 type processStartRetryMode int
@@ -473,12 +474,13 @@ func (f *processFixture) startProcess(t testing.TB, extraEnv []string, args ...s
 	p.doneCtx, p.cancelDone = context.WithCancel(context.Background())
 	cmd.Stdout = &p.stdout
 	cmd.Stderr = &p.stderr
-	if err := cmd.Start(); err != nil {
+	wait, err := startCommandWithParentDeath(cmd)
+	if err != nil {
 		p.cancelDone()
 		t.Fatalf("start devflow %v: %v", args, err)
 	}
 	go func() {
-		_ = cmd.Wait()
+		_ = <-wait
 		state := cmd.ProcessState
 		var sig syscall.Signal
 		if waitStatus, ok := state.Sys().(syscall.WaitStatus); ok && waitStatus.Signaled() {
@@ -490,6 +492,38 @@ func (f *processFixture) startProcess(t testing.TB, extraEnv []string, args ...s
 		p.cancelDone()
 	}()
 	return p
+}
+
+// startCommandWithParentDeath starts cmd on an OS thread locked for the child
+// lifetime so a Linux parent-death signal is tied to a thread that outlives the
+// child. The returned channel receives cmd.Wait's error once the child exits.
+func startCommandWithParentDeath(cmd *exec.Cmd) (<-chan error, error) {
+	configureParentDeath(cmd)
+	started := make(chan error, 1)
+	done := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := cmd.Start(); err != nil {
+			started <- err
+			return
+		}
+		started <- nil
+		done <- cmd.Wait()
+	}()
+	if err := <-started; err != nil {
+		return nil, err
+	}
+	return done, nil
+}
+
+// runCommandWithParentDeath runs cmd synchronously on an OS thread locked until
+// the command exits, with the platform parent-death signal configured.
+func runCommandWithParentDeath(cmd *exec.Cmd) ([]byte, error) {
+	configureParentDeath(cmd)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	return cmd.CombinedOutput()
 }
 
 func (f *processFixture) startServe(t testing.TB) *testProcess {
@@ -1163,7 +1197,7 @@ func newL3ChildTestCommand(ctx context.Context, testPattern string, testArgs, ex
 }
 
 func runL3ChildTestCommand(ctx context.Context, testPattern string, testArgs, extraEnv []string) ([]byte, error) {
-	return newL3ChildTestCommand(ctx, testPattern, testArgs, extraEnv).CombinedOutput()
+	return runCommandWithParentDeath(newL3ChildTestCommand(ctx, testPattern, testArgs, extraEnv))
 }
 
 func runL3ChildTest(t testing.TB, testName string, extraEnv ...string) string {
@@ -1396,6 +1430,18 @@ func TestL3ChildLeakProbe(t *testing.T) {
 	if err := os.WriteFile(os.Getenv(childLeakStatusEnv), []byte(status), 0o600); err != nil {
 		t.Fatalf("writing child leak status: %v", err)
 	}
+	if gatePath := os.Getenv(childLeakGateEnv); gatePath != "" {
+		gateDeadline := time.Now().Add(processChildStatusTimeout)
+		for {
+			if _, err := os.Stat(gatePath); err == nil {
+				break
+			}
+			if !time.Now().Before(gateDeadline) {
+				t.Fatalf("waiting for parent release gate %s exceeded %s", gatePath, processChildStatusTimeout)
+			}
+			time.Sleep(processPollInterval)
+		}
+	}
 	switch os.Getenv(childLeakAbortEnv) {
 	case "os-exit":
 		os.Exit(1)
@@ -1426,11 +1472,10 @@ func TestChildTestTimeoutKillsDevflowProcessGroup(t *testing.T) {
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	if err := cmd.Start(); err != nil {
+	done, err := startCommandWithParentDeath(cmd)
+	if err != nil {
 		t.Fatalf("starting child leak probe: %v", err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 
 	var pid int
 	var address string
@@ -1580,11 +1625,14 @@ func TestDevflowServeStopsWhenParentTestProcessDies(t *testing.T) {
 				reuseTestBinaryEnv + "=" + testDevflowBinary,
 				"TMPDIR=" + childTemp,
 			}
+			gatePath := ""
 			if tc.fixture != "" {
 				env = append(env, childLeakFixtureEnv+"="+tc.fixture)
 			}
 			if tc.abort != "" {
 				env = append(env, childLeakAbortEnv+"="+tc.abort)
+				gatePath = filepath.Join(filepath.Dir(statusPath), "release")
+				env = append(env, childLeakGateEnv+"="+gatePath)
 			}
 			cmd := newL3ChildTestCommand(ctx, "^TestL3ChildLeakProbe$", []string{"-test.count=1", "-test.v"}, env)
 			if tc.cancelKillsOnly {
@@ -1602,11 +1650,10 @@ func TestDevflowServeStopsWhenParentTestProcessDies(t *testing.T) {
 			var out bytes.Buffer
 			cmd.Stdout = &out
 			cmd.Stderr = &out
-			if err := cmd.Start(); err != nil {
+			done, err := startCommandWithParentDeath(cmd)
+			if err != nil {
 				t.Fatalf("starting child leak probe: %v", err)
 			}
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
 			childExited := false
 			waitChild := func(timeout time.Duration) bool {
 				if childExited {
@@ -1668,6 +1715,11 @@ func TestDevflowServeStopsWhenParentTestProcessDies(t *testing.T) {
 					address, err, tailProcessOutput(out.String()))
 			}
 			_ = conn.Close()
+			if gatePath != "" {
+				if err := os.WriteFile(gatePath, []byte("release\n"), 0o600); err != nil {
+					t.Fatalf("releasing child leak probe: %v", err)
+				}
+			}
 
 			tc.terminate(t, cmd, cancel)
 			if !waitChild(processExitTimeout) {

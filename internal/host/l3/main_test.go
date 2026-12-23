@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 	args = append(args, "-o", binary, "./cmd/devflow")
 	cmd := exec.Command("go", args...)
 	cmd.Dir = repositoryRoot()
-	if out, buildErr := cmd.CombinedOutput(); buildErr != nil {
+	if out, buildErr := runCommandWithParentDeath(cmd); buildErr != nil {
 		fmt.Fprintf(os.Stderr, "build cmd/devflow: %v\n%s", buildErr, out)
 		_ = os.RemoveAll(dir)
 		os.Exit(1)
