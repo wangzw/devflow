@@ -825,3 +825,86 @@ func TestTypesErrorBodyPayloads(t *testing.T) {
 		t.Errorf("ConflictErrorBody decoded = %+v", decoded)
 	}
 }
+
+type frozenStructField struct {
+	name string
+	typ  reflect.Type
+	tag  string
+}
+
+func assertFrozenStructFields(t *testing.T, name string, typ reflect.Type, want []frozenStructField) {
+	t.Helper()
+	if typ.Kind() != reflect.Struct {
+		t.Fatalf("%s kind = %v, want struct", name, typ.Kind())
+	}
+	if typ.NumField() != len(want) {
+		t.Errorf("%s has %d fields, want %d", name, typ.NumField(), len(want))
+	}
+	for i, expected := range want {
+		if i >= typ.NumField() {
+			t.Errorf("%s lacks field %d %s", name, i, expected.name)
+			continue
+		}
+		field := typ.Field(i)
+		if field.Name != expected.name || field.Type != expected.typ {
+			t.Errorf("%s field %d = %s %v, want %s %v", name, i, field.Name, field.Type, expected.name, expected.typ)
+		}
+		if gotTag := field.Tag.Get("json"); gotTag != expected.tag {
+			t.Errorf("%s.%s json tag = %q, want %q", name, field.Name, gotTag, expected.tag)
+		}
+	}
+}
+
+// TestEventStructFreeze freezes the I-11 Event union field set and JSON tags.
+func TestEventStructFreeze(t *testing.T) {
+	assertFrozenStructFields(t, "Event", reflect.TypeOf(Event{}), []frozenStructField{
+		{"ID", reflect.TypeOf(int64(0)), "id"},
+		{"Type", reflect.TypeOf(""), "type"},
+		{"At", reflect.TypeOf(time.Time{}), "at"},
+		{"Target", reflect.TypeOf(""), "target"},
+		{"SchemaVersion", reflect.TypeOf(int(0)), "schema_version"},
+		{"SegmentID", reflect.TypeOf(int64(0)), "segment_id,omitempty"},
+		{"Kind", reflect.TypeOf(""), "kind,omitempty"},
+		{"Branch", reflect.TypeOf(""), "branch,omitempty"},
+		{"Base", reflect.TypeOf(""), "base,omitempty"},
+		{"Head", reflect.TypeOf(""), "head,omitempty"},
+		{"Tag", reflect.TypeOf(""), "tag,omitempty"},
+		{"RequestedBy", reflect.TypeOf(""), "requested_by,omitempty"},
+		{"Reason", reflect.TypeOf(""), "reason,omitempty"},
+		{"ReasonDetail", reflect.TypeOf(""), "reason_detail,omitempty"},
+		{"By", reflect.TypeOf(""), "by,omitempty"},
+		{"NextBase", reflect.TypeOf(""), "next_base,omitempty"},
+		{"VoidedSegments", reflect.TypeOf([]int64(nil)), "voided_segments,omitempty"},
+		{"RunIDs", reflect.TypeOf([]int64(nil)), "run_ids,omitempty"},
+		{"RunID", reflect.TypeOf(int64(0)), "run_id,omitempty"},
+		{"RunURL", reflect.TypeOf(""), "run_url,omitempty"},
+		{"Trigger", reflect.TypeOf(""), "trigger,omitempty"},
+		{"StartedAt", reflect.TypeOf(time.Time{}), "started_at,omitzero"},
+		{"EndedAt", reflect.TypeOf(time.Time{}), "ended_at,omitzero"},
+		{"Verdict", reflect.TypeOf(""), "verdict,omitempty"},
+		{"Conclusion", reflect.TypeOf(""), "conclusion,omitempty"},
+		{"FailedJobs", reflect.TypeOf([]string(nil)), "failed_jobs,omitempty"},
+		{"FailedTests", reflect.TypeOf([]string(nil)), "failed_tests,omitempty"},
+		{"Failure", reflect.TypeOf((*FailureEvidence)(nil)), "failure,omitempty"},
+		{"AcceptedFailure", reflect.TypeOf(false), "accepted_failure,omitempty"},
+		{"LandedAt", reflect.TypeOf(time.Time{}), "landed_at,omitzero"},
+		{"DurationSeconds", reflect.TypeOf(int64(0)), "duration_seconds,omitempty"},
+		{"Since", reflect.TypeOf(time.Time{}), "since,omitzero"},
+		{"ClosedAt", reflect.TypeOf(time.Time{}), "closed_at,omitzero"},
+		{"Failing", reflect.TypeOf([]FailureCheck(nil)), "failing,omitempty"},
+		{"LastPassed", reflect.TypeOf(""), "last_passed,omitempty"},
+		{"FixedBy", reflect.TypeOf((*FixedBy)(nil)), "fixed_by,omitempty"},
+		{"PreviousHead", reflect.TypeOf(""), "previous_head,omitempty"},
+		{"NewHead", reflect.TypeOf(""), "new_head,omitempty"},
+		{"LastHead", reflect.TypeOf(""), "last_head,omitempty"},
+		{"BlockedBy", reflect.TypeOf(""), "blocked_by,omitempty"},
+		{"Detail", reflect.TypeOf(""), "detail,omitempty"},
+		{"Open", reflect.TypeOf(int(0)), "open,omitempty"},
+		{"Capacity", reflect.TypeOf(int(0)), "capacity,omitempty"},
+	})
+	for _, internal := range []string{"SegmentBranch", "SegmentHead", "SegmentSessionID", "ActorSessionID"} {
+		if _, ok := reflect.TypeOf(Event{}).FieldByName(internal); ok {
+			t.Errorf("Event exposes internal field %s", internal)
+		}
+	}
+}

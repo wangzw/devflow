@@ -1,6 +1,8 @@
 package train
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"reflect"
@@ -570,5 +572,71 @@ func TestSourceBounds(t *testing.T) {
 		if beforeEvents != afterEvents || beforeTargets != afterTargets {
 			t.Errorf("table counts changed: events %d->%d targets %d->%d", beforeEvents, afterEvents, beforeTargets, afterTargets)
 		}
+	})
+}
+
+// TestSourceEventsInterfaceFreeze freezes the I-08 ManagerService method set and the source and read shape structs.
+func TestSourceEventsInterfaceFreeze(t *testing.T) {
+	t.Run("ManagerService method set", func(t *testing.T) {
+		typ := reflect.TypeOf((*ManagerService)(nil)).Elem()
+		if typ.Kind() != reflect.Interface {
+			t.Fatalf("ManagerService kind = %v, want interface", typ.Kind())
+		}
+		want := map[string]reflect.Type{
+			"Start":        reflect.TypeOf((func(context.Context) error)(nil)),
+			"Stop":         reflect.TypeOf((func(context.Context) error)(nil)),
+			"Resolve":      reflect.TypeOf((func(context.Context, string) (*Service, error))(nil)),
+			"SourceEvents": reflect.TypeOf((func(*gorm.DB, int64, int) ([]SourceEvent, error))(nil)),
+			"SourceBounds": reflect.TypeOf((func(*gorm.DB) (int64, int64, error))(nil)),
+			"Subscribe":    reflect.TypeOf((func() <-chan struct{})(nil)),
+		}
+		if typ.NumMethod() != len(want) {
+			t.Errorf("ManagerService method count = %d, want %d", typ.NumMethod(), len(want))
+		}
+		for name, wantType := range want {
+			method, ok := typ.MethodByName(name)
+			if !ok {
+				t.Errorf("ManagerService lacks method %s", name)
+				continue
+			}
+			if method.Type != wantType {
+				t.Errorf("ManagerService.%s type = %v, want %v", name, method.Type, wantType)
+			}
+		}
+		var _ ManagerService = (*Manager)(nil)
+	})
+
+	t.Run("SourceEvent fields", func(t *testing.T) {
+		assertFrozenStructFields(t, "SourceEvent", reflect.TypeOf(SourceEvent{}), []frozenStructField{
+			{"ID", reflect.TypeOf(int64(0)), ""},
+			{"Project", reflect.TypeOf(external.ProjectID(0)), ""},
+			{"Target", reflect.TypeOf(""), ""},
+			{"Type", reflect.TypeOf(""), ""},
+			{"At", reflect.TypeOf(time.Time{}), ""},
+			{"Payload", reflect.TypeOf(json.RawMessage(nil)), ""},
+			{"SegmentID", reflect.TypeOf(int64(0)), ""},
+			{"SegmentBranch", reflect.TypeOf(""), ""},
+			{"SegmentHead", reflect.TypeOf(""), ""},
+			{"SegmentSessionID", reflect.TypeOf(session.SessionID(0)), ""},
+			{"ActorSessionID", reflect.TypeOf(session.SessionID(0)), ""},
+		})
+	})
+
+	t.Run("EventsQuery fields", func(t *testing.T) {
+		assertFrozenStructFields(t, "EventsQuery", reflect.TypeOf(EventsQuery{}), []frozenStructField{
+			{"Target", reflect.TypeOf(""), ""},
+			{"Since", reflect.TypeOf((*int64)(nil)), ""},
+			{"Wait", reflect.TypeOf(time.Duration(0)), ""},
+			{"Limit", reflect.TypeOf(int(0)), ""},
+			{"Until", reflect.TypeOf((*int64)(nil)), ""},
+		})
+	})
+
+	t.Run("EventsPage fields", func(t *testing.T) {
+		assertFrozenStructFields(t, "EventsPage", reflect.TypeOf(EventsPage{}), []frozenStructField{
+			{"Events", reflect.TypeOf([]Event(nil)), ""},
+			{"NextCursor", reflect.TypeOf(int64(0)), ""},
+			{"HasMore", reflect.TypeOf(false), ""},
+		})
 	})
 }
