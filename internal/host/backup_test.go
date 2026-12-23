@@ -17,6 +17,9 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
+	sqlite "github.com/vislake/speed/pkg/db/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func backupTestDSN(path string, pragmas ...string) string {
@@ -28,11 +31,21 @@ func backupTestDSN(path string, pragmas ...string) string {
 	return dsn
 }
 
+func backupTestOpenPool(path string, pragmas ...string) (*sql.DB, error) {
+	handle, err := gorm.Open(sqlite.Dialector(backupTestDSN(path, pragmas...)), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return handle.DB()
+}
+
 func backupTestOpen(t *testing.T, path string, pragmas ...string) *sql.DB {
 	t.Helper()
-	conn, err := sql.Open("speed-db-sqlite", backupTestDSN(path, pragmas...))
+	conn, err := backupTestOpenPool(path, pragmas...)
 	if err != nil {
-		t.Fatalf("sql.Open(%q): %v", path, err)
+		t.Fatalf("opening database %q: %v", path, err)
 	}
 	conn.SetMaxOpenConns(1)
 	return conn
@@ -51,7 +64,7 @@ func backupTestSeed(t *testing.T, path string) {
 }
 
 func backupTestQueryNames(path string) ([]string, error) {
-	conn, err := sql.Open("speed-db-sqlite", backupTestDSN(path, "busy_timeout(5000)"))
+	conn, err := backupTestOpenPool(path, "busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}

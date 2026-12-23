@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +13,9 @@ import (
 	"time"
 
 	"github.com/vislake/speed/pkg/db"
-	_ "github.com/vislake/speed/pkg/db/sqlite"
+	sqlite "github.com/vislake/speed/pkg/db/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type backupFailure struct {
@@ -193,15 +194,24 @@ func backupVacuumInto(ctx context.Context, dbPath, targetPath string) error {
 	}
 	locator := url.URL{Scheme: "file", Path: dbPath}
 	dsn := locator.String() + "?_pragma=busy_timeout(5000)&_timezone=UTC"
-	conn, err := sql.Open("speed-db-sqlite", dsn)
+	handle, err := gorm.Open(sqlite.Dialector(dsn), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
 	if err != nil {
 		return err
 	}
-	conn.SetMaxOpenConns(1)
+	pool, err := handle.DB()
+	if err != nil {
+		return err
+	}
+	pool.SetMaxOpenConns(1)
 	//nolint:gosec // G202: SQLite VACUUM INTO takes the target path as a quoted SQL literal, not a bound parameter.
 	statement := "VACUUM INTO '" + strings.ReplaceAll(targetPath, "'", "''") + "'"
-	_, execErr := conn.ExecContext(ctx, statement)
-	closeErr := conn.Close()
+	_, execErr := pool.ExecContext(ctx, statement)
+	closeErr := pool.Close()
+	if execErr != nil && closeErr != nil {
+		return errors.Join(execErr, closeErr)
+	}
 	if execErr != nil {
 		return execErr
 	}
