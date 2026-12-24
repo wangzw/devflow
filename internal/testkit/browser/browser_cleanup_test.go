@@ -94,15 +94,21 @@ func cleanupHelperKeepOutstanding(t *testing.T, syncFile *os.File) {
 
 	// Keep the recordingTB cleanup unrun so its page stays an outstanding user while the kept process is closed repeatedly.
 	for i := 0; i < 2; i++ {
-		var recovered any
+		var (
+			closeErr  error
+			recovered any
+		)
 		func() {
 			defer func() {
 				recovered = recover()
 			}()
-			_ = closeKept()
+			closeErr = closeKept()
 		}()
 		if recovered != nil {
 			t.Fatalf("kept browser close call %d panicked: %v", i+1, recovered)
+		}
+		if closeErr == nil {
+			t.Fatalf("kept browser close call %d returned nil error while a test context still uses the browser", i+1)
 		}
 	}
 	writeCleanupSyncLine(t, syncFile, "closed")
@@ -334,6 +340,9 @@ func TestKeepCloseWithOutstandingUsersCleansUp(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupOwnedHelperBrowser(info)
 	})
+	if run.exitCode != 0 {
+		t.Fatalf("keep-outstanding helper failed with exit code %d; output:\n%s", run.exitCode, run.output)
+	}
 	if !run.hasLine("closed") {
 		t.Fatalf("kept browser close calls did not finish; output:\n%s", run.output)
 	}
@@ -347,6 +356,9 @@ func TestUnexpectedExitDuringMainCloseCleansUp(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupOwnedHelperBrowser(info)
 	})
+	if run.exitCode != 0 {
+		t.Fatalf("unexpected-exit helper failed with exit code %d; output:\n%s", run.exitCode, run.output)
+	}
 	if !run.hasLine("reported") {
 		t.Fatalf("unexpected-exit helper did not receive the browser exit report; output:\n%s", run.output)
 	}
