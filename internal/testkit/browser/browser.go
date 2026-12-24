@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -203,8 +204,13 @@ type browserProc struct {
 	shutdownOnce sync.Once
 	shutdownErr  error
 
-	mu    sync.Mutex
-	users map[*state]struct{}
+	mu           sync.Mutex
+	users        map[*state]struct{}
+	pendingClose bool
+
+	// exiting and closed are guarded by sharedBrowser.mu.
+	exiting bool
+	closed  bool
 }
 
 type startAttempt struct {
@@ -212,19 +218,31 @@ type startAttempt struct {
 	err  error
 }
 
-var sharedBrowser struct {
+var sharedBrowser = struct {
 	mu       sync.Mutex
 	current  *browserProc
 	starting *startAttempt
 	waiting  int
 	// keep leaves the current process running when its last context ends.
 	keep bool
+	// procs tracks every browser process of this test process until it has closed and stopped cleaning up.
+	procs map[*browserProc]struct{}
+	// changed is closed and replaced whenever procs changes so waiters can wait without polling.
+	changed chan struct{}
+}{
+	procs:   make(map[*browserProc]struct{}),
+	changed: make(chan struct{}),
+}
+
+func notifyProcsLocked() {
+	close(sharedBrowser.changed)
+	sharedBrowser.changed = make(chan struct{})
 }
 
 // Main runs the tests of m with the shared browser process kept open between tests, so tests that run one after another reuse one process instead of starting one each.
 // It closes the process after the last test and returns the exit code of m.Run, or 1 when the tests passed but closing the browser failed.
 func Main(m *testing.M) int {
-	closeKept := keepOpen()
+	closeKept := keepOpenForMain()
 	code := m.Run()
 	if err := closeKept(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to close the shared browser: %v\n", err)
@@ -235,29 +253,86 @@ func Main(m *testing.M) int {
 	return code
 }
 
-// keepOpen keeps the shared process running when its last context ends until the returned function is called; that function closes the process if no context uses it.
+// keepOpenForMain keeps the shared process open like keepOpen, but its close forces every shared process to stop even when leaked contexts never release.
+func keepOpenForMain() func() error {
+	sharedBrowser.mu.Lock()
+	sharedBrowser.keep = true
+	sharedBrowser.mu.Unlock()
+	return func() error {
+		return closeShared(true)
+	}
+}
+
+// keepOpen keeps the shared process running when its last context ends until the returned function is called; that function closes the process when no context uses it and otherwise records a pending close that the last context or Main finishes.
 func keepOpen() func() error {
 	sharedBrowser.mu.Lock()
 	sharedBrowser.keep = true
 	sharedBrowser.mu.Unlock()
 	return func() error {
+		return closeShared(false)
+	}
+}
+
+func closeShared(force bool) error {
+	sharedBrowser.mu.Lock()
+	sharedBrowser.keep = false
+	proc := sharedBrowser.current
+	inUse := 0
+	if proc != nil {
+		proc.mu.Lock()
+		inUse = len(proc.users)
+		if inUse > 0 {
+			proc.pendingClose = true
+		}
+		proc.mu.Unlock()
+	}
+	var toClose []*browserProc
+	if force {
+		for p := range sharedBrowser.procs {
+			if p.exiting {
+				continue
+			}
+			p.closing.Store(true)
+			toClose = append(toClose, p)
+		}
+		sharedBrowser.current = nil
+	} else if proc != nil && inUse == 0 {
+		sharedBrowser.current = nil
+		proc.closing.Store(true)
+		toClose = []*browserProc{proc}
+	}
+	sharedBrowser.mu.Unlock()
+
+	var errs []error
+	if !force && proc != nil && inUse > 0 {
+		errs = append(errs, fmt.Errorf("shared browser is still in use by %d test context(s)", inUse))
+	}
+	for _, p := range toClose {
+		if closeErr := p.shutdown(); closeErr != nil {
+			errs = append(errs, closeErr)
+		}
+	}
+	waitForExiting()
+	return errors.Join(errs...)
+}
+
+// waitForExiting waits until every process that closed, exited or is running the unexpected-exit handler has finished its cleanup.
+func waitForExiting() {
+	for {
 		sharedBrowser.mu.Lock()
-		sharedBrowser.keep = false
-		proc := sharedBrowser.current
-		idle := false
-		if proc != nil {
-			proc.mu.Lock()
-			idle = len(proc.users) == 0
-			proc.mu.Unlock()
-			if idle {
-				sharedBrowser.current = nil
+		pending := false
+		for p := range sharedBrowser.procs {
+			if p.exiting || p.closed || !p.alive() {
+				pending = true
+				break
 			}
 		}
+		changed := sharedBrowser.changed
 		sharedBrowser.mu.Unlock()
-		if !idle {
-			return nil
+		if !pending {
+			return
 		}
-		return proc.shutdown()
+		<-changed
 	}
 }
 
@@ -293,7 +368,7 @@ func New(t testing.TB, opts ...Option) context.Context {
 	if err := chromedp.Do(childCtx, steps...); err != nil {
 		st.markFinished()
 		_ = chromedp.Cancel(childCtx)
-		if releaseErr := releaseShared(proc, st); releaseErr != nil {
+		if releaseErr := releaseShared(proc, st, false, false); releaseErr != nil {
 			err = fmt.Errorf("%w; failed to close the shared browser: %w", err, releaseErr)
 		}
 		if proc.failed() {
@@ -308,12 +383,14 @@ func New(t testing.TB, opts ...Option) context.Context {
 		drainCtx, cancel := context.WithTimeout(childCtx, 2*time.Second)
 		_, _ = chromedp.Run(drainCtx, chromedp.Evaluate[int]("1"))
 		cancel()
+		failed := t.Failed()
+		terminating := panicking()
 		st.markFinished()
 		closeErr := chromedp.Cancel(childCtx)
 		if closeErr != nil && !proc.failed() {
 			t.Errorf("failed to close test page: %v", closeErr)
 		}
-		if err := releaseShared(proc, st); err != nil {
+		if err := releaseShared(proc, st, failed, terminating); err != nil {
 			t.Errorf("failed to close browser: %v", err)
 		}
 	})
@@ -363,6 +440,8 @@ func acquireShared(st *state) (*browserProc, error) {
 		sharedBrowser.starting = nil
 		if err == nil {
 			sharedBrowser.current = proc
+			sharedBrowser.procs[proc] = struct{}{}
+			notifyProcsLocked()
 			proc.addUser(st)
 			proc.watch()
 		}
@@ -378,25 +457,56 @@ func acquireShared(st *state) (*browserProc, error) {
 	return nil, startFailure(failures)
 }
 
-func releaseShared(proc *browserProc, st *state) error {
+func releaseShared(proc *browserProc, st *state, failed, terminating bool) error {
 	sharedBrowser.mu.Lock()
 	proc.mu.Lock()
 	delete(proc.users, st)
 	remaining := len(proc.users)
-	kept := false
-	if remaining == 0 && sharedBrowser.current == proc {
-		if sharedBrowser.keep {
-			kept = true
+	closeProc := false
+	switch {
+	case remaining == 0:
+		if sharedBrowser.current == proc {
+			if sharedBrowser.keep && !proc.pendingClose && !failed && !terminating {
+				// The kept process stays alive for the next test.
+			} else {
+				sharedBrowser.current = nil
+				closeProc = true
+			}
 		} else {
+			closeProc = true
+		}
+	case terminating:
+		// The test process is terminating through a panic, so clean up the process directory even if another context has not released yet.
+		if sharedBrowser.current == proc {
 			sharedBrowser.current = nil
 		}
+		closeProc = true
+	}
+	if closeProc {
+		proc.closing.Store(true)
 	}
 	proc.mu.Unlock()
 	sharedBrowser.mu.Unlock()
-	if remaining > 0 || kept {
+	if !closeProc {
 		return nil
 	}
 	return proc.shutdown()
+}
+
+// panicking reports whether the current goroutine is unwinding through a panic; testing runs cleanup functions while a panicking test unwinds.
+func panicking() bool {
+	pcs := make([]uintptr, 32)
+	n := goruntime.Callers(2, pcs)
+	frames := goruntime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "runtime.gopanic" {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 func startFailure(failures []error) error {
@@ -548,12 +658,34 @@ func (p *browserProc) watch() {
 	p.watchOnce.Do(func() {
 		go func() {
 			<-p.lost
+			sharedBrowser.mu.Lock()
 			if p.closing.Load() {
+				sharedBrowser.mu.Unlock()
 				return
 			}
+			p.exiting = true
+			sharedBrowser.mu.Unlock()
 			p.handleUnexpectedExit()
+			sharedBrowser.mu.Lock()
+			p.exiting = false
+			p.retireLocked()
+			sharedBrowser.mu.Unlock()
 		}()
 	})
+}
+
+func (p *browserProc) retireLocked() {
+	if !p.closed || p.exiting {
+		return
+	}
+	if _, ok := sharedBrowser.procs[p]; !ok {
+		return
+	}
+	delete(sharedBrowser.procs, p)
+	if sharedBrowser.current == p {
+		sharedBrowser.current = nil
+	}
+	notifyProcsLocked()
 }
 
 func (p *browserProc) handleUnexpectedExit() {
@@ -573,10 +705,8 @@ func (p *browserProc) handleUnexpectedExit() {
 	for _, st := range users {
 		st.reportExit(reason)
 	}
-	// A kept process that exits with no users has no last release left to remove its user data directory.
-	if len(users) == 0 {
-		_ = p.shutdown()
-	}
+	// Close even when contexts have not released, so a process that exits while kept open still removes its user data directory.
+	_ = p.shutdown()
 }
 
 func (p *browserProc) exitReason() string {
@@ -606,9 +736,11 @@ func (p *browserProc) shutdown() error {
 }
 
 func (p *browserProc) close() error {
+	sharedBrowser.mu.Lock()
 	p.closing.Store(true)
+	sharedBrowser.mu.Unlock()
 	var closeErr error
-	if !p.dead.Load() {
+	if !p.failed() {
 		done := make(chan error, 1)
 		go func() {
 			done <- chromedp.Cancel(p.rootCtx)
@@ -625,13 +757,21 @@ func (p *browserProc) close() error {
 	p.parentCancel()
 	killLeftovers(p.userDataDir)
 	removeErr := removeUserDataDir(p.userDataDir)
+	var result error
 	if closeErr != nil && !p.failed() {
 		if removeErr != nil {
-			return fmt.Errorf("%w; failed to remove user data directory: %w", closeErr, removeErr)
+			result = fmt.Errorf("%w; failed to remove user data directory: %w", closeErr, removeErr)
+		} else {
+			result = closeErr
 		}
-		return closeErr
+	} else {
+		result = removeErr
 	}
-	return removeErr
+	sharedBrowser.mu.Lock()
+	p.closed = true
+	p.retireLocked()
+	sharedBrowser.mu.Unlock()
+	return result
 }
 
 func (s *state) markFinished() {
