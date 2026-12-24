@@ -156,6 +156,41 @@ func TestHarnessWaitNotify(t *testing.T) {
 		}
 	})
 
+	t.Run("timeout interrupts hanging poll", func(t *testing.T) {
+		t.Parallel()
+		state := &sessionTestMCP{}
+		state.add("notify.events", nil, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(3 * time.Second):
+				return sessionTestText(`{"notifications":[],"wake":false}`), nil
+			}
+		})
+		srv := state.start(t, "")
+		rec := newHarnessTB(t)
+		h := &Harness{t: rec, opts: options{timeout: 30 * time.Millisecond}}
+		started := time.Now()
+		runInHarnessGoroutine(func() {
+			s := newFakeSession(rec, srv.URL, "wait-notify-hang-key")
+			defer s.Exit()
+			h.WaitNotify("hanging notification", s, 9, func(NotificationList) bool { return true })
+		})
+		elapsed := time.Since(started)
+		if !rec.didFail() {
+			t.Fatal("WaitNotify did not fail on a hanging poll timeout")
+		}
+		message := strings.Join(rec.failureMessages(), "\n")
+		for _, want := range []string{"hanging notification", "0 notifications", "after=9"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("hanging timeout failure = %q, want it to mention %q", message, want)
+			}
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("WaitNotify took %s to interrupt a hanging poll under a 30ms timeout", elapsed)
+		}
+	})
+
 	t.Run("does not swallow session failure", func(t *testing.T) {
 		t.Parallel()
 		state := &sessionTestMCP{}
@@ -272,14 +307,16 @@ func TestHarnessWaitPeersMessage(t *testing.T) {
 		}
 	})
 
-	t.Run("timeout reports what", func(t *testing.T) {
+	t.Run("timeout reports what and recent messages", func(t *testing.T) {
 		t.Parallel()
 		rec := newHarnessTB(t)
 		h := &Harness{t: rec, opts: options{timeout: 30 * time.Millisecond}}
 		fake := &FakePeers{}
 		fake.SetRegistered(true)
-		if err := fake.Send(context.Background(), "alice", "one"); err != nil {
-			t.Fatalf("Send: %v", err)
+		for _, text := range []string{"zero", "one", "two", "three", "four", "five"} {
+			if err := fake.Send(context.Background(), "alice", text); err != nil {
+				t.Fatalf("Send %q: %v", text, err)
+			}
 		}
 		runInHarnessGoroutine(func() {
 			h.WaitPeersMessage("bob message", fake, func(m PeersMessage) bool { return m.Address == "bob" })
@@ -288,10 +325,52 @@ func TestHarnessWaitPeersMessage(t *testing.T) {
 			t.Fatal("WaitPeersMessage did not fail on timeout")
 		}
 		message := strings.Join(rec.failureMessages(), "\n")
-		for _, want := range []string{"bob message", "alice"} {
+		for _, want := range []string{"bob message", `alice "five" at `, "...(2 earlier)"} {
 			if !strings.Contains(message, want) {
 				t.Errorf("timeout failure = %q, want it to mention %q", message, want)
 			}
+		}
+		for _, unwanted := range []string{`alice "zero"`, `alice "one"`} {
+			if strings.Contains(message, unwanted) {
+				t.Errorf("timeout failure = %q, should not mention old message %q", message, unwanted)
+			}
+		}
+	})
+
+	t.Run("retries after later matching message", func(t *testing.T) {
+		t.Parallel()
+		fake := &FakePeers{}
+		fake.SetRegistered(true)
+		if err := fake.Send(context.Background(), "alice", "first"); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		h := &Harness{t: t, opts: options{timeout: 2 * time.Second}}
+		firstPoll := make(chan struct{})
+		var once sync.Once
+		result := make(chan PeersMessage, 1)
+		go func() {
+			result <- h.WaitPeersMessage("late message", fake, func(m PeersMessage) bool {
+				if m.Text == "first" {
+					once.Do(func() { close(firstPoll) })
+				}
+				return m.Text == "late"
+			})
+		}()
+		select {
+		case <-firstPoll:
+		case <-time.After(time.Second):
+			t.Fatal("WaitPeersMessage did not poll the existing message")
+		}
+		if err := fake.Send(context.Background(), "alice", "late"); err != nil {
+			t.Fatalf("Send late: %v", err)
+		}
+		select {
+		case got := <-result:
+			if got.Address != "alice" || got.Text != "late" {
+				t.Fatalf("WaitPeersMessage result = %+v, want alice/late", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("WaitPeersMessage did not retry and return the later matching message")
 		}
 	})
 

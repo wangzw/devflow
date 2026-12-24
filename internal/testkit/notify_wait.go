@@ -1,14 +1,17 @@
 package testkit
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
 
-// WaitNotify polls s.Notifications(after) until match returns true and returns
-// that response. It does not pass woken, change FakeSession state or advance
-// the clock. It fails the test on nil arguments or timeout.
+// WaitNotify polls notify.events with s using after until match returns true
+// and returns that response. Polls are interrupted at the harness timeout
+// deadline. It does not pass woken, change FakeSession state or advance the
+// clock. It fails the test on nil arguments or timeout.
 func (h *Harness) WaitNotify(what string, s *FakeSession, after int64, match func(NotificationList) bool) NotificationList {
 	h.t.Helper()
 	if s == nil {
@@ -21,17 +24,39 @@ func (h *Harness) WaitNotify(what string, s *FakeSession, after int64, match fun
 	}
 	limit := h.waitLimit(waitForTimeout)
 	deadline := time.Now().Add(limit)
+	var last NotificationList
 	for {
-		list := s.Notifications(after)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			h.t.Fatalf("testkit: timed out after %s waiting for %s; last notify.events after=%d: %s",
+				limit, what, after, notificationListSummary(last))
+			return NotificationList{}
+		}
+		list, err := s.notificationsWithTimeout(after, remaining)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || !time.Now().Before(deadline) {
+				h.t.Fatalf("testkit: timed out after %s waiting for %s; last notify.events after=%d: %s (poll error: %v)",
+					limit, what, after, notificationListSummary(last), err)
+				return NotificationList{}
+			}
+			s.t.Fatalf("testkit: %v", err)
+			return NotificationList{}
+		}
+		last = list
 		if match(list) {
 			return list
 		}
-		if !time.Now().Before(deadline) {
+		remaining = time.Until(deadline)
+		if remaining <= 0 {
 			h.t.Fatalf("testkit: timed out after %s waiting for %s; last notify.events after=%d: %s",
-				limit, what, after, notificationListSummary(list))
+				limit, what, after, notificationListSummary(last))
 			return NotificationList{}
 		}
-		time.Sleep(harnessPollInterval)
+		sleep := harnessPollInterval
+		if sleep > remaining {
+			sleep = remaining
+		}
+		time.Sleep(sleep)
 	}
 }
 
@@ -76,13 +101,16 @@ func peersMessagesSummary(sent []PeersMessage) string {
 		return "none"
 	}
 	const shown = 4
-	addresses := make([]string, 0, shown+1)
-	for i, message := range sent {
-		if i == shown {
-			addresses = append(addresses, fmt.Sprintf("...(%d total)", len(sent)))
-			break
-		}
-		addresses = append(addresses, message.Address)
+	start := len(sent) - shown
+	if start < 0 {
+		start = 0
 	}
-	return strings.Join(addresses, ", ")
+	parts := make([]string, 0, shown+1)
+	if start > 0 {
+		parts = append(parts, fmt.Sprintf("...(%d earlier)", start))
+	}
+	for _, message := range sent[start:] {
+		parts = append(parts, fmt.Sprintf("%s %q at %s", message.Address, message.Text, message.SentAt.Format(time.RFC3339Nano)))
+	}
+	return strings.Join(parts, "; ")
 }

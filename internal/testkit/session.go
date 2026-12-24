@@ -264,13 +264,17 @@ func (s *FakeSession) CallRaw(tool string, arguments map[string]any) Result {
 }
 
 func (s *FakeSession) call(tool string, args any, raw bool) Result {
+	return s.callWithTimeout(tool, args, raw, s.callTimeout)
+}
+
+func (s *FakeSession) callWithTimeout(tool string, args any, raw bool, timeout time.Duration) Result {
 	if s.exited.Load() {
 		return Result{Err: errSessionExited}
 	}
 	done := s.startRequest()
 	defer done()
 
-	ctx, deadline := withCallDeadline(context.Background(), s.callTimeout)
+	ctx, deadline := withCallDeadline(context.Background(), timeout)
 
 	for attempt := range 2 {
 		if s.exited.Load() {
@@ -449,73 +453,99 @@ func (s *FakeSession) callNotifications(args any) NotificationList {
 		s.t.Fatalf("testkit: notify.events failed with status %d and code %q; body %s", r.Status, r.Code, r.Body)
 		return NotificationList{}
 	}
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(r.Body, &envelope); err != nil {
-		s.t.Fatalf("testkit: decoding notify.events response %s: %v", r.Body, err)
+	list, err := decodeNotificationList(r.Body)
+	if err != nil {
+		s.t.Fatalf("testkit: %v", err)
 		return NotificationList{}
+	}
+	return list
+}
+
+func (s *FakeSession) notificationsWithTimeout(after int64, timeout time.Duration) (NotificationList, error) {
+	s.requireUsable(s.t)
+	var args any
+	if after != 0 {
+		args = map[string]any{"after": after}
+	}
+	r := s.callWithTimeout("notify.events", args, false, timeout)
+	if r.Err != nil {
+		return NotificationList{}, fmt.Errorf("notify.events: %w", r.Err)
+	}
+	if r.Status != http.StatusOK {
+		return NotificationList{}, fmt.Errorf("notify.events failed with status %d and code %q; body %s", r.Status, r.Code, r.Body)
+	}
+	return decodeNotificationList(r.Body)
+}
+
+func decodeNotificationList(body json.RawMessage) (NotificationList, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return NotificationList{}, fmt.Errorf("decoding notify.events response %s: %w", body, err)
 	}
 	for _, key := range []string{"notifications", "wake"} {
 		if _, ok := envelope[key]; !ok {
-			s.t.Fatalf("testkit: notify.events response %s is missing the %s field", r.Body, key)
-			return NotificationList{}
+			return NotificationList{}, fmt.Errorf("notify.events response %s is missing the %s field", body, key)
 		}
 	}
 	for key := range envelope {
 		switch key {
 		case "notifications", "wake", "last", "more", "report_peers_address":
 		default:
-			s.t.Fatalf("testkit: notify.events response %s has unexpected field %q", r.Body, key)
-			return NotificationList{}
+			return NotificationList{}, fmt.Errorf("notify.events response %s has unexpected field %q", body, key)
 		}
 	}
 	rawNotifications := envelope["notifications"]
 	if trimmed := bytes.TrimSpace(rawNotifications); len(trimmed) == 0 || trimmed[0] != '[' {
-		s.t.Fatalf("testkit: notify.events response %s has a non-array notifications field", r.Body)
-		return NotificationList{}
+		return NotificationList{}, fmt.Errorf("notify.events response %s has a non-array notifications field", body)
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(rawNotifications, &rawItems); err != nil {
+		return NotificationList{}, fmt.Errorf("notify.events response %s has an invalid notifications array: %w", body, err)
+	}
+	for i, raw := range rawItems {
+		if trimmed := bytes.TrimSpace(raw); bytes.Equal(trimmed, []byte("null")) {
+			return NotificationList{}, fmt.Errorf("notify.events response %s has a null notification at index %d", body, i)
+		}
 	}
 	var wake *bool
 	if err := json.Unmarshal(envelope["wake"], &wake); err != nil || wake == nil {
-		s.t.Fatalf("testkit: notify.events response %s has a non-boolean wake field", r.Body)
-		return NotificationList{}
+		return NotificationList{}, fmt.Errorf("notify.events response %s has a non-boolean wake field", body)
 	}
 	var list NotificationList
-	decoder := json.NewDecoder(bytes.NewReader(r.Body))
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&list); err != nil {
-		s.t.Fatalf("testkit: decoding notify.events response %s: %v", r.Body, err)
-		return NotificationList{}
+		return NotificationList{}, fmt.Errorf("decoding notify.events response %s: %w", body, err)
 	}
 	if err := ensureJSONEOF(decoder); err != nil {
-		s.t.Fatalf("testkit: decoding notify.events response %s: %v", r.Body, err)
-		return NotificationList{}
+		return NotificationList{}, fmt.Errorf("decoding notify.events response %s: %w", body, err)
 	}
 	rawLast, hasLast := envelope["last"]
 	if hasLast != (len(list.Notifications) > 0) {
-		s.t.Fatalf("testkit: notify.events response %s has %d notifications and last present=%v", r.Body, len(list.Notifications), hasLast)
-		return NotificationList{}
+		return NotificationList{}, fmt.Errorf("notify.events response %s has %d notifications and last present=%v", body, len(list.Notifications), hasLast)
 	}
 	if hasLast {
 		var last *int64
 		if err := json.Unmarshal(rawLast, &last); err != nil || last == nil {
-			s.t.Fatalf("testkit: notify.events response %s has a non-integer last field", r.Body)
-			return NotificationList{}
+			return NotificationList{}, fmt.Errorf("notify.events response %s has a non-integer last field", body)
 		}
 	}
 	if rawMore, ok := envelope["more"]; ok {
 		var more bool
 		if err := json.Unmarshal(rawMore, &more); err != nil || !more {
-			s.t.Fatalf("testkit: notify.events response %s has more=%s, want only true when present", r.Body, rawMore)
-			return NotificationList{}
+			return NotificationList{}, fmt.Errorf("notify.events response %s has more=%s, want only true when present", body, rawMore)
+		}
+		if len(list.Notifications) == 0 {
+			return NotificationList{}, fmt.Errorf("notify.events response %s has more=true without notifications", body)
 		}
 	}
 	if rawReport, ok := envelope["report_peers_address"]; ok {
 		var report bool
 		if err := json.Unmarshal(rawReport, &report); err != nil || !report {
-			s.t.Fatalf("testkit: notify.events response %s has report_peers_address=%s, want only true when present", r.Body, rawReport)
-			return NotificationList{}
+			return NotificationList{}, fmt.Errorf("notify.events response %s has report_peers_address=%s, want only true when present", body, rawReport)
 		}
 	}
-	return list
+	return list, nil
 }
 
 func ensureJSONEOF(decoder *json.Decoder) error {

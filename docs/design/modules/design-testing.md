@@ -82,7 +82,7 @@ type Clock interface {
 package testkit
 
 func NewHarness(t *testing.T, opts ...Option) *Harness // 选项可以只装配到某个模块为止
-func WithTimeout(d time.Duration) Option               // Settle 与 WaitFor 的等待上限，显式值原样使用；缺省十秒经 coretest.Scale 按竞态倍率和 GATE_TIME_SCALE 放宽
+func WithTimeout(d time.Duration) Option               // Settle、WaitFor、WaitNotify 与 WaitPeersMessage 的等待上限，显式值原样使用；缺省十秒经 coretest.Scale 按竞态倍率和 GATE_TIME_SCALE 放宽
 func WithPeers(p *FakePeers) Option                    // 启用 peers 并用替身代替 peers 模块的 Service；不给出时 peers 关闭
 
 func (h *Harness) Start()
@@ -146,7 +146,7 @@ func (p *FakePeers) Listed() []time.Time                  // 服务每次列出�
 
 `FakeSession` 不自己定时查询，也不自动行动，什么时候查询、接着做什么由测试决定。`Export` 的请求体由测试用 OTLP 的 protobuf 定义（[REF-otlp](../../references.md)）构造，指标和事件的名字与属性照 Claude Code 的说明（[REF-claude-code-monitoring](../../references.md)）；用 `Connect` 得到、没有登记名字的 `FakeSession` 发出的就是还没有登记的标识。
 
-testkit 的默认等待上限在用例运行时经 `coretest.Scale` 计算，包括 `Harness` 的 `Settle`、`WaitFor` 和经 `waitLimit` 取上限的 train 辅助方法，`FakeSession` 的默认调用超时，以及 perf 造账的默认构建超时。`-race` 下乘 3，再乘 `GATE_TIME_SCALE`（未设置或空白视为 1，非法值使测试进程启动失败）；显式 `WithTimeout` 和显式赋给 `callTimeout` 的值原样使用。性能 SLA 常量、`Measure` 和 `//go:build perf`/`!race` 的分层保持不变，其他写死的真实时间边界不在这次切换范围内。
+testkit 的默认等待上限在用例运行时经 `coretest.Scale` 计算，包括 `Harness` 的 `Settle`、`WaitFor`、`WaitNotify`、`WaitPeersMessage` 和经 `waitLimit` 取上限的 train 辅助方法，`FakeSession` 的默认调用超时，以及 perf 造账的默认构建超时。`-race` 下乘 3，再乘 `GATE_TIME_SCALE`（未设置或空白视为 1，非法值使测试进程启动失败）；显式 `WithTimeout` 和显式赋给 `callTimeout` 的值原样使用。性能 SLA 常量、`Measure` 和 `//go:build perf`/`!race` 的分层保持不变，其他写死的真实时间边界不在这次切换范围内。
 
 `FakePeers` 实现 [peers](design-peers.md) 模块的 `Service` 接口，`FailSend` 给出的错误用该模块的 `ErrNotFound`、`ErrNotVisible`、`ErrInboxUnwritable`、`ErrNotRegistered`，或者一个与地址无关的普通错误：会话进程已经退出或者用了重启之前的旧地址，用 `ErrNotFound`；会话还在而没有加入专用话题，用 `ErrNotVisible`。没有登记时 `Members` 和 `Send` 返回 `ErrNotRegistered`，与该模块相同。`Topic()` 返回 `SetTopic` 设定的话题名，没有设定时是固定的 `devflow-0123456789abcdef`。`SetRegistered(true)` 表示 agent 已经登记并且已经加入专用话题；测试要构造话题换过、话题文件丢失或者 Broker 重启之后的情形，就在 `Restart` 或 `SetRegistered(true)` 之前用 `SetMembers` 给出不含旧地址的列表，服务登记成功之后列出专用话题，由此判断地址失效，替身不另外模拟话题的重新生成。`Harness` 用 `WithPeers` 把它交给装配，服务的其余代码与生产相同。它不保存消息之外的状态，也不替会话查询通知：测试读 `Sent` 判断唤醒和请重新上报的消息，再决定 `FakeSession` 什么时候查询：照唤醒消息做的用 `Woken` 带上自己最后收到的编号和消息里的编号，照请重新上报做的用 `Call` 调用 `session.rename`，`to` 写现在的名字，不写 `from`，带上 `peers_address`。15 秒合并、1 分钟列出话题和 5 分钟唤醒失效都由手动时钟推进。
 
