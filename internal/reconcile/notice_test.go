@@ -53,9 +53,13 @@ func standInNoticeTableModule(t testing.TB) core.Module {
 }
 
 type fakeNotifier struct {
-	mu    sync.Mutex
-	calls int
-	hook  func(tx *gorm.DB, n notify.Notice) error
+	mu           sync.Mutex
+	calls        int
+	hook         func(tx *gorm.DB, n notify.Notice) error
+	shelved      []notify.ShelvedChange
+	shelvedErr   error
+	shelvedHook  func(tx *gorm.DB)
+	shelvedCalls int
 }
 
 func (f *fakeNotifier) Publish(tx *gorm.DB, n notify.Notice) (int64, error) {
@@ -100,7 +104,43 @@ func (f *fakeNotifier) ReadStates(tx *gorm.DB) ([]notify.ReadState, error) {
 }
 
 func (f *fakeNotifier) Shelved(tx *gorm.DB) ([]notify.ShelvedChange, error) {
-	return []notify.ShelvedChange{}, nil
+	f.mu.Lock()
+	f.shelvedCalls++
+	changes := append([]notify.ShelvedChange(nil), f.shelved...)
+	err := f.shelvedErr
+	hook := f.shelvedHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(tx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return changes, nil
+}
+
+func (f *fakeNotifier) setShelved(changes ...notify.ShelvedChange) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.shelved = append([]notify.ShelvedChange(nil), changes...)
+}
+
+func (f *fakeNotifier) setShelvedErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.shelvedErr = err
+}
+
+func (f *fakeNotifier) setShelvedHook(hook func(tx *gorm.DB)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.shelvedHook = hook
+}
+
+func (f *fakeNotifier) shelvedCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.shelvedCalls
 }
 
 func (f *fakeNotifier) callCount() int {

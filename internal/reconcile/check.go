@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 )
 
@@ -34,9 +35,10 @@ type checkInputs struct {
 }
 
 type gatherOutcome struct {
-	input judgeInput
-	seq   int64
-	scope map[ledger.ItemID]bool
+	input   judgeInput
+	seq     int64
+	scope   map[ledger.ItemID]bool
+	shelved []notify.ShelvedChange
 }
 
 type aliveMark struct {
@@ -100,6 +102,9 @@ func (s *service) check(ctx context.Context, r checkRequest) error {
 	result := combineJudgements(judgeExternal(second.input), judgeFlow(second.input))
 	if r.Task == 0 {
 		result.Found = append(result.Found, serviceFaults(r.Project, second.input.Outages, r.RulesProblem)...)
+		if cand, ok := shelvedCandidate(second.input.Project, second.shelved); ok {
+			result.Found = append(result.Found, cand)
+		}
 	}
 
 	return s.saveCheck(ctx, r, second, result)
@@ -186,8 +191,18 @@ func (s *service) prepareCheck(ctx context.Context, r checkRequest, skipTarget b
 		if err != nil {
 			return err
 		}
+		var shelved []notify.ShelvedChange
+		if r.Task == 0 && !skipTarget {
+			if s.notifier == nil {
+				return errors.New("reconcile: no notify service is attached")
+			}
+			shelved, err = s.notifier.Shelved(tx)
+			if err != nil {
+				return err
+			}
+		}
 		proceed = true
-		out = gatherOutcome{input: in, seq: seq, scope: inputs.scope}
+		out = gatherOutcome{input: in, seq: seq, scope: inputs.scope, shelved: shelved}
 		return nil
 	})
 	return out, proceed, err

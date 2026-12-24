@@ -102,6 +102,9 @@ const (
 	KindExternalUnreadable Kind = "external-unreadable"
 	// KindRulesInvalid is a project with an invalid rules file.
 	KindRulesInvalid Kind = "rules-invalid"
+	// KindNotificationShelved is a project with notification changes shelved by
+	// the notify module's handler.
+	KindNotificationShelved Kind = "notification-shelved"
 	// KindOriginConflict is a bug-fix unit whose recorded introduced-by units
 	// conflict with the units of its current code trace.
 	KindOriginConflict Kind = "origin-conflict"
