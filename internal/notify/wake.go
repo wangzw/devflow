@@ -20,8 +20,6 @@ const (
 	wakeSelfReadEvery = time.Minute
 )
 
-// wakeExecutor serializes post-commit wake signals, periodic self-reads and
-// the hand-off to the send stage.
 type wakeExecutor struct {
 	m      *module
 	db     *gorm.DB
@@ -41,9 +39,10 @@ type wakeExecutor struct {
 	scannedMax            int64
 	registrationInstalled bool
 	registrationPending   bool
+	backfillPending       bool
 	sendGateOpen          bool
+	unboundPending        []string
 
-	// deliverSignals hands scanned per-session maxima to the send stage.
 	deliverSignals func(ctx context.Context, signals map[session.SessionID]int64)
 }
 
@@ -66,6 +65,9 @@ func newWakeExecutor(m *module) *wakeExecutor {
 		Every: wakeSelfReadEvery,
 	}, e.run)
 	e.deliverSignals = e.handleSignals
+	if e.address != nil {
+		e.address.setUnboundSink(e.enqueueUnbound)
+	}
 	return e
 }
 
@@ -128,14 +130,47 @@ func (e *wakeExecutor) Idle() bool {
 	starting := e.starting
 	stopped := e.stopped
 	pending := e.registrationPending && !stopped
+	unbound := len(e.unboundPending) > 0 && !stopped
 	e.mu.Unlock()
-	if starting || pending {
+	if starting || pending || unbound {
+		return false
+	}
+	if !stopped && e.address != nil && e.address.hasActiveListing() {
 		return false
 	}
 	if !stopped && e.m.wakeState().hasDuePending(e.clk.Now()) {
 		return false
 	}
 	return e.loop.Idle()
+}
+
+func (e *wakeExecutor) enqueueUnbound(addresses []string) {
+	if e == nil || len(addresses) == 0 {
+		return
+	}
+	e.mu.Lock()
+	if e.stopped {
+		e.mu.Unlock()
+		return
+	}
+	e.unboundPending = append(e.unboundPending, addresses...)
+	e.mu.Unlock()
+	e.loop.Wake()
+}
+
+func (e *wakeExecutor) reportPendingUnbound(ctx context.Context) {
+	if e == nil || e.address == nil {
+		return
+	}
+	e.mu.Lock()
+	addresses := e.unboundPending
+	e.unboundPending = nil
+	stopped := e.stopped
+	e.mu.Unlock()
+	if stopped || len(addresses) == 0 || ctx.Err() != nil {
+		return
+	}
+	e.address.reportUnbound(ctx, addresses)
 }
 
 func (e *wakeExecutor) loggerOrDefault() *slog.Logger {
@@ -165,7 +200,12 @@ func (e *wakeExecutor) run(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return nil
 	}
+	e.checkMissedRegistration()
 	e.handleRegistration(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	e.reportPendingUnbound(ctx)
 	if ctx.Err() != nil {
 		return nil
 	}

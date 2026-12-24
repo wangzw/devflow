@@ -2108,7 +2108,7 @@ func TestEventsAddressRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("changed address clears old invalid state", func(t *testing.T) {
+	t.Run("changed address clears old session invalid state", func(t *testing.T) {
 		t.Parallel()
 		f := newEventsToolFixture(t)
 		f.setCallerWithAddress(1, "engineer-1", "old-address")
@@ -2123,8 +2123,11 @@ func TestEventsAddressRecovery(t *testing.T) {
 		if peer.MembersCalls() != 0 {
 			t.Errorf("Members calls after address change = %d, want 0", peer.MembersCalls())
 		}
-		if f.mod.wakeAddresses().addressInvalid(1, "old-address") {
-			t.Error("old address invalid state was not cleared")
+		if !f.mod.wakeAddresses().addressInvalid(1, "old-address") {
+			t.Error("old address-level invalid state was cleared")
+		}
+		if _, ok := f.mod.wakeAddresses().sessionInvalid[1]; ok {
+			t.Error("old session invalid record was not cleared")
 		}
 		if f.mod.wakeAddresses().addressInvalid(1, "new-address") {
 			t.Error("new address must not inherit invalid state")
@@ -2164,6 +2167,149 @@ func TestEventsAddressRecovery(t *testing.T) {
 		if out.Wake || out.ReportPeersAddress || peer.MembersCalls() != 0 {
 			t.Fatalf("wake/report/list = %v/%v/%d, want false/false/0",
 				out.Wake, out.ReportPeersAddress, peer.MembersCalls())
+		}
+	})
+}
+
+func attachWakeExecutor(t *testing.T, f *eventsToolFixture) {
+	t.Helper()
+	f.mod.wake = newWakeExecutor(f.mod)
+	f.mod.background = []background{f.mod.wake}
+	f.mod.Start(t.Context())
+	t.Cleanup(f.mod.Stop)
+	waitWakeFor(t, "wake executor idle after start", f.mod.Idle)
+}
+
+// TestEventsQueryRecoveryBackgroundDelivery checks a query-triggered listing
+// returns without waiting for unbound re-report delivery, which runs on the
+// executor with its context, and Idle stays false while the listing blocks.
+func TestEventsQueryRecoveryBackgroundDelivery(t *testing.T) {
+	t.Parallel()
+
+	t.Run("blocked unbound send does not block query", func(t *testing.T) {
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "bound@b")
+		peer := f.usePeers(true)
+		peer.SetMembers("bound@b")
+		attachWakeExecutor(t, f)
+
+		f.session.setAddress(1, "a1")
+		f.invalidateAddress(1, "a1")
+		peer.SetMembers("a1", "free-secret@b")
+		f.clock.Advance(time.Minute)
+		waitWakeFor(t, "wake executor idle after minute", f.mod.Idle)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseSend := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(releaseSend)
+		peer.setSendHook(func() {
+			close(entered)
+			<-release
+		})
+		type requestKey struct{}
+		reqCtx, cancelReq := context.WithCancel(context.WithValue(t.Context(), requestKey{}, "query-request"))
+		defer cancelReq()
+
+		type result struct {
+			out notifyEventsOutput
+			err error
+		}
+		done := make(chan result, 1)
+		go func() {
+			out, err := f.mod.events(reqCtx, notifyEventsInput{})
+			done <- result{out: out, err: err}
+		}()
+		var got result
+		select {
+		case got = <-done:
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("notify.events waited for the unbound re-report send")
+		}
+		if got.err != nil {
+			t.Fatalf("notify.events: %v", got.err)
+		}
+		if !got.out.Wake || got.out.ReportPeersAddress {
+			t.Fatalf("wake/report after recovery = %v/%v, want true/false",
+				got.out.Wake, got.out.ReportPeersAddress)
+		}
+		select {
+		case <-entered:
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("background re-report send did not start")
+		}
+		if f.mod.Idle() {
+			t.Fatal("module Idle is true during blocked re-report send")
+		}
+		cancelReq()
+		releaseSend()
+		waitWakeFor(t, "background re-report sent", func() bool {
+			return len(peer.Sent()) == 1
+		})
+		waitWakeFor(t, "idle after re-report", f.mod.Idle)
+		sent := peer.Sent()
+		if len(sent) != 1 || sent[0].Address != "free-secret@b" || sent[0].Text != wakeRereportMessage {
+			t.Fatalf("sent messages = %+v, want one re-report to free-secret@b", sent)
+		}
+		contexts := peer.SendContexts()
+		if len(contexts) != 1 || contexts[0].Value(requestKey{}) != nil {
+			t.Fatalf("Send contexts = %v, want background context without request value", contexts)
+		}
+	})
+
+	t.Run("blocked query listing marks module busy", func(t *testing.T) {
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "a1")
+		peer := f.usePeers(true)
+		peer.SetMembers()
+		attachWakeExecutor(t, f)
+		if f.mod.wakeAddresses().addressValid(1, "a1") {
+			t.Fatal("registration listing did not invalidate absent address")
+		}
+		f.clock.Advance(time.Minute)
+		waitWakeFor(t, "wake executor idle after minute", f.mod.Idle)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseListing := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(releaseListing)
+		peer.setMembersHook(func() {
+			close(entered)
+			<-release
+		})
+		peer.SetMembers("a1")
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.mod.events(t.Context(), notifyEventsInput{})
+			done <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("query recovery listing did not start")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("notify.events returned while listing blocked: %v", err)
+		default:
+		}
+		if f.mod.Idle() {
+			t.Fatal("module Idle is true during query-triggered listing")
+		}
+		releaseListing()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("notify.events: %v", err)
+			}
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("notify.events did not finish after listing release")
+		}
+		waitWakeFor(t, "idle after query listing", f.mod.Idle)
+		if !f.mod.wakeAddresses().addressValid(1, "a1") {
+			t.Fatal("address remained invalid after listing contained it")
 		}
 	})
 }

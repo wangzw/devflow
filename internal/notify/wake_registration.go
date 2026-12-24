@@ -16,10 +16,6 @@ type wakeBackfillRow struct {
 	CreatedAt time.Time         `gorm:"column:created_at"`
 }
 
-// installRegistration registers the post-registration callback before reading
-// the current registration state. It runs at most once and only when peers are
-// enabled. When the service is already registered, the registration success is
-// queued just like a later callback.
 func (e *wakeExecutor) installRegistration() {
 	if e == nil || e.m == nil || e.m.peers == nil {
 		return
@@ -38,9 +34,27 @@ func (e *wakeExecutor) installRegistration() {
 	}
 }
 
-// onRegistered records that a post-registration listing and backfill are
-// pending, closes the send gate and wakes the executor. It never calls a peers
-// method and returns immediately.
+func (e *wakeExecutor) checkMissedRegistration() {
+	if e == nil || e.m == nil || e.m.peers == nil {
+		return
+	}
+	e.mu.Lock()
+	if e.stopped || e.registrationPending || e.sendGateOpen {
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
+	if !e.m.peers.Registered() {
+		return
+	}
+	e.mu.Lock()
+	if !e.stopped && !e.registrationPending && !e.sendGateOpen {
+		e.registrationPending = true
+		e.sendGateOpen = false
+	}
+	e.mu.Unlock()
+}
+
 func (e *wakeExecutor) onRegistered() {
 	e.mu.Lock()
 	if e.stopped {
@@ -53,18 +67,18 @@ func (e *wakeExecutor) onRegistered() {
 	e.loop.Wake()
 }
 
-// sendsAllowed reports whether the current registration's dedicated-topic
-// listing has completed and wake sends are allowed.
 func (e *wakeExecutor) sendsAllowed() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.sendGateOpen
 }
 
-// handleRegistration runs the serial registration path: close the send gate,
-// list the dedicated topic without the minute limit, open the send gate and
-// send backfill signals. Listing errors still count as complete.
 func (e *wakeExecutor) handleRegistration(ctx context.Context) {
+	e.handleRegistrationListing(ctx)
+	e.handleBackfill(ctx)
+}
+
+func (e *wakeExecutor) handleRegistrationListing(ctx context.Context) {
 	e.mu.Lock()
 	if !e.registrationPending || e.stopped {
 		e.mu.Unlock()
@@ -93,10 +107,19 @@ func (e *wakeExecutor) handleRegistration(ctx context.Context) {
 			continue
 		}
 		e.sendGateOpen = true
+		e.backfillPending = true
 		e.mu.Unlock()
-		break
+		return
 	}
+}
 
+func (e *wakeExecutor) handleBackfill(ctx context.Context) {
+	e.mu.Lock()
+	pending := e.backfillPending && !e.stopped
+	e.mu.Unlock()
+	if !pending || ctx.Err() != nil {
+		return
+	}
 	signals, err := e.backfillSignals(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -104,16 +127,15 @@ func (e *wakeExecutor) handleRegistration(ctx context.Context) {
 		}
 		return
 	}
+	e.mu.Lock()
+	e.backfillPending = false
+	e.mu.Unlock()
 	if len(signals) == 0 || ctx.Err() != nil || e.deliverSignals == nil {
 		return
 	}
 	e.deliverSignals(ctx, signals)
 }
 
-// backfillSignals reads notify_reads.queried_at, committed notifications and
-// recipients in one read-only transaction. Each session receives the maximum
-// number among its notifications created at or after its queried time;
-// never-queried sessions include every notification.
 func (e *wakeExecutor) backfillSignals(ctx context.Context) (map[session.SessionID]int64, error) {
 	signals := make(map[session.SessionID]int64)
 	var maximum int64

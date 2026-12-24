@@ -40,16 +40,10 @@ func (m *module) updateQueriedAt(tx *gorm.DB, id session.SessionID, result page)
 	).Error
 }
 
-// checkQueryWake reports whether woken matches a successful wake sent to sid
-// within the confirmation window at the time of the query. It only reads state;
-// the caller applies the confirmation after the query commits.
 func (m *module) checkQueryWake(sid session.SessionID, woken int64) bool {
 	return m.matchWakeNumber(sid, woken)
 }
 
-// queryWakeCheck reads the caller's saved peers address in the query
-// transaction and compares it with the session's invalid-address state. It
-// never calls Members or Send. Peers disabled needs no address read.
 func (m *module) queryWakeCheck(tx *gorm.DB, sid session.SessionID) (wakeQueryCheck, error) {
 	if m.peers == nil {
 		return wakeQueryCheck{}, nil
@@ -57,10 +51,6 @@ func (m *module) queryWakeCheck(tx *gorm.DB, sid session.SessionID) (wakeQueryCh
 	return m.wakeAddresses().checkQuery(tx, sid)
 }
 
-// afterQueryWake applies post-commit wake behavior for a committed query: it
-// confirms a matched woken, runs the single restricted recovery listing with
-// the request context when needed, and computes wake and report_peers_address
-// from the latest state. Peers disabled reports false and omits the report.
 func (m *module) afterQueryWake(ctx context.Context, sid session.SessionID, woken *int64, wokenMatched bool, check wakeQueryCheck) (bool, bool) {
 	if m.peers == nil {
 		return false, false

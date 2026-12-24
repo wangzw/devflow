@@ -15,6 +15,7 @@ import (
 	speeddb "github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -151,14 +152,112 @@ func insertWakeNoticeTx(tx *gorm.DB, at time.Time, to []session.SessionID, numbe
 func waitWakeFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(wakeWaitLimit)
-	for time.Now().Before(deadline) {
+	for {
 		if cond() {
 			return
 		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
 		runtime.Gosched()
-		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for %s", what)
+}
+
+type countingClock struct {
+	clock.Clock
+
+	mu         sync.Mutex
+	afterCalls int
+}
+
+func (c *countingClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	c.afterCalls++
+	c.mu.Unlock()
+	return c.Clock.After(d)
+}
+
+func (c *countingClock) calls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.afterCalls
+}
+
+// TestWakeTimerWaitsOnceAndRearmsBoundedly checks the coalescing timer waits
+// on a real clock without spinning and wakes once after a manual clock advance.
+func TestWakeTimerWaitsOnceAndRearmsBoundedly(t *testing.T) {
+	t.Run("real clock", func(t *testing.T) {
+		clk := &countingClock{Clock: clock.Real()}
+		ran := make(chan time.Time, 8)
+		loop := worker.New(clk, worker.Options{Every: time.Hour}, func(context.Context) error {
+			ran <- clk.Now()
+			return nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		loop.Start(ctx)
+		defer loop.Stop()
+
+		select {
+		case <-ran:
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("timed out waiting for initial loop run")
+		}
+		e := &wakeExecutor{clk: clk, loop: loop, started: true}
+		deadline := clk.Now().Add(30 * time.Millisecond)
+		e.scheduleWakeTimer(ctx, deadline)
+		select {
+		case at := <-ran:
+			if at.Before(deadline) {
+				t.Fatalf("timer woke at %v before deadline %v", at, deadline)
+			}
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("timed out waiting for coalescing timer wake")
+		}
+		e.timerWG.Wait()
+		if got := clk.calls(); got > wakeMaxRearms+1 {
+			t.Fatalf("After calls = %d, want at most %d", got, wakeMaxRearms+1)
+		}
+	})
+
+	t.Run("advancing manual clock", func(t *testing.T) {
+		manual := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+		clk := &countingClock{Clock: manual}
+		ran := make(chan time.Time, 8)
+		loop := worker.New(clk, worker.Options{Every: time.Hour}, func(context.Context) error {
+			ran <- clk.Now()
+			return nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		loop.Start(ctx)
+		defer loop.Stop()
+
+		select {
+		case <-ran:
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("timed out waiting for initial loop run")
+		}
+		e := &wakeExecutor{clk: clk, loop: loop, started: true}
+		deadline := clk.Now().Add(15 * time.Second)
+		e.scheduleWakeTimer(ctx, deadline)
+		waitWakeFor(t, "coalescing timer registered", func() bool {
+			return manual.WaitersAt(deadline) == 1
+		})
+		manual.Advance(15 * time.Second)
+		select {
+		case at := <-ran:
+			if !at.Equal(deadline) {
+				t.Fatalf("timer woke at %v, want %v", at, deadline)
+			}
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("timed out waiting for manual clock timer wake")
+		}
+		e.timerWG.Wait()
+		if got := manual.WaitersAt(deadline); got != 0 {
+			t.Fatalf("expired coalescing waiters = %d, want 0", got)
+		}
+	})
 }
 
 func nextWakeSignals(t *testing.T, ch <-chan map[session.SessionID]int64) map[session.SessionID]int64 {

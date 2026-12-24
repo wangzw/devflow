@@ -189,8 +189,8 @@ func TestWakeStartupUnregisteredCallback(t *testing.T) {
 	if env.wake.sendsAllowed() {
 		t.Fatal("send gate is open before registration")
 	}
-	if env.peer.RegisteredCalls() != 1 {
-		t.Fatalf("Registered calls = %d, want 1 at Start", env.peer.RegisteredCalls())
+	if env.peer.RegisteredCalls() != 2 {
+		t.Fatalf("Registered calls = %d, want 2 at Start (registration check and executor recheck)", env.peer.RegisteredCalls())
 	}
 	if env.peer.OnRegisteredCount() != 1 {
 		t.Fatalf("registered callbacks = %d, want 1", env.peer.OnRegisteredCount())
@@ -202,8 +202,8 @@ func TestWakeStartupUnregisteredCallback(t *testing.T) {
 	if env.peer.CallbackCalls() != 1 {
 		t.Fatalf("callback calls = %d, want 1", env.peer.CallbackCalls())
 	}
-	if env.peer.RegisteredCalls() != 1 {
-		t.Fatalf("Registered calls after callback = %d, want 1 (callback must not call peers)", env.peer.RegisteredCalls())
+	if env.peer.RegisteredCalls() != 2 {
+		t.Fatalf("Registered calls after callback = %d, want 2 (callback must not call peers)", env.peer.RegisteredCalls())
 	}
 	if env.peer.OnRegisteredCount() != 1 || env.peer.MembersCalls() != 0 {
 		t.Fatalf("callback called peers methods: callbacks=%d members=%d",
@@ -433,6 +433,120 @@ func TestWakeRegistrationStartupRace(t *testing.T) {
 		t.Fatalf("Registered calls = %d, want 1", env.peer.RegisteredCalls())
 	}
 	requireWakeOrder(t, env.peer.Calls(), "on-registered", "registered")
+}
+
+// TestWakeRegistrationMissedCallbackPhase checks a registration whose callback
+// snapshot excluded the installed callback is recovered by the executor or
+// self-read, listing the topic and backfilling existing notifications.
+func TestWakeRegistrationMissedCallbackPhase(t *testing.T) {
+	t.Run("startup install during callback phase", func(t *testing.T) {
+		env := newWakeRegistrationEnv(t, nil)
+		number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		releasePhase := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(releasePhase)
+		env.peer.OnRegistered(func() {
+			close(entered)
+			<-release
+		})
+		done := make(chan struct{})
+		go func() {
+			env.peer.SetRegistered(true)
+			close(done)
+		}()
+		select {
+		case <-entered:
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("timed out waiting for callback phase")
+		}
+		env.wake.installRegistration()
+		if env.wake.sendsAllowed() {
+			t.Fatal("send gate is open before registration handling")
+		}
+		releasePhase()
+		select {
+		case <-done:
+		case <-time.After(wakeWaitLimit):
+			t.Fatal("timed out waiting for registration callback phase to finish")
+		}
+
+		env.start(t)
+		env.waitIdle(t, "startup missed registration recovery")
+		requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{1: number})
+		requireNoWakeSignals(t, env.signals)
+		if got := env.peer.MembersCalls(); got != 1 {
+			t.Fatalf("Members calls = %d, want 1", got)
+		}
+		if !env.wake.sendsAllowed() {
+			t.Fatal("send gate is closed after recovered registration listing")
+		}
+		if got := env.peer.CallbackCalls(); got != 1 {
+			t.Fatalf("callback calls = %d, want 1 for the pre-existing callback only", got)
+		}
+	})
+
+	t.Run("self-read recovers missed registration", func(t *testing.T) {
+		env := newWakeRegistrationEnv(t, nil)
+		number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
+		env.start(t)
+		env.waitIdle(t, "unregistered startup")
+		requireNoWakeSignals(t, env.signals)
+
+		env.peer.forceRegistered(true)
+		env.clk.Advance(time.Minute)
+		env.waitIdle(t, "self-read missed registration recovery")
+		requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{1: number})
+		requireNoWakeSignals(t, env.signals)
+		if got := env.peer.MembersCalls(); got != 1 {
+			t.Fatalf("Members calls = %d, want 1", got)
+		}
+		if !env.wake.sendsAllowed() {
+			t.Fatal("send gate is closed after self-read registration listing")
+		}
+	})
+}
+
+// TestWakeRegistrationBackfillRetryOnReadError checks a transient backfill
+// read error keeps the backfill pending and retries without repeating the
+// registration listing.
+func TestWakeRegistrationBackfillRetryOnReadError(t *testing.T) {
+	env := newWakeRegistrationEnv(t, nil)
+	env.peer.SetRegistered(true)
+	number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
+	if err := env.db.Exec(`ALTER TABLE notify_reads RENAME TO notify_reads_backfill_off`).Error; err != nil {
+		t.Fatalf("hide notify_reads: %v", err)
+	}
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		if err := env.db.Exec(`ALTER TABLE notify_reads_backfill_off RENAME TO notify_reads`).Error; err != nil {
+			t.Fatalf("restore notify_reads: %v", err)
+		}
+		restored = true
+	}
+	t.Cleanup(restore)
+
+	env.start(t)
+	waitWakeFor(t, "backfill read failure", func() bool {
+		return env.mod.Idle() && strings.Contains(env.logs.String(), "notify: wake backfill read failed")
+	})
+	requireNoWakeSignals(t, env.signals)
+	if got := env.peer.MembersCalls(); got != 1 {
+		t.Fatalf("Members calls after failed backfill = %d, want 1", got)
+	}
+
+	restore()
+	env.mod.Published()
+	env.waitIdle(t, "backfill retry")
+	requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{1: number})
+	requireNoWakeSignals(t, env.signals)
+	if got := env.peer.MembersCalls(); got != 1 {
+		t.Fatalf("Members calls after backfill retry = %d, want 1", got)
+	}
 }
 
 // TestWakeRegistrationStop checks Stop cancels a blocked post-registration

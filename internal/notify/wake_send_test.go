@@ -612,6 +612,13 @@ func TestWakePrecheck(t *testing.T) {
 			t.Fatalf("last success number = %d, want %d", got, number)
 		}
 		env.clk.Advance(20 * time.Second)
+		advanced := false
+		env.peer.setMembersHook(func() {
+			if !advanced {
+				advanced = true
+				env.clk.Advance(time.Minute)
+			}
+		})
 		env.peer.SetRegistered(false)
 		env.peer.SetRegistered(true)
 		waitWakeFor(t, "reconnect registration listing", func() bool {
@@ -620,11 +627,16 @@ func TestWakePrecheck(t *testing.T) {
 		if got := env.peer.SendAttempts(); len(got) != 1 {
 			t.Fatalf("send attempts after reconnect backfill = %+v, want 1", got)
 		}
+		if got := env.peer.MembersCalls(); got != 2 {
+			t.Fatalf("Members calls after reconnect backfill with no eligible number = %d, want 2", got)
+		}
 	})
 
 	t.Run("all notifications before queried at do not send", func(t *testing.T) {
 		const address = "queried@b"
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: address})
+		env.clk.Advance(time.Minute)
+		env.waitIdle(t)
 		now := env.clk.Now()
 		queryAt := now
 		setWakeRead(t, env.db, 1, &queryAt)
@@ -636,6 +648,9 @@ func TestWakePrecheck(t *testing.T) {
 		}
 		if pending, ok := wakePendingFor(t, env, 1); ok {
 			t.Fatalf("pending remains after unmet precheck: %+v", pending)
+		}
+		if got := env.peer.MembersCalls(); got != 1 {
+			t.Fatalf("Members calls after filtered signal = %d, want 1 (registration listing only)", got)
 		}
 	})
 

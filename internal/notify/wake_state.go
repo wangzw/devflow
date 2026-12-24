@@ -10,19 +10,13 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 )
 
-const (
-	// wakeConfirmWindow is how long a successful wake number stays confirmable
-	// and how long the latest successful wake waits for a matching woken.
-	wakeConfirmWindow = 5 * time.Minute
-)
+const wakeConfirmWindow = 5 * time.Minute
 
-// wakePending is the coalesced send state of one session.
 type wakePending struct {
 	Number   int64
 	Deadline time.Time
 }
 
-// wakeSessionState holds the wake confirmation state of one session.
 type wakeSessionState struct {
 	latestNumber  int64
 	latestSentAt  time.Time
@@ -32,8 +26,6 @@ type wakeSessionState struct {
 	ineffective   bool
 }
 
-// wakeState holds the in-memory wake confirmation state for all sessions.
-// All state lives only in memory and is reset when a module is recreated.
 type wakeState struct {
 	m      *module
 	clock  clock.Clock
@@ -45,10 +37,6 @@ type wakeState struct {
 	addressOnce sync.Once
 	address     *wakeAddressState
 }
-
-var (
-	moduleWakeStates sync.Map // *module -> *wakeState
-)
 
 func newWakeState(m *module) *wakeState {
 	clk := m.clock
@@ -67,21 +55,16 @@ func newWakeState(m *module) *wakeState {
 	}
 }
 
-// wakeState returns the per-module wake state, creating it on first use.
 func (m *module) wakeState() *wakeState {
 	if m == nil {
 		return newWakeState(&module{})
 	}
-	if state, ok := moduleWakeStates.Load(m); ok {
-		return state.(*wakeState)
-	}
-	created := newWakeState(m)
-	actual, _ := moduleWakeStates.LoadOrStore(m, created)
-	return actual.(*wakeState)
+	m.wakeStateOnce.Do(func() {
+		m.wakeStateVal = newWakeState(m)
+	})
+	return m.wakeStateVal
 }
 
-// wakeAddresses returns the per-module address state shared by listing,
-// sending and wake status calculations.
 func (m *module) wakeAddresses() *wakeAddressState {
 	if m == nil {
 		return nil
@@ -109,8 +92,6 @@ func (w *wakeState) logIneffective(sid session.SessionID, reason string) {
 	w.logger.Warn("notify: peers wake ineffective", "session", int64(sid), "reason", reason)
 }
 
-// expireLocked marks the session ineffective when more than five minutes have
-// passed since its latest successful wake without a matching confirmation.
 func (w *wakeState) expireLocked(state *wakeSessionState, now time.Time) bool {
 	if state.ineffective || state.latestSentAt.IsZero() {
 		return false
@@ -130,13 +111,12 @@ func (w *wakeState) pruneRecentLocked(state *wakeSessionState, now time.Time) {
 	}
 }
 
-// recordSuccess records a successful wake send for sid and restarts the
-// confirmation window. It does not clear an existing ineffective marker.
 func (w *wakeState) recordSuccess(sid session.SessionID, number int64) {
 	now := w.clock.Now()
+	var expired bool
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	state := w.stateLocked(sid)
+	expired = w.expireLocked(state, now)
 	w.pruneRecentLocked(state, now)
 	if state.recent == nil {
 		state.recent = make(map[int64]time.Time)
@@ -145,11 +125,12 @@ func (w *wakeState) recordSuccess(sid session.SessionID, number int64) {
 	state.latestNumber = number
 	state.latestSentAt = now
 	state.lastSuccessAt = now
+	w.mu.Unlock()
+	if expired {
+		w.logIneffective(sid, "timeout")
+	}
 }
 
-// markIneffective immediately marks the session wake channel ineffective, for
-// example after a send error that does not invalidate the address. The
-// transition is logged once until a matching woken restores the session.
 func (w *wakeState) markIneffective(sid session.SessionID, reason string) bool {
 	w.mu.Lock()
 	state := w.stateLocked(sid)
@@ -163,8 +144,6 @@ func (w *wakeState) markIneffective(sid session.SessionID, reason string) bool {
 	return true
 }
 
-// matchWoken reports whether woken matches a successful wake sent to sid
-// within the confirmation window. It does not change state.
 func (w *wakeState) matchWoken(sid session.SessionID, woken int64) bool {
 	now := w.clock.Now()
 	w.mu.Lock()
@@ -180,10 +159,6 @@ func (w *wakeState) matchWoken(sid session.SessionID, woken int64) bool {
 	return now.Sub(sentAt) <= wakeConfirmWindow
 }
 
-// confirmWake applies a woken confirmation after the query transaction has
-// committed. A matching number sent within the confirmation window clears the
-// ineffective marker and all tracked confirmation timing. Missing, mismatched
-// or expired confirmations are ignored.
 func (w *wakeState) confirmWake(sid session.SessionID, woken int64) bool {
 	now := w.clock.Now()
 	var logged bool
@@ -212,10 +187,6 @@ func (w *wakeState) confirmWake(sid session.SessionID, woken int64) bool {
 	return matched
 }
 
-// lastSuccess returns the latest successful wake number and send time for sid.
-// The number is retained after confirmation to prevent duplicate wakes, and
-// the send time is the anchor of the fifteen-second coalescing window, so a
-// confirmation that clears confirmation timing does not reset it.
 func (w *wakeState) lastSuccess(sid session.SessionID) (int64, time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -225,15 +196,11 @@ func (w *wakeState) lastSuccess(sid session.SessionID) (int64, time.Time) {
 	return 0, time.Time{}
 }
 
-// lastSuccessNumber returns the latest successful wake number sent to sid.
-// The number is retained after confirmation to prevent duplicate wakes.
 func (w *wakeState) lastSuccessNumber(sid session.SessionID) int64 {
 	number, _ := w.lastSuccess(sid)
 	return number
 }
 
-// expireSession evaluates the confirmation window at the current time, drops
-// expired wake numbers and returns whether the session is ineffective.
 func (w *wakeState) expireSession(sid session.SessionID) bool {
 	now := w.clock.Now()
 	var logged bool
@@ -253,7 +220,6 @@ func (w *wakeState) expireSession(sid session.SessionID) bool {
 	return ineffective
 }
 
-// setPendingWake records the coalesced pending send state for sid.
 func (w *wakeState) setPendingWake(sid session.SessionID, number int64, deadline time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -261,7 +227,6 @@ func (w *wakeState) setPendingWake(sid session.SessionID, number int64, deadline
 	state.pending = &wakePending{Number: number, Deadline: deadline}
 }
 
-// pendingWake returns the coalesced pending send state for sid.
 func (w *wakeState) pendingWake(sid session.SessionID) (wakePending, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -272,7 +237,6 @@ func (w *wakeState) pendingWake(sid session.SessionID) (wakePending, bool) {
 	return *state.pending, true
 }
 
-// clearPendingWake drops the coalesced pending send state for sid.
 func (w *wakeState) clearPendingWake(sid session.SessionID) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -281,8 +245,6 @@ func (w *wakeState) clearPendingWake(sid session.SessionID) {
 	}
 }
 
-// hasDuePending reports whether any session's coalesced send deadline has
-// been reached at now.
 func (w *wakeState) hasDuePending(now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -294,8 +256,6 @@ func (w *wakeState) hasDuePending(now time.Time) bool {
 	return false
 }
 
-// takeDuePending removes and returns the sessions whose coalesced send
-// deadlines have been reached at now, in session order.
 func (w *wakeState) takeDuePending(now time.Time) []session.SessionID {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -310,17 +270,14 @@ func (w *wakeState) takeDuePending(now time.Time) []session.SessionID {
 	return ids
 }
 
-// status computes the wake state of sid from its saved address, the address
-// state, the peers registration state and the wake confirmation state. The
-// five-minute timeout is evaluated at call time.
 func (w *wakeState) status(sid session.SessionID, savedAddress string) Wake {
 	if w.m.peers == nil {
 		return WakeNone
 	}
+	ineffective := w.expireSession(sid)
 	if savedAddress == "" || !w.addressState().addressValid(sid, savedAddress) {
 		return WakeNone
 	}
-	ineffective := w.expireSession(sid)
 	registered := w.m.peers.Registered()
 	if !registered || ineffective {
 		return WakeIneffective
@@ -328,8 +285,6 @@ func (w *wakeState) status(sid session.SessionID, savedAddress string) Wake {
 	return WakePeers
 }
 
-// wakeStatus computes the unified wake state used by ReadStates and
-// notify.events. Peers disabled always reports WakeNone.
 func (m *module) wakeStatus(sid session.SessionID, savedAddress string) Wake {
 	if m == nil || m.peers == nil {
 		return WakeNone
@@ -337,13 +292,10 @@ func (m *module) wakeStatus(sid session.SessionID, savedAddress string) Wake {
 	return m.wakeState().status(sid, savedAddress)
 }
 
-// wakeActive reports the notify.events wake flag, which is true exactly when
-// the unified wake state is WakePeers.
 func (m *module) wakeActive(sid session.SessionID, savedAddress string) bool {
 	return m.wakeStatus(sid, savedAddress) == WakePeers
 }
 
-// confirmWakeNumber applies a committed woken confirmation for sid.
 func (m *module) confirmWakeNumber(sid session.SessionID, woken int64) bool {
 	if m == nil || m.peers == nil {
 		return false
@@ -351,8 +303,6 @@ func (m *module) confirmWakeNumber(sid session.SessionID, woken int64) bool {
 	return m.wakeState().confirmWake(sid, woken)
 }
 
-// matchWakeNumber reports whether woken would confirm a wake for sid without
-// changing state, for use inside the query transaction.
 func (m *module) matchWakeNumber(sid session.SessionID, woken int64) bool {
 	if m == nil || m.peers == nil {
 		return false

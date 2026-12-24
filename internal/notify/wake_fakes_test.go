@@ -4,11 +4,13 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
 const fakePeersDefaultTopic = "devflow-0123456789abcdef"
@@ -86,6 +88,12 @@ func (p *fakePeers) SetRegistered(ok bool) {
 	p.mu.Lock()
 	p.registered = true
 	p.calls = append(p.calls, "set-registered-true")
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) forceRegistered(ok bool) {
+	p.mu.Lock()
+	p.registered = ok
 	p.mu.Unlock()
 }
 
@@ -295,6 +303,54 @@ func (p *fakePeers) setRegisteredHook(hook func()) {
 	p.mu.Lock()
 	p.registeredHook = hook
 	p.mu.Unlock()
+}
+
+// TestFakePeersCallbackPhaseOrderAndRegisteredState checks callbacks run in
+// registration order with Registered false during callbacks and true only
+// after all callbacks return, including on reconnect.
+func TestFakePeersCallbackPhaseOrderAndRegisteredState(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	peer := newFakePeers(clk)
+	var (
+		mu     sync.Mutex
+		order  []string
+		states []bool
+	)
+	for _, name := range []string{"first", "second"} {
+		name := name
+		peer.OnRegistered(func() {
+			registered := peer.Registered()
+			mu.Lock()
+			order = append(order, name)
+			states = append(states, registered)
+			mu.Unlock()
+		})
+	}
+
+	peer.SetRegistered(true)
+	if !peer.Registered() {
+		t.Fatal("Registered() is false after callbacks returned")
+	}
+	peer.SetRegistered(false)
+	peer.SetRegistered(true)
+	if !peer.Registered() {
+		t.Fatal("Registered() is false after reconnect callbacks returned")
+	}
+
+	mu.Lock()
+	gotOrder := append([]string(nil), order...)
+	gotStates := append([]bool(nil), states...)
+	mu.Unlock()
+	wantOrder := []string{"first", "second", "first", "second"}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Fatalf("callback order = %v, want %v", gotOrder, wantOrder)
+	}
+	if !slices.Equal(gotStates, []bool{false, false, false, false}) {
+		t.Fatalf("Registered inside callbacks = %v, want all false", gotStates)
+	}
+	if peer.CallbackCalls() != 4 {
+		t.Fatalf("callback calls = %d, want 4", peer.CallbackCalls())
+	}
 }
 
 func cloneWakeSignals(signals map[session.SessionID]int64) map[session.SessionID]int64 {
