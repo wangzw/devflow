@@ -50,8 +50,24 @@ func (e *wakeExecutor) handleSignals(ctx context.Context, signals map[session.Se
 		if number <= 0 {
 			continue
 		}
-		_, lastAt := state.lastSuccess(sid)
 		now := e.clk.Now()
+		if e.m.effectiveSubscription(sid) {
+			// Every effective signal waits in a fifteen-second coalescing
+			// window, including the first signal and triggers such as startup,
+			// registration, written, end, and invalidation signals.
+			pending, exists := state.pendingWake(sid)
+			if !exists {
+				deadline := now.Add(wakeCoalesceWindow)
+				state.setPendingWake(sid, number, deadline)
+				e.scheduleWakeTimer(ctx, deadline)
+				continue
+			}
+			if number > pending.Number {
+				state.setPendingWake(sid, number, pending.Deadline)
+			}
+			continue
+		}
+		_, lastAt := state.lastSuccess(sid)
 		if lastAt.IsZero() || !now.Before(lastAt.Add(wakeCoalesceWindow)) {
 			state.clearPendingWake(sid)
 			e.attemptSend(ctx, sid)
@@ -201,7 +217,7 @@ func (e *wakeExecutor) sendCandidate(ctx context.Context, sid session.SessionID,
 	last := e.m.wakeState().lastSuccessNumber(sid)
 	var (
 		address string
-		number  int64
+		numbers []int64
 	)
 	err := dbtx.Read(ctx, e.db, func(tx *gorm.DB) error {
 		var err error
@@ -216,7 +232,7 @@ func (e *wakeExecutor) sendCandidate(ctx context.Context, sid session.SessionID,
 		if err != nil {
 			return err
 		}
-		number, err = wakeEligibleNumber(tx, sid, last, queriedAt, hasQuery)
+		numbers, err = wakeEligibleNumbers(tx, sid, last, queriedAt, hasQuery)
 		return err
 	})
 	if err != nil {
@@ -226,13 +242,34 @@ func (e *wakeExecutor) sendCandidate(ctx context.Context, sid session.SessionID,
 		}
 		return wakeSendTarget{}, false
 	}
-	if address == "" || number <= last || number <= 0 {
+	if address == "" || len(numbers) == 0 {
+		return wakeSendTarget{}, false
+	}
+	number := wakeMaxNumber(numbers)
+	if number <= last || number <= 0 {
+		return wakeSendTarget{}, false
+	}
+	// Suppressed sends never update the last success record or consume the
+	// fifteen-second quota. The written union is checked in memory after the
+	// read transaction and only for an effective subscription; delivered_at is
+	// not used.
+	if e.m.subscriptionSuppressesWake(sid, numbers, e.clk.Now()) {
 		return wakeSendTarget{}, false
 	}
 	if requireValid && !e.address.addressValid(sid, address) {
 		return wakeSendTarget{}, false
 	}
 	return wakeSendTarget{Address: address, Number: number}, true
+}
+
+func wakeMaxNumber(numbers []int64) int64 {
+	var max int64
+	for _, number := range numbers {
+		if number > max {
+			max = number
+		}
+	}
+	return max
 }
 
 func wakeQueriedAt(tx *gorm.DB, sid session.SessionID) (time.Time, bool, error) {
@@ -249,7 +286,7 @@ func wakeQueriedAt(tx *gorm.DB, sid session.SessionID) (time.Time, bool, error) 
 	return *rows[0].QueriedAt, true, nil
 }
 
-func wakeEligibleNumber(tx *gorm.DB, sid session.SessionID, after int64, queriedAt time.Time, hasQuery bool) (int64, error) {
+func wakeEligibleNumbers(tx *gorm.DB, sid session.SessionID, after int64, queriedAt time.Time, hasQuery bool) ([]int64, error) {
 	var rows []struct {
 		Number    int64     `gorm:"column:number"`
 		CreatedAt time.Time `gorm:"column:created_at"`
@@ -262,15 +299,16 @@ func wakeEligibleNumber(tx *gorm.DB, sid session.SessionID, after int64, queried
 		ORDER BY n.number DESC`,
 		int64(sid), after,
 	).Scan(&rows).Error; err != nil {
-		return 0, err
+		return nil, err
 	}
+	numbers := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		if hasQuery && row.CreatedAt.Before(queriedAt) {
 			continue
 		}
-		return row.Number, nil
+		numbers = append(numbers, row.Number)
 	}
-	return 0, nil
+	return numbers, nil
 }
 
 func wakeSendErrorKind(err error) string {
