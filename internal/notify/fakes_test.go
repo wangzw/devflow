@@ -391,21 +391,6 @@ func (f *fakeSession) setAddress(id session.SessionID, address string) {
 	f.addresses[id] = address
 }
 
-func (f *fakeSession) setAddresses(addresses map[session.SessionID]string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.addresses = make(map[session.SessionID]string, len(addresses))
-	for id, address := range addresses {
-		f.addresses[id] = address
-	}
-}
-
-func (f *fakeSession) removeAddress(id session.SessionID) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.addresses, id)
-}
-
 func (f *fakeSession) setPeersAddressErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -244,7 +244,7 @@ func (p *processor) apply(ctx context.Context, next nextChange) error {
 		if err != nil {
 			return err
 		}
-		if err := p.handleChange(tx, next); err != nil {
+		if err = p.handleChange(tx, next); err != nil {
 			return err
 		}
 		after, err := maxNumber(tx)

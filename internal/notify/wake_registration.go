@@ -145,7 +145,7 @@ func (e *wakeExecutor) backfillSignals(ctx context.Context) (map[session.Session
 			return err
 		}
 		var rows []wakeBackfillRow
-		if err := tx.Raw(
+		if err = tx.Raw(
 			`SELECT r.session_id AS session_id, n.number AS number, n.created_at AS created_at
 			FROM notifications n
 			JOIN notification_recipients r ON r.number = n.number
