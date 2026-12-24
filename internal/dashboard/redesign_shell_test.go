@@ -103,7 +103,7 @@ func checkRedesignCSS(t *testing.T) {
 	t.Helper()
 	css := readSharedWebFile(t, "redesign/style.css")
 	for _, want := range []string{
-		".topbar", "flex-wrap: nowrap", ".projects", ".project-select", ".project-only",
+		".topbar", "flex-wrap: wrap", ".projects", ".project-select", ".project-only",
 		".views", ".topbar-tools", ".status", ".status-time", ".refresh-controls",
 		".segmented", ".language", "main",
 	} {
@@ -460,11 +460,13 @@ func TestRedesignShell(t *testing.T) {
 		requireAttr(t, "#refresh-toggle", refreshToggle, "type", "button")
 		requireAttr(t, "#refresh-toggle", refreshToggle, "aria-pressed", "false")
 		requireAttr(t, "#refresh-toggle", refreshToggle, "data-focus-key", "refresh-toggle")
-		requireText(t, "#refresh-toggle", refreshToggle, "Pause refresh")
+		requireAttr(t, "#refresh-toggle", refreshToggle, "aria-label", "Pause refresh")
+		requireText(t, "#refresh-toggle", refreshToggle, "Pause")
 		refreshNow := requireElementByID(t, root, "refresh-now")
 		requireAttr(t, "#refresh-now", refreshNow, "type", "button")
 		requireAttr(t, "#refresh-now", refreshNow, "data-focus-key", "refresh-now")
-		requireText(t, "#refresh-now", refreshNow, "Refresh now")
+		requireAttr(t, "#refresh-now", refreshNow, "aria-label", "Refresh now")
+		requireText(t, "#refresh-now", refreshNow, "Refresh")
 
 		for _, id := range []string{"proto-bar", "mark-viewed", "changed-marker"} {
 			if len(root.findAll(func(node *htmlNode) bool {
@@ -484,7 +486,7 @@ func TestRedesignShell(t *testing.T) {
 			"server.py", "sample.js", "stress.js", "prototype-config.json",
 			"redesign/server.py", "redesign/sample.js", "redesign/stress.js",
 			"redesign/prototype-config.json", "redesign/components.css", "redesign/charts.js",
-			"redesign/views/now.js", "redesign/views/units.js", "redesign/views/work.js",
+			"redesign/views/work.js",
 			"redesign/views/audit.js", "redesign/views/stats.js",
 		} {
 			if _, err := fs.Stat(WebFS(), name); err == nil {
@@ -522,12 +524,12 @@ func TestRedesignShell(t *testing.T) {
 			if (document.readyState !== "complete") return false;
 			if (document.documentElement.lang !== "zh-CN") return false;
 			const status = document.getElementById("status");
-			if (!status || status.dataset.state !== "stale") return false;
+			if (!status || status.dataset.state !== "error") return false;
 			if ((status.textContent || "").trim() !== "连不上服务") return false;
 			const skip = document.querySelector(".skip-link");
 			if (!skip || (skip.textContent || "").trim() !== "跳到主内容") return false;
 			const toggle = document.getElementById("refresh-toggle");
-			if (!toggle || (toggle.textContent || "").trim() !== "暂停刷新") return false;
+			if (!toggle || toggle.getAttribute("aria-label") !== "暂停刷新") return false;
 			if (document.querySelectorAll("#views > a").length !== 5) return false;
 			return performance.getEntriesByType("resource").some((entry) => entry.name.endsWith("/redesign/app.js"));
 		})()`)
@@ -568,7 +570,9 @@ func TestRedesignShell(t *testing.T) {
 			Language           []buttonInfo `json:"language"`
 			LanguageInHeader   bool         `json:"languageInHeader"`
 			RefreshToggleText  string       `json:"refreshToggleText"`
+			RefreshToggleName  string       `json:"refreshToggleName"`
 			RefreshNowText     string       `json:"refreshNowText"`
+			RefreshNowName     string       `json:"refreshNowName"`
 			StyleTags          int          `json:"styleTags"`
 			Scripts            int          `json:"scripts"`
 			InlineScripts      int          `json:"inlineScripts"`
@@ -624,7 +628,9 @@ func TestRedesignShell(t *testing.T) {
 				language,
 				languageInHeader: Boolean(topbar && topbar.querySelector("#language")),
 				refreshToggleText: toggle ? (toggle.textContent || "").trim() : "",
+				refreshToggleName: toggle ? toggle.getAttribute("aria-label") || "" : "",
 				refreshNowText: now ? (now.textContent || "").trim() : "",
+				refreshNowName: now ? now.getAttribute("aria-label") || "" : "",
 				styleTags: document.querySelectorAll("style").length,
 				scripts: document.querySelectorAll("script").length,
 				inlineScripts: Array.from(document.querySelectorAll("script"))
@@ -644,8 +650,8 @@ func TestRedesignShell(t *testing.T) {
 			t.Errorf("first body element = %+v, want translated skip link", info)
 		}
 		if info.StatusRole != "status" || info.StatusLive != "polite" || info.StatusAtomic != "true" ||
-			info.StatusState != "stale" || info.StatusText != "连不上服务" {
-			t.Errorf("status attributes = role %q live %q atomic %q state %q text %q, want stale Chinese status",
+			info.StatusState != "error" || info.StatusText != "连不上服务" {
+			t.Errorf("status attributes = role %q live %q atomic %q state %q text %q, want error Chinese status",
 				info.StatusRole, info.StatusLive, info.StatusAtomic, info.StatusState, info.StatusText)
 		}
 		if info.StatusTimeLive != "off" || !info.StatusTimeEmpty || info.StatusContainsTime {
@@ -682,9 +688,10 @@ func TestRedesignShell(t *testing.T) {
 		if !slices.Equal(info.Language, wantLanguage) {
 			t.Errorf("language buttons = %+v, want %+v", info.Language, wantLanguage)
 		}
-		if info.RefreshToggleText != "暂停刷新" || info.RefreshNowText != "立即刷新" {
-			t.Errorf("refresh controls = %q / %q, want translated Chinese labels",
-				info.RefreshToggleText, info.RefreshNowText)
+		if info.RefreshToggleText != "暂停" || info.RefreshToggleName != "暂停刷新" ||
+			info.RefreshNowText != "刷新" || info.RefreshNowName != "立即刷新" {
+			t.Errorf("refresh controls = %q (%q) / %q (%q), want translated Chinese labels and names",
+				info.RefreshToggleText, info.RefreshToggleName, info.RefreshNowText, info.RefreshNowName)
 		}
 		if info.StyleTags != 0 || info.Scripts != 1 || info.InlineScripts != 0 {
 			t.Errorf("inline resources = style %d scripts %d inline %d, want 0/1/0",
@@ -693,8 +700,8 @@ func TestRedesignShell(t *testing.T) {
 		if info.ProtoBar || info.ReplayLink {
 			t.Errorf("demo elements present: proto-bar=%t replay-link=%t", info.ProtoBar, info.ReplayLink)
 		}
-		if info.TopbarPosition != "sticky" || info.TopbarWrap != "nowrap" {
-			t.Errorf("topbar style = position %q wrap %q, want sticky/nowrap", info.TopbarPosition, info.TopbarWrap)
+		if info.TopbarPosition != "sticky" || info.TopbarWrap != "wrap" {
+			t.Errorf("topbar style = position %q wrap %q, want sticky/wrap", info.TopbarPosition, info.TopbarWrap)
 		}
 		if info.StageQueued != "#a3adba" {
 			t.Errorf("shared token --stage-queued = %q, want #a3adba", info.StageQueued)

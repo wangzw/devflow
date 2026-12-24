@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -512,9 +513,6 @@ type redesignShellState struct {
 	StyleTags      int      `json:"styleTags"`
 	StyleAttrs     int      `json:"styleAttrs"`
 	DemoControls   []string `json:"demoControls"`
-	TopbarWrap     string   `json:"topbarWrap"`
-	TopbarHeight   float64  `json:"topbarHeight"`
-	CenterSpread   float64  `json:"centerSpread"`
 	SkipText       string   `json:"skipText"`
 	SkipKey        string   `json:"skipKey"`
 	SkipHref       string   `json:"skipHref"`
@@ -525,15 +523,22 @@ type redesignShellState struct {
 	Title          string   `json:"title"`
 	PausedPressed  string   `json:"pausedPressed"`
 	PauseText      string   `json:"pauseText"`
+	PauseName      string   `json:"pauseName"`
 	NowText        string   `json:"nowText"`
+	NowName        string   `json:"nowName"`
 	ContentText    string   `json:"contentText"`
 	HeadingTabs    []string `json:"headingTabs"`
+	TabBadges      []string `json:"tabBadges"`
+	TabBadgeLabels []string `json:"tabBadgeLabels"`
+	TabBadgeTones  []string `json:"tabBadgeTones"`
 	ProjectOptions []string `json:"projectOptions"`
+
+	Header dashboard.RedesignHeaderInvariants `json:"header"`
 }
 
 func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 	t.Helper()
-	return redesignEval[redesignShellState](t, ctx, `(async () => {
+	return redesignEval[redesignShellState](t, ctx, `(async () => {`+dashboard.RedesignHeaderInvariantsJS+`
 		const i18n = await import("/shared/i18n.js");
 		const keys = Array.from(document.querySelectorAll("[data-focus-key]"))
 			.map((node) => node.getAttribute("data-focus-key") || "");
@@ -547,16 +552,6 @@ func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 		const live = Array.from(document.querySelectorAll('[role="status"], [aria-live]'))
 			.filter((node) => node !== statusTime || node.getAttribute("aria-live") !== "off");
 		const select = document.querySelector("#projects select.project-select");
-		const topbar = document.querySelector("header.topbar");
-		const topbarStyle = topbar ? getComputedStyle(topbar) : null;
-		const children = topbar ? Array.from(topbar.children) : [];
-		const centers = children.map((child) => {
-			const rect = child.getBoundingClientRect();
-			return rect.top + rect.height / 2;
-		});
-		const spread = centers.length > 0
-			? Math.max(0, Math.max(...centers) - Math.min(...centers))
-			: 0;
 		const toggle = document.getElementById("refresh-toggle");
 		const now = document.getElementById("refresh-now");
 		const demo = [];
@@ -566,6 +561,7 @@ func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 		if (document.querySelector("[data-theme]")) demo.push("data-theme");
 		if ((document.body.textContent || "").includes("Mark as viewed")) demo.push("Mark as viewed");
 		const views = Array.from(document.querySelectorAll("#views > a"));
+		const badges = views.map((node) => node.querySelector(".badge"));
 		return {
 			lang: document.documentElement.lang,
 			statusState: status ? status.dataset.state || "" : "",
@@ -603,11 +599,16 @@ func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 			inlineScripts: Array.from(document.querySelectorAll("script"))
 				.filter((node) => !node.getAttribute("src") || (node.textContent || "").trim() !== "").length,
 			styleTags: document.querySelectorAll("style").length,
-			styleAttrs: document.querySelectorAll("[style]").length,
+			styleAttrs: Array.from(document.querySelectorAll("[style]")).filter((node) => {
+				const style = node.style;
+				if (!style || style.length === 0) return true;
+				for (let i = 0; i < style.length; i += 1) {
+					if (!String(style.item(i)).startsWith("--")) return true;
+				}
+				return false;
+			}).length,
 			demoControls: demo,
-			topbarWrap: topbarStyle ? topbarStyle.flexWrap : "",
-			topbarHeight: topbar ? topbar.getBoundingClientRect().height : 0,
-			centerSpread: spread,
+			header: headerInvariants(),
 			skipText: (document.querySelector(".skip-link")?.textContent || "").trim(),
 			skipKey: document.querySelector(".skip-link")?.getAttribute("data-focus-key") || "",
 			skipHref: document.querySelector(".skip-link")?.getAttribute("href") || "",
@@ -618,9 +619,18 @@ func redesignReadShell(t *testing.T, ctx context.Context) redesignShellState {
 			title: document.title,
 			pausedPressed: toggle ? toggle.getAttribute("aria-pressed") || "" : "",
 			pauseText: toggle ? (toggle.textContent || "").trim() : "",
+			pauseName: toggle ? toggle.getAttribute("aria-label") || "" : "",
 			nowText: now ? (now.textContent || "").trim() : "",
+			nowName: now ? now.getAttribute("aria-label") || "" : "",
 			contentText: (document.getElementById("content")?.textContent || "").trim(),
-			headingTabs: views.map((node) => (node.textContent || "").trim()),
+			headingTabs: views.map((node) => Array.from(node.childNodes)
+				.filter((child) => child.nodeType === Node.TEXT_NODE)
+				.map((child) => child.textContent || "")
+				.join("")
+				.trim()),
+			tabBadges: badges.map((node) => (node ? (node.textContent || "").trim() : "")),
+			tabBadgeLabels: badges.map((node) => (node ? node.getAttribute("aria-label") || "" : "")),
+			tabBadgeTones: badges.map((node) => (node ? node.getAttribute("data-tone") || "" : "")),
 			projectOptions: select ? Array.from(select.options).map((option) => option.value || "") : [],
 		};
 	})()`)
@@ -799,16 +809,21 @@ func TestRedesignIntegration(t *testing.T) {
 		}
 		wantTabs := []string{"Now", "Work", "Audit", "Stats", "Replay"}
 		if strings.Join(shell.HeadingTabs, "|") != strings.Join(wantTabs, "|") {
-			t.Errorf("header tabs = %v, want %v", shell.HeadingTabs, wantTabs)
+			t.Errorf("header tab labels = %v, want %v", shell.HeadingTabs, wantTabs)
+		}
+		if strings.Join(shell.TabBadges, "|") != "1||||" ||
+			strings.Join(shell.TabBadgeLabels, "|") != "1 attention items||||" ||
+			strings.Join(shell.TabBadgeTones, "|") != "critical||||" {
+			t.Errorf("header tab badges = text %v labels %v tones %v, want Now badge only",
+				shell.TabBadges, shell.TabBadgeLabels, shell.TabBadgeTones)
 		}
 		if !shell.ProjectSelect.Present || shell.ProjectSelect.Key != "project-select" ||
 			len(shell.ProjectSelect.Options) != 6 ||
-			shell.ProjectSelect.Options[0] != "All projects" {
-			t.Errorf("project dropdown = %+v, want select with All projects and five projects", shell.ProjectSelect)
+			shell.ProjectSelect.Options[0] != "All projects (5)" {
+			t.Errorf("project dropdown = %+v, want select with All projects (5) and five projects", shell.ProjectSelect)
 		}
-		if shell.TopbarWrap != "nowrap" || shell.TopbarHeight > 64 || shell.CenterSpread > 8 {
-			t.Errorf("topbar single line = wrap %q height %.1f center spread %.1f, want nowrap single line",
-				shell.TopbarWrap, shell.TopbarHeight, shell.CenterSpread)
+		for _, problem := range shell.Header.Problems() {
+			t.Errorf("header: %s", problem)
 		}
 		if !shell.UniqueKeys || len(shell.MissingFocus) != 0 {
 			t.Errorf("focus keys unique=%t missing=%v all=%v", shell.UniqueKeys, shell.MissingFocus, shell.FocusKeys)
@@ -826,8 +841,9 @@ func TestRedesignIntegration(t *testing.T) {
 		if len(shell.MissingKey) != 0 {
 			t.Errorf("missing Chinese keys on initial render = %v", shell.MissingKey)
 		}
-		if shell.ContentText != "" {
-			t.Errorf("#content should stay empty before view work items, got %q", shell.ContentText)
+		if !strings.Contains(shell.ContentText, "Needs you") ||
+			!strings.Contains(shell.ContentText, "Cannot reach the service") {
+			t.Errorf("#content should render the Now view with the seeded pending item, got %q", shell.ContentText)
 		}
 		if shell.Title != "(1) devflow Dashboard" {
 			t.Errorf("document title = %q, want (1) devflow Dashboard with one pending item", shell.Title)
@@ -849,6 +865,7 @@ func TestRedesignIntegration(t *testing.T) {
 		for _, path := range []string{
 			"/redesign/", "/redesign/boot.js", "/redesign/app.js", "/redesign/kernel.js",
 			"/redesign/model.js", "/redesign/patch.js", "/redesign/views.js", "/redesign/style.css",
+			"/redesign/views/now.js", "/redesign/views/units.js", "/redesign/trains-loader.js",
 			"/shared/tokens.css", "/shared/base.css", "/shared/components.css",
 			"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
 			"/trains.js", "/api/v1/dashboard",
@@ -938,9 +955,9 @@ func TestRedesignIntegration(t *testing.T) {
 			t.Fatalf("scroll before language switch = %.1f, want 360", scrollY)
 		}
 		if before.StatusState != "paused" || before.StatusText != "Paused" ||
-			before.PausedPressed != "true" || before.PauseText != "Resume refresh" {
-			t.Fatalf("paused state before language switch = state %q text %q pressed %q label %q",
-				before.StatusState, before.StatusText, before.PausedPressed, before.PauseText)
+			before.PausedPressed != "true" || before.PauseText != "Resume" || before.PauseName != "Resume refresh" {
+			t.Fatalf("paused state before language switch = state %q text %q pressed %q label %q name %q",
+				before.StatusState, before.StatusText, before.PausedPressed, before.PauseText, before.PauseName)
 		}
 		requestsBefore := len(log.snapshot())
 		locationBefore := redesignEval[string](t, ctx, `window.location.href`)
@@ -953,16 +970,24 @@ func TestRedesignIntegration(t *testing.T) {
 		redesignSettleFrames(t, ctx)
 		zh := redesignReadShell(t, ctx)
 		if zh.Lang != "zh-CN" || zh.StatusState != "paused" || zh.StatusText != "已暂停" ||
-			zh.PausedPressed != "true" || zh.PauseText != "继续刷新" || zh.NowText != "立即刷新" {
-			t.Errorf("Chinese shell = lang %q state %q status %q pressed %q pause %q now %q",
-				zh.Lang, zh.StatusState, zh.StatusText, zh.PausedPressed, zh.PauseText, zh.NowText)
+			zh.PausedPressed != "true" || zh.PauseText != "继续" || zh.PauseName != "继续刷新" ||
+			zh.NowText != "刷新" || zh.NowName != "立即刷新" {
+			t.Errorf("Chinese shell = lang %q state %q status %q pressed %q pause %q (%q) now %q (%q)",
+				zh.Lang, zh.StatusState, zh.StatusText, zh.PausedPressed, zh.PauseText, zh.PauseName,
+				zh.NowText, zh.NowName)
 		}
 		if zh.SkipText != "跳到主内容" {
 			t.Errorf("Chinese skip link = %q", zh.SkipText)
 		}
 		wantZhTabs := []string{"当前", "工作", "审计", "统计", "回放"}
 		if strings.Join(zh.HeadingTabs, "|") != strings.Join(wantZhTabs, "|") {
-			t.Errorf("Chinese tabs = %v, want %v", zh.HeadingTabs, wantZhTabs)
+			t.Errorf("Chinese tab labels = %v, want %v", zh.HeadingTabs, wantZhTabs)
+		}
+		if strings.Join(zh.TabBadges, "|") != "1||||" ||
+			strings.Join(zh.TabBadgeLabels, "|") != "1 项需要关注||||" ||
+			strings.Join(zh.TabBadgeTones, "|") != "critical||||" {
+			t.Errorf("Chinese tab badges = text %v labels %v tones %v, want Now badge only",
+				zh.TabBadges, zh.TabBadgeLabels, zh.TabBadgeTones)
 		}
 		if zh.Views[1].Key != "nav:work" || zh.Views[1].Current != "page" {
 			t.Errorf("current view after language switch = %+v, want work", zh.Views[1])
@@ -971,7 +996,7 @@ func TestRedesignIntegration(t *testing.T) {
 			t.Errorf("Replay href after project selection = %q, want project parameter", zh.ReplayHref)
 		}
 		if zh.ProjectSelect.Value != "example/app" ||
-			zh.ProjectSelect.Options[0] != "全部项目" ||
+			zh.ProjectSelect.Options[0] != "全部项目（5 个）" ||
 			strings.Join(zh.ProjectOptions[1:], "|") != strings.Join(redesignIntegrationProjects, "|") {
 			t.Errorf("project dropdown after language switch = %+v options %v", zh.ProjectSelect, zh.ProjectOptions)
 		}
@@ -1061,7 +1086,7 @@ func TestRedesignIntegration(t *testing.T) {
 		})()`)
 		en := redesignReadShell(t, ctx)
 		if en.Lang != "en" || en.StatusState != "paused" || en.StatusText != "Paused" ||
-			en.PausedPressed != "true" || en.PauseText != "Resume refresh" ||
+			en.PausedPressed != "true" || en.PauseText != "Resume" || en.PauseName != "Resume refresh" ||
 			en.Views[1].Current != "page" || en.ProjectSelect.Value != "example/app" {
 			t.Errorf("English restored shell = %+v", en)
 		}
@@ -1190,11 +1215,12 @@ func TestRedesignIntegration(t *testing.T) {
 			wantLang  string
 			wantSkip  string
 			wantPause string
+			wantName  string
 			enPressed string
 		}{
-			{"browser zh default", "zh-CN", "", "zh-CN", "跳到主内容", "暂停刷新", "false"},
-			{"stored en beats browser zh", "zh-CN", "en", "en", "Skip to content", "Pause refresh", "true"},
-			{"stored zh beats browser en", "en-US", "zh", "zh-CN", "跳到主内容", "暂停刷新", "false"},
+			{"browser zh default", "zh-CN", "", "zh-CN", "跳到主内容", "暂停", "暂停刷新", "false"},
+			{"stored en beats browser zh", "zh-CN", "en", "en", "Skip to content", "Pause", "Pause refresh", "true"},
+			{"stored zh beats browser en", "en-US", "zh", "zh-CN", "跳到主内容", "暂停", "暂停刷新", "false"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1205,9 +1231,11 @@ func TestRedesignIntegration(t *testing.T) {
 				redesignWaitStatus(t, ctx, 10*time.Second, "ok")
 				redesignSettleFrames(t, ctx)
 				shell := redesignReadShell(t, ctx)
-				if shell.Lang != tc.wantLang || shell.SkipText != tc.wantSkip || shell.PauseText != tc.wantPause {
-					t.Errorf("initial shell = lang %q skip %q pause %q, want %q/%q/%q",
-						shell.Lang, shell.SkipText, shell.PauseText, tc.wantLang, tc.wantSkip, tc.wantPause)
+				if shell.Lang != tc.wantLang || shell.SkipText != tc.wantSkip || shell.PauseText != tc.wantPause ||
+					shell.PauseName != tc.wantName {
+					t.Errorf("initial shell = lang %q skip %q pause %q (%q), want %q/%q/%q (%q)",
+						shell.Lang, shell.SkipText, shell.PauseText, shell.PauseName,
+						tc.wantLang, tc.wantSkip, tc.wantPause, tc.wantName)
 				}
 				if shell.Language[0].Pressed != tc.enPressed {
 					t.Errorf("EN pressed = %q, want %q", shell.Language[0].Pressed, tc.enPressed)
@@ -1297,6 +1325,7 @@ func TestRedesignCSP(t *testing.T) {
 	assets := []string{
 		"/redesign/boot.js", "/redesign/app.js", "/redesign/kernel.js", "/redesign/model.js",
 		"/redesign/patch.js", "/redesign/views.js", "/redesign/style.css",
+		"/redesign/views/now.js", "/redesign/views/units.js", "/redesign/trains-loader.js",
 		"/shared/tokens.css", "/shared/base.css", "/shared/components.css",
 		"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
 		"/shared/charts.js", "/trains.js", "/trend.js",
@@ -1733,10 +1762,43 @@ func redesignAssertStatusVisible(t *testing.T, ctx context.Context, wantState, w
 		TimeRect           []float64 `json:"timeRect"`
 		TimeInsideViewport bool      `json:"timeInsideViewport"`
 		TimeInsideHeader   bool      `json:"timeInsideHeader"`
+		DotFirst           bool      `json:"dotFirst"`
+		DotHidden          string    `json:"dotHidden"`
+		DotText            string    `json:"dotText"`
+		DotRect            []float64 `json:"dotRect"`
+		DotInside          bool      `json:"dotInside"`
+		DotColor           string    `json:"dotColor"`
+		DotWant            string    `json:"dotWant"`
 	}](t, ctx, `(() => {
 		const status = document.getElementById("status");
 		const time = document.getElementById("status-time");
 		const header = document.querySelector("header.topbar");
+		const dot = status ? status.querySelector(":scope > .dot") : null;
+		const dotRect = dot ? dot.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+		const statusBox = status ? status.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0 };
+		// A good read is green, a read loading, paused or without projects is
+		// grey, a failed read while earlier content stays is amber, and a failed
+		// read with nothing to show, an unknown project or an incomplete page is
+		// red.
+		const dotToken = {
+			ok: "--good",
+			loading: "--stage-queued",
+			paused: "--stage-queued",
+			"no-projects": "--stage-queued",
+			stale: "--warn",
+			error: "--critical",
+			"unknown-project": "--critical",
+			incomplete: "--critical",
+		}[status ? status.dataset.state || "" : ""] || "";
+		const tokenColor = (token) => {
+			if (token === "") return "";
+			const probe = document.createElement("i");
+			probe.style.backgroundColor = "var(" + token + ")";
+			document.body.appendChild(probe);
+			const color = getComputedStyle(probe).backgroundColor;
+			probe.remove();
+			return color;
+		};
 		const style = status ? getComputedStyle(status) : null;
 		const timeStyle = time ? getComputedStyle(time) : null;
 		const rect = status ? status.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
@@ -1801,10 +1863,25 @@ func redesignAssertStatusVisible(t *testing.T, ctx context.Context, wantState, w
 			timeInsideHeader: Boolean(time && header) && timeRect.width > 0 && timeRect.height > 0 &&
 				timeRect.left >= headerRect.left && timeRect.right <= headerRect.right &&
 				timeRect.top >= headerRect.top && timeRect.bottom <= headerRect.bottom,
+			dotFirst: Boolean(dot) && status.firstElementChild === dot,
+			dotHidden: dot ? dot.getAttribute("aria-hidden") || "" : "",
+			dotText: dot ? dot.textContent : "",
+			dotRect: [dotRect.left, dotRect.top, dotRect.width, dotRect.height],
+			dotInside: Boolean(dot) && dotRect.left >= statusBox.left - 0.5 && dotRect.right <= statusBox.right + 0.5 &&
+				dotRect.top >= statusBox.top - 0.5 && dotRect.bottom <= statusBox.bottom + 0.5 &&
+				dotRect.left >= 0 && dotRect.right <= window.innerWidth,
+			dotColor: dot ? getComputedStyle(dot).backgroundColor : "",
+			dotWant: tokenColor(dotToken),
 		};
 	})()`)
 	if info.State != wantState || info.Text != wantText {
 		t.Errorf("status = state %q text %q, want %q %q", info.State, info.Text, wantState, wantText)
+	}
+	if !info.DotFirst || info.DotHidden != "true" || info.DotText != "" || len(info.DotRect) != 4 ||
+		math.Abs(info.DotRect[2]-8) > 0.5 || math.Abs(info.DotRect[3]-8) > 0.5 || !info.DotInside ||
+		info.DotWant == "" || info.DotColor != info.DotWant {
+		t.Errorf("status dot = first %t aria-hidden %q text %q rect %v whole %t colour %q, want an 8px dot before the text, hidden from screen readers, colour %q for state %q",
+			info.DotFirst, info.DotHidden, info.DotText, info.DotRect, info.DotInside, info.DotColor, info.DotWant, info.State)
 	}
 	if info.Role != "status" || info.Live != "polite" || info.Atomic != "true" ||
 		info.LiveCount != 1 || !info.LiveIsStatus {
@@ -1971,19 +2048,109 @@ func TestRedesignBoot(t *testing.T) {
 	})
 }
 
+// redesignStatusRow is the header layout around the reading status.
+type redesignStatusRow struct {
+	Rows      int     `json:"rows"`
+	Height    float64 `json:"height"`
+	Shared    bool    `json:"shared"`
+	Text      string  `json:"text"`
+	Title     string  `json:"title"`
+	Cut       bool    `json:"cut"`
+	Ellipsis  bool    `json:"ellipsis"`
+	DotWhole  bool    `json:"dotWhole"`
+	Inside    bool    `json:"inside"`
+	Time      string  `json:"time"`
+	TimeShown bool    `json:"timeShown"`
+}
+
+func redesignReadStatusRow(t *testing.T, ctx context.Context) redesignStatusRow {
+	t.Helper()
+	return redesignEval[redesignStatusRow](t, ctx, "(() => {"+dashboard.RedesignHeaderInvariantsJS+`
+		const header = document.querySelector("header.topbar");
+		const status = document.getElementById("status");
+		const label = status.querySelector(".status-text");
+		const dot = status.querySelector(".dot");
+		const time = document.getElementById("status-time");
+		const style = getComputedStyle(label);
+		const rect = status.getBoundingClientRect();
+		const labelRect = label.getBoundingClientRect();
+		const dotRect = dot ? dot.getBoundingClientRect() : { left: 0, right: 0, width: 0 };
+		const headerRect = header.getBoundingClientRect();
+		const timeRect = time.getBoundingClientRect();
+		return {
+			rows: headerInvariants().rows,
+			height: headerRect.height,
+			shared: header.getAttribute("data-status-row") === "shared",
+			text: (status.textContent || "").trim(),
+			title: status.getAttribute("title") || "",
+			cut: label.scrollWidth > label.clientWidth + 1,
+			ellipsis: style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap",
+			dotWhole: dotRect.width >= 7.5 && dotRect.left >= rect.left - 0.5 && dotRect.right <= labelRect.left + 0.5,
+			inside: rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth &&
+				rect.top >= headerRect.top && rect.bottom <= headerRect.bottom,
+			time: (time.textContent || "").trim(),
+			timeShown: timeRect.width > 0 && timeRect.left >= headerRect.left && timeRect.right <= headerRect.right,
+		};
+	})()`)
+}
+
+// redesignAssertStatusBesideViews checks the reading status above 900px: on a
+// row of its own it is shown whole; beside the views a status that does not
+// fit ends in an ellipsis. Its tooltip and its live region keep the full text.
+func redesignAssertStatusBesideViews(t *testing.T, ctx context.Context, width int, wantState, wantText, wantTimePrefix string) redesignStatusRow {
+	t.Helper()
+	row := redesignReadStatusRow(t, ctx)
+	if !row.Shared {
+		redesignAssertStatusVisible(t, ctx, wantState, wantText, wantTimePrefix)
+	} else {
+		if row.Text != wantText || row.Cut && !row.Ellipsis || !row.Inside || !row.DotWhole {
+			t.Errorf("width %d status beside the views = %+v, want %q whole or ending in an ellipsis after a whole dot", width, row, wantText)
+		}
+		if wantTimePrefix != "" && (!strings.HasPrefix(row.Time, wantTimePrefix) || !row.TimeShown) {
+			t.Errorf("width %d status time = %q shown %t, want %q... shown", width, row.Time, row.TimeShown, wantTimePrefix)
+		}
+	}
+	if row.Title != wantText {
+		t.Errorf("width %d status tooltip = %q, want the full text %q", width, row.Title, wantText)
+	}
+	return row
+}
+
 func TestRedesignStatusNarrowVisibility(t *testing.T) {
 	h := redesignHarness(t, false, "example/app")
 	initial := time.UnixMilli(1_765_000_000_000)
 	narrowWidths := []int{360, 400, 520, 521, 600, 760}
-	wideWidths := []int{1101, 1150, 1200}
+	wideWidths := []int{1101, 1150, 1200, 1440}
+	setWidth := func(t *testing.T, ctx context.Context, width int) {
+		t.Helper()
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", width, err)
+		}
+		redesignSettleFrames(t, ctx)
+	}
 	checkWidths := func(t *testing.T, ctx context.Context, widths []int, wantState, wantText, wantTimePrefix string) {
 		t.Helper()
 		for _, width := range widths {
-			if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
-				t.Fatalf("setting viewport %d: %v", width, err)
-			}
-			redesignSettleFrames(t, ctx)
+			setWidth(t, ctx, width)
 			redesignAssertStatusVisible(t, ctx, wantState, wantText, wantTimePrefix)
+		}
+	}
+	checkWide := func(t *testing.T, ctx context.Context, wantState, wantText, wantTimePrefix string) map[int]redesignStatusRow {
+		t.Helper()
+		rows := map[int]redesignStatusRow{}
+		for _, width := range wideWidths {
+			setWidth(t, ctx, width)
+			rows[width] = redesignAssertStatusBesideViews(t, ctx, width, wantState, wantText, wantTimePrefix)
+		}
+		return rows
+	}
+	sameRows := func(t *testing.T, what string, got, want map[int]redesignStatusRow) {
+		t.Helper()
+		for _, width := range wideWidths {
+			if got[width].Rows != want[width].Rows || math.Abs(got[width].Height-want[width].Height) > 0.5 {
+				t.Errorf("width %d %s: header %d rows %.1fpx, want %d rows %.1fpx as after a good read",
+					width, what, got[width].Rows, got[width].Height, want[width].Rows, want[width].Height)
+			}
 		}
 	}
 
@@ -2005,9 +2172,9 @@ func TestRedesignStatusNarrowVisibility(t *testing.T) {
 			return r.URL.Path == "/api/v1/dashboard"
 		})
 		ctx := redesignOpenPage(t, server.URL, redesignLanguageScript("en-US"))
-		redesignWaitStatus(t, ctx, 10*time.Second, "stale")
-		checkWidths(t, ctx, narrowWidths, "stale", "Cannot reach the service", "")
-		checkWidths(t, ctx, wideWidths, "stale", "Cannot reach the service", "")
+		redesignWaitStatus(t, ctx, 10*time.Second, "error")
+		checkWidths(t, ctx, narrowWidths, "error", "Cannot reach the service", "")
+		checkWide(t, ctx, "error", "Cannot reach the service", "")
 	})
 
 	t.Run("stale after previous content", func(t *testing.T) {
@@ -2017,16 +2184,25 @@ func TestRedesignStatusNarrowVisibility(t *testing.T) {
 		})
 		ctx := redesignOpenPage(t, server.URL, redesignLanguageScript("en-US"))
 		redesignWaitStatus(t, ctx, 10*time.Second, "ok")
-		failing.Store(true)
-		if !redesignEval[bool](t, ctx, `(() => {
-			document.getElementById("refresh-now").click();
-			return true;
-		})()`) {
-			t.Fatal("clicking refresh-now failed")
+		good := checkWide(t, ctx, "ok", "Updated", "")
+		refresh := func() {
+			t.Helper()
+			if !redesignEval[bool](t, ctx, `(() => {
+				document.getElementById("refresh-now").click();
+				return true;
+			})()`) {
+				t.Fatal("clicking refresh-now failed")
+			}
 		}
+		failing.Store(true)
+		refresh()
 		redesignWait(t, ctx, 10*time.Second, "stale status", `document.getElementById("status").dataset.state === "stale"`)
 		checkWidths(t, ctx, narrowWidths, "stale", "Cannot reach the service", "content from ")
-		checkWidths(t, ctx, wideWidths, "stale", "Cannot reach the service", "content from ")
+		sameRows(t, "after a failed read", checkWide(t, ctx, "stale", "Cannot reach the service", "content from "), good)
+		failing.Store(false)
+		refresh()
+		redesignWait(t, ctx, 10*time.Second, "next good read", `document.getElementById("status").dataset.state === "ok"`)
+		sameRows(t, "after the next good read", checkWide(t, ctx, "ok", "Updated", ""), good)
 	})
 }
 
@@ -2045,7 +2221,8 @@ func redesignEmulateMedia(t *testing.T, ctx context.Context, feature, value stri
 
 // TestRedesignAccessibility checks the shell accessibility baseline, focus
 // keys, skip-link keyboard activation, reduced-motion and dark theme styles,
-// the live status region and single-line header for more than four projects.
+// the live status region and a one-row header with the project select for more
+// than four projects at 1400px.
 func TestRedesignAccessibility(t *testing.T) {
 	h := redesignHarness(t, false, redesignIntegrationProjects...)
 	base := h.URL()
@@ -2069,8 +2246,11 @@ func TestRedesignAccessibility(t *testing.T) {
 		len(shell.ProjectOptions) != 6 {
 		t.Errorf("project dropdown = %+v options %v, want select with five projects", shell.ProjectSelect, shell.ProjectOptions)
 	}
-	if shell.TopbarWrap != "nowrap" || shell.TopbarHeight > 64 || shell.CenterSpread > 8 {
-		t.Errorf("topbar wraps: wrap %q height %.1f center spread %.1f", shell.TopbarWrap, shell.TopbarHeight, shell.CenterSpread)
+	if shell.Header.Rows != 1 {
+		t.Errorf("header rows = %d at 1400px with the project select, want one row", shell.Header.Rows)
+	}
+	for _, problem := range shell.Header.Problems() {
+		t.Errorf("header: %s", problem)
 	}
 	if !shell.UniqueKeys || len(shell.MissingFocus) != 0 {
 		t.Errorf("focus keys unique=%t missing=%v keys=%v", shell.UniqueKeys, shell.MissingFocus, shell.FocusKeys)
@@ -2096,6 +2276,9 @@ func TestRedesignAccessibility(t *testing.T) {
 		SelectLabel    string `json:"selectLabel"`
 		TogglePressed  string `json:"togglePressed"`
 		ToggleText     string `json:"toggleText"`
+		ToggleName     string `json:"toggleName"`
+		NowText        string `json:"nowText"`
+		NowName        string `json:"nowName"`
 		StatusRole     string `json:"statusRole"`
 		StatusLive     string `json:"statusLive"`
 		StatusAtomic   string `json:"statusAtomic"`
@@ -2121,6 +2304,9 @@ func TestRedesignAccessibility(t *testing.T) {
 			selectLabel: select ? select.getAttribute("aria-label") || "" : "",
 			togglePressed: toggle ? toggle.getAttribute("aria-pressed") || "" : "",
 			toggleText: toggle ? (toggle.textContent || "").trim() : "",
+			toggleName: toggle ? toggle.getAttribute("aria-label") || "" : "",
+			nowText: (document.getElementById("refresh-now")?.textContent || "").trim(),
+			nowName: document.getElementById("refresh-now")?.getAttribute("aria-label") || "",
 			statusRole: status ? status.getAttribute("role") || "" : "",
 			statusLive: status ? status.getAttribute("aria-live") || "" : "",
 			statusAtomic: status ? status.getAttribute("aria-atomic") || "" : "",
@@ -2133,7 +2319,9 @@ func TestRedesignAccessibility(t *testing.T) {
 		semantics.LanguageRole != "group" || semantics.LanguageLabel != "Language" ||
 		semantics.RefreshRole != "group" || semantics.RefreshLabel != "Refresh controls" ||
 		semantics.SelectLabel != "Project" ||
-		semantics.TogglePressed != "false" || semantics.ToggleText != "Pause refresh" ||
+		semantics.TogglePressed != "false" || semantics.ToggleText != "Pause" ||
+		semantics.ToggleName != "Pause refresh" ||
+		semantics.NowText != "Refresh" || semantics.NowName != "Refresh now" ||
 		semantics.StatusRole != "status" || semantics.StatusLive != "polite" ||
 		semantics.StatusAtomic != "true" || semantics.StatusTimeLive != "off" ||
 		semantics.CurrentKey != "nav:now" {
@@ -2277,14 +2465,8 @@ func TestRedesignAccessibility(t *testing.T) {
 }
 
 type redesignHeaderLayout struct {
-	DocumentOverflow  bool     `json:"documentOverflow"`
-	HeaderOverflow    bool     `json:"headerOverflow"`
-	TopbarWrap        string   `json:"topbarWrap"`
-	HeaderHeight      float64  `json:"headerHeight"`
-	CenterSpread      float64  `json:"centerSpread"`
 	ProjectIssues     []string `json:"projectIssues"`
 	ControlIssues     []string `json:"controlIssues"`
-	ControlSpread     float64  `json:"controlSpread"`
 	FontIssues        []string `json:"fontIssues"`
 	TargetIssues      []string `json:"targetIssues"`
 	OverlapIssues     []string `json:"overlapIssues"`
@@ -2297,6 +2479,8 @@ type redesignHeaderLayout struct {
 	StatusTimeClipped bool     `json:"statusTimeClipped"`
 	StatusTimeVisible bool     `json:"statusTimeVisible"`
 	StatusVisible     bool     `json:"statusVisible"`
+
+	Header dashboard.RedesignHeaderInvariants `json:"header"`
 }
 
 type redesignFocusControl struct {
@@ -2382,7 +2566,7 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			t.Fatalf("setting viewport %d: %v", width, err)
 		}
 		redesignSettleFrames(t, ctx)
-		layout := redesignEval[redesignHeaderLayout](t, ctx, `(() => {
+		layout := redesignEval[redesignHeaderLayout](t, ctx, "(() => {"+dashboard.RedesignHeaderInvariantsJS+`
 			const header = document.querySelector("header.topbar");
 			const clippingAncestor = (element) => {
 				let ancestor = element.parentElement;
@@ -2401,7 +2585,7 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				const rect = element.getBoundingClientRect();
 				if (rect.width <= 0 || rect.height <= 0 ||
 					rect.left < 4 || rect.right > window.innerWidth - 4 ||
-					rect.top < 4 || rect.bottom > window.innerHeight - 4) {
+					rect.top < 0 || rect.bottom > window.innerHeight - 4) {
 					return "rect:" + label + ":" + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]);
 				}
 				const clipped = clippingAncestor(element);
@@ -2465,13 +2649,6 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				ancestorClip(status) === "" && statusRect.width > 0 && statusRect.height > 0 &&
 				statusRect.left >= 3.5 && statusRect.right <= window.innerWidth - 3.5 &&
 				statusRect.top >= 3.5 && statusRect.bottom <= window.innerHeight - 3.5;
-			const style = getComputedStyle(header);
-			const visibleChildren = Array.from(header.children).filter((child) => child.offsetParent !== null);
-			const centers = visibleChildren.map((child) => {
-				const rect = child.getBoundingClientRect();
-				return rect.top + rect.height / 2;
-			});
-			const spread = centers.length > 0 ? Math.max(0, Math.max(...centers) - Math.min(...centers)) : 0;
 			const realControls = Array.from(document.querySelectorAll(
 				"#projects a, #projects select, #views a, #refresh-toggle, #refresh-now, #language button, .brand"
 			)).filter((element) => {
@@ -2480,12 +2657,6 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				return elementStyle.display !== "none" && elementStyle.visibility !== "hidden" &&
 					rect.width > 0 && rect.height > 0;
 			});
-			const controlCenters = realControls.map((element) => {
-				const rect = element.getBoundingClientRect();
-				return rect.top + rect.height / 2;
-			});
-			const controlSpread = controlCenters.length > 0
-				? Math.max(0, Math.max(...controlCenters) - Math.min(...controlCenters)) : 0;
 			const fontIssues = [];
 			for (const element of Array.from(document.querySelectorAll(
 				"header .brand, #projects .nav-link, #projects .project-only, #projects select, #views .nav-link, .badge, #status, #status-time, .tool, .tool-label, .seg"
@@ -2508,24 +2679,22 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				if (rect.width < 24 || rect.height < 32) {
 					targetIssues.push(key + ":" + rect.width + "x" + rect.height);
 				}
-				controlRects.push({ key, left: rect.left, right: rect.right });
+				controlRects.push({ key, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
 			}
-			controlRects.sort((a, b) => a.left - b.left);
 			const overlapIssues = [];
-			for (let i = 1; i < controlRects.length; i += 1) {
-				if (controlRects[i - 1].right > controlRects[i].left + 0.75) {
-					overlapIssues.push(controlRects[i - 1].key + "->" + controlRects[i].key);
+			for (let i = 0; i < controlRects.length; i += 1) {
+				for (let j = i + 1; j < controlRects.length; j += 1) {
+					const first = controlRects[i];
+					const second = controlRects[j];
+					const sameRow = first.top < second.bottom - 0.75 && second.top < first.bottom - 0.75;
+					if (sameRow && (first.left < second.right - 0.75 && second.left < first.right - 0.75)) {
+						overlapIssues.push(first.key + "->" + second.key);
+					}
 				}
 			}
 			return {
-				documentOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
-				headerOverflow: header.scrollWidth > header.clientWidth + 1,
-				topbarWrap: style.flexWrap,
-				headerHeight: header.getBoundingClientRect().height,
-				centerSpread: spread,
 				projectIssues,
 				controlIssues,
-				controlSpread,
 				fontIssues,
 				targetIssues,
 				overlapIssues,
@@ -2538,10 +2707,14 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				statusTimeClipped,
 				statusTimeVisible,
 				statusVisible,
+				header: headerInvariants(),
 			};
 		})()`)
-		if layout.DocumentOverflow || layout.HeaderOverflow {
-			t.Errorf("width %d overflow: document %t header %t", width, layout.DocumentOverflow, layout.HeaderOverflow)
+		for _, problem := range layout.Header.Problems() {
+			t.Errorf("width %d header: %s", width, problem)
+		}
+		if !layout.SelectPresent && layout.Header.Rows != 1 {
+			t.Errorf("width %d header with project links has %d rows, want one", width, layout.Header.Rows)
 		}
 		if len(layout.ProjectIssues) != 0 {
 			t.Errorf("width %d project link/select clipping: %v", width, layout.ProjectIssues)
@@ -2551,13 +2724,6 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 		}
 		if len(layout.TruncatedLinks) != 0 {
 			t.Errorf("width %d truncated project links: %v", width, layout.TruncatedLinks)
-		}
-		if layout.TopbarWrap != "nowrap" || layout.CenterSpread > 8 || layout.HeaderHeight > 64 {
-			t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
-				width, layout.TopbarWrap, layout.CenterSpread, layout.HeaderHeight)
-		}
-		if layout.ControlSpread > 4 {
-			t.Errorf("width %d header controls spread %.1f, want one row", width, layout.ControlSpread)
 		}
 		if len(layout.FontIssues) != 0 {
 			t.Errorf("width %d header fonts below 12px: %v", width, layout.FontIssues)
@@ -2572,9 +2738,8 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			t.Errorf("width %d status time missing text %q title %q",
 				width, layout.StatusTimeText, layout.StatusTimeTitle)
 		}
-		if !strings.HasPrefix(layout.StatusTimeText, "updated ") &&
-			!strings.HasPrefix(layout.StatusTimeText, "content from ") {
-			t.Errorf("width %d status time text = %q, want updated/content age", width, layout.StatusTimeText)
+		if !strings.HasSuffix(layout.StatusTimeText, " ago") || strings.Contains(strings.ToLower(layout.StatusTimeText), "updated") {
+			t.Errorf("width %d status time text = %q, want a single age phrase", width, layout.StatusTimeText)
 		}
 		if !layout.StatusTimeVisible {
 			t.Errorf("width %d status time visible %t clipped %t display %q width %.1f, want visibly shown",
@@ -2602,9 +2767,7 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			}
 			wantKeys = append(projectKeys, restKeys...)
 		}
-		if width >= 820 {
-			wantKeys = append([]string{"brand"}, wantKeys...)
-		}
+		wantKeys = append([]string{"brand"}, wantKeys...)
 		focus := redesignTabHeaderControls(t, ctx, len(wantKeys))
 		if len(focus) != len(wantKeys) {
 			t.Errorf("width %d header focus count = %d, want %d; got %+v", width, len(focus), len(wantKeys), focus)
@@ -2627,7 +2790,7 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 					width, got.Key, got.OutlineOffset)
 			}
 			if len(got.Rect) != 4 || got.Rect[0] < 4 || got.Rect[2] > float64(width)-4 ||
-				got.Rect[1] < 4 || got.Rect[3] > 896 {
+				got.Rect[1] < 0 || got.Rect[3] > 896 {
 				t.Errorf("width %d focused control %s rect = %v, want inside viewport", width, got.Key, got.Rect)
 			}
 			if got.Clipped != "" {

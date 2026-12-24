@@ -59,15 +59,19 @@ export function locale() {
 }
 
 /**
- * Switches the interface language, stores the choice, updates <html lang> and
- * notifies listeners.
+ * Switches the interface language, stores the choice, notifies listeners and
+ * then updates <html lang>, also when a listener throws. A listener may update
+ * <html lang> earlier with applyDocumentLanguage.
  */
 export function setLocale(next) {
   current = next === "zh" ? "zh" : "en";
   writeStoredLocale(current);
-  applyDocumentLanguage();
-  for (const listener of listeners) {
-    listener(current);
+  try {
+    for (const listener of listeners) {
+      listener(current);
+    }
+  } finally {
+    applyDocumentLanguage();
   }
 }
 

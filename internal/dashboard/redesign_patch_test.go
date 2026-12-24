@@ -551,6 +551,138 @@ func TestRedesignRenderer(t *testing.T) {
 `)
 	})
 
+	t.Run("scroll positions are read before the commit only", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-scroll-reads");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const box = (key, variant) => ui.h("div", {
+    "data-scroll-key": key,
+    style: "width:100px;height:80px;overflow:auto",
+  }, ui.h("div", { style: "width:400px;height:400px" }, key + ":" + variant));
+  const view = {
+    key: "scroll-reads",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature(model.variant),
+        build: () => ui.h("section", null,
+          ui.h("div", { "data-render-key": "reads:wrap:" + model.variant },
+            box("reads:moved", model.variant), box("reads:still", model.variant))),
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { variant: 1 }, context).ok, true, "first render");
+  const moved = () => root.querySelector('[data-scroll-key="reads:moved"]');
+  const still = () => root.querySelector('[data-scroll-key="reads:still"]');
+  moved().scrollLeft = 37;
+  moved().scrollTop = 41;
+  const before = { moved: moved(), still: still() };
+  const reads = [];
+  const writes = [];
+  const descriptors = {};
+  for (const name of ["scrollLeft", "scrollTop"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, name);
+    descriptors[name] = descriptor;
+    Object.defineProperty(Element.prototype, name, {
+      configurable: true,
+      enumerable: descriptor.enumerable,
+      get() {
+        if (this.hasAttribute("data-scroll-key")) reads.push(this.getAttribute("data-scroll-key") + ":" + name + ":" + (this === before.moved || this === before.still ? "old" : "new"));
+        return descriptor.get.call(this);
+      },
+      set(value) {
+        if (this.hasAttribute("data-scroll-key")) writes.push(this.getAttribute("data-scroll-key") + ":" + name + "=" + value);
+        descriptor.set.call(this, value);
+      },
+    });
+  }
+  let second;
+  try {
+    second = renderer.render(view, { variant: 2 }, context);
+  } finally {
+    for (const name of ["scrollLeft", "scrollTop"]) Object.defineProperty(Element.prototype, name, descriptors[name]);
+  }
+  eq(second.ok, true, "second render");
+  check(moved() !== before.moved && still() !== before.still, "the containers are rebuilt");
+  eq(reads.sort(), ["reads:moved:scrollLeft:old", "reads:moved:scrollTop:old", "reads:still:scrollLeft:old", "reads:still:scrollTop:old"],
+    "positions are read once from the old containers before the commit");
+  eq(writes.sort(), ["reads:moved:scrollLeft=37", "reads:moved:scrollTop=41"],
+    "only the scrolled container is written");
+  eq([moved().scrollLeft, moved().scrollTop], [37, 41], "the scrolled container keeps its position");
+  eq([still().scrollLeft, still().scrollTop], [0, 0], "the other container stays at the start");
+  root.remove();
+`)
+	})
+
+	t.Run("beforeCommit runs between reading the state and the commit", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-before-commit");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const view = {
+    key: "before-commit",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature(model.text),
+        build: () => ui.h("section", null, ui.h("div", {
+          "data-scroll-key": "before:box",
+          "data-render-key": "before:box:" + model.text,
+          style: "width:100px;height:80px;overflow:auto",
+        }, ui.h("div", { style: "width:400px;height:400px" }, model.text))),
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  const calls = [];
+  const text = () => root.textContent;
+  const hooks = { beforeCommit: () => calls.push(text()) };
+  eq(renderer.render(view, { text: "one" }, context, hooks).ok, true, "first render");
+  eq(calls, [""], "the first commit runs the hook before the block is in the page");
+  const box = () => root.querySelector('[data-scroll-key="before:box"]');
+  box().scrollLeft = 25;
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollLeft");
+  let readBeforeHook = false;
+  let readAfterHook = false;
+  let hookRan = false;
+  Object.defineProperty(Element.prototype, "scrollLeft", {
+    configurable: true,
+    enumerable: descriptor.enumerable,
+    get() {
+      if (this.hasAttribute("data-scroll-key")) {
+        if (hookRan) readAfterHook = true;
+        else readBeforeHook = true;
+      }
+      return descriptor.get.call(this);
+    },
+    set(value) {
+      descriptor.set.call(this, value);
+    },
+  });
+  let second;
+  try {
+    second = renderer.render(view, { text: "two" }, context, {
+      beforeCommit: () => {
+        hookRan = true;
+        calls.push(text());
+      },
+    });
+  } finally {
+    Object.defineProperty(Element.prototype, "scrollLeft", descriptor);
+  }
+  eq(second.ok, true, "second render");
+  eq(calls, ["", "one"], "the hook runs while the old content is still in the page");
+  check(readBeforeHook && !readAfterHook, "the scroll position is read before the hook and not after it");
+  eq([text(), box().scrollLeft], ["two", 25], "the commit follows the hook and keeps the position");
+  const same = renderer.render(view, { text: "two" }, context, hooks);
+  eq([same.ok, same.changed], [true, false], "an unchanged render commits nothing");
+  eq(calls, ["", "one"], "an unchanged render does not run the hook");
+  root.remove();
+`)
+	})
+
 	t.Run("commit event and rollback on injected DOM failure", func(t *testing.T) {
 		evaluateRedesignPatchChecks(t, ctx, `
   const root = makeRoot("patch-rollback");

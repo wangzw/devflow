@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chromedp/chromedp"
 
@@ -62,6 +65,39 @@ func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromed
 		t.Fatalf("failed to open kernel harness page: %v", err)
 	}
 	return ctx
+}
+
+// openRedesignTrainsFailureTestPage serves the embedded shell while failing the
+// first /trains.js request, then serves it normally for the refresh retry.
+func openRedesignTrainsFailureTestPage(t *testing.T) (context.Context, *atomic.Int32) {
+	t.Helper()
+	index := strings.Replace(
+		readSharedWebFile(t, "redesign/index.html"),
+		`<script src="./boot.js" defer></script>`,
+		"",
+		1,
+	)
+	var attempts atomic.Int32
+	files := http.FileServerFS(WebFS())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/trains.js" && attempts.Add(1) == 1 {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/redesign/harness" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, index)
+			return
+		}
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	ctx := browser.New(t, browser.WithManualTimers())
+	setHomepageBrowserTimezone(t, ctx, "UTC")
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/harness")); err != nil {
+		t.Fatalf("failed to open trains failure harness page: %v", err)
+	}
+	return ctx, &attempts
 }
 
 const redesignKernelHarnessPrefix = `(async () => {
@@ -601,7 +637,7 @@ const redesignKernelHarnessPrefix = `(async () => {
   };
 `
 
-func evaluateRedesignKernelChecks(t *testing.T, ctx context.Context, body string) {
+func evaluateRedesignKernelChecksRaw(t *testing.T, ctx context.Context, body string) {
 	t.Helper()
 	const suffix = `
   return { failures: failures, checks: checks };
@@ -615,6 +651,14 @@ func evaluateRedesignKernelChecks(t *testing.T, ctx context.Context, body string
 	}
 }
 
+func evaluateRedesignKernelChecks(t *testing.T, ctx context.Context, body string) {
+	t.Helper()
+	const preload = `
+  await (await import("/redesign/trains-loader.js")).loadTrains();
+`
+	evaluateRedesignKernelChecksRaw(t, ctx, preload+body)
+}
+
 func TestRedesignKernel(t *testing.T) {
 	t.Run("source boundaries", func(t *testing.T) {
 		kernelSource := readSharedWebFile(t, "redesign/kernel.js")
@@ -624,7 +668,7 @@ func TestRedesignKernel(t *testing.T) {
 		for _, want := range []string{
 			"export function createController",
 			`from "/shared/i18n.js"`,
-			`from "/trains.js"`,
+			`from "./trains-loader.js"`,
 			"requestObserveFleet", "requestObserveReport", "requestObserveTrain",
 			"normalizeFleetView", "normalizeReportView", "normalizeTrainView",
 			"createRenderer", "createUiStore", "stableSignature",
@@ -654,15 +698,6 @@ func TestRedesignKernel(t *testing.T) {
 		for _, forbidden := range []string{"fetch(", "localStorage", "sessionStorage", "setInterval", "setTimeout", "document.", "window."} {
 			if strings.Contains(viewsSource, forbidden) {
 				t.Errorf("redesign/views.js contains forbidden marker %q", forbidden)
-			}
-		}
-		for _, want := range []string{
-			"export const VIEWS", `key: "now"`, `key: "work"`, `key: "audit"`, `key: "stats"`,
-			`label: "Now"`, `label: "Work"`, `label: "Audit"`, `label: "Stats"`,
-			"badge()", "blocks()",
-		} {
-			if !strings.Contains(viewsSource, want) {
-				t.Errorf("redesign/views.js missing %q", want)
 			}
 		}
 		for _, want := range []string{
@@ -778,6 +813,7 @@ func TestRedesignKernel(t *testing.T) {
         pendingCall = call;
         return pendingResponse(call);
       }
+      if (mode === "fail") return jsonResponse(500, {});
       version += 1;
       const units = [];
       for (let i = 0; i < version; i += 1) {
@@ -808,7 +844,8 @@ func TestRedesignKernel(t *testing.T) {
   toggle.click();
   await h.flush();
   eq(toggle.getAttribute("aria-pressed"), "true", "paused pressed state");
-  eq(toggle.textContent, "Resume refresh", "paused toggle text");
+  eq(toggle.textContent, "Resume", "paused toggle text");
+  eq(toggle.getAttribute("aria-label"), "Resume refresh", "paused toggle accessible name");
   eq(document.getElementById("status").dataset.state, "paused", "paused status state");
   eq(document.getElementById("status").textContent, "Paused", "paused status text");
   await h.advance(5000);
@@ -824,7 +861,8 @@ func TestRedesignKernel(t *testing.T) {
   toggle.click();
   await h.flush();
   eq(toggle.getAttribute("aria-pressed"), "false", "resumed pressed state");
-  eq(toggle.textContent, "Pause refresh", "resumed toggle text");
+  eq(toggle.textContent, "Pause", "resumed toggle text");
+  eq(toggle.getAttribute("aria-label"), "Pause refresh", "resumed toggle accessible name");
   eq(document.getElementById("status").dataset.state, "ok", "resumed status state");
   await h.flush();
   eq(h.dashboardCalls().length, 3, "resume does not request immediately");
@@ -861,16 +899,30 @@ func TestRedesignKernel(t *testing.T) {
   await h.advance(10000);
   check(timeoutCall.aborted, "ten second timeout aborts request");
   eq(document.getElementById("status").dataset.state, "stale", "timeout enters stale");
-  eq(document.getElementById("status").textContent, "Cannot reach the service", "timeout stale text");
+  eq(document.getElementById("status").textContent, "The service did not answer in 10 seconds", "timeout stale text");
+  eq(document.getElementById("status").getAttribute("title"), "The service did not answer in 10 seconds",
+    "timeout tooltip");
+  check(document.getElementById("status-time").textContent.startsWith("content from "), "timeout shows the content age");
   check(document.querySelector('[data-block-key="view"]') === oldNode, "timeout keeps old node");
   eq(document.querySelector('[data-render-key="fixture-summary"]').textContent, oldSummary, "timeout keeps old content");
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(document.getElementById("status").textContent, "服务 10 秒内没有应答", "Chinese timeout text");
+  i18n.setLocale("en");
+  await h.flush();
+
+  mode = "fail";
+  await controller.refreshNow();
+  await h.flush();
+  eq(document.getElementById("status").textContent, "Cannot reach the service",
+    "a failed read after a timeout says the service cannot be reached");
 
   mode = "ok";
   controller.refreshNow();
   await h.flush();
   eq(document.getElementById("status").dataset.state, "ok", "success after timeout recovers");
   eq(document.getElementById("status").textContent, "Updated", "recover status text");
-  eq(h.dashboardCalls().length, 7, "manual recovery sends one request");
+  eq(h.dashboardCalls().length, 8, "manual recovery sends one request");
   await h.cleanup();
 `)
 	})
@@ -1028,7 +1080,7 @@ func TestRedesignKernel(t *testing.T) {
   check(newSummary.includes("units=3"), "recovery updates model");
   const newTitle = document.getElementById("status-time").getAttribute("title");
   check(newTitle !== oldTitle, "recovery updates content time");
-  check(document.getElementById("status-time").textContent.startsWith("updated "), "recovery shows updated age");
+  check(document.getElementById("status-time").textContent.endsWith(" ago"), "recovery shows updated age");
   check(h.fakeNow > oldFakeNow, "fake clock advanced");
   await h.cleanup();
 `)
@@ -1051,7 +1103,7 @@ func TestRedesignKernel(t *testing.T) {
   let controller = h.create();
   controller.start();
   await h.flush();
-  eq(document.getElementById("status").dataset.state, "stale", "first failure stale");
+  eq(document.getElementById("status").dataset.state, "error", "first failure has nothing to show");
   eq(document.getElementById("status").textContent, "Cannot reach the service", "first failure stale text");
   eq(document.getElementById("content").children.length, 0, "first failure has empty content");
   eq(document.getElementById("status-time").textContent, "", "first failure has no content age");
@@ -1071,7 +1123,7 @@ func TestRedesignKernel(t *testing.T) {
   controller = h2.create();
   controller.start();
   await h2.flush();
-  eq(document.getElementById("status").dataset.state, "stale", "first render failure stale");
+  eq(document.getElementById("status").dataset.state, "error", "first render failure has nothing to show");
   eq(document.getElementById("status").textContent, "Cannot display data", "first render failure text");
   eq(document.getElementById("content").children.length, 0, "first render failure has empty content");
   h2.throwBuild = false;
@@ -1080,6 +1132,24 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.getElementById("status").dataset.state, "ok", "render recovery ok");
   check(document.querySelector('[data-block-key="view"]') !== null, "render recovery shows view");
   await h2.cleanup();
+
+  const h3 = makeHarness();
+  let firstCall = null;
+  h3.setResponder((call) => {
+    if (!call.url.startsWith("/api/v1/dashboard")) return jsonResponse(404, {});
+    firstCall = call;
+    return pendingResponse(call);
+  });
+  h3.create().start();
+  await h3.flush();
+  eq(document.getElementById("status").dataset.state, "loading", "first request pending");
+  await h3.advance(10000);
+  check(Boolean(firstCall) && firstCall.aborted, "the first request times out");
+  eq(document.getElementById("status").dataset.state, "error", "a first request that times out has nothing to show");
+  eq(document.getElementById("status").textContent, "The service did not answer in 10 seconds", "first timeout text");
+  eq(document.getElementById("content").children.length, 0, "first timeout has empty content");
+  eq(document.getElementById("status-time").textContent, "", "first timeout has no content age");
+  await h3.cleanup();
 `)
 	})
 
@@ -1174,7 +1244,7 @@ func TestRedesignKernel(t *testing.T) {
   const controller3 = h3.create();
   controller3.start();
   await h3.flush();
-  eq(document.getElementById("status").dataset.state, "stale", "404 without problem type is stale");
+  eq(document.getElementById("status").dataset.state, "error", "404 without problem type is a failed read");
   eq(document.getElementById("status").textContent, "Cannot reach the service", "404 other text");
   eq(h3.observeCalls().length, 0, "404 other does not observe");
   await h3.cleanup();
@@ -1741,6 +1811,319 @@ func TestRedesignKernel(t *testing.T) {
 `)
 	})
 
+	t.Run("detail errors remain while retry is pending", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetBusy = true;
+  let trainMode = "ok";
+  let heldMain = null;
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (trainMode === "hold") {
+        const p = pendingResponse(call);
+        heldMain = { call, p };
+        return p;
+      }
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(urlTarget(url)));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([
+        fleetTarget("main", fleetBusy ? 1 : 0, 0),
+      ]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  const details = document.querySelector('[data-key="train:example/app:main"] details');
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main", "initial detail loaded");
+
+  fleetBusy = false;
+  trainMode = "fail";
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detailError.includes("Observe request failed"), "expanded idle target error recorded");
+  eq(h.ctx.model.trains[0].stale, true, "detail error marks stale");
+  eq(targetOf("main").detail.head, "head-main", "error keeps old detail");
+
+  trainMode = "hold";
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(heldMain), "retry detail request pending");
+  check(targetOf("main").loading === true, "retry pending marks loading");
+  check(targetOf("main").detailError.includes("Observe request failed"), "retry pending keeps existing error");
+  eq(h.ctx.model.trains[0].stale, true, "retry pending keeps stale");
+  check(document.getElementById("content").textContent.includes("Train details unavailable"),
+    "retry pending keeps error visible");
+  check(document.getElementById("content").textContent.includes("Stale data"),
+    "retry pending keeps stale visible");
+  heldMain.call.resolve(jsonResponse(500, {}));
+  heldMain = null;
+  await h.flush();
+  check(targetOf("main").detailError.includes("Observe request failed"), "failed retry keeps error");
+  eq(h.ctx.model.trains[0].stale, true, "failed retry keeps stale");
+  eq(targetOf("main").detail.head, "head-main", "failed retry keeps old detail");
+
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(heldMain), "second retry pending");
+  check(targetOf("main").detailError.includes("Observe request failed"), "second retry pending keeps error");
+  heldMain.call.resolve(jsonResponse(200, trainBody("main")));
+  heldMain = null;
+  await h.flush();
+  eq(targetOf("main").detailError, "", "successful retry clears error");
+  eq(h.ctx.model.trains[0].stale, false, "successful retry clears stale");
+  eq(targetOf("main").loading, false, "successful retry clears loading");
+  eq(targetOf("main").detail.head, "head-main", "successful retry keeps detail");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("retry error stays for collapsed target with existing detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetBusy = true;
+  let trainMode = "ok";
+  let heldMain = null;
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (trainMode === "hold") {
+        const pending = pendingResponse(call);
+        heldMain = { call, pending };
+        return pending;
+      }
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(urlTarget(url)));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([fleetTarget("main", fleetBusy ? 1 : 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  const details = () => document.querySelector('[data-key="train:example/app:main"] details');
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main", "initial detail loaded");
+  eq(details().open, false, "target starts collapsed");
+
+  fleetBusy = false;
+  trainMode = "fail";
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detailError.includes("Observe request failed"), "collapsed detail error recorded");
+  eq(details().open, false, "target stays collapsed after error");
+
+  trainMode = "hold";
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(heldMain), "retry request pending");
+  check(targetOf("main").detailError.includes("Observe request failed"), "retry pending preserves collapsed detail error");
+  eq(h.ctx.model.trains[0].stale, true, "retry pending preserves collapsed detail stale");
+  eq(details().open, false, "collapsed target remains closed");
+  heldMain.call.resolve(jsonResponse(200, trainBody("main")));
+  heldMain = null;
+  await h.flush();
+  eq(targetOf("main").detailError, "", "successful retry clears collapsed detail error");
+  eq(h.ctx.model.trains[0].stale, false, "successful retry clears collapsed detail stale");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("retry error stays for expanded target without detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetBusy = true;
+  let trainMode = "fail";
+  let heldMain = null;
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      if (trainMode === "hold") {
+        const pending = pendingResponse(call);
+        heldMain = { call, pending };
+        return pending;
+      }
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(urlTarget(url)));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([fleetTarget("main", fleetBusy ? 1 : 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  check(targetOf("main").detail === null, "initial detail request failed without detail");
+  check(targetOf("main").detailError.includes("Observe request failed"), "initial error recorded");
+  const details = document.querySelector('[data-key="train:example/app:main"] details');
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  eq(details.open, true, "target expanded without detail");
+  check(targetOf("main").detail === null, "expanded target still has no detail");
+  check(targetOf("main").detailError.includes("Observe request failed"), "expanded target keeps error");
+
+  fleetBusy = false;
+  trainMode = "hold";
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(heldMain), "expanded target retry pending");
+  check(targetOf("main").loading === true, "expanded retry pending loading");
+  check(targetOf("main").detail === null, "expanded target still lacks detail while pending");
+  check(targetOf("main").detailError.includes("Observe request failed"), "expanded retry pending preserves error");
+  eq(h.ctx.model.trains[0].stale, true, "expanded retry pending preserves stale");
+  heldMain.call.resolve(jsonResponse(200, trainBody("main")));
+  heldMain = null;
+  await h.flush();
+  eq(targetOf("main").detailError, "", "expanded successful retry clears error");
+  eq(h.ctx.model.trains[0].stale, false, "expanded successful retry clears stale");
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main",
+    "expanded retry loads detail");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("fleet failure still refreshes retained expanded detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetMode = "ok";
+  let fleetBusy = true;
+  let trainHead = "head-main-v1";
+  let trainFail = false;
+  const requested = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      const name = urlTarget(url);
+      requested.push(name);
+      if (trainFail) return jsonResponse(500, {});
+      return jsonResponse(200, { ...trainBody(name), head: trainHead });
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (fleetMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, fleetBody([
+        fleetTarget("main", fleetBusy ? 1 : 0, 0),
+      ]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  eq(targetOf("main").detail.head, "head-main-v1", "initial detail loaded");
+  const details = document.querySelector('[data-key="train:example/app:main"] details');
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+
+  fleetBusy = false;
+  trainHead = "head-main-v2";
+  controller.refreshNow();
+  await h.flush();
+  eq(targetOf("main").detail.head, "head-main-v2", "expanded idle detail refreshed");
+  check(details.isConnected && details.open, "expanded detail stays open");
+
+  fleetMode = "fail";
+  trainHead = "head-main-v3";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].fleetError, "Observe request failed (HTTP 500)", "fleet failure recorded");
+  eq(targetOf("main").detail.head, "head-main-v3", "fleet failure still refreshes retained expanded detail");
+  eq(h.ctx.model.trains[0].stale, true, "fleet failure marks stale");
+  check(document.getElementById("content").textContent.includes("Train status unavailable"),
+    "fleet failure note rendered with detail");
+  check(document.getElementById("content").textContent.includes("head-main-v3"),
+    "refreshed detail rendered after fleet failure");
+  eq(requested.slice(-2), ["main", "main"], "fleet failure requested retained detail");
+
+  trainFail = true;
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detailError.includes("Observe request failed"), "detail failure recorded under fleet failure");
+  eq(targetOf("main").detail.head, "head-main-v3", "detail failure keeps old detail");
+  eq(h.ctx.model.trains[0].fleetError, "Observe request failed (HTTP 500)", "fleet error kept independently");
+  eq(h.ctx.model.trains[0].stale, true, "independent failures stay stale");
+  await h.cleanup();
+`)
+	})
+
 	t.Run("observe project switch cancels old round and refreshes new project", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
   let appFleetMode = "hold";
@@ -1903,7 +2286,7 @@ func TestRedesignKernel(t *testing.T) {
 
   eq(status.dataset.state, "ok", "status ok");
   eq(status.textContent, "Updated", "status updated text");
-  eq(statusTime.textContent, "updated 0s ago", "status time at zero");
+  eq(statusTime.textContent, "0s ago", "status time at zero");
   const contentTitle = ui.absTime(h.now());
   eq(statusTime.getAttribute("title"), contentTitle, "status time full title");
   eq(document.title, "(2) devflow Dashboard", "title needs prefix");
@@ -1924,8 +2307,8 @@ func TestRedesignKernel(t *testing.T) {
   observer.disconnect();
   eq(records.length + late.length, 0, "clock tick does not mutate live region");
   eq(status.textContent, "Updated", "clock tick keeps status text");
-  eq(statusTime.textContent, "updated 1s ago", "clock tick updates status age");
-  check(h.counts.blocks > blocksBefore, "clock tick recomputes signatures");
+  eq(statusTime.textContent, "1s ago", "clock tick updates status age");
+  eq(h.counts.blocks, blocksBefore, "clock tick skips view signatures");
   eq(h.counts.builds, buildsBefore, "clock tick does not rebuild blocks");
   check(document.querySelector('[data-render-key="fixture-summary"]') === summaryNode, "clock tick keeps view node");
 
@@ -1934,7 +2317,8 @@ func TestRedesignKernel(t *testing.T) {
   eq(status.dataset.state, "paused", "paused state");
   eq(status.textContent, "Paused", "paused text");
   eq(toggle.getAttribute("aria-pressed"), "true", "paused aria-pressed");
-  eq(toggle.textContent, "Resume refresh", "paused toggle text");
+  eq(toggle.textContent, "Resume", "paused toggle text");
+  eq(toggle.getAttribute("aria-label"), "Resume refresh", "paused toggle accessible name");
 
   document.querySelector('#language [data-focus-key="language:zh"]').click();
   await h.flush();
@@ -1942,15 +2326,17 @@ func TestRedesignKernel(t *testing.T) {
   eq(localStorage.getItem("devflow.dashboard.locale"), "zh", "zh locale persisted");
   eq(status.dataset.state, "paused", "zh paused state");
   eq(status.textContent, "已暂停", "zh paused text");
-  eq(toggle.textContent, "继续刷新", "zh resume text");
+  eq(toggle.textContent, "继续", "zh resume text");
+  eq(toggle.getAttribute("aria-label"), "继续刷新", "zh resume accessible name");
   eq(toggle.getAttribute("aria-pressed"), "true", "zh resume pressed");
-  eq(refreshNow.textContent, "立即刷新", "zh refresh now text");
+  eq(refreshNow.textContent, "刷新", "zh refresh now text");
+  eq(refreshNow.getAttribute("aria-label"), "立即刷新", "zh refresh now accessible name");
   eq(document.querySelector(".skip-link").textContent, "跳到主内容", "zh skip link");
   eq(document.querySelector("#projects").getAttribute("aria-label"), "项目", "zh projects label");
   eq(document.querySelector("#views").getAttribute("aria-label"), "视图", "zh views label");
   eq(document.querySelector(".refresh-controls").getAttribute("aria-label"), "刷新控件", "zh refresh controls label");
   eq(document.querySelector("#language").getAttribute("aria-label"), "语言", "zh language label");
-  check(statusTime.textContent.includes("前更新"), "zh status age");
+  check(statusTime.textContent.includes("秒前"), "zh status age");
   eq(statusTime.getAttribute("title"), contentTitle, "zh status full title");
   eq(Array.from(i18n.missingKeys()).length, 0, "zh header has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
@@ -1958,13 +2344,15 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.documentElement.lang, "en", "en html lang");
   eq(localStorage.getItem("devflow.dashboard.locale"), "en", "en locale persisted");
   eq(status.textContent, "Paused", "en paused text restored");
-  eq(toggle.textContent, "Resume refresh", "en resume text restored");
+  eq(toggle.textContent, "Resume", "en resume text restored");
+  eq(toggle.getAttribute("aria-label"), "Resume refresh", "en resume accessible name restored");
   toggle.click();
   await h.flush();
   eq(status.dataset.state, "ok", "resumed state");
   eq(status.textContent, "Updated", "resumed text");
   eq(toggle.getAttribute("aria-pressed"), "false", "resumed aria-pressed");
-  eq(toggle.textContent, "Pause refresh", "resumed toggle text");
+  eq(toggle.textContent, "Pause", "resumed toggle text");
+  eq(toggle.getAttribute("aria-label"), "Pause refresh", "resumed toggle accessible name");
 
   const fetchCountBeforeFailure = h.dashboardCalls().length;
   dashMode = "500";
@@ -2108,7 +2496,7 @@ func TestRedesignKernel(t *testing.T) {
   unknownMode = "fail";
   controller2.refreshNow();
   await h2.flush();
-  eq(document.getElementById("status").dataset.state, "stale", "network failure overrides unknown project status");
+  eq(document.getElementById("status").dataset.state, "error", "network failure overrides unknown project status");
   eq(document.getElementById("status").textContent, "Cannot reach the service", "unknown project network failure text");
   eq(document.querySelector('[data-block-key="notice"]').textContent, "Project ghost/app is not registered.", "failed refresh keeps previous unknown notice");
   unknownMode = "unknown";
@@ -2169,7 +2557,7 @@ func TestRedesignKernel(t *testing.T) {
   await h4.flush();
   eq(document.querySelector('[data-block-key="notice"]'), null, "failed new project keeps old notice gone");
   eq(document.getElementById("content").children.length, 0, "failed new project shows no old content");
-  eq(document.getElementById("status").dataset.state, "stale", "failed new project shows stale");
+  eq(document.getElementById("status").dataset.state, "error", "failed new project has nothing to show");
   eq(document.getElementById("status").textContent, "Cannot reach the service", "failed new project stale text");
   eq(document.getElementById("status-time").textContent, "", "failed new project has no content age");
   await h4.cleanup();
@@ -2251,7 +2639,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.dashboardCalls().length, beforeFailSwitch + 1, "failed switch sends one dashboard request");
   eq(h.dashboardCalls().slice(-1)[0].url, "/api/v1/dashboard?project=example%2Fapp", "failed project fetch URL");
   eq(h.history.calls.slice(-1)[0], "./?project=example%2Fapp&view=work", "failed switch still writes URL");
-  eq(document.getElementById("status").dataset.state, "stale", "failed project switch shows stale");
+  eq(document.getElementById("status").dataset.state, "error", "failed project switch has nothing to show");
   eq(document.getElementById("status").textContent, "Cannot reach the service", "failed project switch stale text");
   eq(summary(), null, "failed project switch removes previous project view");
   eq(document.getElementById("content").children.length, 0, "failed project switch keeps content empty");
@@ -2329,6 +2717,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.history.calls.slice(-1)[0], "./?project=example%2Fapp&view=work", "board URL omits layout");
   check(document.getElementById("board") !== null, "board anchor rendered");
   eq(document.getElementById("board").getAttribute("tabindex"), "-1", "anchor tabindex");
+  eq(document.getElementById("board").getAttribute("data-focus-key"), "section:board", "board anchor focus key");
   eq(document.activeElement.id, "board", "board anchor focused");
   check(scrolled.includes("board"), "board anchor scrolled");
 
@@ -2337,6 +2726,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.ctx.layout, "plan", "plan navigate layout");
   eq(h.history.calls.slice(-1)[0], "./?project=example%2Fapp&view=work&layout=plan", "plan URL includes layout");
   check(document.getElementById("plan") !== null, "plan anchor rendered");
+  eq(document.getElementById("plan").getAttribute("data-focus-key"), "section:plan", "plan anchor focus key");
   eq(document.activeElement.id, "plan", "plan anchor focused");
   check(scrolled.includes("plan"), "plan anchor scrolled");
 
@@ -2541,7 +2931,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(select.getAttribute("data-focus-key"), "project-select", "project select focus key");
   eq(select.getAttribute("aria-label"), "Project", "project select aria label");
   eq(Array.from(select.options).map((option) => option.value), ["", "p1", "p2", "p3", "p4", "p5"], "project option values");
-  eq(select.options[0].textContent, "All projects", "all projects option text");
+  eq(select.options[0].textContent, "All projects (5)", "all projects option text counts the projects");
   check(select.options[0].selected, "all projects selected");
   eq(document.querySelector('#views [data-focus-key="nav:stats"]').getAttribute("aria-current"), "page", "view kept with select");
   eq(document.querySelector('#views [data-focus-key="nav:replay"]').getAttribute("href"), "/replay/", "replay href without project");
@@ -2565,7 +2955,7 @@ func TestRedesignKernel(t *testing.T) {
   const beforeLang = h.dashboardCalls().length;
   document.querySelector('#language [data-focus-key="language:zh"]').click();
   await h.flush();
-  eq(projectsNav.querySelector("select").options[0].textContent, "全部项目", "zh all projects option");
+  eq(projectsNav.querySelector("select").options[0].textContent, "全部项目（5 个）", "zh all projects option");
   eq(projectsNav.querySelector("select").value, "p3", "zh keeps select value");
   eq(document.querySelector('#views [data-focus-key="nav:stats"]').textContent, "统计", "zh keeps view tab");
   eq(h.dashboardCalls().length, beforeLang, "select language switch does not fetch");
@@ -2693,9 +3083,11 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.querySelector('#language [data-focus-key="language:en"]').getAttribute("aria-pressed"), "false", "en unpressed while zh");
   eq(document.querySelector('#status').textContent, "已更新", "zh status text");
   eq(document.querySelector('#status').dataset.state, "ok", "zh status state");
-  check(document.querySelector('#status-time').textContent.includes("前更新"), "zh status age");
-  eq(document.querySelector('#refresh-toggle').textContent, "暂停刷新", "zh toggle text");
-  eq(document.querySelector('#refresh-now').textContent, "立即刷新", "zh refresh now");
+  check(document.querySelector('#status-time').textContent.includes("秒前"), "zh status age");
+  eq(document.querySelector('#refresh-toggle').textContent, "暂停", "zh toggle text");
+  eq(document.querySelector('#refresh-toggle').getAttribute("aria-label"), "暂停刷新", "zh toggle accessible name");
+  eq(document.querySelector('#refresh-now').textContent, "刷新", "zh refresh now");
+  eq(document.querySelector('#refresh-now').getAttribute("aria-label"), "立即刷新", "zh refresh now accessible name");
   eq(document.querySelector('.skip-link').textContent, "跳到主内容", "zh skip link");
   eq(document.querySelector('#projects').getAttribute("aria-label"), "项目", "zh projects label");
   eq(document.querySelector('#views').getAttribute("aria-label"), "视图", "zh views label");
@@ -2832,7 +3224,8 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.documentElement.lang, "zh-CN", "browser zh html lang");
   eq(localStorage.getItem("devflow.dashboard.locale"), null, "browser default does not write storage");
   eq(document.getElementById("status").textContent, "已更新", "browser zh status");
-  eq(document.querySelector('#refresh-now').textContent, "立即刷新", "browser zh refresh now");
+  eq(document.querySelector('#refresh-now').textContent, "刷新", "browser zh refresh now");
+  eq(document.querySelector('#refresh-now').getAttribute("aria-label"), "立即刷新", "browser zh refresh now accessible name");
   eq(Array.from(i18n.missingKeys()).length, 0, "browser zh has no missing keys");
   await h.cleanup();
 `)
@@ -2973,7 +3366,8 @@ func TestRedesignKernel(t *testing.T) {
   eq(pending.aborted, false, "dashboard request not aborted before stop");
   check(h.activeTimers.size >= 3, "timers registered while running");
   eq(document.getElementById("status").dataset.state, "loading", "loading before stop");
-  eq(document.getElementById("refresh-toggle").textContent, "Pause refresh", "toggle before stop");
+  eq(document.getElementById("refresh-toggle").textContent, "Pause", "toggle before stop");
+  eq(document.getElementById("refresh-toggle").getAttribute("aria-label"), "Pause refresh", "toggle accessible name before stop");
 
   controller.stop();
   controller.stop();
@@ -3131,24 +3525,661 @@ func TestRedesignKernel(t *testing.T) {
 `)
 	})
 
-	t.Run("view registry exposes four empty entries", func(t *testing.T) {
+	t.Run("navigate keepUrl preserves address and ordinary calls still write", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder(baseResponder({}));
+  h.create().start();
+  await h.flush();
+  const beforeHref = h.location.href;
+  const beforeSearch = h.location.search;
+  const beforeCalls = h.history.calls.length;
+  const beforeRequests = h.calls.length;
+  h.ctx.navigate("audit", "anomalies", { keepUrl: true });
+  eq(h.ctx.view, "audit", "keepUrl switches view");
+  eq(document.querySelector('[data-view="audit"]').getAttribute("aria-current"), "page", "keepUrl header active");
+  eq(h.location.href, beforeHref, "keepUrl leaves href");
+  eq(h.location.search, beforeSearch, "keepUrl leaves query");
+  eq(h.history.calls.length, beforeCalls, "keepUrl does not push history");
+  eq(h.calls.length, beforeRequests, "keepUrl sends no request");
+  h.ctx.navigate("work", "plan");
+  eq(h.ctx.view, "work", "ordinary navigation view");
+  eq(h.ctx.layout, "plan", "ordinary navigation layout");
+  eq(h.history.calls.length, beforeCalls + 1, "ordinary navigation writes URL");
+  check(h.location.search.includes("view=work"), "ordinary navigation URL view");
+  check(h.location.search.includes("layout=plan"), "ordinary navigation URL layout");
+  h.ctx.navigate("now", "needs", { keepUrl: false });
+  eq(h.history.calls.length, beforeCalls + 2, "keepUrl false still writes URL");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("observe refresh reloads expanded and existing detail targets", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let holdMain = false;
+  let failMain = false;
+  let pendingMain = null;
+  const requested = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      const name = urlTarget(url);
+      requested.push(name);
+      if (name === "main" && holdMain) {
+        const p = pendingResponse(call);
+        pendingMain = { call, p };
+        return p;
+      }
+      if (name === "main" && failMain) return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(name));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      return jsonResponse(200, fleetBody([
+        fleetTarget("release/v1", 1, 0),
+        fleetTarget("main", 0, 0),
+        fleetTarget("idle2", 0, 0),
+      ]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  eq(requested.slice(), ["release/v1"], "initial busy detail only");
+  check(targetOf("release/v1").detail !== null, "busy target detail loaded");
+  check(targetOf("main").detail === null, "idle target detail not loaded");
+
+  controller.refreshNow();
+  await h.flush();
+  eq(requested.slice(), ["release/v1", "release/v1"], "unexpanded idle target still not requested");
+  check(targetOf("idle2").detail === null, "unexpanded idle target has no detail");
+
+  const mainTargetNode = () => document.querySelector('[data-key="train:example/app:main"]');
+  const setMainOpen = (open) => {
+    const details = mainTargetNode().querySelector("details");
+    details.open = open;
+    details.dispatchEvent(new Event("toggle"));
+  };
+  setMainOpen(true);
+  await h.flush();
+  eq(requested.slice(), ["release/v1", "release/v1", "main"], "expanding non-busy target requests detail");
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main", "expanded non-busy detail loaded");
+  check(mainTargetNode().querySelector("details").open, "expanded non-busy target stays open");
+  eq(requested.includes("idle2"), false, "other idle target not requested");
+
+  const spacer = document.createElement("div");
+  spacer.style.height = "1600px";
+  document.body.appendChild(spacer);
+  window.scrollTo(0, 300);
+  const scrollBefore = window.scrollY;
+  check(scrollBefore > 0, "page scrolled before detail refresh");
+  controller.refreshNow();
+  await h.flush();
+  eq(requested.slice(), ["release/v1", "release/v1", "main", "release/v1", "main"], "expanded target re-requested on refresh");
+  check(Math.abs(window.scrollY - scrollBefore) <= 1, "detail refresh preserves scroll position");
+  spacer.remove();
+
+  setMainOpen(false);
+  await h.flush();
+  controller.refreshNow();
+  await h.flush();
+  eq(requested.slice(), ["release/v1", "release/v1", "main", "release/v1", "main", "release/v1", "main"], "existing detail re-requested after collapse");
+  eq(h.ctx.model.trains[0].targets.find((target) => target.target === "main").detail.head, "head-main", "collapsed detail stays available");
+
+  setMainOpen(true);
+  await h.flush();
+  const beforeHold = requested.length;
+  holdMain = true;
+  controller.refreshNow();
+  await h.flush();
+  check(Boolean(pendingMain), "held main detail request pending");
+  eq(requested.slice(beforeHold), ["release/v1", "main"], "held refresh requests busy and open targets");
+  const inflightCount = requested.length;
+  const sameFirst = h.ctx.ensureTrainDetail("example/app", "main");
+  const sameSecond = h.ctx.ensureTrainDetail("example/app", "main");
+  check(sameFirst === sameSecond, "in-flight main detail merges callers");
+  eq(requested.length, inflightCount, "in-flight main detail not requested twice");
+  pendingMain.call.resolve(jsonResponse(200, trainBody("main")));
+  await h.flush();
+  holdMain = false;
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main", "held main detail resolves");
+
+  const previousHead = targetOf("main").detail.head;
+  failMain = true;
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === previousHead, "failed refresh keeps old detail");
+  check(targetOf("main").detailError !== "", "failed refresh records detail error");
+  check(targetOf("main").detailError.includes("Observe request failed"), "failed refresh error text");
+  eq(h.ctx.model.trains[0].stale, true, "failed detail refresh marks stale");
+  const mainNode = mainTargetNode();
+  check(Boolean(mainNode), "failed refresh keeps main node");
+  check(Boolean(mainNode && mainNode.querySelector("details") && mainNode.querySelector("details").open), "failed refresh keeps main open");
+  check(Boolean(mainNode && mainNode.querySelector(".train-detail")), "failed refresh keeps detail body");
+  check(Boolean(mainNode) && mainNode.textContent.includes(previousHead), "failed refresh keeps old detail in view");
+  failMain = false;
+  controller.refreshNow();
+  await h.flush();
+  check(targetOf("main").detailError === "", "successful refresh clears detail error");
+  eq(h.ctx.model.trains[0].stale, false, "successful refresh clears stale");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("trains module load failure keeps the shell usable and retries on refresh", func(t *testing.T) {
+		failureCtx, attempts := openRedesignTrainsFailureTestPage(t)
+		if !homepageEval[bool](t, failureCtx, redesignKernelHarnessPrefix+`
+  const nowMod = await import("/redesign/views/now.js");
+  const nowViews = (harness) => [{
+    key: nowMod.nowView.key,
+    label: nowMod.nowView.label,
+    badge(model) { return nowMod.nowView.badge(model); },
+    blocks(model, ctx) {
+      harness.nowCtx = ctx;
+      return nowMod.nowView.blocks(model, ctx);
+    },
+  }, ...harness.views.filter((view) => view.key !== "now")];
+  const raw = baseRaw({
+    projects: ["example/app"],
+    active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+  });
+  const h = makeHarness({
+    search: "?project=example%2Fapp",
+    responder: baseResponder({
+      raw,
+      fleetBody: fleetBody([fleetTarget("main", 0, 0)]),
+      reportBody: reportBody([]),
+    }),
+  });
+  const controller = h.create({ views: nowViews(h) });
+  globalThis.__devflowTrainsFailure = { h, controller };
+  controller.start();
+  return true;
+})()`) {
+			t.Fatal("failed to start trains failure harness")
+		}
+		waitFor := func(label, condition string) {
+			t.Helper()
+			waitCtx, cancel := context.WithTimeout(failureCtx, 10*time.Second)
+			defer cancel()
+			err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
+				ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](condition))
+				if err != nil {
+					return false, err
+				}
+				return ok, nil
+			})
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", label, err)
+			}
+		}
+
+		waitFor("trains unavailable fallback", `(() => {
+  const state = globalThis.__devflowTrainsFailure;
+  if (!state) return false;
+  const status = document.getElementById("status");
+  const panel = document.getElementById("trains");
+  const flight = document.getElementById("flight");
+  return Boolean(status && status.dataset.state === "ok" &&
+    panel && panel.querySelectorAll(".empty").length === 1 &&
+    panel.querySelector(".empty").textContent === "Trains data unavailable." &&
+    panel.textContent.includes("Trains data unavailable.") &&
+    flight && flight.textContent.includes("Unit 1") &&
+    state.h.dashboardCalls().length === 1 &&
+    state.h.observeCalls().length === 0);
+})()`)
+		if got := attempts.Load(); got != 1 {
+			t.Errorf("trains.js requests after initial failure = %d, want 1", got)
+		}
+
+		evaluateRedesignKernelChecksRaw(t, failureCtx, `
+  const state = globalThis.__devflowTrainsFailure;
+  const h = state.h;
+  check(document.getElementById("status").dataset.state === "ok", "status stays ok on module failure");
+  const flight = document.getElementById("flight");
+  check(Boolean(flight) && flight.textContent.includes("Unit 1"), "other Now blocks usable on module failure");
+  const trains = document.getElementById("trains");
+  eq(trains.querySelectorAll(".empty").length, 1, "single unavailable fallback");
+  eq(trains.querySelector(".empty").textContent, "Trains data unavailable.",
+    "trains module failure shows unavailable fallback");
+  check(!trains.textContent.includes("Train status unavailable") &&
+    !trains.textContent.includes("Recent landings unavailable") &&
+    !trains.textContent.includes("HTTP"), "module failure hides internal markers");
+  eq(h.dashboardCalls().length, 1, "initial dashboard count");
+  eq(h.observeCalls().length, 0, "module failure makes zero observe calls");
+  eq(h.fleetCalls().length, 0, "module failure makes zero fleet calls");
+  eq(h.reportCalls().length, 0, "module failure makes zero report calls");
+  eq(h.trainCalls().length, 0, "module failure makes zero detail calls");
+  state.controller.refreshNow();
+`)
+
+		waitFor("trains retry recovery", `(() => {
+  const state = globalThis.__devflowTrainsFailure;
+  if (!state) return false;
+  const panel = document.getElementById("trains");
+  const flight = document.getElementById("flight");
+  return Boolean(panel && panel.textContent.includes("main") &&
+    panel.textContent.includes("Running") &&
+    !panel.textContent.includes("Trains data unavailable.") &&
+    panel.querySelectorAll("article.train").length === 1 &&
+    panel.querySelector(".train-head .muted").textContent === "0 open, 0 failed" &&
+    flight && flight.textContent.includes("Unit 1") &&
+    state.h.dashboardCalls().length === 2 &&
+    state.h.observeCalls().length === 2);
+})()`)
+
+		evaluateRedesignKernelChecksRaw(t, failureCtx, `
+  const state = globalThis.__devflowTrainsFailure;
+  const h = state.h;
+  const recovered = document.getElementById("trains");
+  check(recovered.textContent.includes("main") && recovered.textContent.includes("Running"),
+    "trains data appears after retry");
+  eq(recovered.querySelectorAll("article.train").length, 1, "recovered target count");
+  eq(recovered.querySelector(".train-head .muted").textContent, "0 open, 0 failed",
+    "recovered target queue");
+  check(!recovered.textContent.includes("Trains data unavailable."), "unavailable fallback clears after retry");
+  check(!recovered.textContent.includes("HTTP") &&
+    !recovered.textContent.includes("urn:devflow") &&
+    !recovered.textContent.includes("Request failed"), "recovered train panel hides internal text");
+  check(document.getElementById("flight").textContent.includes("Unit 1"),
+    "other blocks remain usable after retry");
+  eq(h.dashboardCalls().length, 2, "retry dashboard call count");
+  eq(h.fleetCalls().length, 1, "retry fleet call count");
+  eq(h.reportCalls().length, 1, "retry report call count");
+  eq(h.observeCalls().length, 2, "retry observe call count");
+  eq(h.trainCalls().length, 0, "retry detail call count");
+  await h.cleanup();
+`)
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("trains.js requests = %d, want first failure and one refresh retry", got)
+		}
+	})
+	t.Run("fleet failure refreshes collapsed target with existing detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetMode = "ok";
+  let fleetBusy = true;
+  let trainHead = "head-main-v1";
+  const requested = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      const name = urlTarget(url);
+      requested.push(name);
+      return jsonResponse(200, { ...trainBody(name), head: trainHead });
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (fleetMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, fleetBody([fleetTarget("main", fleetBusy ? 1 : 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  const details = () => document.querySelector('[data-key="train:example/app:main"] details');
+  eq(targetOf("main").detail.head, "head-main-v1", "initial detail loaded");
+  eq(details().open, false, "target starts collapsed");
+
+  fleetBusy = false;
+  trainHead = "head-main-v2";
+  controller.refreshNow();
+  await h.flush();
+  eq(targetOf("main").detail.head, "head-main-v2", "idle collapsed detail refreshed");
+  eq(details().open, false, "target remains collapsed");
+
+  fleetMode = "fail";
+  trainHead = "head-main-v3";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].fleetError, "Observe request failed (HTTP 500)", "fleet failure recorded");
+  eq(requested.slice(), ["main", "main", "main"], "collapsed existing detail requested on fleet failure");
+  eq(targetOf("main").detail.head, "head-main-v3", "collapsed existing detail updated during fleet failure");
+  eq(details().open, false, "collapsed target stays closed after fleet failure");
+  eq(h.ctx.model.trains[0].stale, true, "fleet failure keeps stale");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("fleet failure refreshes expanded target without detail", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  let fleetMode = "ok";
+  let fleetBusy = true;
+  let trainMode = "fail";
+  const requested = [];
+  const h = makeHarness({ search: "?project=example%2Fapp" });
+  h.setResponder((call) => {
+    const url = call.url;
+    if (url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(200, baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }));
+    }
+    if (url.startsWith("/api/v1/observe/trains/")) {
+      const name = urlTarget(url);
+      requested.push(name);
+      if (trainMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, trainBody(name));
+    }
+    if (url.startsWith("/api/v1/observe/trains?")) {
+      if (fleetMode === "fail") return jsonResponse(500, {});
+      return jsonResponse(200, fleetBody([fleetTarget("main", fleetBusy ? 1 : 0, 0)]));
+    }
+    if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+    return jsonResponse(404, {});
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  const targetOf = (name) => h.ctx.model.trains[0].targets.find((target) => target.target === name);
+  const details = document.querySelector('[data-key="train:example/app:main"] details');
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  eq(details.open, true, "target expanded without detail");
+  check(targetOf("main").detail === null, "target detail still missing");
+
+  fleetBusy = false;
+  controller.refreshNow();
+  await h.flush();
+  eq(targetOf("main").open_segments, 0, "retained fleet target is idle");
+  check(targetOf("main").detail === null, "idle expanded target detail failed again");
+  const beforeFleetFailure = requested.length;
+  fleetMode = "fail";
+  trainMode = "ok";
+  controller.refreshNow();
+  await h.flush();
+  eq(h.ctx.model.trains[0].fleetError, "Observe request failed (HTTP 500)", "fleet failure recorded");
+  eq(requested.length, beforeFleetFailure + 1, "expanded missing detail requested on fleet failure");
+  check(targetOf("main").detail !== null && targetOf("main").detail.head === "head-main",
+    "expanded missing detail loaded during fleet failure");
+  eq(details.open, true, "expanded target stays open after fleet failure");
+  eq(h.ctx.model.trains[0].stale, true, "fleet failure keeps stale");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("view registry lists the four views in order", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  const nowMod = await import("/redesign/views/now.js");
+  const registered = [["now", "Now"], ["work", "Work"], ["audit", "Audit"], ["stats", "Stats"]];
+  check(Array.isArray(viewsMod.VIEWS), "VIEWS is an array");
   const list = Array.from(viewsMod.VIEWS);
-  eq(list.map((view) => view.key), ["now", "work", "audit", "stats"], "view registry keys");
-  eq(list.map((view) => view.label), ["Now", "Work", "Audit", "Stats"], "view registry labels");
+  eq(list.map((view) => view.key), registered.map(([key]) => key), "view registry keys");
+  eq(list.map((view) => view.label), registered.map(([, label]) => label), "view registry labels");
+  check(list[0] === nowMod.nowView, "the Now entry is the one now.js exports");
+  eq(Object.keys(nowMod.nowView), ["key", "label", "usesObserve", "badge", "blocks"], "Now entry fields");
+  eq(nowMod.nowView.usesObserve, true, "Now declares that it reads observe data");
+  eq("placeholder" in nowMod.nowView, false, "Now carries no placeholder marker");
+  eq(list[0].badge({ units: [], needs: [] }), null, "badge returns null for now");
+  eq(list[0].blocks({}, {}).map((block) => block.key), [
+    "banner", "needs", "flow", "flight", "tasks", "queue",
+    "sessions", "trains", "anomalies", "activity",
+  ], "now blocks");
   for (const view of list) {
     eq(typeof view.badge, "function", "badge is function for " + view.key);
-    eq(view.badge({ units: [], needs: [] }), null, "badge returns null for " + view.key);
     eq(typeof view.blocks, "function", "blocks is function for " + view.key);
-    const blocks = view.blocks({}, {});
-    check(Array.isArray(blocks), "blocks returns array for " + view.key);
-    eq(blocks.length, 0, "blocks is empty for " + view.key);
+    check(!("placeholder" in view) || view.placeholder === true,
+      "placeholder is a marker for " + view.key);
+    if (view.placeholder === true) {
+      eq(view.badge({ units: [], needs: [] }), null, "placeholder badge is empty for " + view.key);
+      eq(view.blocks({}, {}), [], "placeholder renders nothing for " + view.key);
+    }
   }
 `)
 	})
 }
 
-const redesignKernelHeaderChecksJS = `
+// RedesignHeaderInvariants is what headerInvariants() returns.
+type RedesignHeaderInvariants struct {
+	Height           float64  `json:"height"`
+	HeightLimit      float64  `json:"heightLimit"`
+	RowHeight        float64  `json:"rowHeight"`
+	Rows             int      `json:"rows"`
+	Overlaps         []string `json:"overlaps"`
+	LabelGaps        []string `json:"labelGaps"`
+	MinSizeIssues    []string `json:"minSizeIssues"`
+	MixedRows        []string `json:"mixedRows"`
+	ToolsOutside     []string `json:"toolsOutside"`
+	PaddingIssue     string   `json:"paddingIssue"`
+	BrandFont        string   `json:"brandFont"`
+	DocumentOverflow bool     `json:"documentOverflow"`
+	HeaderOverflow   bool     `json:"headerOverflow"`
+}
+
+// Problems lists every header invariant the measurement breaks.
+func (h RedesignHeaderInvariants) Problems() []string {
+	var out []string
+	if h.DocumentOverflow || h.HeaderOverflow {
+		out = append(out, fmt.Sprintf("overflow: document %t header %t", h.DocumentOverflow, h.HeaderOverflow))
+	}
+	if h.Height > h.HeightLimit+0.5 {
+		out = append(out, fmt.Sprintf("height %.1f exceeds %d rows of %.1f", h.Height, h.Rows, h.RowHeight))
+	}
+	for _, group := range []struct {
+		name   string
+		values []string
+	}{
+		{"controls overlap in a row", h.Overlaps},
+		{"view labels closer than one space", h.LabelGaps},
+		{"controls below their minimum size", h.MinSizeIssues},
+		{"status and tools wrap apart", h.MixedRows},
+		{"status and tools outside their group", h.ToolsOutside},
+	} {
+		if len(group.values) != 0 {
+			out = append(out, fmt.Sprintf("%s: %v", group.name, group.values))
+		}
+	}
+	if h.PaddingIssue != "" {
+		out = append(out, "paddings "+h.PaddingIssue)
+	}
+	if h.BrandFont != "16px" {
+		out = append(out, "brand font "+h.BrandFont+", want 16px")
+	}
+	return out
+}
+
+// RedesignHeaderInvariantsJS defines headerInvariants(), which measures the
+// rendered header: its rows, controls overlapping inside a row, view labels
+// closer than one space of their font, controls smaller than their minimum
+// size, the reading status and tools wrapping apart from their group, the
+// paddings of each breakpoint and the height the rows allow. It is exported
+// for the external integration tests.
+const RedesignHeaderInvariantsJS = `
+  const headerInvariants = () => {
+    const header = document.querySelector("header.topbar");
+    const headerStyle = getComputedStyle(header);
+    const px = (value) => parseFloat(value) || 0;
+    const shown = (element) => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+    };
+    const keyOf = (element) => element.getAttribute("data-focus-key") || element.id ||
+      String(element.className || element.tagName);
+    const leftControls = Array.from(header.querySelectorAll(
+      ".brand, #projects a, #projects select, #projects .project-only, #views a"
+    )).filter(shown);
+    const toolControls = Array.from(header.querySelectorAll(
+      "#refresh-toggle, #refresh-now, #language button"
+    )).filter(shown);
+    const controls = leftControls.concat(toolControls);
+    const statusLine = header.querySelector(".status-line");
+    const toolItems = toolControls.concat(statusLine && shown(statusLine) ? [statusLine] : []);
+    const items = leftControls.map((element) => ({ element, group: "left" }))
+      .concat(toolItems.map((element) => ({ element, group: "tools" })))
+      .map((item) => ({ ...item, key: keyOf(item.element), rect: item.element.getBoundingClientRect() }))
+      .sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+    // An item starts a new row unless it overlaps the current row vertically.
+    const rows = [];
+    for (const item of items) {
+      const row = rows[rows.length - 1];
+      if (row && item.rect.top < row.bottom - 0.75) {
+        row.items.push(item);
+        row.bottom = Math.max(row.bottom, item.rect.bottom);
+      } else {
+        rows.push({ bottom: item.rect.bottom, items: [item] });
+      }
+    }
+    const overlaps = [];
+    for (const row of rows) {
+      const ordered = row.items.slice().sort((a, b) => a.rect.left - b.rect.left);
+      for (let i = 1; i < ordered.length; i += 1) {
+        if (ordered[i - 1].rect.right > ordered[i].rect.left + 0.75) {
+          overlaps.push(ordered[i - 1].key + " -> " + ordered[i].key + " " +
+            ordered[i - 1].rect.right + ">" + ordered[i].rect.left);
+        }
+      }
+    }
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    const contentRect = (element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect();
+    };
+    const labels = Array.from(header.querySelectorAll("#views a")).filter(shown);
+    const labelGaps = [];
+    for (let i = 1; i < labels.length; i += 1) {
+      const previous = contentRect(labels[i - 1]);
+      const current = contentRect(labels[i]);
+      if (!(previous.top < current.bottom - 0.75 && current.top < previous.bottom - 0.75)) {
+        continue;
+      }
+      const font = getComputedStyle(labels[i]);
+      context.font = font.fontWeight + " " + font.fontSize + " " + font.fontFamily;
+      const space = context.measureText(" ").width;
+      const gap = current.left - previous.right;
+      if (gap < space) {
+        labelGaps.push(keyOf(labels[i - 1]) + " -> " + keyOf(labels[i]) + " " +
+          gap.toFixed(1) + "<" + space.toFixed(1));
+      }
+    }
+    // A control is at least a 24x32 target and its own minimum size, the
+    // project select keeps 160px, and no label inside a control is clipped.
+    const minSizeIssues = [];
+    for (const element of controls.filter((control) => !control.matches(".project-only"))) {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      const minWidth = Math.max(24, px(style.minWidth), element.matches("select") ? 160 : 0);
+      const minHeight = Math.max(32, px(style.minHeight));
+      if (rect.width < minWidth - 0.5 || rect.height < minHeight - 0.5) {
+        minSizeIssues.push(keyOf(element) + " " + rect.width.toFixed(1) + "x" + rect.height.toFixed(1) +
+          "<" + minWidth + "x" + minHeight);
+      }
+      if (!element.matches("select") && element.scrollWidth > element.clientWidth + 1) {
+        minSizeIssues.push(keyOf(element) + " clipped " + element.scrollWidth + ">" + element.clientWidth);
+      }
+    }
+    for (const label of Array.from(header.querySelectorAll(".tool-label"))) {
+      const style = getComputedStyle(label);
+      const rect = label.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1 || (style.clipPath && style.clipPath !== "none") ||
+        (style.clip && style.clip !== "auto")) {
+        minSizeIssues.push("hidden label " + keyOf(label.closest("button")));
+      }
+    }
+    // The reading status, the refresh buttons and the language switch wrap as
+    // one group: a header of several rows has no row that mixes them with the
+    // brand, the projects or the views, and they stay inside their group.
+    const mixedRows = rows.length < 2 ? [] : rows
+      .filter((row) => row.items.some((item) => item.group === "left") &&
+        row.items.some((item) => item.group === "tools"))
+      .map((row) => row.items.map((item) => item.key).join(" "));
+    const toolsRect = header.querySelector(".topbar-tools").getBoundingClientRect();
+    const toolsOutside = toolItems.filter((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.left < toolsRect.left - 0.75 || rect.right > toolsRect.right + 0.75 ||
+        rect.top < toolsRect.top - 0.75 || rect.bottom > toolsRect.bottom + 0.75;
+    }).map(keyOf);
+    // The paddings are the demo's: 0 24px above 900px and 4px 12px below.
+    const padding = [headerStyle.paddingTop, headerStyle.paddingRight, headerStyle.paddingBottom,
+      headerStyle.paddingLeft].map(px);
+    const wantPadding = window.innerWidth > 900 ? [0, 24, 0, 24] : [4, 12, 4, 12];
+    const paddingIssue = padding.every((value, index) => value === wantPadding[index])
+      ? "" : padding.join(" ") + " want " + wantPadding.join(" ");
+    // One row is as tall as the header's minimum height, or as its frame and
+    // the tallest line of a part of the header when that is more; a part that
+    // wraps counts one line, its frame and its tallest child.
+    const frame = (element) => {
+      const style = getComputedStyle(element);
+      return px(style.paddingTop) + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
+    };
+    const lineHeight = (element) => {
+      const children = Array.from(element.children).filter(shown);
+      if (children.length === 0) {
+        return element.getBoundingClientRect().height;
+      }
+      return frame(element) + Math.max(...children.map((child) => child.getBoundingClientRect().height));
+    };
+    const parts = Array.from(header.children).filter(shown);
+    const rowHeight = Math.max(px(headerStyle.minHeight),
+      frame(header) + Math.max(0, ...parts.map(lineHeight)));
+    const brand = header.querySelector(".brand");
+    return {
+      height: header.getBoundingClientRect().height,
+      heightLimit: rows.length * rowHeight,
+      rowHeight,
+      rows: rows.length,
+      overlaps,
+      labelGaps,
+      minSizeIssues,
+      mixedRows,
+      toolsOutside,
+      paddingIssue,
+      brandFont: brand ? getComputedStyle(brand).fontSize : "",
+      documentOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      headerOverflow: header.scrollWidth > header.clientWidth + 1,
+    };
+  };
+`
+
+const redesignKernelHeaderChecksJS = RedesignHeaderInvariantsJS + `
   const visibleHeaderControls = () => Array.from(document.querySelectorAll(
     "#projects a, #projects select, #views a, #refresh-toggle, #refresh-now, #language button, .brand"
   )).filter((element) => {
@@ -3157,38 +4188,25 @@ const redesignKernelHeaderChecksJS = `
     return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
   });
   const checkHeaderLayout = (prefix) => {
-    const header = document.querySelector("header.topbar");
-    check(document.documentElement.scrollWidth <= window.innerWidth + 1,
+    const layout = headerInvariants();
+    check(!layout.documentOverflow,
       prefix + " document overflow " + document.documentElement.scrollWidth + ">" + window.innerWidth);
-    check(header.scrollWidth <= header.clientWidth + 1,
-      prefix + " header overflow " + header.scrollWidth + ">" + header.clientWidth);
-    check(getComputedStyle(header).flexWrap === "nowrap", prefix + " topbar wrap");
-    const headerHeight = header.getBoundingClientRect().height;
-    check(headerHeight <= 64, prefix + " header height " + headerHeight);
-    const controls = visibleHeaderControls();
-    const centers = controls.map((element) => {
-      const rect = element.getBoundingClientRect();
-      return rect.top + rect.height / 2;
-    });
-    const spread = centers.length > 0 ? Math.max(...centers) - Math.min(...centers) : 0;
-    check(spread <= 4, prefix + " control rows spread " + spread);
-    const sorted = controls.slice().sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    for (let i = 0; i < sorted.length; i += 1) {
-      const element = sorted[i];
+    check(!layout.headerOverflow, prefix + " header overflow");
+    check(layout.overlaps.length === 0, prefix + " controls overlap in a row: " + layout.overlaps.join(", "));
+    check(layout.labelGaps.length === 0, prefix + " view labels closer than one space: " + layout.labelGaps.join(", "));
+    check(layout.height <= layout.heightLimit + 0.5,
+      prefix + " header height " + layout.height + " exceeds " + layout.heightLimit + " for " + layout.rows + " rows");
+    check(layout.minSizeIssues.length === 0, prefix + " controls below their minimum size: " + layout.minSizeIssues.join(", "));
+    check(layout.mixedRows.length === 0, prefix + " status and tools wrap apart: " + layout.mixedRows.join(" | "));
+    check(layout.toolsOutside.length === 0, prefix + " status and tools outside their group: " + layout.toolsOutside.join(", "));
+    eq(layout.paddingIssue, "", prefix + " header paddings");
+    eq(layout.brandFont, "16px", prefix + " brand font size");
+    for (const element of visibleHeaderControls()) {
       const rect = element.getBoundingClientRect();
       const key = element.getAttribute("data-focus-key") || element.className || element.tagName;
-      check(rect.width >= 24 && rect.height >= 32,
-        prefix + " target size " + key + " " + rect.width + "x" + rect.height);
       check(rect.left >= 3.5 && rect.right <= window.innerWidth - 3.5
-        && rect.top >= 3.5 && rect.bottom <= window.innerHeight - 3.5,
+        && rect.top >= -0.5 && rect.bottom <= window.innerHeight - 3.5,
         prefix + " control rect " + key + " " + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]));
-      if (i > 0) {
-        const previous = sorted[i - 1];
-        const previousRect = previous.getBoundingClientRect();
-        check(previousRect.right <= rect.left + 0.75,
-          prefix + " control overlap " + (previous.getAttribute("data-focus-key") || "") + " -> " + key
-            + " " + previousRect.right + ">" + rect.left);
-      }
     }
     for (const element of Array.from(document.querySelectorAll(
       "header .brand, #projects .nav-link, #projects .project-only, #projects select, #views .nav-link, .badge, #status, #status-time, .tool, .seg"
@@ -3202,8 +4220,28 @@ const redesignKernelHeaderChecksJS = `
       check(Number.isFinite(size) && size >= 12,
         prefix + " readable font " + (element.id || element.className) + " " + style.fontSize);
     }
-    return { header, headerHeight, controls };
   };
+  // The room left at the end of the header row that holds the element.
+  const headerRowRoom = (element) => {
+    const header = document.querySelector("header.topbar");
+    const style = getComputedStyle(header);
+    const end = header.getBoundingClientRect().right - (parseFloat(style.paddingRight) || 0) -
+      (parseFloat(style.borderRightWidth) || 0);
+    const rect = element.getBoundingClientRect();
+    let edge = rect.right;
+    for (const child of Array.from(header.children)) {
+      const other = child.getBoundingClientRect();
+      if (other.width > 0 && other.top < rect.bottom - 0.75 && rect.top < other.bottom - 0.75) {
+        edge = Math.max(edge, other.right);
+      }
+    }
+    return end - edge;
+  };
+  // The select shows a label in full unless its row has no room left; it
+  // then keeps at least 160px and shortens the label with an ellipsis.
+  const selectShowsText = (select, textWidth, allowance) =>
+    select.clientWidth - allowance >= textWidth ||
+    (headerRowRoom(select) < 1 && select.getBoundingClientRect().width >= 159.5);
   const selectTextMetrics = (select) => {
     const style = getComputedStyle(select);
     const canvas = document.createElement("canvas");
@@ -3238,6 +4276,125 @@ const redesignKernelHeaderChecksJS = `
   }));
 `
 
+// redesignProjectLinkSlack is the room the project-link tests leave above the
+// exact fit: the kernel keeps a safety gap of less than this before it shows
+// links, so a width that much above the fit must show them.
+const redesignProjectLinkSlack = 16
+
+// redesignNarrowProjectWidth is the widest viewport at which the header always
+// uses the project select.
+const redesignNarrowProjectWidth = 760
+
+// redesignProjectLinkRoomJS resizes the page held in window.__navState and
+// returns the room the header row would have left after the project links,
+// measured with hidden link probes inside #projects; a negative room means the
+// links cannot fit.
+const redesignProjectLinkRoomJS = `(async () => {
+  const i18n = await import("/shared/i18n.js");
+  const state = window.__navState;
+  window.dispatchEvent(new Event("resize"));
+  await state.h.flush();
+  const header = document.querySelector("header.topbar");
+  const nav = document.getElementById("projects");
+  const headerStyle = getComputedStyle(header);
+  // The tools count the status dot, its gap and the status reserve in place
+  // of the status line, since the length of the status does not decide the
+  // header's rows.
+  const statusReserve = ["--status-reserve", "--status-dot-size", "--status-dot-gap"]
+    .reduce((sum, name) => sum + (parseFloat(headerStyle.getPropertyValue(name)) || 0), 0);
+  const toolsWidth = (tools) => {
+    const style = getComputedStyle(tools);
+    const shown = Array.from(tools.children).filter((child) => getComputedStyle(child).display !== "none");
+    return shown.reduce((sum, child) => sum + (child.classList.contains("status-line")
+      ? statusReserve
+      : child.getBoundingClientRect().width), 0) +
+      (parseFloat(style.columnGap) || 0) * Math.max(0, shown.length - 1) +
+      (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  };
+  let used = 0;
+  let visible = 0;
+  for (const child of Array.from(header.children)) {
+    if (getComputedStyle(child).display === "none") continue;
+    visible += 1;
+    if (child === nav) continue;
+    used += child.classList.contains("topbar-tools") ? toolsWidth(child) : child.getBoundingClientRect().width;
+  }
+  const content = header.clientWidth - (parseFloat(headerStyle.paddingLeft) || 0) -
+    (parseFloat(headerStyle.paddingRight) || 0);
+  const labels = [{ text: i18n.t("All projects"), current: state.selected === "" }]
+    .concat(state.projects.map((project) => ({ text: project, current: state.selected === project })));
+  let needed = (parseFloat(getComputedStyle(nav).columnGap) || 0) * (labels.length - 1);
+  for (const label of labels) {
+    const probe = document.createElement("span");
+    probe.className = "nav-link nav-link-probe";
+    probe.textContent = label.text;
+    if (label.current) probe.setAttribute("aria-current", "page");
+    nav.appendChild(probe);
+    needed += probe.getBoundingClientRect().width;
+    probe.remove();
+  }
+  const control = nav.querySelector("select.project-select") ? "select" : nav.querySelector("a") ? "links" : "label";
+  return { room: content - used - (parseFloat(headerStyle.columnGap) || 0) * (visible - 1) - needed, control };
+})()`
+
+type redesignLinkRoom struct {
+	Room    float64 `json:"room"`
+	Control string  `json:"control"`
+}
+
+func redesignMeasureLinkRoom(t *testing.T, ctx context.Context, width int) redesignLinkRoom {
+	t.Helper()
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+		t.Fatalf("setting viewport %d: %v", width, err)
+	}
+	return homepageEval[redesignLinkRoom](t, ctx, redesignProjectLinkRoomJS)
+}
+
+// redesignProjectLinkThreshold finds, on the page held in window.__navState,
+// the narrowest width at which the project links fit the header row, and
+// returns the width one pixel below it, where they cannot fit, and the width
+// redesignProjectLinkSlack above it. A breakpoint between the two widths
+// changes the room by more than the width does, so the search moves to the
+// side that broke and measures again.
+func redesignProjectLinkThreshold(t *testing.T, ctx context.Context) (below, above int) {
+	t.Helper()
+	width := 2400
+	for attempt := 0; attempt < 8; attempt++ {
+		fit := int(math.Ceil(float64(width) - redesignMeasureLinkRoom(t, ctx, width).Room))
+		if fit-1 <= redesignNarrowProjectWidth {
+			fit = redesignNarrowProjectWidth + 1
+		}
+		belowRoom := redesignMeasureLinkRoom(t, ctx, fit-1).Room
+		aboveRoom := redesignMeasureLinkRoom(t, ctx, fit+redesignProjectLinkSlack).Room
+		switch {
+		case belowRoom >= 0 && fit-1 > redesignNarrowProjectWidth:
+			width = fit - 1
+		case aboveRoom < redesignProjectLinkSlack-0.01:
+			width = fit + redesignProjectLinkSlack
+		default:
+			return fit - 1, fit + redesignProjectLinkSlack
+		}
+	}
+	t.Fatal("no width pair found around the project link threshold")
+	return 0, 0
+}
+
+// redesignWantProjectControl is the header's project control rule: links when
+// at most four projects are registered and the links fit the header row,
+// otherwise a select. It returns "" for a room inside the kernel's safety gap.
+func redesignWantProjectControl(count, width int, room float64) string {
+	switch {
+	case count > 4 || width <= redesignNarrowProjectWidth || room < 0:
+		return "select"
+	case room >= redesignProjectLinkSlack-0.01:
+		return "links"
+	}
+	return ""
+}
+
+// TestRedesignKernelProjectNavLayout checks the project control on both sides
+// of the measured width at which the project links fit, for two to five long
+// project names.
 func TestRedesignKernelProjectNavLayout(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignKernelTestPage(t)
@@ -3246,87 +4403,88 @@ func TestRedesignKernelProjectNavLayout(t *testing.T) {
 		"example/beta-service",
 		"example/gamma-service",
 		"example/delta-service",
+		"example/epsilon-service",
 	}
-	cases := []struct {
-		width      int
-		count      int
-		wantSelect bool
-	}{
-		{820, 2, true},
-		{820, 3, true},
-		{820, 4, true},
-		{1100, 2, true},
-		{1100, 3, true},
-		{1100, 4, true},
-		{1101, 2, true},
-		{1101, 3, true},
-		{1101, 4, true},
-		{1280, 2, true},
-		{1280, 3, true},
-		{1280, 4, true},
-		{1366, 2, true},
-		{1366, 3, true},
-		{1366, 4, true},
-		{1440, 2, false},
-		{1440, 3, true},
-		{1440, 4, true},
-	}
-	for _, tc := range cases {
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 900)); err != nil {
-			t.Fatalf("setting viewport %d: %v", tc.width, err)
-		}
-		body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
-  const projects = %s.slice(0, %d);
+	for _, count := range []int{2, 3, 4, 5} {
+		projects := longNames[:count]
+		evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(`
+  const projects = %s;
   const h = makeHarness();
   h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
   const controller = h.create();
   controller.start();
   await h.flush();
+  window.__navState = { h, controller, projects, selected: "" };
+  check(true, "navigation state ready");
+`, jsonQuoteSlice(projects)))
+		below, above := redesignProjectLinkThreshold(t, ctx)
+		// The links side runs first: the select side switches the project.
+		widths := []int{above, below}
+		if count > 4 {
+			widths = []int{above}
+		}
+		for _, width := range widths {
+			room := redesignMeasureLinkRoom(t, ctx, width)
+			want := redesignWantProjectControl(count, width, room.Room)
+			if want == "" {
+				t.Fatalf("count %d width %d room %.1f is inside the safety gap", count, width, room.Room)
+			}
+			evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(redesignKernelHeaderChecksJS+`
+  const state = window.__navState;
+  const projects = state.projects;
+  const prefix = "count %d width %d room %.1f";
   const projectsNav = document.getElementById("projects");
   const select = projectsNav.querySelector("select.project-select");
-  if (%t) {
-    check(Boolean(select), "expected select at %d with %d long projects");
-    eq(projectsNav.querySelectorAll("a").length, 0, "select replaces all project links");
+  if (%q === "select") {
+    check(Boolean(select), prefix + " shows the select");
+    eq(projectsNav.querySelectorAll("a").length, 0, prefix + " select replaces all project links");
     if (select) {
-      const labels = ["All projects", ...projects];
-      eq(Array.from(select.options).map((option) => option.textContent), labels, "option labels stay complete");
-      eq(Array.from(select.options).map((option) => option.value), ["", ...projects], "option values stay complete");
+      const allLabel = "All projects (" + projects.length + ")";
+      const labels = [allLabel, ...projects];
+      eq(Array.from(select.options).map((option) => option.textContent), labels, prefix + " option labels stay complete");
+      eq(Array.from(select.options).map((option) => option.value), ["", ...projects], prefix + " option values stay complete");
       eq(Array.from(select.options).map((option) => option.getAttribute("title") || ""), labels,
-        "option titles stay complete");
-      eq(select.getAttribute("aria-label"), "Project", "select aria label");
-      eq(select.title, "All projects", "select title starts at all projects");
-      eq(select.scrollWidth <= select.clientWidth + 1, true, "select has no horizontal overflow");
+        prefix + " option titles stay complete");
+      eq(select.getAttribute("aria-label"), "Project", prefix + " select aria label");
+      eq(select.title, allLabel, prefix + " select title starts at all projects");
+      eq(select.scrollWidth <= select.clientWidth + 1, true, prefix + " select has no horizontal overflow");
       const metrics = selectTextMetrics(select);
-      check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
-        "select shows full option labels: client " + select.clientWidth + " allowance " + metrics.allowance
+      check(selectShowsText(select, metrics.maxWidth, metrics.allowance),
+        prefix + " select shows full option labels: client " + select.clientWidth + " allowance " + metrics.allowance
           + " text " + metrics.maxWidth);
+      checkHeaderLayout(prefix);
       select.value = projects[0];
       select.dispatchEvent(new Event("change", { bubbles: true }));
-      await h.flush();
+      await state.h.flush();
       const selected = projectsNav.querySelector("select.project-select");
-      check(Boolean(selected), "select remains after switching project");
-      eq(selected.value, projects[0], "select keeps selected project");
-      eq(selected.title, projects[0], "select title carries full selected project");
+      check(Boolean(selected), prefix + " select remains after switching project");
+      eq(selected && selected.value, projects[0], prefix + " select keeps selected project");
+      eq(selected && selected.title, projects[0], prefix + " select title carries full selected project");
     }
   } else {
-    eq(select, null, "expected links at %d with %d long projects");
+    eq(select, null, prefix + " shows links");
     const links = Array.from(projectsNav.querySelectorAll("a"));
-    eq(links.length, projects.length + 1, "links list all projects");
-    eq(links.map((link) => link.textContent), ["All projects", ...projects], "link labels stay complete");
+    eq(links.length, projects.length + 1, prefix + " links list all projects");
+    eq(links.map((link) => link.textContent), ["All projects", ...projects], prefix + " link labels stay complete");
     for (const link of links) {
       check(link.scrollWidth <= link.clientWidth + 1,
-        "link label has no overflow: " + link.textContent + " " + link.scrollWidth + ">" + link.clientWidth);
+        prefix + " link label has no overflow: " + link.textContent + " " + link.scrollWidth + ">" + link.clientWidth);
     }
     const projectsRect = projectsNav.getBoundingClientRect();
     const viewsRect = document.getElementById("views").getBoundingClientRect();
-    check(projectsRect.right <= viewsRect.left + 0.75, "links do not overlap views");
+    check(projectsRect.right <= viewsRect.left + 0.75, prefix + " links do not overlap views");
     check(projectsNav.scrollWidth <= projectsNav.clientWidth + 1,
-      "links fit inside project nav: " + projectsNav.scrollWidth + ">" + projectsNav.clientWidth);
+      prefix + " links fit inside project nav: " + projectsNav.scrollWidth + ">" + projectsNav.clientWidth);
+    eq(headerInvariants().rows, 1, prefix + " links keep the header on one row");
+    checkHeaderLayout(prefix);
   }
-  checkHeaderLayout("width %d count %d");
-  await h.cleanup();
-`, jsonQuoteSlice(longNames), tc.count, tc.wantSelect, tc.width, tc.count, tc.width, tc.count, tc.width, tc.count)
-		evaluateRedesignKernelChecks(t, ctx, body)
+`, count, width, room.Room, want))
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  await window.__navState.h.cleanup();
+  delete window.__navState;
+  check(true, "navigation state cleaned up");
+`)
 	}
 }
 
@@ -3397,7 +4555,7 @@ func TestRedesignKernelNarrowProjectLabels(t *testing.T) {
     const select = nav.querySelector("select.project-select");
     check(Boolean(select), label + " " + lang + " uses select");
     if (!select) return null;
-    const allLabel = lang === "zh" ? "全部项目" : "All projects";
+    const allLabel = lang === "zh" ? "全部项目（" + projects.length + " 个）" : "All projects (" + projects.length + ")";
     const aria = lang === "zh" ? "项目" : "Project";
     const labels = [allLabel, ...projects];
     eq(Array.from(select.options).map((option) => option.textContent), labels,
@@ -3410,11 +4568,9 @@ func TestRedesignKernelNarrowProjectLabels(t *testing.T) {
     eq(select.title, allLabel, label + " " + lang + " select default title");
     eq(select.scrollWidth <= select.clientWidth + 1, true, label + " " + lang + " select has no overflow");
     const metrics = selectTextMetrics(select);
-    if (width >= 520) {
-      check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
-        label + " " + lang + " select shows its longest option: client " + select.clientWidth
-          + " allowance " + metrics.allowance + " text " + metrics.maxWidth);
-    }
+    check(selectShowsText(select, metrics.maxWidth, metrics.allowance),
+      label + " " + lang + " select shows its longest option: client " + select.clientWidth
+        + " allowance " + metrics.allowance + " text " + metrics.maxWidth);
     checkHeaderLayout(label + " " + lang);
     return select;
   };
@@ -3444,26 +4600,16 @@ func TestRedesignKernelNarrowProjectLabels(t *testing.T) {
         eq(selected.value, projects[0], label + " zh select keeps the selected value");
         eq(selected.title, projects[0], label + " zh selected title carries the full project");
         eq(selected.getAttribute("aria-label"), "项目", label + " zh selected aria label");
-        eq(Array.from(selected.options).map((option) => option.textContent), ["全部项目", ...projects],
+        eq(Array.from(selected.options).map((option) => option.textContent), ["全部项目（" + projects.length + " 个）", ...projects],
           label + " zh selected options stay complete");
         const selectedOption = Array.from(selected.options).find((option) => option.value === projects[0]);
         eq(selectedOption && selectedOption.textContent, projects[0], label + " zh selected option text");
         eq(selectedOption && selectedOption.getAttribute("title"), projects[0], label + " zh selected option title");
         const metrics = selectTextMetrics(selected);
         const selectedWidth = selectTextWidth(selected, projects[0]);
-        const readable = selected.clientWidth - metrics.allowance >= selectedWidth;
-        if (width <= 400) {
-          if (!readable) {
-            eq(selected.title, projects[0], label + " title-only fallback carries the selected project");
-            eq(selectedOption && selectedOption.getAttribute("title"), projects[0],
-              label + " title-only fallback keeps the full option title");
-          } else {
-            check(true, label + " selected project fits at " + width);
-          }
-        } else {
-          check(readable, label + " zh selected option visible: client " + selected.clientWidth
-            + " allowance " + metrics.allowance + " text " + selectedWidth);
-        }
+        const readable = selectShowsText(selected, selectedWidth, metrics.allowance);
+        check(readable, label + " zh selected option visible: client " + selected.clientWidth
+          + " allowance " + metrics.allowance + " text " + selectedWidth);
         checkHeaderLayout(label + " zh selected");
       }
     }
@@ -3569,7 +4715,6 @@ func TestRedesignKernelHeaderWidthScan(t *testing.T) {
       prefix + " document overflow " + document.documentElement.scrollWidth + ">" + window.innerWidth);
     check(header.scrollWidth <= header.clientWidth + 1,
       prefix + " header overflow " + header.scrollWidth + ">" + header.clientWidth);
-    check(headerRect.height <= 64, prefix + " header height " + headerRect.height);
     for (const element of Array.from(header.querySelectorAll("*"))) {
       const style = getComputedStyle(element);
       const rect = element.getBoundingClientRect();
@@ -3584,24 +4729,19 @@ func TestRedesignKernelHeaderWidthScan(t *testing.T) {
         prefix + " visible child inside viewport " + key);
     }
     const projectsNav = document.getElementById("projects");
-    const views = document.getElementById("views");
-    const projectsRect = projectsNav.getBoundingClientRect();
-    const viewsRect = views.getBoundingClientRect();
-    check(projectsRect.right <= viewsRect.left + 0.75,
-      prefix + " projects overlap views " + projectsRect.right + ">" + viewsRect.left);
     const select = projectsNav.querySelector("select.project-select");
     const only = projectsNav.querySelector(".project-only");
     if (kind === "select") {
       check(Boolean(select), prefix + " expected select");
       if (select) {
         eq(Array.from(select.options).map((option) => option.textContent),
-          ["All projects", ...projects], prefix + " option labels");
+          ["All projects (" + projects.length + ")", ...projects], prefix + " option labels");
         eq(select.getAttribute("aria-label"), "Project", prefix + " select aria label");
         const selectedParam = search ? (new URLSearchParams(search).get("project") || "") : "";
-        eq(select.title, selectedParam || "All projects", prefix + " select title");
+        eq(select.title, selectedParam || "All projects (" + projects.length + ")", prefix + " select title");
         eq(select.scrollWidth <= select.clientWidth + 1, true, prefix + " select overflow");
         const metrics = selectTextMetrics(select);
-        check(select.clientWidth - metrics.allowance >= metrics.maxWidth,
+        check(selectShowsText(select, metrics.maxWidth, metrics.allowance),
           prefix + " select readable: client " + select.clientWidth + " allowance " + metrics.allowance
             + " text " + metrics.maxWidth);
       }
@@ -3746,36 +4886,42 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
 
 	t.Run("focus migrates across the budget threshold", func(t *testing.T) {
 		ctx := openRedesignKernelTestPage(t)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
-			t.Fatalf("setting viewport: %v", err)
-		}
-		const longProjects = `["example/alpha-01", "example/beta-01"]`
-		evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(`
-  const h = makeHarness({ search: "?project=example%%2Fbeta-01" });
-  h.setResponder(baseResponder({ raw: baseRaw({ projects: %s }) }));
+		evaluateRedesignKernelChecks(t, ctx, `
+  const projects = ["example/alpha-01", "example/beta-01"];
+  const h = makeHarness({ search: "?project=example%2Fbeta-01" });
+  h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
   const controller = h.create();
   controller.start();
   await h.flush();
+  window.__navState = { h, controller, projects, selected: "example/beta-01" };
+  check(true, "budget threshold state ready");
+`)
+		below, above := redesignProjectLinkThreshold(t, ctx)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(above), 900)); err != nil {
+			t.Fatalf("setting links viewport %d: %v", above, err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  window.dispatchEvent(new Event("resize"));
+  await Promise.resolve();
   const link = document.querySelector('#projects [data-focus-key="project:example/beta-01"]');
   check(Boolean(link), "budget threshold baseline link exists");
   eq(Boolean(document.querySelector("#projects select")), false, "budget threshold starts with links");
   link.focus();
   eq(document.activeElement, link, "budget threshold link focused");
-  window.__resizeState = { h, controller };
-`, longProjects))
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1100, 900)); err != nil {
-			t.Fatalf("setting budget viewport: %v", err)
+`)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(below), 900)); err != nil {
+			t.Fatalf("setting select viewport %d: %v", below, err)
 		}
 		evaluateRedesignKernelChecks(t, ctx, `
   window.dispatchEvent(new Event("resize"));
   await Promise.resolve();
   const select = document.querySelector("#projects select.project-select");
   check(Boolean(select), "budget threshold switches links to select");
-  eq(select.value, "example/beta-01", "budget threshold select keeps selected project");
+  eq(select && select.value, "example/beta-01", "budget threshold select keeps selected project");
   eq(document.activeElement, select, "budget threshold moves focus to select");
 `)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
-			t.Fatalf("restoring budget viewport: %v", err)
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(above), 900)); err != nil {
+			t.Fatalf("restoring links viewport %d: %v", above, err)
 		}
 		evaluateRedesignKernelChecks(t, ctx, `
   window.dispatchEvent(new Event("resize"));
@@ -3784,51 +4930,62 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
   const link = document.querySelector('#projects [data-focus-key="project:example/beta-01"]');
   check(Boolean(link), "budget threshold restores selected project link");
   eq(document.activeElement, link, "budget threshold moves focus back to link");
-  await window.__resizeState.h.cleanup();
-  delete window.__resizeState;
+  await window.__navState.h.cleanup();
+  delete window.__navState;
 `)
 	})
 
-	t.Run("760 select resize to 898 stays select without overflow", func(t *testing.T) {
+	t.Run("narrow select resized across the link threshold keeps a fitting control", func(t *testing.T) {
 		ctx := openRedesignKernelTestPage(t)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(760, 900)); err != nil {
-			t.Fatalf("setting narrow viewport: %v", err)
-		}
 		evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+`
+  const projects = ["example/auth1", "example/users"];
   const h = makeHarness();
-  h.setResponder(baseResponder({ raw: baseRaw({ projects: ["example/auth1", "example/users"] }) }));
+  h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
   const controller = h.create({ views: emptyHeaderViews });
   controller.start();
   await h.flush();
-  const select = document.querySelector("#projects select.project-select");
-  check(Boolean(select), "760 narrow long projects use select");
-  window.__resizeState = { h, controller };
+  window.__navState = { h, controller, projects, selected: "" };
+  check(true, "narrow resize state ready");
 `)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(898, 900)); err != nil {
-			t.Fatalf("setting 898 viewport: %v", err)
+		below, above := redesignProjectLinkThreshold(t, ctx)
+		widths := []int{redesignNarrowProjectWidth}
+		if below > redesignNarrowProjectWidth {
+			widths = append(widths, below)
 		}
-		evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+`
-  const state = window.__resizeState;
-  window.dispatchEvent(new Event("resize"));
-  await Promise.resolve();
-  await state.h.flush();
+		widths = append(widths, above)
+		for _, width := range widths {
+			room := redesignMeasureLinkRoom(t, ctx, width)
+			want := redesignWantProjectControl(2, width, room.Room)
+			if want == "" {
+				t.Fatalf("width %d room %.1f is inside the safety gap", width, room.Room)
+			}
+			evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(redesignKernelHeaderChecksJS+`
+  const state = window.__navState;
+  const prefix = "width %d room %.1f";
+  const want = %q;
+  const control = () => {
+    const nav = document.getElementById("projects");
+    if (nav.querySelector("select.project-select")) return "select";
+    if (nav.querySelectorAll("a").length > 0) return "links";
+    return "label";
+  };
+  eq(control(), want, prefix + " project control after resize");
   const projectsNav = document.getElementById("projects");
-  check(Boolean(projectsNav.querySelector("select.project-select")),
-    "898 keeps the select instead of switching to overflowing links");
-  eq(projectsNav.querySelectorAll("a").length, 0, "898 renders no project links");
-  const projectsRect = projectsNav.getBoundingClientRect();
-  const viewsRect = document.getElementById("views").getBoundingClientRect();
-  check(projectsRect.right <= viewsRect.left + 0.75, "898 project select does not overlap views");
-  checkHeaderLayout("760 to 898");
+  check(projectsNav.scrollWidth <= projectsNav.clientWidth + 1,
+    prefix + " project control fits its nav: " + projectsNav.scrollWidth + ">" + projectsNav.clientWidth);
+  checkHeaderLayout(prefix);
   for (let i = 0; i < 3; i += 1) {
     state.controller.refreshNow();
     await state.h.flush();
-    check(Boolean(document.querySelector("#projects select.project-select")),
-      "898 refresh " + i + " keeps select");
-    checkHeaderLayout("760 to 898 refresh " + i);
+    eq(control(), want, prefix + " refresh " + i + " keeps the project control");
+    checkHeaderLayout(prefix + " refresh " + i);
   }
-  await state.h.cleanup();
-  delete window.__resizeState;
+`, width, room.Room, want))
+		}
+		evaluateRedesignKernelChecks(t, ctx, `
+  await window.__navState.h.cleanup();
+  delete window.__navState;
+  check(true, "narrow resize state cleaned up");
 `)
 	})
 
@@ -3871,14 +5028,298 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
   const nav = document.getElementById("projects");
   check(nav.scrollWidth <= nav.clientWidth + 1,
     "width " + width + " project nav has no overflow: " + nav.scrollWidth + ">" + nav.clientWidth);
-  const navRect = nav.getBoundingClientRect();
-  const viewsRect = document.getElementById("views").getBoundingClientRect();
-  check(navRect.right <= viewsRect.left + 0.75, "width " + width + " project nav does not overlap views");
   await h.cleanup();
 `, tc.width, jsonQuoteSlice(tc.projects), tc.wantSelect)
 			evaluateRedesignKernelChecks(t, ctx, body)
 		}
 	})
+}
+
+// TestRedesignKernelStatusRows checks that the length of the reading status
+// never changes the header's rows: a failed read and the next good one keep the
+// rows and the height at every width above 900px. Beside the views the status
+// ends in an ellipsis where it does not fit, never wider than about 40
+// characters, with its full wording in the tooltip and the live region; on a
+// row of its own, as at 900px and below, it shows the whole text and may wrap.
+func TestRedesignKernelStatusRows(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	const long = "The page did not load completely; it will reload automatically"
+	// cut says whether the failed read's status must end in an ellipsis: "cut",
+	// "whole", or "" where the room is too close to the text to say.
+	for _, tc := range []struct {
+		width int
+		cut   string
+	}{
+		{360, "whole"}, {760, "whole"}, {900, "whole"}, {960, "whole"}, {1100, "cut"}, {1200, ""}, {1440, "whole"},
+	} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", tc.width, err)
+		}
+		evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+fmt.Sprintf(`
+  const width = %d;
+  const expectCut = %q;
+  const long = %q;
+  let failing = false;
+  const h = makeHarness();
+  h.setResponder((call) => {
+    if (call.url.startsWith("/api/v1/dashboard")) {
+      return failing ? jsonResponse(503, { type: "urn:devflow:stopping" }) : jsonResponse(200, baseRaw());
+    }
+    return jsonResponse(404, {});
+  });
+  h.create({ views: emptyHeaderViews }).start();
+  await h.flush();
+  const header = document.querySelector("header.topbar");
+  const status = document.getElementById("status");
+  const label = status.querySelector(".status-text");
+  const dot = status.querySelector(".dot");
+  const tools = header.querySelector(".topbar-tools");
+  const views = document.getElementById("views");
+  const read = (what) => {
+    checkHeaderLayout(width + " " + what);
+    const style = getComputedStyle(label);
+    const toolsRect = tools.getBoundingClientRect();
+    const viewsRect = views.getBoundingClientRect();
+    const dotRect = dot.getBoundingClientRect();
+    const labelRect = label.getBoundingClientRect();
+    const statusRect = status.getBoundingClientRect();
+    return {
+      rows: headerInvariants().rows,
+      height: header.getBoundingClientRect().height,
+      beside: toolsRect.top < viewsRect.bottom - 0.75,
+      cut: label.scrollWidth > label.clientWidth + 1,
+      fits: label.scrollWidth <= label.clientWidth + 1 && label.scrollHeight <= label.clientHeight + 1 &&
+        status.scrollWidth <= status.clientWidth + 1,
+      ellipsis: style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap",
+      dotWhole: dotRect.width >= 7.5 && dotRect.left >= statusRect.left - 0.5 &&
+        dotRect.right <= labelRect.left + 0.5,
+      text: status.textContent,
+      title: status.getAttribute("title"),
+      width: labelRect.width,
+    };
+  };
+  const good = read("good read");
+  eq(good.text, "Updated", width + " good read status");
+  eq(good.title, "Updated", width + " good read tooltip");
+  check(good.fits, width + " short status shown whole");
+
+  failing = true;
+  await h.advance(5000);
+  const failed = read("failed read");
+  eq(failed.text, "Cannot reach the service", width + " failed read status in the live region");
+  eq(failed.title, "Cannot reach the service", width + " failed read tooltip");
+  if (width > 900) {
+    eq(failed.rows, good.rows, width + " a failed read keeps the rows");
+    check(Math.abs(failed.height - good.height) <= 0.5,
+      width + " a failed read keeps the height " + failed.height + " vs " + good.height);
+  }
+  check(failed.dotWhole, width + " the dot before a failed read stays whole");
+  if (failed.beside) {
+    check(!failed.cut || failed.ellipsis, width + " a cut status beside the views ends in an ellipsis");
+  } else {
+    check(failed.fits, width + " a status on a row of its own shows the whole text");
+  }
+  if (expectCut !== "") {
+    eq(failed.cut ? "cut" : "whole", expectCut, width + " failed read status");
+  }
+
+  failing = false;
+  await h.advance(5000);
+  const recovered = read("next good read");
+  eq(recovered.text, "Updated", width + " next good read status");
+  if (width > 900) {
+    eq(recovered.rows, good.rows, width + " the next good read keeps the rows");
+    check(Math.abs(recovered.height - good.height) <= 0.5, width + " the next good read keeps the height");
+  }
+
+  // The longest status the page shows, the hint of an incomplete page.
+  label.textContent = long;
+  const hint = read("incomplete hint");
+  if (width > 900) {
+    eq(hint.rows, good.rows, width + " the longest status keeps the rows");
+    check(Math.abs(hint.height - good.height) <= 0.5, width + " the longest status keeps the height");
+  }
+  check(hint.dotWhole, width + " the dot before the longest status stays whole");
+  if (hint.beside) {
+    check(hint.cut && hint.ellipsis, width + " the longest status beside the views ends in an ellipsis");
+    const canvas = document.createElement("canvas").getContext("2d");
+    const style = getComputedStyle(label);
+    canvas.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+    check(hint.width <= 40 * canvas.measureText("0").width + 1,
+      width + " the status text is at most 40 characters wide: " + hint.width);
+  } else {
+    check(hint.fits, width + " the longest status on a row of its own is readable in full");
+  }
+  check(width <= 900 ? !hint.beside : true, width + " the status group has a row of its own at 900px and below");
+  await h.cleanup();
+`, tc.width, tc.cut, long))
+	}
+}
+
+// TestRedesignKernelStatusDot checks the dot before the reading status in the
+// light and the dark theme: green for a good read, grey while loading, paused
+// or without projects, amber for a failed read while earlier content stays,
+// red for a failed read with nothing to show or an unknown project; it has no
+// text for a screen reader, and beside the views a long status is cut while
+// the dot stays whole and counts in the status reserve. The capsule around a
+// failed status takes the border, ground and text colour of the dot's tone.
+func TestRedesignKernelStatusDot(t *testing.T) {
+	t.Parallel()
+	for _, scheme := range []string{"light", "dark"} {
+		t.Run(scheme, func(t *testing.T) {
+			t.Parallel()
+			ctx := openRedesignKernelTestPage(t)
+			emulateColorScheme(t, ctx, scheme)
+			if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
+				t.Fatalf("setting viewport: %v", err)
+			}
+			evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+fmt.Sprintf(`
+  const scheme = %q;
+  eq(window.matchMedia("(prefers-color-scheme: dark)").matches, scheme === "dark", scheme + " theme applies");
+  const tokenColor = (token) => {
+    const probe = document.createElement("i");
+    probe.style.backgroundColor = "var(" + token + ")";
+    document.body.appendChild(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  };
+  const colours = {
+    good: tokenColor("--good"), grey: tokenColor("--stage-queued"), amber: tokenColor("--warn"), red: tokenColor("--critical"),
+  };
+  eq(new Set(Object.values(colours)).size, 4, scheme + " the four dot colours differ " + JSON.stringify(colours));
+  const capsules = {};
+  for (const tone of ["warn", "critical"]) {
+    capsules[tone] = {
+      line: tokenColor("--" + tone + "-line"), wash: tokenColor("--" + tone + "-wash"), ink: tokenColor("--" + tone + "-ink"),
+    };
+  }
+  check(capsules.warn.line !== capsules.critical.line && capsules.warn.wash !== capsules.critical.wash &&
+    capsules.warn.ink !== capsules.critical.ink, scheme + " the amber and red capsule tokens differ " + JSON.stringify(capsules));
+  const state = () => document.getElementById("status").getAttribute("data-state");
+  const readCapsule = (label, tone) => {
+    const status = document.getElementById("status");
+    const text = status.querySelector(":scope > .status-text");
+    const style = getComputedStyle(status);
+    const want = capsules[tone];
+    eq([style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor],
+      [want.line, want.line, want.line, want.line], scheme + " " + label + ": capsule border --" + tone + "-line");
+    eq(style.backgroundColor, want.wash, scheme + " " + label + ": capsule ground --" + tone + "-wash");
+    eq(style.color, want.ink, scheme + " " + label + ": capsule text colour --" + tone + "-ink");
+    if (text) eq(getComputedStyle(text).color, want.ink, scheme + " " + label + ": status text colour --" + tone + "-ink");
+  };
+  const readDot = (label, want) => {
+    const status = document.getElementById("status");
+    const dot = status.querySelector(":scope > .dot");
+    const text = status.querySelector(":scope > .status-text");
+    check(Boolean(dot) && Boolean(text), scheme + " " + label + ": the status holds a dot and its text");
+    if (!dot || !text) return null;
+    check(status.firstElementChild === dot, scheme + " " + label + ": the dot comes before the text");
+    eq(dot.getAttribute("aria-hidden"), "true", scheme + " " + label + ": the dot is hidden from screen readers");
+    eq(dot.textContent, "", scheme + " " + label + ": the dot has no text");
+    eq(status.textContent, text.textContent, scheme + " " + label + ": the live region holds only the status text");
+    eq(getComputedStyle(dot).backgroundColor, colours[want], scheme + " " + label + ": dot colour " + want);
+    const dotRect = dot.getBoundingClientRect();
+    const textRect = text.getBoundingClientRect();
+    const statusRect = status.getBoundingClientRect();
+    eq([dotRect.width, dotRect.height], [8, 8], scheme + " " + label + ": dot size");
+    const gap = textRect.left - dotRect.right;
+    check(Math.abs(gap - 6) <= 0.5, scheme + " " + label + ": 6px between the dot and the text, got " + gap);
+    check(dotRect.left >= statusRect.left - 0.5 && dotRect.right <= statusRect.right + 0.5 &&
+      dotRect.top >= statusRect.top - 0.5 && dotRect.bottom <= statusRect.bottom + 0.5,
+      scheme + " " + label + ": the dot is whole inside the status");
+    return { text, dotRect, textRect, gap };
+  };
+
+  let failing = false;
+  const pending = [];
+  const h = makeHarness();
+  h.setResponder((call) => {
+    if (!call.url.startsWith("/api/v1/dashboard")) return jsonResponse(404, {});
+    if (pending.length === 0) {
+      pending.push(call);
+      return pendingResponse(call);
+    }
+    return failing ? jsonResponse(503, { type: "urn:devflow:stopping" }) : jsonResponse(200, baseRaw());
+  });
+  h.create({ views: emptyHeaderViews }).start();
+  await h.flush();
+  eq(state(), "loading", scheme + " first read pending");
+  readDot("loading", "grey");
+  pending[0].resolve(jsonResponse(200, baseRaw()));
+  await h.flush();
+  eq(state(), "ok", scheme + " good read");
+  readDot("good read", "good");
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+  eq(state(), "paused", scheme + " paused");
+  readDot("paused", "grey");
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+  failing = true;
+  await h.advance(5000);
+  eq(state(), "stale", scheme + " failed read with earlier content");
+  readDot("failed read with earlier content", "amber");
+  readCapsule("failed read with earlier content", "warn");
+  failing = false;
+  await h.advance(5000);
+  eq(state(), "ok", scheme + " next good read");
+  readDot("next good read", "good");
+  await h.cleanup();
+
+  const none = makeHarness({
+    responder: (call) => call.url.startsWith("/api/v1/dashboard")
+      ? jsonResponse(200, baseRaw({ projects: [] }))
+      : jsonResponse(404, {}),
+  });
+  none.create({ views: emptyHeaderViews }).start();
+  await none.flush();
+  eq(state(), "no-projects", scheme + " no projects");
+  readDot("no projects", "grey");
+  await none.cleanup();
+
+  const empty = makeHarness({
+    responder: (call) => call.url.startsWith("/api/v1/dashboard")
+      ? jsonResponse(503, { type: "urn:devflow:stopping" })
+      : jsonResponse(404, {}),
+  });
+  empty.create({ views: emptyHeaderViews }).start();
+  await empty.flush();
+  eq(state(), "error", scheme + " failed first read");
+  eq(document.getElementById("content").children.length, 0, scheme + " a failed first read shows no content");
+  readDot("failed first read", "red");
+  readCapsule("failed first read", "critical");
+  await empty.cleanup();
+
+  const longProject = "example/" + "very-long-unknown-project-name-".repeat(4);
+  const unknown = makeHarness({ search: "?project=" + encodeURIComponent(longProject) });
+  unknown.setResponder((call) => call.url.startsWith("/api/v1/dashboard")
+    ? jsonResponse(404, { type: "urn:devflow:unknown-project", detail: longProject })
+    : jsonResponse(404, {}));
+  unknown.create({ views: emptyHeaderViews }).start();
+  await unknown.flush();
+  eq(state(), "unknown-project", scheme + " unknown project");
+  const header = document.querySelector("header.topbar");
+  eq(header.getAttribute("data-status-row"), "shared", scheme + " the status stands beside the views at 1440px");
+  checkHeaderLayout(scheme + " long unknown project");
+  const cut = readDot("long status beside the views", "red");
+  readCapsule("unknown project", "critical");
+  if (cut) {
+    const style = getComputedStyle(cut.text);
+    check(cut.text.scrollWidth > cut.text.clientWidth + 1 && style.textOverflow === "ellipsis" &&
+      style.whiteSpace === "nowrap", scheme + " the long status text ends in an ellipsis");
+    eq(document.getElementById("status").getAttribute("title"), "Project " + longProject + " is not registered.",
+      scheme + " the tooltip keeps the whole status");
+    check(cut.dotRect.right <= cut.textRect.left + 0.5, scheme + " the dot stays outside the cut text");
+    const minWidth = parseFloat(getComputedStyle(header.querySelector(".status-line")).minWidth);
+    check(Math.abs(minWidth - (120 + cut.dotRect.width + cut.gap)) <= 0.5,
+      scheme + " the status reserve counts 120px, the dot and its gap: " + minWidth);
+  }
+  await unknown.cleanup();
+`, scheme))
+		})
+	}
 }
 
 func TestRedesignKernelLongUnknownProjectHeader(t *testing.T) {

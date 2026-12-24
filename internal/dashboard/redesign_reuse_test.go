@@ -365,7 +365,7 @@ func TestSharedReuse(t *testing.T) {
 				next_base: "def",
 				segments: [{
 					id: 4, position: 1, kind: "fix", branch: "b", base: "ba", head: "h",
-					state: "queued", phase: "waiting", tag: "v1", requested_by: "eng",
+					state: "passed", phase: "waiting", tag: "v1", requested_by: "eng",
 					accepted_at: "2026-12-17T01:00:00Z", age_seconds: 61,
 					blocker: { reason: "conflict", detail: { a: 1 } }, failure: null,
 				}],

@@ -206,9 +206,33 @@ export function stageLabel(key) {
   return t(stage ? stage.label : "Other");
 }
 
+const STATUS_RANKS = new Map();
+for (const stage of STAGES) {
+  for (let index = 0; index < stage.statuses.length; index += 1) {
+    const status = stage.statuses[index];
+    if (!STATUS_RANKS.has(status)) {
+      STATUS_RANKS.set(status, index);
+    }
+  }
+}
+
 export function statusRank(status) {
-  const stage = STAGES.find((entry) => entry.statuses.includes(status));
-  return stage ? stage.statuses.indexOf(status) : 99;
+  const rank = STATUS_RANKS.get(status);
+  return rank === undefined ? 99 : rank;
+}
+
+/**
+ * Returns the display text of a unit or item status: a lifecycle status of
+ * STAGES, or "Unknown", in the current language; "Unknown" for an empty
+ * status; any other status exactly as given, never looked up in the message
+ * catalog.
+ */
+export function statusText(status) {
+  if (status === null || status === undefined || status === "") {
+    return t("Unknown");
+  }
+  const value = String(status);
+  return value === "Unknown" || STAGE_BY_STATUS.has(value) ? t(value) : value;
 }
 
 export function pill(status, extraClass) {
@@ -219,14 +243,27 @@ export function pill(status, extraClass) {
     "span",
     { class: `pill${extraClass ? ` ${extraClass}` : ""}`, data },
     warn ? icon("alert") : h("i", { class: "dot", "aria-hidden": "true" }),
-    t(status || "Unknown"),
+    statusText(status),
   );
 }
 
-export function tag(text, tone, iconName) {
+/**
+ * Renders a chip with an optional tone and icon. options.label, when given,
+ * is the chip's tooltip and accessible name, for a chip whose visible text
+ * is a short form of it; the chip is then an image to assistive technology.
+ */
+export function tag(text, tone, iconName, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const label = opts.label === null || opts.label === undefined ? "" : String(opts.label);
   return h(
     "span",
-    { class: "tag", data: tone ? { tone } : null },
+    {
+      class: "tag",
+      data: tone ? { tone } : null,
+      role: label !== "" ? "img" : null,
+      "aria-label": label !== "" ? label : null,
+      title: label !== "" ? label : null,
+    },
     iconName ? icon(iconName) : null,
     text,
   );
@@ -234,8 +271,16 @@ export function tag(text, tone, iconName) {
 
 // ---- numbers and time -------------------------------------------------------
 
+const NUMBER_FORMATS = new Map();
+
 function numberFormat() {
-  return new Intl.NumberFormat(locale() === "zh" ? "zh-CN" : "en-US");
+  const language = locale() === "zh" ? "zh-CN" : "en-US";
+  let format = NUMBER_FORMATS.get(language);
+  if (!format) {
+    format = new Intl.NumberFormat(language);
+    NUMBER_FORMATS.set(language, format);
+  }
+  return format;
 }
 
 export function num(value) {
@@ -253,7 +298,7 @@ export function compact(value) {
   const abs = Math.abs(value);
   const units = zh
     ? [[1e8, " 亿", 1e8], [1e4, " 万", 1e4]]
-    : [[1e12, "T", 1e12], [1e9, "B", 1e9], [1e6, "M", 1e6], [1e3, "K", 1e3]];
+    : [[1e12, "T", 1e12], [1e9, "B", 1e9], [1e6, "M", 1e6], [1e4, "K", 1e3]];
   const format = numberFormat();
   for (const [limit, suffix, divisor] of units) {
     if (abs >= limit) {
@@ -341,7 +386,19 @@ export function issueHref(issue) {
   return match ? `https://github.com/${match[1]}/${match[2]}/issues/${match[3]}` : "";
 }
 
-// "#721" inside a single-project context, "repo#721" across projects.
+function sameProjectIssue(match, ctx) {
+  if (!(ctx && ctx.single) || !match) {
+    return false;
+  }
+  const project = typeof ctx.project === "string" ? ctx.project.trim() : "";
+  if (project === "") {
+    return true;
+  }
+  return `${match[1]}/${match[2]}`.toLowerCase() === project.toLowerCase();
+}
+
+// "#721" for the selected project in a single-project context; other projects
+// and multi-project views keep "repo#721".
 export function issueLabel(item, ctx) {
   const issue = item && typeof item.issue === "string" ? item.issue.trim() : "";
   const match = ISSUE.exec(issue);
@@ -351,7 +408,7 @@ export function issueLabel(item, ctx) {
     }
     return item && item.id !== undefined ? `${item.kind || "item"} ${item.id}` : "item";
   }
-  return ctx && ctx.single ? `#${match[3]}` : `${match[2]}#${match[3]}`;
+  return sameProjectIssue(match, ctx) ? `#${match[3]}` : `${match[2]}#${match[3]}`;
 }
 
 // Across projects the repository name is cut to a fixed width in CSS, so a long
@@ -364,7 +421,8 @@ export function ref(item, ctx, options = {}) {
   const href = opts.link === false ? "" : issueHref(issue);
   const itemTitle = entry.title === null || entry.title === undefined ? "" : String(entry.title);
   const full = issue ? `${issue}${itemTitle ? ` ${itemTitle}` : ""}` : issueLabel(entry, ctx);
-  const content = match && !(ctx && ctx.single)
+  const compact = Boolean(match && ctx && ctx.single && sameProjectIssue(match, ctx));
+  const content = match && !compact
     ? [h("span", { class: "ref-repo" }, match[2]), `#${match[3]}`]
     : [issueLabel(entry, ctx)];
   if (!href) {
@@ -495,7 +553,7 @@ export function breakdownText(counts) {
   const parts = BREAKDOWN
     .filter(([key]) => tally[key])
     .map(([key, message]) => t(message, { n: num(tally[key]) }));
-  return parts.length ? parts.join(" · ") : t("No units");
+  return parts.length ? parts.join(t(" · ")) : t("No units");
 }
 
 function uiGet(ui, key, fallback) {
@@ -513,6 +571,8 @@ function uiSet(ui, key, value) {
 }
 
 // A disclosure whose open state lives in `ui`, not only in the DOM.
+// options.onToggle(open, details) runs after each toggle; use it instead of a
+// second toggle listener, which a re-render on the state change would skip.
 export function disclosure(ui, key, summary, body, options = {}) {
   const opts = options && typeof options === "object" ? options : {};
   const open = Boolean(uiGet(ui, key, false));
@@ -554,16 +614,27 @@ export function disclosure(ui, key, summary, body, options = {}) {
   );
   // The renderer migrates listeners to reused live nodes, so resolve the
   // toggled details and its body from the event rather than the build-time nodes.
+  // The body of this build fills in only when no re-render filled it already.
+  // A details element built open fires toggle even outside the document, as
+  // every discarded render candidate does, so only a connected one counts.
   details.addEventListener("toggle", (event) => {
     const target = event && event.currentTarget && event.currentTarget.nodeType === 1
       ? event.currentTarget
       : details;
+    if (!target.isConnected) {
+      return;
+    }
     const next = target.open;
+    uiSet(ui, key, next);
     if (next) {
       const liveBody = target.querySelector(".disclosure-body") || bodyNode;
-      appendBody(liveBody, true);
+      if (!liveBody.firstChild) {
+        appendBody(liveBody, true);
+      }
     }
-    uiSet(ui, key, next);
+    if (typeof opts.onToggle === "function") {
+      opts.onToggle(next, target);
+    }
   });
   return details;
 }
@@ -588,10 +659,39 @@ function insertRendered(parent, child, before, lazy) {
   }
 }
 
+const FOCUSABLE =
+  "a[href], button:not([disabled]), summary, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]";
+
+function elementsBefore(container, node) {
+  let count = 0;
+  for (let child = container.firstElementChild; child && child !== node; child = child.nextElementSibling) {
+    count += 1;
+  }
+  return count;
+}
+
+// Focuses a row a pager revealed: the row itself when it takes focus,
+// otherwise its first visible control, otherwise the row made focusable.
+function focusRevealedRow(row) {
+  if (!row || row.nodeType !== 1 || typeof row.focus !== "function") {
+    return;
+  }
+  let target = row.matches(FOCUSABLE)
+    ? row
+    : Array.from(row.querySelectorAll(FOCUSABLE))
+      .find((node) => node.tabIndex >= 0 && node.getClientRects().length > 0) || null;
+  if (target === null) {
+    row.setAttribute("tabindex", "-1");
+    target = row;
+  }
+  target.focus();
+}
+
 // A list that may be very long shows its first items and grows a page at a
 // time. How many are shown is kept in `ui` under "pager:"+key, so it survives
 // re-rendering, language switches and view switches. The wrapper has no box of
-// its own; the items stay children of the layout they were written for.
+// its own; the items stay children of the layout they were written for. A
+// keyboard activation of the control moves focus to the first new row.
 export function pager(ui, key, items, render, initial, step) {
   const list = Array.isArray(items) ? items : [];
   const storageKey = `pager:${key}`;
@@ -627,6 +727,7 @@ export function pager(ui, key, items, render, initial, step) {
   };
   // Reused live controls keep this listener, so insert rows into the live
   // container and update the live control rather than the build-time nodes.
+  // The rows of this build are inserted only when no re-render moved the control.
   control.addEventListener("click", (event) => {
     const controlNode = event && event.currentTarget && event.currentTarget.nodeType === 1
       ? event.currentTarget
@@ -635,15 +736,24 @@ export function pager(ui, key, items, render, initial, step) {
       ? controlNode.parentNode
       : box;
     const next = Math.min(list.length, shown + stepSize);
-    for (const item of list.slice(shown, next)) {
-      insertRendered(container, render(item), controlNode, true);
+    const before = controlNode.previousSibling;
+    const firstNew = elementsBefore(container, controlNode);
+    uiSet(ui, storageKey, next);
+    if (controlNode.parentNode === container && controlNode.previousSibling === before) {
+      for (const item of list.slice(shown, next)) {
+        insertRendered(container, render(item), controlNode, true);
+      }
+      shown = next;
+      if (shown >= list.length) {
+        controlNode.remove();
+      } else {
+        label(controlNode);
+      }
     }
-    shown = next;
-    uiSet(ui, storageKey, shown);
-    if (shown >= list.length) {
-      controlNode.remove();
-    } else {
-      label(controlNode);
+    const keyboard = Boolean(event) && event.detail === 0;
+    const row = container.children[firstNew];
+    if (keyboard && row && row !== controlNode) {
+      focusRevealedRow(row);
     }
   });
   label(control);
