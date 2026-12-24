@@ -23,10 +23,11 @@ type claim struct {
 }
 
 type claimed struct {
-	Session   Session
-	Project   external.Project
-	Noted     string
-	Displaced string
+	Session    Session
+	Project    external.Project
+	Noted      string
+	Displaced  string
+	RequestKey string
 }
 
 func (s *service) commitClaim(ctx context.Context, do func(tx *gorm.DB) (claimed, error)) (claimed, error) {
@@ -52,10 +53,16 @@ func (s *service) commitClaim(ctx context.Context, do func(tx *gorm.DB) (claimed
 		return claimed{}, err
 	}
 	committed = true
+	s.applyDisplacedCommit(result.Displaced, result.RequestKey)
 	return result, nil
 }
 
-func (s *service) register(tx *gorm.DB, name string, c claim) (claimed, error) {
+func (s *service) register(tx *gorm.DB, name string, c claim) (out claimed, err error) {
+	defer func() {
+		if err == nil {
+			out.RequestKey = c.Key
+		}
+	}()
 	project, err := s.findClaimProject(tx, c)
 	if err != nil {
 		return claimed{}, err
