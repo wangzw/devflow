@@ -114,6 +114,17 @@ func (m *module) addSubscriptionWakeBackfillLocked(st *sessionSubscriptionState,
 // session state lock, outside the lock. Log records are written and backfill
 // callbacks run without holding any subscription state lock.
 func (m *module) flushSubscriptionWakeEvents(st *sessionSubscriptionState) {
+	m.flushSubscriptionWakeEventsWithBackfill(st, false)
+}
+
+// flushSubscriptionWakeEventsDeferred is used by read and send paths that must
+// not run a backfill database query synchronously: their backfill triggers are
+// queued to the wake executor instead.
+func (m *module) flushSubscriptionWakeEventsDeferred(st *sessionSubscriptionState) {
+	m.flushSubscriptionWakeEventsWithBackfill(st, true)
+}
+
+func (m *module) flushSubscriptionWakeEventsWithBackfill(st *sessionSubscriptionState, deferred bool) {
 	if m == nil || st == nil {
 		return
 	}
@@ -129,9 +140,7 @@ func (m *module) flushSubscriptionWakeEvents(st *sessionSubscriptionState) {
 		for _, ev := range events {
 			switch ev.kind {
 			case subscriptionWakeEventBackfill:
-				if m.subscriptionWakeBackfill != nil {
-					m.subscriptionWakeBackfill(ev.session)
-				}
+				m.dispatchSubscriptionWakeBackfill(st, ev.session, deferred)
 			case subscriptionWakeEventInvalidated:
 				m.matchLogger().Warn("notify: subscription wake invalidated",
 					"session", int64(ev.session), "number", ev.number)
@@ -560,7 +569,7 @@ func (m *module) effectiveSubscription(sid session.SessionID) bool {
 	}
 	effective := subscriptionWakeEffectiveLocked(st)
 	st.mu.Unlock()
-	m.flushSubscriptionWakeEvents(st)
+	m.flushSubscriptionWakeEventsDeferred(st)
 	return effective
 }
 

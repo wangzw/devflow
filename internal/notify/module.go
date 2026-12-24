@@ -224,6 +224,8 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	m.subscriptionWakeTimers = newSubscriptionWakeTimers(m)
 	if m.peers != nil {
 		m.wake = newWakeExecutor(m)
+		m.subscriptionWakeBackfill = m.wake.backfillSubscriptionNow
+		m.subscriptionWakeBackfillDeferred = m.wake.enqueueSubscriptionBackfillQuery
 		m.background = append(m.background, m.wake)
 	}
 	return m, nil

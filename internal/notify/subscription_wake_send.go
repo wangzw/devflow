@@ -24,6 +24,6 @@ func (m *module) subscriptionSuppressesWake(sid session.SessionID, numbers []int
 	effective := subscriptionWakeEffectiveLocked(st)
 	suppressed := effective && sessionWrittenContainsAllLocked(st, numbers, now)
 	st.mu.Unlock()
-	m.flushSubscriptionWakeEvents(st)
+	m.flushSubscriptionWakeEventsDeferred(st)
 	return suppressed
 }

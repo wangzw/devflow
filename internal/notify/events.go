@@ -68,6 +68,7 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 	var (
 		out          notifyEventsOutput
 		callerID     session.SessionID
+		queryTx      bool
 		wokenMatched bool
 		addressCheck wakeQueryCheck
 		samples      []deliverySample
@@ -79,6 +80,7 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 			return err
 		}
 		callerID = caller.Session.ID
+		queryTx = m.beginSubscriptionQueryTx(callerID)
 		if err = validateEventsInput(in); err != nil {
 			return err
 		}
@@ -133,6 +135,9 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		}
 		return nil
 	})
+	if queryTx {
+		m.endSubscriptionQueryTx(callerID)
+	}
 	if err != nil {
 		return notifyEventsOutput{}, err
 	}

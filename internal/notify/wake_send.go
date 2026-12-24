@@ -35,6 +35,8 @@ func (e *wakeExecutor) handleSignals(ctx context.Context, signals map[session.Se
 	if e == nil || e.m == nil || e.m.peers == nil || len(signals) == 0 {
 		return
 	}
+	e.signalMu.Lock()
+	defer e.signalMu.Unlock()
 	state := e.m.wakeState()
 	ids := make([]session.SessionID, 0, len(signals))
 	for sid := range signals {
@@ -51,6 +53,12 @@ func (e *wakeExecutor) handleSignals(ctx context.Context, signals map[session.Se
 			continue
 		}
 		now := e.clk.Now()
+		if pending, exists := state.pendingWake(sid); exists && now.Before(pending.Deadline) {
+			if number > pending.Number {
+				state.setPendingWake(sid, number, pending.Deadline)
+			}
+			continue
+		}
 		if e.m.effectiveSubscription(sid) {
 			// Every effective signal waits in a fifteen-second coalescing
 			// window, including the first signal and triggers such as startup,
@@ -98,6 +106,8 @@ func (e *wakeExecutor) processDuePending(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	e.signalMu.Lock()
+	defer e.signalMu.Unlock()
 	sessions := e.m.wakeState().takeDuePending(e.clk.Now())
 	for _, sid := range sessions {
 		if ctx.Err() != nil {

@@ -43,8 +43,11 @@ type wakeExecutor struct {
 	backfillPending       bool
 	sendGateOpen          bool
 	unboundPending        []string
+	backfillQueue         []subscriptionBackfillRequest
+	ctx                   context.Context
 
 	deliverSignals func(ctx context.Context, signals map[session.SessionID]int64)
+	signalMu       sync.Mutex
 }
 
 var _ background = (*wakeExecutor)(nil)
@@ -110,6 +113,7 @@ func (e *wakeExecutor) Start(ctx context.Context) {
 	e.startWG.Add(1)
 	runCtx, cancel := context.WithCancel(ctx)
 	e.cancel = cancel
+	e.ctx = runCtx
 	if logger := log.FromContext(runCtx); logger != nil {
 		e.logger = logger
 	}
@@ -141,6 +145,7 @@ func (e *wakeExecutor) Start(ctx context.Context) {
 func (e *wakeExecutor) Stop() {
 	e.mu.Lock()
 	e.stopped = true
+	e.backfillQueue = nil
 	cancel := e.cancel
 	e.mu.Unlock()
 	if cancel != nil {
@@ -149,9 +154,7 @@ func (e *wakeExecutor) Stop() {
 	e.startWG.Wait()
 	e.watcherWG.Wait()
 	e.loop.Stop()
-	e.mu.Lock()
 	e.timerWG.Wait()
-	e.mu.Unlock()
 }
 
 func (e *wakeExecutor) Idle() bool {
@@ -160,8 +163,9 @@ func (e *wakeExecutor) Idle() bool {
 	stopped := e.stopped
 	pending := e.registrationPending && !stopped
 	unbound := len(e.unboundPending) > 0 && !stopped
+	backfill := e.started && len(e.backfillQueue) > 0 && !stopped
 	e.mu.Unlock()
-	if starting || pending || unbound {
+	if starting || pending || unbound || backfill {
 		return false
 	}
 	if !stopped && e.address != nil && e.address.hasActiveListing() {
@@ -235,6 +239,10 @@ func (e *wakeExecutor) run(ctx context.Context) error {
 		return nil
 	}
 	e.reportPendingUnbound(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	e.processSubscriptionBackfills(ctx)
 	if ctx.Err() != nil {
 		return nil
 	}

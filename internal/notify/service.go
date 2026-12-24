@@ -48,8 +48,9 @@ type module struct {
 	sessionStatesMu sync.Mutex
 	sessionStates   map[session.SessionID]*sessionSubscriptionState
 
-	subscriptionWakeTimers   *subscriptionWakeTimers
-	subscriptionWakeBackfill func(session.SessionID)
+	subscriptionWakeTimers           *subscriptionWakeTimers
+	subscriptionWakeBackfill         func(session.SessionID)
+	subscriptionWakeBackfillDeferred func(session.SessionID)
 
 	wakeStateOnce sync.Once
 	wakeStateVal  *wakeState

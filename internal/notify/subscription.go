@@ -44,6 +44,11 @@ type sessionSubscriptionState struct {
 	mu   sync.Mutex
 	subs map[*openSubscription]struct{}
 	wake *sessionSubscriptionWake
+	// queryTxDepth counts active notify.events write transactions for this
+	// session; backfills triggered while it is positive wait in
+	// pendingBackfills and run after the transaction ends.
+	queryTxDepth     int
+	pendingBackfills int
 }
 
 func (m *module) sessionSubscriptionState(id session.SessionID) *sessionSubscriptionState {
