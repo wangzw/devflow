@@ -180,12 +180,14 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 		Text:       "existing notice for read state",
 		Recipients: []string{recipient},
 	})
+	queryTime := h.Clock().Now().UTC()
 	page := listNotifications(t, engineer, nil)
 	if len(page.Notifications) != 1 || page.Notifications[0].Number != deliveredNumber {
 		t.Fatalf("prepared notify.events = %+v, want one notification number %d", page, deliveredNumber)
 	}
 	// freshNumber is never queried through notify.events, so its delivered_at
-	// stays NULL unless the push or guard writes it.
+	// is NULL until the subscription's Written report records written events at
+	// the write time.
 	freshNumber := publishDirect(t, h, directNotice{
 		Event:      "dependency-met",
 		Text:       "unqueried notice for read state",
@@ -194,6 +196,7 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	h.Settle()
 	h.Clock().Advance(time.Minute)
 	h.Settle()
+	writeTime := h.Clock().Now().UTC()
 
 	db := h.DB()
 	readsBefore := notifyStateTableRows(t, db, "notify_reads", "session_id")
@@ -228,8 +231,8 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 		}
 		return rows[0].DeliveredAt
 	}
-	if got := readDeliveredAt(deliveredNumber); got == nil {
-		t.Fatalf("prepared notification %d delivered_at = NULL, want query time", deliveredNumber)
+	if got := readDeliveredAt(deliveredNumber); got == nil || !got.Equal(queryTime) {
+		t.Fatalf("prepared notification %d delivered_at = %v, want query time %v", deliveredNumber, got, queryTime)
 	}
 	if got := readDeliveredAt(freshNumber); got != nil {
 		t.Fatalf("prepared unqueried notification %d delivered_at = %v, want NULL", freshNumber, got)
@@ -259,11 +262,11 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	if !reflect.DeepEqual(notificationsAfter, notificationsBefore) {
 		t.Errorf("subscription open/push changed notifications:\nbefore %+v\nafter  %+v", notificationsBefore, notificationsAfter)
 	}
-	if got := readDeliveredAt(freshNumber); got != nil {
-		t.Errorf("push or guard wrote notification %d delivered_at = %v, want NULL", freshNumber, got)
+	if got := readDeliveredAt(freshNumber); got == nil || !got.Equal(writeTime) {
+		t.Errorf("subscription write recorded notification %d delivered_at = %v, want write time %v", freshNumber, got, writeTime)
 	}
-	if got := readDeliveredAt(deliveredNumber); got == nil {
-		t.Errorf("push or guard cleared notification %d delivered_at, want query time", deliveredNumber)
+	if got := readDeliveredAt(deliveredNumber); got == nil || !got.Equal(queryTime) {
+		t.Errorf("subscription open/push changed notification %d delivered_at = %v, want query time %v", deliveredNumber, got, queryTime)
 	}
 }
 
