@@ -69,6 +69,8 @@ func normalStatus(f *trainFixture) train.StatusResponse {
 
 func normalSubmit(t *testing.T, f *trainFixture, branch, head, base, tag, requestedBy string) train.SubmitResponse {
 	t.Helper()
+	// Submit as the notify session so segment notifications reach it through
+	// SegmentSessionID, since segment events do not consult task owners.
 	headers := map[string]string{"Devflow-Session": f.NotifySession(normalProject).Key()}
 	res := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/submit", normalProject), headers, normalSubmitRequest{
 		Target:      "main",
@@ -432,9 +434,8 @@ func TestNormalJourney(t *testing.T) {
 		})
 		normalSync(t, f)
 
-		f.WaitSegment(normalProject, submitted.SegmentID, "checking after run start", func(segment train.SegmentResponse) bool {
-			return segment.State == "checking"
-		})
+		// normalSync waits for train actions to finish; the check poll commits
+		// run_started before its action completes, so it is already stored here.
 		started := normalRequireEvent(t, normalEvents(t, f).Events, "run_started", func(event train.Event) bool {
 			return event.SegmentID == submitted.SegmentID
 		})

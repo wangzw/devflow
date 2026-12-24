@@ -987,7 +987,9 @@ func (f *trainFixture) Events(project, target string, since int64, limit int) tr
 }
 
 // NotifySession returns a FakeSession registered with project that owns a
-// ledger task, so target and segment notifications can reach it. It must be
+// ledger task, so target-level notifications reach it through ledger Owners.
+// Segment-level notifications go only to the matching segment's unit owner or
+// assignee, or to its submitter session (ev.SegmentSessionID). It must be
 // called before the action whose notification is awaited.
 func (f *trainFixture) NotifySession(project string) *testkit.FakeSession {
 	f.t.Helper()
