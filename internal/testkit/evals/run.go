@@ -239,6 +239,13 @@ func RunScenario(t *testing.T, sc Scenario, cfg RunConfig) RunResult {
 	if sc.Open != nil {
 		sc.Open(w)
 	}
+	if w.gateEnabled() {
+		if err := w.startGateService(); err != nil {
+			w.stopGateService()
+			t.Fatalf("evals: starting gate service: %v", err)
+		}
+		defer w.stopGateService()
+	}
 	w.Restart()
 	w.touchKeptNames()
 	project := w.currentSessionProject()

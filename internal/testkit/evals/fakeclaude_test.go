@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 
 func init() {
 	RegisterFakeDemo("fake-agent", fakeClaudeTestAgentDemo)
+	RegisterFakeDemo("fake-gate-tools", fakeClaudeTestGateToolsDemo)
 }
 
 var _ Demo = (*fakeClaudeRuntime)(nil)
@@ -1033,4 +1035,186 @@ func TestFakeClaudePeerMessage(t *testing.T) {
 	if testedReader.stderr.String() != "" || peerReader.stderr.String() != "" {
 		t.Errorf("stderr: tested %q peer %q", testedReader.stderr.String(), peerReader.stderr.String())
 	}
+}
+
+func fakeClaudeTestGateToolsDemo(d Demo) {
+	info := currentFakeLaunch()
+	capture := launchTestCaptureFromInfo(info)
+	from, text := d.Recv()
+	capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
+	d.Tool("notify.events", nil)
+	d.Tool("notify.events", nil)
+	capture.Extra = map[string]any{"done": true}
+	launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+	for {
+		from, text = d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
+		launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+	}
+}
+
+// TestFakeClaudeGateWaitOnlyWhenEnabled checks that fake claude waits at the
+// gate boundary before invoking a devflow MCP tool only when GateDirEnv is
+// set, and that gate traffic does not hide recorded tool actions.
+func TestFakeClaudeGateWaitOnlyWhenEnabled(t *testing.T) {
+	toolServer := func(t *testing.T) (*fakeClaudeTestMCPServer, string) {
+		t.Helper()
+		server := startFakeClaudeTestToolServer(t, "devflow", []fakeClaudeTestTool{{
+			Name:        "notify.events",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+			Response:    `{"notifications":[],"last":0,"wake":false}`,
+		}}, true)
+		return server, server.server.URL
+	}
+
+	t.Run("Disabled", func(t *testing.T) {
+		server, url := toolServer(t)
+		fixture := launchTestNewFixture(t, "fake-gate-tools")
+		fixture.opts.DevflowURL = url
+		w := &World{t: t, tempRoot: fixture.tempDir}
+		var mu sync.Mutex
+		var requests []string
+		w.EnableGate(func(_ *World, tool string) {
+			mu.Lock()
+			requests = append(requests, tool)
+			mu.Unlock()
+		})
+		if err := w.startGateService(); err != nil {
+			t.Fatalf("startGateService: %v", err)
+		}
+		t.Cleanup(w.stopGateService)
+		t.Setenv(GateDirEnv, w.gateDir())
+
+		session, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
+		if err != nil {
+			t.Fatalf("LaunchSession: %v", err)
+		}
+		reader := launchTestReadSession(t, session)
+		t.Cleanup(func() { _ = session.Close() })
+		capture := launchTestWaitCapture(t, fixture.tempDir, "fake-gate-tools", 10*time.Second, func(c launchTestCapture) bool {
+			return c.Extra != nil
+		})
+		if value, exists := capture.Env[GateDirEnv]; exists {
+			t.Fatalf("fake session environment has %s=%q without an enabled gate", GateDirEnv, value)
+		}
+		if err := session.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		reader.waitDone(t, 5*time.Second)
+		mu.Lock()
+		gotRequests := append([]string(nil), requests...)
+		mu.Unlock()
+		if len(gotRequests) != 0 {
+			t.Fatalf("gate requests = %v without an enabled gate, want none", gotRequests)
+		}
+		calls := server.recordedCalls()
+		if len(calls) != 2 || calls[0].Name != "notify.events" || calls[1].Name != "notify.events" {
+			t.Fatalf("devflow calls = %+v, want two notify.events calls", calls)
+		}
+		actions, unrecognized := Extract(reader.snapshot())
+		if len(unrecognized) != 0 {
+			t.Errorf("unrecognized output lines = %q", unrecognized)
+		}
+		if got := countFakeNotifyActions(actions); got != 2 {
+			t.Fatalf("notify.events actions = %d, want 2: %+v", got, actions)
+		}
+	})
+
+	t.Run("Enabled", func(t *testing.T) {
+		server, url := toolServer(t)
+		fixture := launchTestNewFixture(t, "fake-gate-tools")
+		fixture.opts.DevflowURL = url
+		w := &World{t: t, tempRoot: fixture.tempDir}
+		entered := make(chan string, 4)
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+		defer releaseFn()
+		var mu sync.Mutex
+		var requests []string
+		w.EnableGate(func(_ *World, tool string) {
+			mu.Lock()
+			requests = append(requests, tool)
+			mu.Unlock()
+			entered <- tool
+			<-release
+		})
+		if err := w.startGateService(); err != nil {
+			t.Fatalf("startGateService: %v", err)
+		}
+		t.Cleanup(w.stopGateService)
+		fixture.opts.GateDir = w.gateDir()
+
+		session, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
+		if err != nil {
+			t.Fatalf("LaunchSession: %v", err)
+		}
+		reader := launchTestReadSession(t, session)
+		t.Cleanup(func() { _ = session.Close() })
+
+		select {
+		case tool := <-entered:
+			if tool != "tool:notify.events" {
+				t.Fatalf("first gate request = %q, want tool:notify.events", tool)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for the first gate request")
+		}
+		if calls := server.recordedCalls(); len(calls) != 0 {
+			t.Fatalf("devflow tool ran before the gate released it: %+v", calls)
+		}
+		releaseFn()
+		select {
+		case tool := <-entered:
+			if tool != "tool:notify.events" {
+				t.Fatalf("second gate request = %q, want tool:notify.events", tool)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for the second gate request")
+		}
+		capture := launchTestWaitCapture(t, fixture.tempDir, "fake-gate-tools", 10*time.Second, func(c launchTestCapture) bool {
+			return c.Extra != nil
+		})
+		if got := capture.Env[GateDirEnv]; got != fixture.opts.GateDir {
+			t.Fatalf("fake session %s = %q, want %q", GateDirEnv, got, fixture.opts.GateDir)
+		}
+		if err := session.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		reader.waitDone(t, 5*time.Second)
+		mu.Lock()
+		gotRequests := append([]string(nil), requests...)
+		mu.Unlock()
+		if len(gotRequests) != 2 || gotRequests[0] != "tool:notify.events" || gotRequests[1] != "tool:notify.events" {
+			t.Fatalf("gate requests = %v, want two tool:notify.events requests", gotRequests)
+		}
+		calls := server.recordedCalls()
+		if len(calls) != 2 || calls[0].Name != "notify.events" || calls[1].Name != "notify.events" {
+			t.Fatalf("devflow calls = %+v, want two notify.events calls", calls)
+		}
+		actions, unrecognized := Extract(reader.snapshot())
+		if len(unrecognized) != 0 {
+			t.Errorf("unrecognized output lines = %q", unrecognized)
+		}
+		if got := countFakeNotifyActions(actions); got != 2 {
+			t.Fatalf("notify.events actions = %d, want 2: %+v", got, actions)
+		}
+		w.stopGateService()
+		if _, err := os.Stat(fixture.opts.GateDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("gate directory %s still exists after stop: %v", fixture.opts.GateDir, err)
+		}
+	})
+}
+
+func countFakeNotifyActions(actions []Action) int {
+	count := 0
+	for _, action := range actions {
+		if action.Kind == KindTool && action.Name == "notify.events" && action.OK && len(action.Result) > 0 {
+			count++
+		}
+	}
+	return count
 }

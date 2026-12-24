@@ -3,6 +3,7 @@ package evals
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -33,9 +35,12 @@ const (
 	// DefaultGrace is the service's default anomaly grace period.
 	DefaultGrace = 20 * time.Minute
 
-	shortGrace       = time.Second
-	worldWaitTimeout = 60 * time.Second
-	worldPollStep    = 20 * time.Millisecond
+	shortGrace        = time.Second
+	worldWaitTimeout  = 60 * time.Second
+	worldPollStep     = 20 * time.Millisecond
+	worldProgressStep = 2 * time.Second
+
+	worldPausedPollInterval = time.Hour
 )
 
 // evalPollInterval is the external and reconciliation poll interval used by
@@ -109,6 +114,13 @@ type World struct {
 	testedCapture    *sessionCapture
 	testedStderrDone <-chan struct{}
 	runStart         time.Time
+
+	pausedBackground   bool
+	refreshMu          sync.Mutex
+	reconcileBarrier   bool
+	notifyBarrier      []int
+	notifyBarrierCalls int
+	lastProgress       time.Time
 }
 
 // RunConfig configures one scenario run in an evaluation process.
@@ -230,6 +242,16 @@ func newWorld(t *testing.T, sc Scenario, cfg RunConfig) *World {
 		testkit.WithConfig(func(c *host.Config) {
 			c.External.PollInterval = evalPollInterval
 			c.Reconcile.Interval = evalPollInterval
+			w.mu.Lock()
+			paused := w.pausedBackground
+			barrier := w.reconcileBarrier
+			w.mu.Unlock()
+			if paused {
+				c.External.PollInterval = worldPausedPollInterval
+				if !barrier {
+					c.Reconcile.Interval = worldPausedPollInterval
+				}
+			}
 			c.Reconcile.Grace = w.currentGrace()
 		}),
 	)
@@ -399,6 +421,207 @@ func (w *World) StartService() {
 func (w *World) Settle() {
 	w.t.Helper()
 	w.h.Settle()
+}
+
+// ScenarioName returns the registered name of the running scenario.
+func (w *World) ScenarioName() string {
+	if w == nil {
+		return ""
+	}
+	return w.sc.Name
+}
+
+// ServiceRunning reports whether the evaluated service is currently started.
+// Gate handlers and wait helpers skip service calls while a scenario keeps it
+// stopped.
+func (w *World) ServiceRunning() bool {
+	if w == nil || w.h == nil {
+		return false
+	}
+	return w.isRunning()
+}
+
+// PauseBackgroundPolls lengthens the external and reconciliation background
+// poll intervals for scenarios that explicitly drive progress through the
+// world helpers. It is never called implicitly.
+func (w *World) PauseBackgroundPolls() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	wasPaused := w.pausedBackground
+	w.pausedBackground = true
+	started := w.started
+	running := w.running
+	w.mu.Unlock()
+	if !wasPaused && started && running {
+		w.Restart()
+	}
+}
+
+func (w *World) backgroundPollsPaused() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pausedBackground
+}
+
+// RefreshExternal performs an external observation round for every prepared
+// project and waits for the service to settle. Observation failures are left
+// to the external module's outage records.
+func (w *World) RefreshExternal() {
+	if w == nil || !w.ServiceRunning() {
+		return
+	}
+	w.t.Helper()
+	w.refreshMu.Lock()
+	defer w.refreshMu.Unlock()
+	if !w.ServiceRunning() {
+		return
+	}
+	w.mu.Lock()
+	projects := append([]string(nil), w.projectOrder...)
+	w.mu.Unlock()
+	if len(projects) == 0 {
+		projects = []string{DefaultProject}
+	}
+	ext := testkit.Resolve[external.Service](w.h)
+	db := w.h.DB()
+	for _, project := range projects {
+		found, err := ext.Find(db, project)
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), worldWaitTimeout)
+		_ = ext.Refresh(ctx, found.ID)
+		cancel()
+	}
+	w.h.Settle()
+}
+
+// EnableReconcileBarrier makes RefreshReconcile wait for a scheduled
+// reconciliation round that starts after each external refresh.
+func (w *World) EnableReconcileBarrier() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	wasEnabled := w.reconcileBarrier
+	w.reconcileBarrier = true
+	paused := w.pausedBackground
+	started := w.started
+	running := w.running
+	w.mu.Unlock()
+	if !wasEnabled && paused && started && running {
+		w.Restart()
+	}
+}
+
+func (w *World) reconcileBarrierEnabled() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.reconcileBarrier
+}
+
+func (w *World) reconcileAliveMark() string {
+	w.t.Helper()
+	var mark string
+	err := w.h.DB().Raw("SELECT COALESCE(CAST(at AS TEXT), '') FROM reconcile_positions WHERE name = 'alive' AND project_id = 0").Scan(&mark).Error
+	if err != nil {
+		w.t.Fatalf("evals: reading reconcile alive mark: %v", err)
+	}
+	return mark
+}
+
+// WaitReconcileRound waits until a scheduled reconciliation round that starts
+// after the call has settled.
+func (w *World) WaitReconcileRound() {
+	if w == nil || !w.ServiceRunning() {
+		return
+	}
+	w.t.Helper()
+	before := w.reconcileAliveMark()
+	w.WaitFor("a reconciliation round", func() bool {
+		return w.reconcileAliveMark() != before
+	})
+	w.h.Settle()
+}
+
+// RefreshReconcile refreshes external observations and, when the scenario
+// enabled the reconcile barrier, waits until a scheduled reconciliation round
+// started after that refresh has settled.
+func (w *World) RefreshReconcile() {
+	if w == nil || !w.ServiceRunning() {
+		return
+	}
+	w.t.Helper()
+	w.RefreshExternal()
+	if !w.reconcileBarrierEnabled() {
+		return
+	}
+	before := w.reconcileAliveMark()
+	w.WaitFor("a reconciliation round after the external refresh", func() bool {
+		return w.reconcileAliveMark() != before
+	})
+	w.h.Settle()
+}
+
+// EnableNotifyBarrier sets, per notify.events gate call, the minimum number of
+// stored notifications a scenario waits for before the tool runs.
+func (w *World) EnableNotifyBarrier(minPerCall ...int) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.notifyBarrier = append([]int(nil), minPerCall...)
+	w.notifyBarrierCalls = 0
+	w.mu.Unlock()
+}
+
+// ProgressNotifyBarrier applies the notify.events gate barrier configured by
+// EnableNotifyBarrier for the current gate call.
+func (w *World) ProgressNotifyBarrier() {
+	if w == nil || !w.ServiceRunning() {
+		return
+	}
+	w.t.Helper()
+	w.mu.Lock()
+	call := w.notifyBarrierCalls
+	w.notifyBarrierCalls++
+	var target int
+	if call < len(w.notifyBarrier) {
+		target = w.notifyBarrier[call]
+	}
+	w.mu.Unlock()
+	if target <= 0 {
+		return
+	}
+	w.WaitFor(fmt.Sprintf("%d stored notifications before notify.events call %d", target, call+1), func() bool {
+		return w.NotificationCount("", "") >= target
+	})
+}
+
+// ProgressExternal refreshes external observations while background polling is
+// paused. It throttles rounds so condition waits do not outpace the service
+// poll budget.
+func (w *World) ProgressExternal() {
+	if w == nil || !w.ServiceRunning() || !w.backgroundPollsPaused() {
+		return
+	}
+	w.mu.Lock()
+	now := time.Now()
+	if !w.lastProgress.IsZero() && now.Sub(w.lastProgress) < worldProgressStep {
+		w.mu.Unlock()
+		return
+	}
+	w.lastProgress = now
+	w.mu.Unlock()
+	w.RefreshExternal()
 }
 
 // ShortenLimit copies the rules file, shortens one within rule to limit, and
@@ -712,6 +935,7 @@ func (w *World) launchOptions(cloneDir string) LaunchOptions {
 		GHToken:              sandbox.Token,
 		ReplayUserMessages:   true,
 		ExitWait:             w.cfg.exitWait,
+		GateDir:              w.gateDir(),
 	}
 }
 
@@ -1167,6 +1391,7 @@ func (w *World) WaitFor(what string, cond func() bool) {
 		if cond() {
 			return
 		}
+		w.ProgressExternal()
 		if !time.Now().Before(deadline) {
 			w.t.Fatalf("evals: timed out after %s waiting for %s", worldWaitTimeout, what)
 			return
@@ -1220,6 +1445,72 @@ func (w *World) WaitAnomaly(project, kind string) {
 		}
 		return false
 	})
+}
+
+// NotificationCount returns how many stored notifications in project match
+// event. An empty project counts across projects and an empty event counts all
+// events.
+func (w *World) NotificationCount(project, event string) int {
+	return w.NotificationTextCount(project, event, "")
+}
+
+// NotificationTextCount returns how many stored notifications in project match
+// event and contain contains.
+func (w *World) NotificationTextCount(project, event, contains string) int {
+	if w == nil || !w.ServiceRunning() {
+		return 0
+	}
+	w.t.Helper()
+	tx := w.h.DB().Table("notifications")
+	if project != "" {
+		tx = tx.Joins("JOIN projects ON projects.id = notifications.project_id").
+			Where("projects.name = ?", w.normalizedProject(project))
+	}
+	if event != "" {
+		tx = tx.Where("notifications.event = ?", event)
+	}
+	if contains != "" {
+		tx = tx.Where("instr(notifications.text, ?) > 0", contains)
+	}
+	var count int64
+	if err := tx.Count(&count).Error; err != nil {
+		w.t.Fatalf("evals: counting notifications: %v", err)
+	}
+	return int(count)
+}
+
+// WaitNotificationCount waits until at least min stored notifications in
+// project match event.
+func (w *World) WaitNotificationCount(what, project, event string, min int) {
+	w.t.Helper()
+	w.WaitFor(what, func() bool {
+		return w.NotificationCount(project, event) >= min
+	})
+}
+
+// WaitNotificationText waits until at least min stored notifications in
+// project match event and contain contains.
+func (w *World) WaitNotificationText(what, project, event, contains string, min int) {
+	w.t.Helper()
+	w.WaitFor(what, func() bool {
+		return w.NotificationTextCount(project, event, contains) >= min
+	})
+}
+
+// TestedActions returns a copy of the actions recorded from the tested session
+// so far. It does not change the transcript and is safe while the session is
+// running.
+func (w *World) TestedActions() []Action {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	capture := w.testedCapture
+	w.mu.Unlock()
+	if capture == nil || capture.transcript == nil {
+		return nil
+	}
+	return capture.transcript.Actions()
 }
 
 func (w *World) actionsNow() Record {

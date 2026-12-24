@@ -127,6 +127,7 @@ type fakeClaudeRuntime struct {
 	suffix    string
 	cloneDir  string
 	configDir string
+	gateDir   string
 	out       *fakeStreamOutput
 	queue     *fakeInputQueue
 	stdinDone <-chan struct{}
@@ -913,6 +914,7 @@ func runFakeTested(fullName, sessionID, suffix, cloneDir, configDir string, args
 		suffix:      suffix,
 		cloneDir:    cloneDir,
 		configDir:   configDir,
+		gateDir:     env[GateDirEnv],
 		args:        args,
 		out:         out,
 		queue:       queue,
@@ -979,6 +981,12 @@ func (r *fakeClaudeRuntime) toolForParent(parent, name string, args any) json.Ra
 	}
 	defer prepared.cancel()
 	toolID := r.emitToolUseFor(parent, displayFakeToolName(name), prepared.arguments)
+	if r.gateDir != "" {
+		if gateErr := waitGateTool(r.gateDir, name, gateTimeout); gateErr != nil {
+			r.emitToolResultFor(parent, toolID, gateErr.Error(), true)
+			panic(fmt.Sprintf("evals fake claude: tool %s failed: %v", name, gateErr))
+		}
+	}
 	response, err := invokeFakeToolCall(prepared, name)
 	if err != nil {
 		r.emitToolResultFor(parent, toolID, err.Error(), true)

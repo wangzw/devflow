@@ -627,3 +627,45 @@ func sessionWaitBlockedWrite(t *testing.T, s *Session, timeout time.Duration) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// TestSessionGateEnvOptIn checks that GateDirEnv is injected only when the
+// launch explicitly supplies a gate directory.
+func TestSessionGateEnvOptIn(t *testing.T) {
+	t.Setenv(GateDirEnv, "/parent/gate-dir")
+	tempDir := t.TempDir()
+	cloneDir := filepath.Join(tempDir, "clone")
+	if err := os.MkdirAll(cloneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeGHDir := filepath.Join(tempDir, "fake-gh")
+	if err := os.MkdirAll(fakeGHDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opts := &LaunchOptions{
+		TempDir:    tempDir,
+		FakeGHDir:  fakeGHDir,
+		DevflowURL: "http://127.0.0.1:40700",
+		CloneDir:   cloneDir,
+		BasePath:   "/usr/bin:/bin",
+	}
+	if err := sessionPrepareCommonPaths(opts); err != nil {
+		t.Fatalf("sessionPrepareCommonPaths: %v", err)
+	}
+	env, err := sessionEnvironment(opts)
+	if err != nil {
+		t.Fatalf("sessionEnvironment without gate: %v", err)
+	}
+	if value, exists := launchTestEnvValues(env)[GateDirEnv]; exists {
+		t.Fatalf("session environment includes %s=%q without an enabled gate", GateDirEnv, value)
+	}
+
+	gateDir := filepath.Join(tempDir, gateDirName)
+	opts.GateDir = gateDir
+	env, err = sessionEnvironment(opts)
+	if err != nil {
+		t.Fatalf("sessionEnvironment with gate: %v", err)
+	}
+	if got := launchTestEnvValues(env)[GateDirEnv]; got != gateDir {
+		t.Fatalf("session environment %s = %q, want %q", GateDirEnv, got, gateDir)
+	}
+}

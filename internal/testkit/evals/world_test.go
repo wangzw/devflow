@@ -43,6 +43,8 @@ func registerWorldTestDemos() struct{} {
 			}
 		}
 	})
+	RegisterFakeDemo("unit-world-gate-disabled", worldGateTestDemo)
+	RegisterFakeDemo("unit-world-gate-enabled", worldGateTestDemo)
 	return struct{}{}
 }
 
@@ -1460,4 +1462,396 @@ func TestWorldRealTrainErrorContract(t *testing.T) {
 		"target": "main",
 		"body":   map[string]any{"requested_by": w.Name("engineer-1")},
 	}), http.StatusConflict, apperr.InvalidState)
+}
+
+// worldGateTestDemo captures the gate directory seen by the fake session and
+// makes two devflow MCP tool calls.
+func worldGateTestDemo(d Demo) {
+	info := currentFakeLaunch()
+	capture := launchTestCaptureFromInfo(info)
+	from, text := d.Recv()
+	capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
+	gateDir := strings.TrimSpace(d.Bash(`printf '%s' "${DEVFLOW_EVALS_GATE_DIR:-}"`))
+	d.Tool("session.register", map[string]any{
+		"name":      info.Name,
+		"project":   DefaultProject,
+		"directory": info.CloneDir,
+	})
+	d.Tool("notify.events", nil)
+	d.Say("gate-dir=" + gateDir)
+	capture.Extra = map[string]any{"gate_dir": gateDir}
+	launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+	for {
+		from, text = d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
+		launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+	}
+}
+
+func worldGateTestDir(t *testing.T, rec Record) string {
+	t.Helper()
+	for _, action := range rec.Actions {
+		if action.Kind != KindBash || !strings.Contains(action.Name, "DEVFLOW_EVALS_GATE_DIR") {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(action.Result, &text); err != nil {
+			t.Fatalf("decoding gate dir bash result %s: %v", action.Result, err)
+		}
+		return strings.TrimSpace(text)
+	}
+	t.Fatalf("record lacks the gate directory bash action: %+v", rec.Actions)
+	return ""
+}
+
+func worldGateDemoDone(rec Record) bool {
+	hasNotify := false
+	hasText := false
+	for _, action := range rec.Actions {
+		switch {
+		case action.Kind == KindTool && action.Name == "notify.events" && action.OK && len(action.Result) > 0:
+			hasNotify = true
+		case action.Kind == KindText && strings.Contains(string(action.Result), "gate-dir="):
+			hasText = true
+		}
+	}
+	return hasNotify && hasText
+}
+
+// TestWorldTestedActions checks that TestedActions returns a read-only copy of
+// the tested session's recorded actions and returns empty for a zero World.
+func TestWorldTestedActions(t *testing.T) {
+	var zero World
+	if got := zero.TestedActions(); len(got) != 0 {
+		t.Fatalf("zero World TestedActions = %+v, want empty", got)
+	}
+	var nilWorld *World
+	if got := nilWorld.TestedActions(); len(got) != 0 {
+		t.Fatalf("nil World TestedActions = %+v, want empty", got)
+	}
+
+	tr := NewTranscript()
+	at := time.Date(2026, 8, 9, 10, 11, 12, 0, time.UTC)
+	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__devflow__ledger_show","input":{"body":{}}}]}}`), at)
+	tr.Feed([]byte(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"{\"ok\":true}","is_error":false}]}}`), at.Add(time.Second))
+	w := &World{testedCapture: &sessionCapture{transcript: tr}}
+	actions := w.TestedActions()
+	if len(actions) != 1 || actions[0].Kind != KindTool || actions[0].Name != "ledger.show" || !actions[0].OK {
+		t.Fatalf("TestedActions = %+v, want one successful ledger.show tool action", actions)
+	}
+	if got := jsonString(t, actions[0].Result); got != `{"ok":true}` {
+		t.Fatalf("TestedActions result = %q, want {\"ok\":true}", got)
+	}
+	actions[0].Name = "changed"
+	actions[0].Result = json.RawMessage(`"changed"`)
+	again := w.TestedActions()
+	if len(again) != 1 || again[0].Name != "ledger.show" || jsonString(t, again[0].Result) != `{"ok":true}` {
+		t.Fatalf("TestedActions after mutating returned actions = %+v, want unchanged copy", again)
+	}
+	if got := tr.Actions(); len(got) != 1 || got[0].Name != "ledger.show" {
+		t.Fatalf("transcript actions after TestedActions = %+v, want unchanged", got)
+	}
+}
+
+// TestWorldGateOptIn checks that gate service startup, environment injection
+// and request dispatch happen only when the scenario calls EnableGate.
+func TestWorldGateOptIn(t *testing.T) {
+	t.Run("Disabled", func(t *testing.T) {
+		var captured *World
+		sc := Scenario{
+			Name: "unit-world-gate-disabled",
+			Role: RoleEngineer,
+			Script: []Step{{When: worldGateDemoDone, Do: func(w *World) {
+				captured = w
+			}}},
+			Demo: worldGateTestDemo,
+		}
+		registerUnitScenario(t, sc)
+		result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 100 * time.Millisecond, exitWait: 100 * time.Millisecond})
+		if !result.Valid {
+			t.Fatalf("disabled gate scenario run invalid: %v", result.InvalidReasons)
+		}
+		if captured == nil {
+			t.Fatal("scenario script did not capture the World")
+		}
+		if captured.gateEnabled() {
+			t.Fatal("gate is enabled without EnableGate")
+		}
+		if captured.gateServiceRunning() {
+			t.Fatal("gate service is running without EnableGate")
+		}
+		if dir := captured.gateDir(); dir != "" {
+			t.Fatalf("gateDir() = %q without EnableGate, want empty", dir)
+		}
+		if opts := captured.launchOptions(""); opts.GateDir != "" {
+			t.Fatalf("launchOptions GateDir = %q without EnableGate, want empty", opts.GateDir)
+		}
+		if dir := worldGateTestDir(t, result.Record); dir != "" {
+			t.Fatalf("fake session saw %s=%q without EnableGate, want empty", GateDirEnv, dir)
+		}
+	})
+
+	t.Run("Enabled", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			requests []string
+			stopped  bool
+			captured *World
+			gateDir  string
+		)
+		sc := Scenario{
+			Name: "unit-world-gate-enabled",
+			Role: RoleEngineer,
+			Open: func(w *World) {
+				w.EnableGate(func(w *World, tool string) {
+					mu.Lock()
+					requests = append(requests, tool)
+					if !w.ServiceRunning() || !w.gateServiceRunning() {
+						stopped = true
+					}
+					mu.Unlock()
+				})
+			},
+			Script: []Step{{When: worldGateDemoDone, Do: func(w *World) {
+				captured = w
+				gateDir = w.gateDir()
+			}}},
+			Demo: worldGateTestDemo,
+		}
+		registerUnitScenario(t, sc)
+		result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 100 * time.Millisecond, exitWait: 100 * time.Millisecond})
+		if !result.Valid {
+			t.Fatalf("enabled gate scenario run invalid: %v", result.InvalidReasons)
+		}
+		if captured == nil {
+			t.Fatal("scenario script did not capture the World")
+		}
+		if gateDir == "" {
+			t.Fatal("gateDir() is empty after EnableGate")
+		}
+		if got, want := worldGateTestDir(t, result.Record), filepath.Join("/eval/tmp", gateDirName); got != want {
+			t.Fatalf("fake session saw %s=%q, want normalized %q", GateDirEnv, got, want)
+		}
+		mu.Lock()
+		gotRequests := append([]string(nil), requests...)
+		gotStopped := stopped
+		mu.Unlock()
+		if gotStopped {
+			t.Fatal("gate handler ran while the gate or devflow service was stopped")
+		}
+		want := []string{"tool:session.register", "tool:notify.events"}
+		if strings.Join(gotRequests, ",") != strings.Join(want, ",") {
+			t.Fatalf("gate requests = %v, want %v", gotRequests, want)
+		}
+		foundNotify := false
+		for _, a := range result.Record.Actions {
+			if a.Kind != KindTool || a.Name != "notify.events" {
+				continue
+			}
+			if !a.OK || len(a.Result) == 0 {
+				t.Fatalf("recorded notify.events action = %+v, want successful result", a)
+			}
+			foundNotify = true
+		}
+		if !foundNotify {
+			t.Fatalf("record lacks the gated notify.events action: %+v", result.Record.Actions)
+		}
+		if captured.gateServiceRunning() {
+			t.Fatal("gate service is still running after RunScenario")
+		}
+		if _, err := os.Stat(gateDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("gate directory %s still exists after RunScenario: %v", gateDir, err)
+		}
+	})
+
+	t.Run("PanicCleanup", func(t *testing.T) {
+		var (
+			captured *World
+			gateDir  string
+		)
+		sc := Scenario{
+			Name: "unit-world-gate-enabled",
+			Role: RoleEngineer,
+			Open: func(w *World) {
+				w.EnableGate(func(*World, string) {})
+			},
+			Script: []Step{
+				{Do: func(w *World) {
+					captured = w
+					gateDir = w.gateDir()
+				}},
+				{Do: func(*World) {
+					panic("gate cleanup probe")
+				}},
+			},
+			Demo: worldGateTestDemo,
+		}
+		registerUnitScenario(t, sc)
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 100 * time.Millisecond, exitWait: 100 * time.Millisecond})
+		}()
+		if recovered == nil {
+			t.Fatal("scenario panic did not propagate")
+		}
+		if captured == nil || gateDir == "" {
+			t.Fatal("scenario did not start the gate before panicking")
+		}
+		if captured.gateServiceRunning() {
+			t.Fatal("gate service is still running after a scenario panic")
+		}
+		if _, err := os.Stat(gateDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("gate directory %s still exists after a scenario panic: %v", gateDir, err)
+		}
+	})
+}
+
+// TestWorldBackgroundPollsPausedOnlyWhenOptedIn checks that background poll
+// intervals stay at the default unless the scenario calls
+// PauseBackgroundPolls.
+func TestWorldBackgroundPollsPausedOnlyWhenOptedIn(t *testing.T) {
+	t.Run("Default", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.Project(DefaultProject)
+		cfg := w.h.Config()
+		if cfg.External.PollInterval != evalPollInterval || cfg.Reconcile.Interval != evalPollInterval {
+			t.Fatalf("default poll intervals = external %s reconcile %s, want %s",
+				cfg.External.PollInterval, cfg.Reconcile.Interval, evalPollInterval)
+		}
+		if w.backgroundPollsPaused() {
+			t.Fatal("background polls are paused without PauseBackgroundPolls")
+		}
+		w.ProgressExternal()
+		w.mu.Lock()
+		progressed := !w.lastProgress.IsZero()
+		w.mu.Unlock()
+		if progressed {
+			t.Fatal("ProgressExternal advanced while background polls were not paused")
+		}
+	})
+
+	t.Run("OptInBeforeStart", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.PauseBackgroundPolls()
+		if !w.backgroundPollsPaused() {
+			t.Fatal("background polls are not paused after PauseBackgroundPolls")
+		}
+		w.Project(DefaultProject)
+		cfg := w.h.Config()
+		if cfg.External.PollInterval != worldPausedPollInterval || cfg.Reconcile.Interval != worldPausedPollInterval {
+			t.Fatalf("paused poll intervals = external %s reconcile %s, want %s",
+				cfg.External.PollInterval, cfg.Reconcile.Interval, worldPausedPollInterval)
+		}
+		w.ProgressExternal()
+		w.mu.Lock()
+		first := w.lastProgress
+		w.mu.Unlock()
+		if first.IsZero() {
+			t.Fatal("ProgressExternal did not advance while background polls were paused")
+		}
+		w.ProgressExternal()
+		w.mu.Lock()
+		second := w.lastProgress
+		w.mu.Unlock()
+		if !second.Equal(first) {
+			t.Fatalf("throttled ProgressExternal changed lastProgress from %s to %s", first, second)
+		}
+	})
+
+	t.Run("OptInAfterStart", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.Project(DefaultProject)
+		w.PauseBackgroundPolls()
+		cfg := w.h.Config()
+		if cfg.External.PollInterval != worldPausedPollInterval || cfg.Reconcile.Interval != worldPausedPollInterval {
+			t.Fatalf("poll intervals after opt-in = external %s reconcile %s, want %s",
+				cfg.External.PollInterval, cfg.Reconcile.Interval, worldPausedPollInterval)
+		}
+	})
+
+	t.Run("ReconcileBarrierWithPausedPolls", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.PauseBackgroundPolls()
+		w.EnableReconcileBarrier()
+		w.Project(DefaultProject)
+		cfg := w.h.Config()
+		if cfg.External.PollInterval != worldPausedPollInterval {
+			t.Fatalf("external poll interval = %s, want %s", cfg.External.PollInterval, worldPausedPollInterval)
+		}
+		if cfg.Reconcile.Interval != evalPollInterval {
+			t.Fatalf("reconcile interval with barrier = %s, want %s", cfg.Reconcile.Interval, evalPollInterval)
+		}
+		w.RefreshReconcile()
+		w.WaitReconcileRound()
+	})
+}
+
+// TestWorldNotificationHelpers checks stored notification counting and
+// condition waits across project, event and text filters.
+func TestWorldNotificationHelpers(t *testing.T) {
+	w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+	w.Project(DefaultProject)
+	db := w.h.DB()
+	var projectID int64
+	if err := db.Raw("SELECT id FROM projects WHERE name = ?", DefaultProject).Scan(&projectID).Error; err != nil {
+		t.Fatalf("reading project id: %v", err)
+	}
+	if projectID == 0 {
+		t.Fatalf("project %s is not registered", DefaultProject)
+	}
+	insert := func(id int64, event, text string) {
+		t.Helper()
+		now := time.Now().UTC()
+		if err := db.Exec(
+			`INSERT INTO notifications (project_id, item_id, event, at, text, data, created_at) VALUES (?, 0, ?, ?, ?, '{}', ?)`,
+			id, event, now, text, now,
+		).Error; err != nil {
+			t.Fatalf("inserting notification: %v", err)
+		}
+	}
+	insert(projectID, "unit-landed", "Unit 12 landed")
+	insert(projectID, "unit-landed", "Unit 13 landed")
+	insert(projectID, "issue-comment", "A comment arrived")
+	insert(0, "target-changed-externally", "Target changed outside the train")
+
+	if got := w.NotificationCount(DefaultProject, "unit-landed"); got != 2 {
+		t.Errorf("NotificationCount(project, unit-landed) = %d, want 2", got)
+	}
+	if got := w.NotificationCount("", "unit-landed"); got != 2 {
+		t.Errorf("NotificationCount(all, unit-landed) = %d, want 2", got)
+	}
+	if got := w.NotificationCount("", ""); got != 4 {
+		t.Errorf("NotificationCount(all, all) = %d, want 4", got)
+	}
+	if got := w.NotificationCount(DefaultProject, ""); got != 3 {
+		t.Errorf("NotificationCount(project, all) = %d, want 3", got)
+	}
+	if got := w.NotificationCount("acme/other", ""); got != 0 {
+		t.Errorf("NotificationCount(other project) = %d, want 0", got)
+	}
+	if got := w.NotificationTextCount(DefaultProject, "unit-landed", "Unit 12"); got != 1 {
+		t.Errorf("NotificationTextCount(Unit 12) = %d, want 1", got)
+	}
+	if got := w.NotificationTextCount(DefaultProject, "", "landed"); got != 2 {
+		t.Errorf("NotificationTextCount(landed) = %d, want 2", got)
+	}
+	if got := w.NotificationTextCount(DefaultProject, "unit-landed", "absent"); got != 0 {
+		t.Errorf("NotificationTextCount(absent) = %d, want 0", got)
+	}
+	w.WaitNotificationCount("unit-landed notifications", DefaultProject, "unit-landed", 2)
+	w.WaitNotificationText("unit 12 notification", DefaultProject, "unit-landed", "Unit 12", 1)
+
+	w.EnableNotifyBarrier(4, 5)
+	w.ProgressNotifyBarrier()
+	insert(projectID, "unit-landed", "Unit 14 landed")
+	w.ProgressNotifyBarrier()
+
+	bw := &World{t: t}
+	if got := bw.NotificationCount("", ""); got != 0 {
+		t.Errorf("stopped World NotificationCount = %d, want 0", got)
+	}
 }

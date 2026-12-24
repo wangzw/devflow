@@ -138,6 +138,9 @@ type LaunchOptions struct {
 	GHControlURL string
 	// GHToken is the credential the fake gh prints for gh auth token.
 	GHToken string
+	// GateDir is the opt-in evaluation gate directory passed to the fake
+	// claude runtime through GateDirEnv; empty disables gate waits.
+	GateDir string
 }
 
 // Session is a running session process launched for evaluation.
@@ -927,6 +930,9 @@ func sessionEnvironment(opts *LaunchOptions) ([]string, error) {
 	}
 	if opts.GHToken != "" {
 		env[GHAuthEnv] = opts.GHToken
+	}
+	if strings.TrimSpace(opts.GateDir) != "" {
+		env[GateDirEnv] = opts.GateDir
 	}
 	if opts.Real {
 		auth := sessionResolvedAuth(opts.Auth)
