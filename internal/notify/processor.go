@@ -52,14 +52,15 @@ type processor struct {
 	execMu    sync.Mutex
 	sources   map[string]shelvedSource
 
-	mu            sync.Mutex
-	startCalled   bool
-	started       bool
-	stopped       bool
-	cancel        context.CancelFunc
-	failed        *changeKey
-	firstFailedAt time.Time
-	wg            sync.WaitGroup
+	mu             sync.Mutex
+	startCalled    bool
+	started        bool
+	stopped        bool
+	cancel         context.CancelFunc
+	failed         *changeKey
+	firstFailedAt  time.Time
+	warnedTrainGap *changeKey
+	wg             sync.WaitGroup
 }
 
 var _ background = (*processor)(nil)
@@ -236,10 +237,7 @@ func (p *processor) logShelvedPanic(next nextChange, project external.ProjectID,
 
 func (p *processor) apply(ctx context.Context, next nextChange) error {
 	if next.warnTrainGap {
-		p.shelvedLogger().Warn("notify: train position behind retained events",
-			"stream", streamTrain,
-			"position", next.trainPosition,
-			"oldest", next.oldest)
+		p.warnTrainGapOnce(next)
 	}
 	return dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
 		if err := p.handleChange(tx, next); err != nil {
@@ -247,6 +245,21 @@ func (p *processor) apply(ctx context.Context, next nextChange) error {
 		}
 		return writePosition(tx, next.key.stream, next.key.seq)
 	})
+}
+
+func (p *processor) warnTrainGapOnce(next nextChange) {
+	p.mu.Lock()
+	if p.warnedTrainGap != nil && *p.warnedTrainGap == next.key {
+		p.mu.Unlock()
+		return
+	}
+	key := next.key
+	p.warnedTrainGap = &key
+	p.mu.Unlock()
+	p.shelvedLogger().Warn("notify: train position behind retained events",
+		"stream", streamTrain,
+		"position", next.trainPosition,
+		"oldest", next.oldest)
 }
 
 func (p *processor) handleChange(tx *gorm.DB, next nextChange) error {

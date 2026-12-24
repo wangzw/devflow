@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/devflow/internal/train"
 )
 
+// TestTrainSourceDisabled checks a disabled train source reports disabled, returns no signal channel and rejects events, bounds and eventAt.
 func TestTrainSourceDisabled(t *testing.T) {
 	t.Parallel()
 	source := newTrainSource(nil)
@@ -31,6 +32,7 @@ func TestTrainSourceDisabled(t *testing.T) {
 	}
 }
 
+// TestTrainSourceSubscribeCallsManager checks an enabled train source subscribes through the manager and delivers its signals.
 func TestTrainSourceSubscribeCallsManager(t *testing.T) {
 	t.Parallel()
 	fm := &fakeTrainManager{}
@@ -53,6 +55,7 @@ func TestTrainSourceSubscribeCallsManager(t *testing.T) {
 	}
 }
 
+// TestTrainSourceEventsAndBoundsUseCallerTransaction checks train events and bounds read through the caller's transaction.
 func TestTrainSourceEventsAndBoundsUseCallerTransaction(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{}))
@@ -107,6 +110,7 @@ func TestTrainSourceEventsAndBoundsUseCallerTransaction(t *testing.T) {
 	}
 }
 
+// TestTrainSourceEventAt checks eventAt resolves a matching event ID and rejects missing, mismatched or failed reads.
 func TestTrainSourceEventAt(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{}))
@@ -156,6 +160,7 @@ func TestTrainSourceEventAt(t *testing.T) {
 	}
 }
 
+// TestTrainSourceDisabledEventAt checks eventAt on a disabled train source returns errTrainSourceDisabled.
 func TestTrainSourceDisabledEventAt(t *testing.T) {
 	t.Parallel()
 	source := newTrainSource(nil)
@@ -164,6 +169,7 @@ func TestTrainSourceDisabledEventAt(t *testing.T) {
 	}
 }
 
+// TestTrainSourceProjectOf checks projectOf returns the event's project including zero.
 func TestTrainSourceProjectOf(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -181,6 +187,7 @@ func TestTrainSourceProjectOf(t *testing.T) {
 	}
 }
 
+// TestTrainSourceRegistrationFollowsEnablement checks the train shelved source is registered only when train is enabled and resolves events by sequence.
 func TestTrainSourceRegistrationFollowsEnablement(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -240,6 +247,7 @@ func TestTrainSourceRegistrationFollowsEnablement(t *testing.T) {
 	}
 }
 
+// TestTrainSourceRetryResolutionErrors checks retry resolution propagates source errors and rejects a later event for the requested sequence.
 func TestTrainSourceRetryResolutionErrors(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -258,7 +266,6 @@ func TestTrainSourceRetryResolutionErrors(t *testing.T) {
 
 	fm.setEventsErr(nil)
 	fm.putEvent(train.SourceEvent{ID: 5, Project: 2, Target: "main", Type: "target_paused", At: e.base})
-	// Returning a later event than requested must not satisfy the request.
 	if _, err := resolveShelvedChange(source, e.db, streamTrain, 4); err == nil || !strings.Contains(err.Error(), "train event 4 not found") {
 		t.Errorf("resolve ahead event error = %v, want train event 4 not found", err)
 	}

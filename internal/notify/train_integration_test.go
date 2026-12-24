@@ -213,10 +213,9 @@ func trainIntegrationProcessEvent(id int64, at time.Time, eventType string) trai
 	}
 }
 
+// TestTrainNotificationIntegration checks the full train source, module processor and retry flow over SQLite across events, restart and train disablement.
 func TestTrainNotificationIntegration(t *testing.T) {
 	e := newTrainIntegrationEnv(t)
-	// An old event at the latest position written by Migrate must not be
-	// processed after Migrate records that position.
 	e.fm.putEvent(trainRetryTargetEvent(t, 10, "target_paused", e.eventAt(10), 0))
 	e.fm.setBounds(1, 10)
 
@@ -237,13 +236,11 @@ func TestTrainNotificationIntegration(t *testing.T) {
 
 	var wants []trainIntegrationWant
 	type step struct {
-		ev train.SourceEvent
-		// wants appended when non-zero event name.
+		ev   train.SourceEvent
 		want *trainIntegrationWant
 	}
 	var steps []step
 
-	// Ten notification events.
 	segment := func(id int64, eventType string, segmentID int64) train.SourceEvent {
 		return trainRetrySegmentEvent(t, id, eventType, segmentID, e.eventAt(id),
 			trainHandleBranch, trainHandleHead, 50, 0)
@@ -303,7 +300,6 @@ func TestTrainNotificationIntegration(t *testing.T) {
 		"Target main has free capacity again\nOpen segments: 2 of 4",
 		10, 20, 30)
 
-	// Six process events advance position only.
 	for i, eventType := range []string{
 		"segment_accepted", "segment_retry_requested", "run_started",
 		"run_finished", "segment_passed", "segment_landed",
@@ -312,7 +308,6 @@ func TestTrainNotificationIntegration(t *testing.T) {
 		steps = append(steps, step{ev: trainIntegrationProcessEvent(id, e.eventAt(id), eventType)})
 	}
 
-	// Multi-unit, zero-unit, actor exclusion and capacity edges.
 	multi := trainRetrySegmentEvent(t, 27, "segment_failed", 32, e.eventAt(27),
 		"feature/multi", trainIntegrationHeadB, 50, 60)
 	addSegment(multi, recipients.EventSegmentFailed,
@@ -361,7 +356,6 @@ func TestTrainNotificationIntegration(t *testing.T) {
 		t.Fatalf("train position after injected events = %d, want 32", got)
 	}
 
-	// Restart continues from the saved position without duplicating notices.
 	m.Stop()
 	m2 := e.newModule(true)
 	e.start(m2)
@@ -382,8 +376,6 @@ func TestTrainNotificationIntegration(t *testing.T) {
 	requireTrainIntegrationNotices(t, e.db, wants)
 	m2.Stop()
 
-	// Disabled train preserves position, does not read the source, and keeps
-	// shelved train rows untouched.
 	shelvedEv := target(34, "target_paused", 0)
 	e.fm.putEvent(shelvedEv)
 	e.fm.setBounds(1, 34)
@@ -447,8 +439,6 @@ func TestTrainNotificationIntegration(t *testing.T) {
 	}
 	disabled.Stop()
 
-	// Re-enabling continues from the saved position and retries the shelved
-	// train event with delayed metadata.
 	enabled := e.newModule(true)
 	e.migrate(enabled)
 	if got := e.position(streamTrain); got != 34 {

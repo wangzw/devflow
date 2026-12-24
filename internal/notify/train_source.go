@@ -14,9 +14,6 @@ const streamTrain = "train"
 
 var errTrainSourceDisabled = errors.New("notify: train source is disabled")
 
-// trainSource wraps the optional train manager as an internal event source.
-// When the train module is disabled the manager is nil and the source performs
-// no calls.
 type trainSource struct {
 	svc train.ManagerService
 }
@@ -61,7 +58,6 @@ func (s trainSource) eventAt(tx *gorm.DB, seq int64) (train.SourceEvent, error) 
 	return events[0], nil
 }
 
-// projectOf returns the project a train source event belongs to.
 func projectOf(ev train.SourceEvent) external.ProjectID {
 	return ev.Project
 }

@@ -37,6 +37,7 @@ func trainProcessorEvent(id int64, at time.Time, eventType string) train.SourceE
 	}
 }
 
+// TestProcessorTrainEventsAdvancePositionInOrder checks train events are handled in ID order and advance the train position.
 func TestProcessorTrainEventsAdvancePositionInOrder(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -67,6 +68,7 @@ func TestProcessorTrainEventsAdvancePositionInOrder(t *testing.T) {
 	}
 }
 
+// TestProcessorOrdersTrainWithLedgerAndExternal checks source selection orders changes by time with ledger, external then train ties.
 func TestProcessorOrdersTrainWithLedgerAndExternal(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
@@ -187,6 +189,7 @@ func TestProcessorOrdersTrainWithLedgerAndExternal(t *testing.T) {
 	})
 }
 
+// TestProcessorTrainSignalWakes checks a train subscription signal immediately processes a pending event without advancing the clock.
 func TestProcessorTrainSignalWakes(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -211,6 +214,7 @@ func TestProcessorTrainSignalWakes(t *testing.T) {
 	e.requirePosition(t, streamTrain, 1)
 }
 
+// TestProcessorTrainStopWaitsForWatcher checks Stop waits for the train signal watcher and processor goroutines to exit.
 func TestProcessorTrainStopWaitsForWatcher(t *testing.T) {
 	e := newProcessorEnv(t)
 	fm := &fakeTrainManager{}
@@ -248,6 +252,7 @@ func TestProcessorTrainStopWaitsForWatcher(t *testing.T) {
 	}
 }
 
+// TestProcessorTrainQueriesUseOneTransaction checks train, ledger and external source reads share one read transaction.
 func TestProcessorTrainQueriesUseOneTransaction(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -326,6 +331,7 @@ func trainPausedPayload(t *testing.T, target string) string {
 	return raw
 }
 
+// TestProcessorTrainApplyRollsBackTogether checks a train notice, recipients and position commit atomically across write faults.
 func TestProcessorTrainApplyRollsBackTogether(t *testing.T) {
 	t.Parallel()
 	fault := dbtest.NewWriteFault()
@@ -360,6 +366,7 @@ func TestProcessorTrainApplyRollsBackTogether(t *testing.T) {
 	e.requirePosition(t, streamTrain, 5)
 }
 
+// TestProcessorTrainRollbackOnErrorAndPanic checks handler errors and panics roll back the train transaction and leave no position.
 func TestProcessorTrainRollbackOnErrorAndPanic(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -424,6 +431,7 @@ func TestProcessorTrainRollbackOnErrorAndPanic(t *testing.T) {
 	}
 }
 
+// TestProcessorTrainNoRecipientsAndProcessEventsAdvancePositions checks process events and events without recipients advance the position without saving or numbering notifications.
 func TestProcessorTrainNoRecipientsAndProcessEventsAdvancePositions(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -463,6 +471,7 @@ func TestProcessorTrainNoRecipientsAndProcessEventsAdvancePositions(t *testing.T
 	e.requirePosition(t, streamTrain, 3)
 }
 
+// TestProcessorTrainPositionPersistsAcrossRestart checks a restarted processor resumes after the persisted train position.
 func TestProcessorTrainPositionPersistsAcrossRestart(t *testing.T) {
 	e := newProcessorEnv(t)
 	base := e.base
@@ -502,6 +511,7 @@ func TestProcessorTrainPositionPersistsAcrossRestart(t *testing.T) {
 	}
 }
 
+// TestProcessorTrainRetentionGapWarning checks the retained-event gap warning appears only for a selected train candidate behind the oldest retained event.
 func TestProcessorTrainRetentionGapWarning(t *testing.T) {
 	t.Parallel()
 	const gapMessage = "notify: train position behind retained events"
@@ -596,6 +606,7 @@ func TestProcessorTrainRetentionGapWarning(t *testing.T) {
 	})
 }
 
+// TestProcessorTrainDisabledDoesNotReadTrain checks disabled train leaves its position and dormant events untouched while ledger and external still process.
 func TestProcessorTrainDisabledDoesNotReadTrain(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -634,6 +645,7 @@ func TestProcessorTrainDisabledDoesNotReadTrain(t *testing.T) {
 	}
 }
 
+// TestProcessorRemainsIdleWithTrainChanges checks Idle is false while a train event is pending and true after it is processed.
 func TestProcessorRemainsIdleWithTrainChanges(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -654,6 +666,7 @@ func TestProcessorRemainsIdleWithTrainChanges(t *testing.T) {
 	e.requirePosition(t, streamTrain, 1)
 }
 
+// TestProcessorTrainRetriesAfterFailure checks a failed train event retries and advances the position once it succeeds.
 func TestProcessorTrainRetriesAfterFailure(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -686,6 +699,7 @@ func TestProcessorTrainRetriesAfterFailure(t *testing.T) {
 	}
 }
 
+// TestProcessorTrainShelvingProjectAttribution checks a shelved train event records its event project, including zero.
 func TestProcessorTrainShelvingProjectAttribution(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -733,4 +747,89 @@ func sprintAny(v any) string {
 		return s
 	}
 	return ""
+}
+
+// TestProcessorTrainGapWarningLoggedOnceOnRetry checks a train retention gap
+// warning is recorded once when the candidate recovers on retry or is shelved.
+func TestProcessorTrainGapWarningLoggedOnceOnRetry(t *testing.T) {
+	const gapMessage = "notify: train position behind retained events"
+
+	t.Run("recovery on retry", func(t *testing.T) {
+		t.Parallel()
+		e := newProcessorEnv(t)
+		fm := &fakeTrainManager{}
+		fm.putEvent(trainProcessorEvent(5, e.base, "target_paused"))
+		fm.setBounds(5, 5)
+		e.setPosition(t, streamTrain, 2)
+		var attempts int
+		h := newTestHandler()
+		h.trainFn = func(train.SourceEvent) error {
+			attempts++
+			if attempts == 1 {
+				return errors.New("first failure")
+			}
+			return nil
+		}
+		m := e.newTrainModule(fm)
+		logs := &lockedBuffer{}
+		m.logger = slog.New(slog.NewTextHandler(logs, nil))
+		e.start(m, h)
+		if call := nextProcessorCall(t, h); call.stream != streamTrain || call.seq != 5 {
+			t.Fatalf("first attempt handled %+v, want train 5", call)
+		}
+		waitProcessorFor(t, "idle while waiting for retry", m.Idle)
+		e.clock.Advance(time.Second)
+		if call := nextProcessorCall(t, h); call.stream != streamTrain || call.seq != 5 {
+			t.Fatalf("retry handled %+v, want train 5", call)
+		}
+		waitProcessorFor(t, "idle after gap retry succeeds", m.Idle)
+		e.requirePosition(t, streamTrain, 5)
+		assertSingleTrainGapWarning(t, logs.String(), gapMessage)
+	})
+
+	t.Run("shelved after retry", func(t *testing.T) {
+		t.Parallel()
+		e := newProcessorEnv(t)
+		fm := &fakeTrainManager{}
+		fm.putEvent(trainProcessorEvent(5, e.base, "target_paused"))
+		fm.setBounds(5, 5)
+		e.setPosition(t, streamTrain, 2)
+		h := newTestHandler()
+		h.trainFn = func(train.SourceEvent) error { return errors.New("handler failed") }
+		m := e.newTrainModule(fm)
+		logs := &lockedBuffer{}
+		m.logger = slog.New(slog.NewTextHandler(logs, nil))
+		e.start(m, h)
+		if call := nextProcessorCall(t, h); call.stream != streamTrain || call.seq != 5 {
+			t.Fatalf("first attempt handled %+v, want train 5", call)
+		}
+		waitProcessorFor(t, "idle while waiting for retry", m.Idle)
+		e.clock.Advance(time.Second)
+		if call := nextProcessorCall(t, h); call.stream != streamTrain || call.seq != 5 {
+			t.Fatalf("second attempt handled %+v, want train 5", call)
+		}
+		waitProcessorFor(t, "idle while waiting for shelving retry", m.Idle)
+		e.clock.Advance(10 * time.Minute)
+		if call := nextProcessorCall(t, h); call.stream != streamTrain || call.seq != 5 {
+			t.Fatalf("shelving attempt handled %+v, want train 5", call)
+		}
+		waitProcessorFor(t, "train event shelved", func() bool {
+			rows := processorShelvedRows(t, e.db)
+			return len(rows) == 1 && rows[0].Source == streamTrain && rows[0].Seq == 5 && m.Idle()
+		})
+		e.requirePosition(t, streamTrain, 5)
+		assertSingleTrainGapWarning(t, logs.String(), gapMessage)
+	})
+}
+
+func assertSingleTrainGapWarning(t *testing.T, logged, gapMessage string) {
+	t.Helper()
+	if count := strings.Count(logged, gapMessage); count != 1 {
+		t.Fatalf("warning logs = %d, want 1: %q", count, logged)
+	}
+	for _, want := range []string{"stream=train", "position=2", "oldest=5"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("warning log = %q, want %q", logged, want)
+		}
+	}
 }
