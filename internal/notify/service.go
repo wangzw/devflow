@@ -12,7 +12,9 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -29,6 +31,8 @@ type module struct {
 	external   external.Service
 	session    session.Service
 	ledger     ledger.Service
+	peers      peers.Service
+	train      train.ManagerService
 	background []background
 	logger     *slog.Logger
 

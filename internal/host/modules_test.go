@@ -21,6 +21,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/observe"
+	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/stats"
@@ -84,6 +85,19 @@ func TestDefaultModulesOrder(t *testing.T) {
 		dashboard.ModuleName,
 		speedwebui.ModuleName,
 	}
+	withPeers := func(names []string) []string {
+		return append([]string{peers.ModuleName}, names...)
+	}
+	peersOnly := Config{}
+	peersOnly.Peers.Enabled = true
+	peersTrain := Config{TrainEnabled: true}
+	peersTrain.Peers.Enabled = true
+	peersObserve := Config{}
+	peersObserve.Peers.Enabled = true
+	peersObserve.Observe.Enabled = true
+	allEnabled := Config{TrainEnabled: true}
+	allEnabled.Peers.Enabled = true
+	allEnabled.Observe.Enabled = true
 	observeOnly := Config{}
 	observeOnly.Observe.Enabled = true
 	observeMetrics := Config{TrainEnabled: true}
@@ -97,10 +111,14 @@ func TestDefaultModulesOrder(t *testing.T) {
 		want []string
 	}{
 		{name: "disabled default", c: Config{}, want: baseline},
-		{name: "enabled", c: Config{TrainEnabled: true}, want: withTrain},
+		{name: "peers enabled", c: peersOnly, want: withPeers(baseline)},
+		{name: "enabled train", c: Config{TrainEnabled: true}, want: withTrain},
+		{name: "peers and train enabled", c: peersTrain, want: withPeers(withTrain)},
 		{name: "observe enabled", c: observeOnly, want: withObserve},
+		{name: "peers and observe enabled", c: peersObserve, want: withPeers(withObserve)},
 		{name: "observe enabled metrics false", c: observeMetricsOff, want: withTrainAndObserve},
 		{name: "observe enabled metrics true", c: observeMetrics, want: withTrainAndObserve},
+		{name: "all enabled", c: allEnabled, want: withPeers(withTrainAndObserve)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,6 +140,7 @@ func TestDefaultModulesOrder(t *testing.T) {
 
 type defaultModulesOptionsCapture struct {
 	calls       map[string]int
+	peers       peers.Options
 	external    external.Options
 	session     session.Options
 	train       train.ModuleOptions
@@ -139,6 +158,11 @@ func installDefaultModulesOptionsCapture(t *testing.T) *defaultModulesOptionsCap
 	t.Helper()
 	captured := &defaultModulesOptionsCapture{calls: map[string]int{}}
 	ctors := moduleConstructors{
+		peers: func(o peers.Options) core.Module {
+			captured.calls[peers.ModuleName]++
+			captured.peers = o
+			return core.Module{Name: peers.ModuleName}
+		},
 		external: func(o external.Options) core.Module {
 			captured.calls["external"]++
 			captured.external = o
@@ -248,10 +272,16 @@ func TestDefaultModulesOptions(t *testing.T) {
 		if captured.calls[train.ModuleName] != 0 {
 			t.Errorf("train constructor called %d times while disabled, want 0", captured.calls[train.ModuleName])
 		}
+		if captured.calls[peers.ModuleName] != 0 {
+			t.Errorf("peers constructor called %d times while disabled, want 0", captured.calls[peers.ModuleName])
+		}
 	})
 
 	t.Run("enabled maps all options", func(t *testing.T) {
+		wantDataDir := filepath.Join(t.TempDir(), "data")
 		c := Config{TrainEnabled: true}
+		c.Peers.Enabled = true
+		c.DataDir = wantDataDir
 		c.External.PollInterval = wantPollInterval
 		c.External.GitHubAPI = wantGitHubAPI
 		c.Reconcile.Rules = wantRules
@@ -268,6 +298,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 		captured := installDefaultModulesOptionsCapture(t)
 		modules := DefaultModules(c, clk)
 		wantNames := []string{
+			peers.ModuleName,
 			external.ModuleName,
 			session.ModuleName,
 			train.ModuleName,
@@ -292,6 +323,10 @@ func TestDefaultModulesOptions(t *testing.T) {
 			}
 		}
 
+		wantPeers := peers.Options{DataDir: wantDataDir, Clock: clk}
+		if !reflect.DeepEqual(captured.peers, wantPeers) {
+			t.Errorf("peers options = %+v, want %+v", captured.peers, wantPeers)
+		}
 		if captured.external.Clock != clock.Clock(clk) {
 			t.Errorf("external.Clock is not the supplied clock")
 		}
@@ -493,6 +528,7 @@ func moduleNamesOf(modules []core.Module) []string {
 
 func businessLifecycleEvents(events []string, stage string, observeEnabled bool) []string {
 	business := []string{
+		peers.ModuleName,
 		external.ModuleName,
 		session.ModuleName,
 		train.ModuleName,
@@ -523,8 +559,23 @@ func businessLifecycleEvents(events []string, stage string, observeEnabled bool)
 // Observe requires the train manager service, so it starts after train and
 // stops before train without changing the baseline order when disabled.
 func TestDefaultModulesStartAndStopOrder(t *testing.T) {
+	original := defaultModuleConstructors
+	fakeCtors := original
+	fakeCtors.peers = func(peers.Options) core.Module {
+		return core.Module{
+			Name:     peers.ModuleName,
+			Provides: []core.Provision{{Token: (*peers.Service)(nil)}},
+			New: func(context.Context, *core.Registry) (any, error) {
+				return startTestFakePeersService{}, nil
+			},
+		}
+	}
+	defaultModuleConstructors = fakeCtors
+	t.Cleanup(func() { defaultModuleConstructors = original })
+
 	cases := []struct {
 		name           string
+		peers          bool
 		train          bool
 		observeEnabled bool
 		observeMetrics bool
@@ -556,15 +607,41 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 			},
 		},
 		{
+			name:  "peers enabled",
+			peers: true,
+			wantStart: []string{
+				"start " + external.ModuleName,
+				"start " + peers.ModuleName,
+				"start " + session.ModuleName,
+				"start " + ledger.ModuleName,
+				"start " + notify.ModuleName,
+				"start " + reconcile.ModuleName,
+				"start " + telemetry.ModuleName,
+				"start " + dashboard.ModuleName,
+				"start " + stats.ModuleName,
+			},
+			wantStop: []string{
+				"stop " + stats.ModuleName,
+				"stop " + dashboard.ModuleName,
+				"stop " + telemetry.ModuleName,
+				"stop " + reconcile.ModuleName,
+				"stop " + notify.ModuleName,
+				"stop " + ledger.ModuleName,
+				"stop " + session.ModuleName,
+				"stop " + peers.ModuleName,
+				"stop " + external.ModuleName,
+			},
+		},
+		{
 			name:  "enabled train",
 			train: true,
 			wantStart: []string{
 				"start " + external.ModuleName,
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
-				"start " + notify.ModuleName,
 				"start " + telemetry.ModuleName,
 				"start " + train.ModuleName,
+				"start " + notify.ModuleName,
 				"start " + reconcile.ModuleName,
 				"start " + dashboard.ModuleName,
 				"start " + stats.ModuleName,
@@ -573,9 +650,9 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + stats.ModuleName,
 				"stop " + dashboard.ModuleName,
 				"stop " + reconcile.ModuleName,
+				"stop " + notify.ModuleName,
 				"stop " + train.ModuleName,
 				"stop " + telemetry.ModuleName,
-				"stop " + notify.ModuleName,
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
@@ -589,9 +666,9 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"start " + external.ModuleName,
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
-				"start " + notify.ModuleName,
 				"start " + telemetry.ModuleName,
 				"start " + train.ModuleName,
+				"start " + notify.ModuleName,
 				"start " + observe.ModuleName,
 				"start " + reconcile.ModuleName,
 				"start " + dashboard.ModuleName,
@@ -602,9 +679,9 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + dashboard.ModuleName,
 				"stop " + reconcile.ModuleName,
 				"stop " + observe.ModuleName,
+				"stop " + notify.ModuleName,
 				"stop " + train.ModuleName,
 				"stop " + telemetry.ModuleName,
-				"stop " + notify.ModuleName,
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
@@ -619,9 +696,9 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"start " + external.ModuleName,
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
-				"start " + notify.ModuleName,
 				"start " + telemetry.ModuleName,
 				"start " + train.ModuleName,
+				"start " + notify.ModuleName,
 				"start " + observe.ModuleName,
 				"start " + reconcile.ModuleName,
 				"start " + dashboard.ModuleName,
@@ -632,9 +709,9 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + dashboard.ModuleName,
 				"stop " + reconcile.ModuleName,
 				"stop " + observe.ModuleName,
+				"stop " + notify.ModuleName,
 				"stop " + train.ModuleName,
 				"stop " + telemetry.ModuleName,
-				"stop " + notify.ModuleName,
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
@@ -645,6 +722,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := startTestConfig(dir)
+			cfg.Peers.Enabled = tc.peers
 			cfg.TrainEnabled = tc.train
 			cfg.Observe.Enabled = tc.observeEnabled
 			cfg.Observe.Metrics = tc.observeMetrics
@@ -698,6 +776,13 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 					}
 				}
 			}
+			if !tc.peers {
+				for _, event := range recorder.snapshot() {
+					if event == "start "+peers.ModuleName {
+						t.Errorf("disabled peers module started: %q", event)
+					}
+				}
+			}
 
 			stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -714,7 +799,130 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 					}
 				}
 			}
+			if !tc.peers {
+				for _, event := range recorder.snapshot() {
+					if event == "stop "+peers.ModuleName {
+						t.Errorf("disabled peers module stopped: %q", event)
+					}
+				}
+			}
 		})
+	}
+}
+
+type startTestFakePeersService struct{}
+
+func (startTestFakePeersService) Topic() string                             { return "" }
+func (startTestFakePeersService) Registered() bool                          { return false }
+func (startTestFakePeersService) OnRegistered(func())                       {}
+func (startTestFakePeersService) Members(context.Context) ([]string, error) { return nil, nil }
+func (startTestFakePeersService) Send(context.Context, string, string) error {
+	return nil
+}
+
+// TestDefaultModulesPeersDisabled checks that an explicit peers.enabled false
+// and the zero Config omit the peers module, call no peers constructor and
+// leave an existing peers.topic untouched.
+func TestDefaultModulesPeersDisabled(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC))
+	dir := t.TempDir()
+	topic := filepath.Join(dir, "peers.topic")
+	const content = "devflow-0123456789abcdef\n"
+	if err := os.WriteFile(topic, []byte(content), 0o644); err != nil {
+		t.Fatalf("write peers.topic: %v", err)
+	}
+	if err := os.Chmod(topic, 0o644); err != nil {
+		t.Fatalf("chmod peers.topic: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{name: "zero config", cfg: Config{}},
+		{name: "explicit false", cfg: func() Config {
+			c := Config{DataDir: dir}
+			c.Peers.Enabled = false
+			return c
+		}()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := installDefaultModulesOptionsCapture(t)
+			modules := DefaultModules(tc.cfg, clk)
+			if index := slices.IndexFunc(modules, func(module core.Module) bool {
+				return module.Name == peers.ModuleName
+			}); index != -1 {
+				t.Fatalf("disabled modules include peers at index %d: %v", index, moduleNamesOf(modules))
+			}
+			if captured.calls[peers.ModuleName] != 0 {
+				t.Errorf("peers constructor called %d times while disabled, want 0", captured.calls[peers.ModuleName])
+			}
+		})
+	}
+	dataDirTestCheckFile(t, topic, 0o644, content)
+}
+
+func hasRequirement(module core.Module, token any, optional bool) int {
+	count := 0
+	for _, req := range module.Requires {
+		if req.Token == token && req.Optional == optional {
+			count++
+		}
+	}
+	return count
+}
+
+// TestDefaultModulesPeersDescriptor checks that peers is the first enabled
+// module with its frozen descriptor, that enabling it changes no other module
+// list, and that session and notify declare optional peers/train requirements.
+func TestDefaultModulesPeersDescriptor(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC))
+	cfg := Config{DataDir: filepath.Join(t.TempDir(), "data")}
+	cfg.Peers.Enabled = true
+	modules := DefaultModules(cfg, clk)
+	disabled := DefaultModules(Config{}, clk)
+
+	wantNames := append([]string{peers.ModuleName}, moduleNamesOf(disabled)...)
+	if got := moduleNamesOf(modules); !slices.Equal(got, wantNames) {
+		t.Fatalf("enabled module order = %v, want %v", got, wantNames)
+	}
+	peerModule := modules[0]
+	if peerModule.Name != peers.ModuleName {
+		t.Fatalf("first module = %q, want peers", peerModule.Name)
+	}
+	if len(peerModule.Resources) != 0 {
+		t.Errorf("peers descriptor declares resources: %#v", peerModule.Resources)
+	}
+	if peerModule.New == nil {
+		t.Error("peers descriptor has no New")
+	}
+	providesService := false
+	for _, provision := range peerModule.Provides {
+		if provision.Token == any((*peers.Service)(nil)) {
+			providesService = true
+		}
+	}
+	if !providesService {
+		t.Errorf("peers descriptor provides = %#v, want (*peers.Service)(nil)", peerModule.Provides)
+	}
+
+	var sessionModule, notifyModule core.Module
+	for _, module := range modules {
+		switch module.Name {
+		case session.ModuleName:
+			sessionModule = module
+		case notify.ModuleName:
+			notifyModule = module
+		}
+	}
+	if got := hasRequirement(sessionModule, any((*peers.Service)(nil)), true); got != 1 {
+		t.Errorf("session declares optional peers.Service %d times, want once", got)
+	}
+	if got := hasRequirement(notifyModule, any((*peers.Service)(nil)), true); got != 1 {
+		t.Errorf("notify declares optional peers.Service %d times, want once", got)
+	}
+	if got := hasRequirement(notifyModule, any((*train.ManagerService)(nil)), true); got != 1 {
+		t.Errorf("notify declares optional train.ManagerService %d times, want once", got)
 	}
 }
 
@@ -848,6 +1056,7 @@ observe:
 
 	modules := DefaultModules(cfg, testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)))
 	want := []string{
+		peers.ModuleName,
 		external.ModuleName,
 		session.ModuleName,
 		ledger.ModuleName,

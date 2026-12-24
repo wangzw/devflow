@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -28,9 +29,11 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
+	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -1571,4 +1574,157 @@ func TestModuleStoredDataMetadataRead(t *testing.T) {
 	if !slices.Equal(rows, after) {
 		t.Errorf("readPage changed stored rows:\nbefore: %+v\nafter:  %+v", rows, after)
 	}
+}
+
+type fakeNotifyPeersService struct {
+	peers.Service
+}
+
+type fakeNotifyTrainManager struct {
+	train.ManagerService
+}
+
+func notifyOptionalRegistry(t *testing.T, peerServices []*fakeNotifyPeersService, trainManagers []*fakeNotifyTrainManager) *core.Registry {
+	t.Helper()
+	reg := core.New()
+	reg.Register(testProviderModule("test-db", (*db.Database)(nil), &fakeDatabase{}))
+	reg.Register(testProviderModule("test-external", (*external.Service)(nil), &fakeExternal{}))
+	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
+	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
+	reg.Supply(&fakeDatabase{}, "test-db")
+	reg.Supply(&fakeExternal{}, "test-external")
+	reg.Supply(&fakeSession{}, "test-session")
+	reg.Supply(&fakeLedger{}, "test-ledger")
+	for i, service := range peerServices {
+		name := fmt.Sprintf("test-peers-%d", i)
+		reg.Register(core.Module{
+			Name:     name,
+			Provides: []core.Provision{{Token: (*peers.Service)(nil)}},
+		})
+		reg.Supply(service, name)
+	}
+	for i, manager := range trainManagers {
+		name := fmt.Sprintf("test-train-%d", i)
+		reg.Register(core.Module{
+			Name:     name,
+			Provides: []core.Provision{{Token: (*train.ManagerService)(nil)}},
+		})
+		reg.Supply(manager, name)
+	}
+	return reg
+}
+
+// TestNotifyModuleOptionalPeersAndTrain checks that notify declares optional
+// peers.Service and train.ManagerService requirements, stores resolved
+// instances on its module fields, leaves missing ones nil and propagates other
+// resolution errors.
+func TestNotifyModuleOptionalPeersAndTrain(t *testing.T) {
+	t.Parallel()
+	mod := Module(Options{})
+	for _, token := range []any{(*peers.Service)(nil), (*train.ManagerService)(nil)} {
+		want := core.Requirement{Token: token, Optional: true}
+		count := 0
+		for _, req := range mod.Requires {
+			if req.Token == want.Token {
+				count++
+				if req != want {
+					t.Errorf("requirement %T = %+v, want %+v", token, req, want)
+				}
+			}
+		}
+		if count != 1 {
+			t.Errorf("module declares %T %d times, want once", token, count)
+		}
+	}
+
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	newModuleFrom := func(t *testing.T, peerServices []*fakeNotifyPeersService, trainManagers []*fakeNotifyTrainManager) (*module, error) {
+		t.Helper()
+		reg := notifyOptionalRegistry(t, peerServices, trainManagers)
+		instance, err := Module(Options{Clock: clk}).New(context.Background(), reg)
+		if err != nil {
+			return nil, err
+		}
+		m, ok := instance.(*module)
+		if !ok || m == nil {
+			t.Fatalf("New instance = %T, want *module", instance)
+		}
+		return m, nil
+	}
+
+	t.Run("both present", func(t *testing.T) {
+		peerSvc := &fakeNotifyPeersService{}
+		trainSvc := &fakeNotifyTrainManager{}
+		m, err := newModuleFrom(t, []*fakeNotifyPeersService{peerSvc}, []*fakeNotifyTrainManager{trainSvc})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if m.peers != peerSvc {
+			t.Errorf("module.peers = %#v, want the injected peers service", m.peers)
+		}
+		if m.train != trainSvc {
+			t.Errorf("module.train = %#v, want the injected train manager", m.train)
+		}
+	})
+
+	t.Run("both missing", func(t *testing.T) {
+		m, err := newModuleFrom(t, nil, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if m.peers != nil {
+			t.Errorf("module.peers = %#v, want nil", m.peers)
+		}
+		if m.train != nil {
+			t.Errorf("module.train = %#v, want nil", m.train)
+		}
+	})
+
+	t.Run("only peers present", func(t *testing.T) {
+		peerSvc := &fakeNotifyPeersService{}
+		m, err := newModuleFrom(t, []*fakeNotifyPeersService{peerSvc}, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if m.peers != peerSvc {
+			t.Errorf("module.peers = %#v, want the injected peers service", m.peers)
+		}
+		if m.train != nil {
+			t.Errorf("module.train = %#v, want nil", m.train)
+		}
+	})
+
+	t.Run("only train present", func(t *testing.T) {
+		trainSvc := &fakeNotifyTrainManager{}
+		m, err := newModuleFrom(t, nil, []*fakeNotifyTrainManager{trainSvc})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if m.peers != nil {
+			t.Errorf("module.peers = %#v, want nil", m.peers)
+		}
+		if m.train != trainSvc {
+			t.Errorf("module.train = %#v, want the injected train manager", m.train)
+		}
+	})
+
+	t.Run("peers resolution error propagates", func(t *testing.T) {
+		_, err := newModuleFrom(t,
+			[]*fakeNotifyPeersService{{}, {}},
+			[]*fakeNotifyTrainManager{&fakeNotifyTrainManager{}},
+		)
+		if !errors.Is(err, core.ErrAmbiguousProvider) {
+			t.Errorf("New error = %v, want ErrAmbiguousProvider", err)
+		}
+	})
+
+	t.Run("train resolution error propagates", func(t *testing.T) {
+		_, err := newModuleFrom(t,
+			[]*fakeNotifyPeersService{{}},
+			[]*fakeNotifyTrainManager{{}, {}},
+		)
+		if !errors.Is(err, core.ErrAmbiguousProvider) {
+			t.Errorf("New error = %v, want ErrAmbiguousProvider", err)
+		}
+	})
 }
