@@ -797,6 +797,30 @@ func TestSessionCompetingRefusedMatchesResponses(t *testing.T) {
 	}
 }
 
+// newUnresponsiveSessionServer starts an HTTP server that holds MCP requests
+// other than cancellation notifications until the request context ends. The
+// cancellation notification is acknowledged immediately so client shutdown does
+// not wait for the SDK cancellation notification timeout after a timed-out
+// handshake or tool listing.
+func newUnresponsiveSessionServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte(`"notifications/cancelled"`)) {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	return srv
+}
+
 // TestFakeSessionExitCancelsPendingCall checks that Exit closes connections,
 // cancels the server-side handler context, returns Err from the pending Call,
 // and sends no MCP cancellation notification.
@@ -985,17 +1009,9 @@ func TestFakeSessionDefaultCallTimeoutScalesWithCoretest(t *testing.T) {
 	t.Run("ExplicitUnscaled", func(t *testing.T) {
 		t.Setenv("GATE_TIME_SCALE", "2")
 		const explicit = 200 * time.Millisecond
-		release := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		}))
-		t.Cleanup(srv.Close)
+		srv := newUnresponsiveSessionServer(t)
 		s := Connect(t, srv.URL, "explicit-timeout-key")
 		t.Cleanup(s.Exit)
-		t.Cleanup(func() { close(release) })
 		s.callTimeout = explicit
 		if s.callTimeout != explicit {
 			t.Fatalf("callTimeout after assignment = %s, want %s", s.callTimeout, explicit)
@@ -1067,17 +1083,9 @@ func TestFakeSessionCallTimeout(t *testing.T) {
 	t.Parallel()
 
 	t.Run("handshake", func(t *testing.T) {
-		release := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		}))
-		t.Cleanup(srv.Close)
+		srv := newUnresponsiveSessionServer(t)
 		s := Connect(t, srv.URL, "timeout-handshake-key")
 		t.Cleanup(s.Exit)
-		t.Cleanup(func() { close(release) })
 		s.callTimeout = 200 * time.Millisecond
 
 		start := time.Now()

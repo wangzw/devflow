@@ -337,6 +337,7 @@ func TestObserveViewsEnabledSurface(t *testing.T) {
 // target sorting, implicit targets after tilde decoding and pause state.
 func TestObserveTrainsContract(t *testing.T) {
 	f := startObserveL2Fixture(t)
+	f.EnsureIntegTarget()
 
 	for _, accept := range []string{
 		"",

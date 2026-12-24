@@ -199,11 +199,6 @@ func (f *observeL2Fixture) addProject(name string) *observeL2Project {
 	}
 	releaseHead := repo.Commit(clone, map[string]string{"release.txt": "release=" + name + "\n"})
 	repo.Push(clone, observeL2TargetRelease)
-	if _, err := repo.Git(clone, "checkout", "-q", "-b", observeL2TargetInteg, observeL2TargetMain); err != nil {
-		f.t.Fatalf("observe l2: creating integ branch in %q: %v", name, err)
-	}
-	integHead := repo.Commit(clone, map[string]string{"integ.txt": "integ=" + name + "\n"})
-	repo.Push(clone, observeL2TargetInteg)
 	if _, err := repo.Git(clone, "checkout", "-q", observeL2TargetMain); err != nil {
 		f.t.Fatalf("observe l2: checking out main in %q: %v", name, err)
 	}
@@ -211,9 +206,8 @@ func (f *observeL2Fixture) addProject(name string) *observeL2Project {
 	heads := map[string]string{
 		observeL2TargetMain:    mainHead,
 		observeL2TargetRelease: releaseHead,
-		observeL2TargetInteg:   integHead,
 	}
-	for _, target := range []string{observeL2TargetMain, observeL2TargetRelease, observeL2TargetInteg} {
+	for _, target := range []string{observeL2TargetMain, observeL2TargetRelease} {
 		got, ok := repo.RemoteHead(target)
 		if !ok || got != heads[target] {
 			f.t.Fatalf("observe l2: project %q remote branch %q = %q, %v; want %q", name, target, got, ok, heads[target])
@@ -233,6 +227,39 @@ func (f *observeL2Fixture) addProject(name string) *observeL2Project {
 		f.H.SyncTrain(name, target)
 	}
 	return p
+}
+
+// EnsureIntegTarget creates the implicit integ branch lazily for tests that
+// exercise the allowed integ/* target.
+func (f *observeL2Fixture) EnsureIntegTarget() {
+	f.t.Helper()
+	for _, project := range f.order {
+		project.ensureIntegBranch()
+	}
+}
+
+func (p *observeL2Project) ensureIntegBranch() string {
+	p.t.Helper()
+	if head := p.heads[observeL2TargetInteg]; head != "" {
+		return head
+	}
+	clone := p.Repo.Path()
+	if _, err := p.Repo.Git(clone, "checkout", "-q", "-b", observeL2TargetInteg, observeL2TargetMain); err != nil {
+		p.t.Fatalf("observe l2: creating integ branch in %q: %v", p.Name, err)
+		return ""
+	}
+	integHead := p.Repo.Commit(clone, map[string]string{"integ.txt": "integ=" + p.Name + "\n"})
+	p.Repo.Push(clone, observeL2TargetInteg)
+	if _, err := p.Repo.Git(clone, "checkout", "-q", observeL2TargetMain); err != nil {
+		p.t.Fatalf("observe l2: checking out main in %q: %v", p.Name, err)
+		return ""
+	}
+	if got, ok := p.Repo.RemoteHead(observeL2TargetInteg); !ok || got != integHead {
+		p.t.Fatalf("observe l2: project %q remote branch %q = %q, %v; want %q",
+			p.Name, observeL2TargetInteg, got, ok, integHead)
+	}
+	p.heads[observeL2TargetInteg] = integHead
+	return integHead
 }
 
 func (f *observeL2Fixture) Project(name string) *observeL2Project {
@@ -821,6 +848,7 @@ func TestObserveHelpersDefaultOffBaseline(t *testing.T) {
 
 func TestObserveHelpersFixtureAndRequests(t *testing.T) {
 	f := startObserveL2TwoProjectFixture(t)
+	f.EnsureIntegTarget()
 	cfg := f.H.Config()
 	if !cfg.TrainEnabled || !cfg.Observe.Enabled || cfg.Observe.Metrics {
 		t.Fatalf("observe l2: fixture train=%v observe.enabled=%v observe.metrics=%v, want true, true, false",

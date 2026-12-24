@@ -347,15 +347,7 @@ func TestFakeSessionToolLookup(t *testing.T) {
 // errors when the service does not answer.
 func TestFakeSessionToolsTimeout(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(release) })
+	srv := newUnresponsiveSessionServer(t)
 	s := Connect(t, srv.URL, "tools-timeout-key")
 	t.Cleanup(s.Exit)
 	s.callTimeout = 200 * time.Millisecond

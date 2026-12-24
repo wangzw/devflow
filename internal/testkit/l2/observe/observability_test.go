@@ -541,6 +541,7 @@ func TestObservabilityConfigSourcesAndCredentials(t *testing.T) {
 		c.EventRetention = 1080 * time.Hour
 		c.CleanupInterval = 10 * time.Hour
 	}))
+	f.EnsureIntegTarget()
 
 	config, configResp := observabilityTrainConfigGet(t, f, f.A.Name)
 	observabilityRequireNoTokenResponse(t, "train.config response", configResp)

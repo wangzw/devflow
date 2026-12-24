@@ -462,6 +462,7 @@ func TestObserveChangesContract(t *testing.T) {
 	f := startObserveL2FixtureWithConfig(t, func(c *host.Config) {
 		c.Observe.PageSize = 2
 	})
+	f.EnsureIntegTarget()
 	observeL2EnsureTarget(t, f.H, f.A.Name, observeL2TargetInteg, f.TargetHead(f.A.Name, observeL2TargetInteg))
 	now := f.H.Clock().Now().UTC()
 

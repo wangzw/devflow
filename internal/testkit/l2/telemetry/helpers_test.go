@@ -75,7 +75,6 @@ func flushTelemetryUntil(t *testing.T, h *testkit.Harness, what string, cond fun
 		}
 		h.Clock().Advance(100 * time.Millisecond)
 		h.Settle()
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -97,7 +96,11 @@ func stopHarnessWithClock(t *testing.T, h *testkit.Harness) {
 			t.Fatal("service did not stop within 20s")
 		}
 		h.Clock().Advance(100 * time.Millisecond)
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-done:
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 }
 
