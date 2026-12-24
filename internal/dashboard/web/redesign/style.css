@@ -1591,3 +1591,603 @@ main#content > .block-group > .now-block {
     transition: none;
   }
 }
+
+/* ---- Work ---- */
+
+.work-layout {
+  flex: none;
+}
+
+.board {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(230px, 1fr);
+  align-items: start;
+  gap: 10px;
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.board-column {
+  min-width: 0;
+  padding: 8px;
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+
+.board-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 2px 8px;
+}
+
+.board-head h3 {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.board-note {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.board-cards {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.board-column .empty {
+  padding: 2px;
+  font-size: 13px;
+}
+
+.board-cards > .pager > .pager-more,
+.plan-column > .pager > .pager-more {
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+}
+
+.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.card:hover {
+  border-color: var(--line-strong);
+}
+
+.card[data-tone="warn"] {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+
+.card-done {
+  cursor: default;
+}
+
+/* The top padding moves the clip of the clamp above the title link's target. */
+.card .card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: -3px;
+  padding-top: 3px;
+  font-weight: 550;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.card .card-title .ref {
+  margin-right: 6px;
+}
+
+.card .card-text {
+  overflow-wrap: anywhere;
+}
+
+.card .card-meta,
+.card .card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.card .card-foot .elapsed {
+  flex: 1 1 140px;
+}
+
+.card .card-session {
+  max-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .card-detail {
+  min-width: 0;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  cursor: auto;
+}
+
+.card .card-detail:empty {
+  display: none;
+}
+
+.card .details {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.card .detail-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.card .detail-row dt {
+  color: var(--ink-2);
+}
+
+.card .detail-row dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.card .detail-list {
+  display: grid;
+  gap: 4px;
+}
+
+.card .wait-line,
+.plan-task-waits .wait-line,
+.plan-selected .wait-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 4px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.card .wait-line .icon,
+.plan-task-waits .wait-line .icon,
+.plan-selected .wait-line .icon {
+  align-self: center;
+  color: var(--ink-2);
+}
+
+/* Card links keep a 24px target without growing the line: the padding widens
+   the hit box and the negative margin keeps the line box at the text height. */
+.card a.ref {
+  display: inline-block;
+  min-width: 24px;
+  margin-block: -3px;
+  padding-block: 3px;
+}
+
+.plan {
+  display: grid;
+  min-width: 0;
+}
+
+.plan-hint {
+  font-size: 13px;
+}
+
+.plan-group {
+  min-width: 0;
+}
+
+.plan-group-head {
+  display: grid;
+  min-width: 0;
+}
+
+.plan-toggle {
+  align-items: flex-start;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.plan-toggle > .icon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--ink-2);
+  transition: transform 0.12s ease;
+}
+
+.plan-toggle[aria-expanded="true"] > .icon {
+  transform: rotate(90deg);
+}
+
+.plan-group-head + .disclosure-body {
+  padding: 8px 0 14px 24px;
+}
+
+.plan-task {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 6px;
+  min-width: 0;
+  text-align: left;
+}
+
+.plan-task > span {
+  min-width: 0;
+}
+
+/* The title keeps at least 10em beside the owner; where that does not fit,
+   the owner wraps to the right end of the next row. */
+.plan-task > .task-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.plan-task .task-title {
+  flex: 1 1 10em;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-owner,
+.plan-open {
+  flex: none;
+  max-width: min(100%, 32ch);
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plan-task > .task-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.plan-task .task-landed {
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-task > .task-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+
+.plan-task-waits {
+  display: grid;
+  gap: 2px;
+  padding: 0 6px 4px 30px;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.plan-task-waits .wait-line {
+  margin: 0;
+  font-size: 12px;
+}
+
+.plan-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(170px, 280px);
+  justify-content: start;
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+}
+
+.plan-column {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.plan-head {
+  display: grid;
+  gap: 1px;
+  padding: 4px 2px;
+  border-bottom: 2px solid var(--line);
+  font-size: 12px;
+}
+
+.plan-head h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.plan-head .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-node {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-node:hover {
+  border-color: var(--line-strong);
+}
+
+.plan-node[data-tone="warn"] {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+
+.plan-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 650;
+}
+
+.plan-node-head .muted {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* The number is an anonymous flex item that keeps its width; only the
+   repository name, which clips with an ellipsis, gives way. */
+.plan-node-ref {
+  display: inline-flex;
+  min-width: 0;
+  font-weight: inherit;
+}
+
+.plan-node-title {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.plan-node-meta {
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* An inline block moves to the next line whole and breaks inside only when
+   it is wider than the node. */
+.plan-node-session {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.plan-node-cue {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
+}
+
+.plan-node[data-relation="selected"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.plan-node[data-relation="blocker"] {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.plan-node[data-relation="dependent"] {
+  border-style: dashed;
+  border-color: var(--ink-2);
+}
+
+/* Unrelated nodes recede by tone, not opacity, so their text keeps AA contrast. */
+.plan[data-selecting="true"] .plan-node[data-relation=""] {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+.plan[data-selecting="true"] .plan-node[data-relation=""] .plan-node-head {
+  font-weight: 400;
+}
+
+.plan[data-selecting="true"] .plan-node[data-relation=""] .dot {
+  background: var(--stage-other);
+}
+
+.plan-selected {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.plan-selected-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.plan-selected .plan-selected-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.plan-selected-head a.ref {
+  display: inline-flex;
+  align-items: center;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.plan-selected .plan-clear {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.plan-selected .plan-clear:hover {
+  border-color: var(--line-strong);
+}
+
+.plan-selected .legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.plan-selected .legend-key {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.plan-selected .legend-key[data-relation="blocker"] {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.plan-selected .legend-key[data-relation="dependent"] {
+  border-style: dashed;
+  border-color: var(--ink-2);
+}
+
+.plan-selected .details {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.plan-selected .detail-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 150px) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.plan-selected .detail-row dt {
+  color: var(--ink-2);
+}
+
+.plan-selected .detail-row dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plan-selected .detail-list {
+  display: grid;
+  gap: 4px;
+}
+
+.plan-selected a.ref {
+  display: inline-flex;
+  align-items: center;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+@media (max-width: 760px) {
+  .plan-selected .detail-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .card[data-tone="warn"],
+  .plan-node[data-tone="warn"] {
+    border-left-width: 4px;
+    border-left-style: solid;
+  }
+
+  .plan-node[data-relation="selected"] {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+
+  .plan-node[data-relation="blocker"] {
+    border-left-width: 4px;
+    border-left-style: double;
+  }
+
+  .plan-node[data-relation="dependent"] {
+    border-style: dashed;
+  }
+
+  .plan-selected .legend-key[data-relation="blocker"] {
+    border-left-width: 4px;
+    border-left-style: double;
+  }
+
+  .plan-selected .legend-key[data-relation="dependent"] {
+    border-style: dashed;
+  }
+
+  .plan[data-selecting="true"] .plan-node[data-relation=""] {
+    color: CanvasText;
+  }
+}
