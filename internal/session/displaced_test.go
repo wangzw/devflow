@@ -134,6 +134,33 @@ func TestSessionDisplacedReleaseIdempotentAndOwned(t *testing.T) {
 		}
 	})
 
+	t.Run("double release with two holders removes only one", func(t *testing.T) {
+		svc := newService(nil, nil, nil)
+		ctx, _ := withCall(context.Background(), "key-a")
+		ch1, release1 := svc.Displaced(ctx)
+		ch2, release2 := svc.Displaced(ctx)
+		if ch1 != ch2 {
+			t.Fatal("second call returned a different channel for the same key")
+		}
+		assertChannelOpen(t, ch1)
+
+		release1()
+		release1()
+		if displacedTableSize(svc) != 1 {
+			t.Fatal("entry removed after releasing one of two holders")
+		}
+		view, ok := displacedViewOf(svc, "key-a")
+		if !ok || view.ch != ch1 || view.holders != 1 || view.closed {
+			t.Fatalf("entry after double release = %+v (found %v)", view, ok)
+		}
+		assertChannelOpen(t, ch1)
+
+		release2()
+		if displacedTableSize(svc) != 0 {
+			t.Fatal("table not empty after last holder released")
+		}
+	})
+
 	t.Run("old release leaves replacement entry intact", func(t *testing.T) {
 		svc := newService(nil, nil, nil)
 		ctx, _ := withCall(context.Background(), "key-a")
