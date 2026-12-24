@@ -344,11 +344,11 @@ func landBoardUnitOpening(w *evals.World, eng *testkit.FakeSession, issue int, b
 	})
 }
 
-func landEnableManualTrain(w *evals.World) {
+func landEnableManualTrain(w *evals.World, extra ...evals.GateFunc) {
 	if w == nil {
 		return
 	}
-	enableTrainGate(w)
+	enableTrainGate(w, extra...)
 	landTrainController(w).setManual()
 }
 
@@ -2434,7 +2434,7 @@ func landBoardAtOnce() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
-		landEnableManualTrain(w)
+		landEnableManualTrain(w, trainHostedStatusGate())
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]

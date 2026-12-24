@@ -1016,6 +1016,73 @@ func (c *trainController) manualProgress() {
 	c.manualTick(c.w)
 }
 
+// waitHostedResourcesSettled advances service train rounds until the hosted
+// resource snapshot reflects the active jobs scripted into fake GitHub and no
+// hosted reservation is pending. The capacity poller refreshes asynchronously,
+// so a status read right after checks start can otherwise observe the pending
+// or visible form of the same reservation depending on poll timing.
+func (c *trainController) waitHostedResourcesSettled(w *evals.World) {
+	if c == nil {
+		return
+	}
+	if w == nil {
+		w = c.w
+	}
+	if w == nil || !w.ServiceRunning() {
+		return
+	}
+	c.tickMu.Lock()
+	defer c.tickMu.Unlock()
+	opts := c.waitOptions()
+	deadline := time.Now().Add(opts.Timeout)
+	for {
+		expected := c.hostedActiveJobs()
+		status, ok := c.fetchStatus()
+		if ok && status.Resources.Hosted != nil {
+			hosted := status.Resources.Hosted
+			if hosted.InProgress == expected && hosted.Pending == 0 {
+				return
+			}
+		}
+		if !time.Now().Before(deadline) {
+			panic(fmt.Sprintf("evals scenario: hosted resources did not settle at %d in-progress jobs: ok=%v resources=%+v", expected, ok, status.Resources))
+		}
+		c.syncWait(w)
+	}
+}
+
+// hostedActiveJobs mirrors the hosted job count the capacity poller reads from
+// GitHub: queued or in-progress jobs of active runs that are not self-hosted.
+func (c *trainController) hostedActiveJobs() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	total := 0
+	for _, run := range c.runs {
+		if run.Status != "queued" && run.Status != "in_progress" {
+			continue
+		}
+		for _, job := range run.Jobs {
+			if job.Status != "queued" && job.Status != "in_progress" {
+				continue
+			}
+			selfHosted := false
+			for _, label := range job.Labels {
+				if label == "self-hosted" {
+					selfHosted = true
+					break
+				}
+			}
+			if !selfHosted {
+				total++
+			}
+		}
+	}
+	return total
+}
+
 // syncWait advances one service train round and waits for train background
 // work to become idle. It is a safe no-op for a stopped service.
 func (c *trainController) syncWait(w *evals.World) {
@@ -1345,6 +1412,17 @@ func (c *trainController) manualGate(extra ...evals.GateFunc) evals.GateFunc {
 			}
 		}
 	}
+}
+
+// trainHostedStatusGate settles the hosted resource snapshot before a status
+// read returns so the recorded resources reflect the applied checks instead of
+// racing the asynchronous capacity poller.
+func trainHostedStatusGate() evals.GateFunc {
+	return NewToolGate(map[string]func(*evals.World){
+		"train.status": func(w *evals.World) {
+			landTrainController(w).waitHostedResourcesSettled(w)
+		},
+	})
 }
 
 // enableTrainGate opts w into the deterministic gate with the train controller's

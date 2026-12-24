@@ -526,9 +526,9 @@
         "resources": {
           "hosted": {
             "available": null,
-            "in_progress": 0,
+            "in_progress": 5,
             "max_concurrent_jobs": null,
-            "pending": 5
+            "pending": 0
           }
         },
         "segments": [
