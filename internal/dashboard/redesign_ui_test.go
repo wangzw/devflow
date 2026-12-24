@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -296,6 +297,9 @@ type redesignUITagInfo struct {
 	Tone    string `json:"tone"`
 	Text    string `json:"text"`
 	HasIcon bool   `json:"hasIcon"`
+	Role    string `json:"role"`
+	Label   string `json:"label"`
+	Title   string `json:"title"`
 }
 
 type redesignUIStageResult struct {
@@ -307,7 +311,9 @@ type redesignUIStageResult struct {
 	StageLabelZh redesignUIStageLabels         `json:"stageLabelZh"`
 	PillsEn      map[string]redesignUIPillInfo `json:"pillsEn"`
 	PillsZh      map[string]redesignUIPillInfo `json:"pillsZh"`
+	MissingZh    []string                      `json:"missingZh"`
 	Tag          redesignUITagInfo             `json:"tag"`
+	LabelledTag  redesignUITagInfo             `json:"labelledTag"`
 }
 
 type redesignUISinceInfo struct {
@@ -319,30 +325,36 @@ type redesignUISinceInfo struct {
 }
 
 type redesignUIFormatCase struct {
-	Num           string              `json:"num"`
-	NumInvalid    string              `json:"numInvalid"`
-	CompactBig    string              `json:"compactBig"`
-	CompactZh     string              `json:"compactZh"`
-	CompactSmall  string              `json:"compactSmall"`
-	Compact999    string              `json:"compact999"`
-	Compact1000   string              `json:"compact1000"`
-	Compact1250   string              `json:"compact1250"`
-	Compact9999   string              `json:"compact9999"`
-	PluralOne     string              `json:"pluralOne"`
-	PluralMany    string              `json:"pluralMany"`
-	DurSeconds    string              `json:"durSeconds"`
-	DurMinutes    string              `json:"durMinutes"`
-	DurHourMin    string              `json:"durHourMin"`
-	DurDays       string              `json:"durDays"`
-	LocalDate     string              `json:"localDate"`
-	LocalInvalid  string              `json:"localInvalid"`
-	Abs           string              `json:"abs"`
-	Clock         string              `json:"clock"`
-	ParseValid    bool                `json:"parseValid"`
-	ParseInvalid  bool                `json:"parseInvalid"`
-	Since         redesignUISinceInfo `json:"since"`
-	SinceSuffix   string              `json:"sinceSuffix"`
-	SinceFallback redesignUISinceInfo `json:"sinceFallback"`
+	Num            string              `json:"num"`
+	NumInvalid     string              `json:"numInvalid"`
+	CompactBig     string              `json:"compactBig"`
+	CompactZh      string              `json:"compactZh"`
+	CompactSmall   string              `json:"compactSmall"`
+	Compact999     string              `json:"compact999"`
+	Compact1000    string              `json:"compact1000"`
+	Compact1250    string              `json:"compact1250"`
+	Compact9999    string              `json:"compact9999"`
+	Compact5278    string              `json:"compact5278"`
+	Compact10000   string              `json:"compact10000"`
+	Compact20000   string              `json:"compact20000"`
+	Compact123456  string              `json:"compact123456"`
+	CompactMillion string              `json:"compactMillion"`
+	CompactYi      string              `json:"compactYi"`
+	PluralOne      string              `json:"pluralOne"`
+	PluralMany     string              `json:"pluralMany"`
+	DurSeconds     string              `json:"durSeconds"`
+	DurMinutes     string              `json:"durMinutes"`
+	DurHourMin     string              `json:"durHourMin"`
+	DurDays        string              `json:"durDays"`
+	LocalDate      string              `json:"localDate"`
+	LocalInvalid   string              `json:"localInvalid"`
+	Abs            string              `json:"abs"`
+	Clock          string              `json:"clock"`
+	ParseValid     bool                `json:"parseValid"`
+	ParseInvalid   bool                `json:"parseInvalid"`
+	Since          redesignUISinceInfo `json:"since"`
+	SinceSuffix    string              `json:"sinceSuffix"`
+	SinceFallback  redesignUISinceInfo `json:"sinceFallback"`
 }
 
 type redesignUIFormatResult struct {
@@ -382,6 +394,8 @@ type redesignUIIssueResult struct {
 	Long         redesignUIRefInfo `json:"long"`
 	Invalid      redesignUIRefInfo `json:"invalid"`
 	Unlinked     redesignUIRefInfo `json:"unlinked"`
+	ScopedSame   redesignUIRefInfo `json:"scopedSame"`
+	ScopedCross  redesignUIRefInfo `json:"scopedCross"`
 	ParentClicks int               `json:"parentClicks"`
 }
 
@@ -720,7 +734,8 @@ func TestRedesignUI(t *testing.T) {
 			"STAGES", "WARN_STATUSES", "absTime", "breakdownText", "clockTime", "compact",
 			"disclosure", "dur", "elapsedMeter", "empty", "h", "icon", "issueHref", "issueLabel",
 			"localDate", "num", "pager", "panel", "parseTime", "pill", "plural", "progressBar",
-			"raw", "ref", "s", "since", "stageLabel", "stageOf", "statusRank", "tag", "truncate",
+			"raw", "ref", "s", "since", "stageLabel", "stageOf", "statusRank", "statusText", "tag",
+			"truncate",
 		}
 		slices.Sort(wantExports)
 		if !slices.Equal(got.Exports, wantExports) {
@@ -860,6 +875,8 @@ func TestRedesignUI(t *testing.T) {
 				unknown: pillInfo("Unknown"),
 				empty: pillInfo(""),
 				extra: pillInfo("Dispatched", "pill-bare"),
+				paused: pillInfo("Paused"),
+				frozen: pillInfo("Frozen"),
 			};
 			i18n.setLocale("zh");
 			const stageLabelZh = {};
@@ -873,8 +890,22 @@ func TestRedesignUI(t *testing.T) {
 				withdrawn: pillInfo("Withdrawn"),
 				unknown: pillInfo("Unknown"),
 				extra: pillInfo("Dispatched", "pill-bare"),
+				paused: pillInfo("Paused"),
+				frozen: pillInfo("Frozen"),
 			};
+			const missingZh = Array.from(i18n.missingKeys()).filter((key) => key === "Paused" || key === "Frozen");
+			i18n.setLocale("en");
+			const tagInfo = (node) => ({
+				cls: node.className,
+				tone: node.dataset.tone || "",
+				text: node.textContent || "",
+				hasIcon: Boolean(node.querySelector("svg")),
+				role: node.getAttribute("role") || "",
+				label: node.getAttribute("aria-label") || "",
+				title: node.getAttribute("title") || "",
+			});
 			const tagNode = ui.tag("Now", "warn", "alert");
+			const labelledTag = ui.tag("5× usual", "warn", "clock", { label: "Unusually long (5× usual)" });
 			return {
 				stages,
 				warn,
@@ -884,12 +915,9 @@ func TestRedesignUI(t *testing.T) {
 				stageLabelZh,
 				pillsEn,
 				pillsZh,
-				tag: {
-					cls: tagNode.className,
-					tone: tagNode.dataset.tone || "",
-					text: tagNode.textContent || "",
-					hasIcon: Boolean(tagNode.querySelector("svg")),
-				},
+				missingZh,
+				tag: tagInfo(tagNode),
+				labelledTag: tagInfo(labelledTag),
 			};
 		})()`)
 
@@ -975,8 +1003,23 @@ func TestRedesignUI(t *testing.T) {
 		checkPill("zh withdrawn", got.PillsZh["withdrawn"], "pill", "withdrawn", "", "已撤回", false)
 		checkPill("zh unknown", got.PillsZh["unknown"], "pill", "other", "", "未知", false)
 		checkPill("zh extra", got.PillsZh["extra"], "pill pill-bare", "queued", "", "已派发", false)
-		if got.Tag.Cls != "tag" || got.Tag.Tone != "warn" || got.Tag.Text != "Now" || !got.Tag.HasIcon {
-			t.Errorf("tag info = %+v, want raw text with warn tone and icon", got.Tag)
+		checkPill("en paused", got.PillsEn["paused"], "pill", "other", "", "Paused", false)
+		checkPill("en frozen", got.PillsEn["frozen"], "pill", "other", "", "Frozen", false)
+		checkPill("zh paused", got.PillsZh["paused"], "pill", "other", "", "Paused", false)
+		checkPill("zh frozen", got.PillsZh["frozen"], "pill", "other", "", "Frozen", false)
+		if len(got.MissingZh) != 0 {
+			t.Errorf("pill looked up unknown statuses in the catalogue: missing keys %v", got.MissingZh)
+		}
+		if got.Tag.Cls != "tag" || got.Tag.Tone != "warn" || got.Tag.Text != "Now" || !got.Tag.HasIcon ||
+			got.Tag.Role != "" || got.Tag.Label != "" || got.Tag.Title != "" {
+			t.Errorf("tag info = %+v, want raw text with warn tone and icon and no name of its own", got.Tag)
+		}
+		wantLabelled := redesignUITagInfo{
+			Cls: "tag", Tone: "warn", Text: "5× usual", HasIcon: true,
+			Role: "img", Label: "Unusually long (5× usual)", Title: "Unusually long (5× usual)",
+		}
+		if got.LabelledTag != wantLabelled {
+			t.Errorf("labelled tag info = %+v, want %+v", got.LabelledTag, wantLabelled)
 		}
 	})
 
@@ -1002,6 +1045,12 @@ func TestRedesignUI(t *testing.T) {
 				compact1000: ui.compact(1000),
 				compact1250: ui.compact(1250),
 				compact9999: ui.compact(9999),
+				compact5278: ui.compact(5278),
+				compact10000: ui.compact(10000),
+				compact20000: ui.compact(20000),
+				compact123456: ui.compact(123456),
+				compactMillion: ui.compact(1000000),
+				compactYi: ui.compact(100000000),
 				pluralOne: ui.plural(1, "unit", "units"),
 				pluralMany: ui.plural(3, "unit", "units"),
 				durSeconds: ui.dur(45),
@@ -1033,7 +1082,9 @@ func TestRedesignUI(t *testing.T) {
 
 		wantEn := redesignUIFormatCase{
 			Num: "1,234,567", NumInvalid: "—", CompactBig: "7.3B", CompactZh: "7.3B", CompactSmall: "999",
-			Compact999: "999", Compact1000: "1.0K", Compact1250: "1.3K", Compact9999: "10.0K",
+			Compact999: "999", Compact1000: "1,000", Compact1250: "1,250", Compact9999: "9,999",
+			Compact5278: "5,278", Compact10000: "10.0K", Compact20000: "20.0K", Compact123456: "123K",
+			CompactMillion: "1.0M", CompactYi: "100M",
 			PluralOne: "1 unit", PluralMany: "3 units",
 			DurSeconds: "45s", DurMinutes: "18m", DurHourMin: "1h 20m", DurDays: "3d 4h",
 			LocalDate: "Dec 23", LocalInvalid: "—",
@@ -1049,6 +1100,8 @@ func TestRedesignUI(t *testing.T) {
 		wantZh := redesignUIFormatCase{
 			Num: "1,234,567", NumInvalid: "—", CompactBig: "73.0 亿", CompactZh: "72.9 亿", CompactSmall: "999",
 			Compact999: "999", Compact1000: "1,000", Compact1250: "1,250", Compact9999: "9,999",
+			Compact5278: "5,278", Compact10000: "1.0 万", Compact20000: "2.0 万", Compact123456: "12.3 万",
+			CompactMillion: "100 万", CompactYi: "1.0 亿",
 			PluralOne: "1 个单元", PluralMany: "3 个单元",
 			DurSeconds: "45 秒", DurMinutes: "18 分钟", DurHourMin: "1 小时 20 分", DurDays: "3 天 4 小时",
 			LocalDate: "12月23日", LocalInvalid: "—",
@@ -1080,6 +1133,7 @@ func TestRedesignUI(t *testing.T) {
 			const longItem = { issue: "acme/very-long-repository-name#9" };
 			const invalidItem = { issue: "not-an-issue" };
 			const singleCtx = { single: true };
+			const scopedCtx = { single: true, project: "acme/app" };
 			const multiCtx = { single: false };
 			const describe = (node) => {
 				const repo = node.querySelector(".ref-repo");
@@ -1109,6 +1163,8 @@ func TestRedesignUI(t *testing.T) {
 			const long = ui.ref(longItem, multiCtx);
 			const invalid = ui.ref(invalidItem, multiCtx);
 			const unlinked = ui.ref(item, multiCtx, { link: false });
+			const scopedSame = ui.ref(item, scopedCtx);
+			const scopedCross = ui.ref({ issue: "acme/web#7", title: "Elsewhere" }, scopedCtx);
 			document.body.appendChild(long);
 			const longInfo = describe(long);
 			const holder = ui.h("div", null);
@@ -1132,12 +1188,16 @@ func TestRedesignUI(t *testing.T) {
 					invalid: ui.issueLabel(invalidItem, multiCtx),
 					kindId: ui.issueLabel({ kind: "unit", id: 7 }, multiCtx),
 					bare: ui.issueLabel({}, multiCtx),
+					scopedSame: ui.issueLabel(item, scopedCtx),
+					scopedCross: ui.issueLabel({ issue: "acme/web#7" }, scopedCtx),
 				},
 				single: describe(single),
 				multi: describe(multi),
 				long: longInfo,
 				invalid: describe(invalid),
 				unlinked: describe(unlinked),
+				scopedSame: describe(scopedSame),
+				scopedCross: describe(scopedCross),
 				parentClicks,
 			};
 		})()`)
@@ -1151,6 +1211,7 @@ func TestRedesignUI(t *testing.T) {
 		wantLabels := map[string]string{
 			"single": "#12", "multi": "app#12", "long": "very-long-repository-name#9",
 			"invalid": "not-an-issue", "kindId": "unit 7", "bare": "item",
+			"scopedSame": "#12", "scopedCross": "web#7",
 		}
 		for key, want := range wantLabels {
 			if got.Labels[key] != want {
@@ -1185,6 +1246,17 @@ func TestRedesignUI(t *testing.T) {
 		if got.Unlinked.Tag != "span" || got.Unlinked.Cls != "ref" || got.Unlinked.Text != "app#12" ||
 			got.Unlinked.Href != "" || got.Unlinked.Title != wantFull || !got.Unlinked.HasRepo {
 			t.Errorf("unlinked ref = %+v", got.Unlinked)
+		}
+		if got.ScopedSame.Text != "#12" || got.ScopedSame.HasRepo ||
+			got.ScopedSame.Title != wantFull || got.ScopedSame.AriaLabel != wantFull {
+			t.Errorf("scoped same-project ref = %+v", got.ScopedSame)
+		}
+		if got.ScopedCross.Text != "web#7" || !got.ScopedCross.HasRepo ||
+			got.ScopedCross.RepoText != "web" ||
+			got.ScopedCross.Title != "acme/web#7 Elsewhere" ||
+			got.ScopedCross.AriaLabel != "acme/web#7 Elsewhere" ||
+			got.ScopedCross.Href != "https://github.com/acme/web/issues/7" {
+			t.Errorf("scoped cross-project ref = %+v", got.ScopedCross)
 		}
 		if got.ParentClicks != 0 {
 			t.Errorf("ref click bubbled to parent %d times, want 0", got.ParentClicks)
@@ -1269,7 +1341,7 @@ func TestRedesignUI(t *testing.T) {
 				got.ElapsedMeterRole, got.ElapsedFill, got.ElapsedLong, got.ElapsedMeterKids)
 		}
 		if got.NoUsualTitle != "没有平时用时：这一阶段的记录不满 5 次" ||
-			!strings.Contains(got.NoUsualText, "还没有平时用时") || got.NoUsualMeter {
+			!strings.Contains(got.NoUsualText, "无平时用时") || got.NoUsualMeter {
 			t.Errorf("no usual meter = title %q text %q meter %t", got.NoUsualTitle, got.NoUsualText, got.NoUsualMeter)
 		}
 		if got.NullElapsedText != "—" || got.NullElapsedClass != "muted" {
@@ -1406,6 +1478,55 @@ func TestRedesignUI(t *testing.T) {
 		}
 		if got.StaticInfo.Open || got.StaticInfo.BodyText != "Static body" {
 			t.Errorf("disclosure static body = %+v", got.StaticInfo)
+		}
+	})
+
+	t.Run("disclosure ignores toggles of details outside the document", func(t *testing.T) {
+		type toggleRecord struct {
+			Sets    []string `json:"sets"`
+			Toggles []bool   `json:"toggles"`
+			Body    string   `json:"body"`
+		}
+		got := homepageEval[struct {
+			Detached  toggleRecord `json:"detached"`
+			Connected toggleRecord `json:"connected"`
+		}](t, ctx, `(async () => {
+			const ui = await import("/shared/ui.js");
+			const sets = [];
+			const toggles = [];
+			const map = new Map([["detached", true], ["connected", false]]);
+			const store = {
+				get: (key, fallback) => map.has(key) ? map.get(key) : fallback,
+				set: (key, value) => { sets.push(key + "=" + value); map.set(key, value); },
+			};
+			const onToggle = (open) => toggles.push(open);
+			const body = () => ui.h("p", null, "Body");
+			const detached = ui.disclosure(store, "detached", "Summary", body, { onToggle });
+			await new Promise((resolve) => detached.addEventListener("toggle", resolve, { once: true }));
+			const detachedResult = {
+				sets: sets.splice(0),
+				toggles: toggles.splice(0),
+				body: detached.querySelector(".disclosure-body").textContent,
+			};
+			const connected = ui.disclosure(store, "connected", "Summary", body, { onToggle });
+			document.body.appendChild(connected);
+			const fired = new Promise((resolve) => connected.addEventListener("toggle", resolve, { once: true }));
+			connected.open = true;
+			await fired;
+			const connectedResult = {
+				sets: sets.splice(0),
+				toggles: toggles.splice(0),
+				body: connected.querySelector(".disclosure-body").textContent,
+			};
+			connected.remove();
+			return { detached: detachedResult, connected: connectedResult };
+		})()`)
+		if len(got.Detached.Sets) != 0 || len(got.Detached.Toggles) != 0 || got.Detached.Body != "Body" {
+			t.Errorf("toggle of a details element outside the document = %+v, want no state write and no onToggle", got.Detached)
+		}
+		if !slices.Equal(got.Connected.Sets, []string{"connected=true"}) ||
+			!slices.Equal(got.Connected.Toggles, []bool{true}) || got.Connected.Body != "Body" {
+			t.Errorf("toggle of a details element in the document = %+v, want the state written, onToggle(true) and the body", got.Connected)
 		}
 	})
 
@@ -1739,9 +1860,6 @@ type redesignRealHeaderResult struct {
 	HeaderOverflow          bool                        `json:"headerOverflow"`
 	UnknownDocumentOverflow bool                        `json:"unknownDocumentOverflow"`
 	UnknownHeaderOverflow   bool                        `json:"unknownHeaderOverflow"`
-	TopbarWrap              string                      `json:"topbarWrap"`
-	HeaderHeight            float64                     `json:"headerHeight"`
-	RowSpread               float64                     `json:"rowSpread"`
 	Controls                []redesignRealHeaderControl `json:"controls"`
 	FontIssues              []string                    `json:"fontIssues"`
 	TargetIssues            []string                    `json:"targetIssues"`
@@ -1755,22 +1873,35 @@ type redesignRealHeaderResult struct {
 	StatusTimeVisible       bool                        `json:"statusTimeVisible"`
 	StatusTimeClipped       bool                        `json:"statusTimeClipped"`
 	StatusTimeWidth         float64                     `json:"statusTimeWidth"`
+	Tools                   []redesignRealHeaderTool    `json:"tools"`
+	Header                  RedesignHeaderInvariants    `json:"header"`
+}
+
+type redesignRealHeaderTool struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Label      string   `json:"label"`
+	LabelShown bool     `json:"labelShown"`
+	ShownIcons []string `json:"shownIcons"`
+	Pressed    string   `json:"pressed"`
 }
 
 // assertRedesignRealHeaderLayout checks the actual rendered shell header at the
-// requested widths: one control row, readable fonts, operable targets, no
-// overlap/occlusion and no document or header overflow.
+// requested widths: the header invariants of RedesignHeaderInvariantsJS,
+// readable fonts, operable targets, the refresh button icons and short labels,
+// the brand, no occlusion and no overflow with a long status.
 func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []int) {
 	t.Helper()
 	for _, width := range widths {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
 			t.Fatalf("setting viewport %d: %v", width, err)
 		}
-		got := homepageEval[redesignRealHeaderResult](t, ctx, `(() => {
+		got := homepageEval[redesignRealHeaderResult](t, ctx, "(() => {"+RedesignHeaderInvariantsJS+`
 			const header = document.querySelector("header.topbar");
 			const status = document.getElementById("status");
+			const statusLabel = status.querySelector(".status-text");
 			const statusTime = document.getElementById("status-time");
-			const originalStatusText = status.textContent;
+			const originalStatusText = statusLabel.textContent;
 			const originalStatusState = status.getAttribute("data-state") || "";
 			const originalTimeText = statusTime.textContent;
 			const originalTimeTitle = statusTime.getAttribute("title");
@@ -1784,11 +1915,6 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 					rect.width > 0 && rect.height > 0;
 			});
 			const controls = visibleControls();
-			const centers = controls.map((element) => {
-				const rect = element.getBoundingClientRect();
-				return rect.top + rect.height / 2;
-			});
-			const rowSpread = centers.length > 0 ? Math.max(...centers) - Math.min(...centers) : 0;
 			const clipRectSet = (value) => Boolean(value && value !== "auto" && value !== "none");
 			const clippedByAncestor = (element) => {
 				let ancestor = element.parentElement;
@@ -1831,7 +1957,7 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 					targetIssues.push(key + ":" + rect.width + "x" + rect.height);
 				}
 				if (rect.left < 3.5 || rect.right > window.innerWidth - 3.5 ||
-					rect.top < 3.5 || rect.bottom > window.innerHeight - 3.5) {
+					rect.top < -0.5 || rect.bottom > window.innerHeight - 3.5) {
 					rectIssues.push(key + ":" + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]));
 				}
 				const clipped = clippedByAncestor(element);
@@ -1867,12 +1993,15 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			}
 			const sorted = controlInfo.slice().sort((a, b) => a.left - b.left);
 			const overlapIssues = [];
-			for (let i = 1; i < sorted.length; i += 1) {
-				const previous = sorted[i - 1];
-				const current = sorted[i];
-				if (previous.right > current.left + 0.75) {
-					overlapIssues.push(previous.key + "->" + current.key + ":" +
-						previous.right + ">" + current.left);
+			for (let i = 0; i < sorted.length; i += 1) {
+				for (let j = i + 1; j < sorted.length; j += 1) {
+					const first = sorted[i];
+					const second = sorted[j];
+					const sameRow = first.top < second.bottom - 0.75 && second.top < first.bottom - 0.75;
+					if (sameRow && first.right > second.left + 0.75) {
+						overlapIssues.push(first.key + "->" + second.key + ":" +
+							first.right + ">" + second.left);
+					}
 				}
 			}
 			const truncatedLinks = [];
@@ -1901,15 +2030,33 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 				statusTimeRect.right <= window.innerWidth - 3.5 && statusTimeRect.left >= 3.5 &&
 				statusTimeRect.top >= headerRect.top && statusTimeRect.bottom <= headerRect.bottom &&
 				statusTimeRect.left >= headerRect.left && statusTimeRect.right <= headerRect.right;
-			const style = getComputedStyle(header);
 			const documentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
 			const headerOverflow = header.scrollWidth > header.clientWidth + 1;
+			const tools = ["refresh-toggle", "refresh-now"].map((id) => {
+				const button = document.getElementById(id);
+				const label = button.querySelector(".tool-label");
+				const labelRect = label.getBoundingClientRect();
+				const labelStyle = getComputedStyle(label);
+				return {
+					id,
+					name: button.getAttribute("aria-label") || "",
+					label: (label.textContent || "").trim(),
+					labelShown: labelRect.width > 1 && labelRect.height > 1 && labelStyle.clipPath === "none" &&
+						!clipRectSet(labelStyle.clip),
+					shownIcons: Array.from(button.querySelectorAll(".tool-icon")).filter((icon) => {
+						const rect = icon.getBoundingClientRect();
+						return getComputedStyle(icon).display !== "none" && rect.width > 0 && rect.height > 0;
+					}).map((icon) => String(icon.className)),
+					pressed: button.getAttribute("aria-pressed") || "",
+				};
+			});
+			const invariants = headerInvariants();
 			const longName = "example/" + "very-long-unknown-project-name-".repeat(10);
 			status.setAttribute("data-state", "unknown-project");
-			status.textContent = "Project " + longName + " is not registered.";
+			statusLabel.textContent = "Project " + longName + " is not registered.";
 			const unknownDocumentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
 			const unknownHeaderOverflow = header.scrollWidth > header.clientWidth + 1;
-			status.textContent = originalStatusText;
+			statusLabel.textContent = originalStatusText;
 			if (originalStatusState) {
 				status.setAttribute("data-state", originalStatusState);
 			} else {
@@ -1926,9 +2073,6 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 				headerOverflow,
 				unknownDocumentOverflow,
 				unknownHeaderOverflow,
-				topbarWrap: style.flexWrap,
-				headerHeight: header.getBoundingClientRect().height,
-				rowSpread,
 				controls: controlInfo,
 				fontIssues,
 				targetIssues,
@@ -1942,6 +2086,8 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 				statusTimeVisible,
 				statusTimeClipped,
 				statusTimeWidth: statusTimeRect.width,
+				tools,
+				header: invariants,
 			};
 		})()`)
 		if got.DocumentOverflow || got.HeaderOverflow {
@@ -1951,9 +2097,8 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			t.Errorf("width %d long unknown project overflow: document %t header %t",
 				width, got.UnknownDocumentOverflow, got.UnknownHeaderOverflow)
 		}
-		if got.TopbarWrap != "nowrap" || got.RowSpread > 4 || got.HeaderHeight > 64 {
-			t.Errorf("width %d topbar = wrap %q control row spread %.1f height %.1f, want one row <=64px",
-				width, got.TopbarWrap, got.RowSpread, got.HeaderHeight)
+		for _, problem := range got.Header.Problems() {
+			t.Errorf("width %d header: %s", width, problem)
 		}
 		if len(got.FontIssues) != 0 {
 			t.Errorf("width %d header fonts below 12px: %v", width, got.FontIssues)
@@ -1984,13 +2129,24 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			t.Errorf("width %d status time visible %t clipped %t width %.1f, want visibly shown",
 				width, got.StatusTimeVisible, got.StatusTimeClipped, got.StatusTimeWidth)
 		}
-		wantControls := 10
-		if width > 760 {
-			wantControls = 11
+		for _, tool := range got.Tools {
+			if len(tool.ShownIcons) != 1 {
+				t.Errorf("width %d %s shows icons %v, want exactly one", width, tool.ID, tool.ShownIcons)
+			} else if tool.ID == "refresh-toggle" && tool.Pressed == "false" &&
+				!strings.Contains(tool.ShownIcons[0], "tool-icon-pause") {
+				t.Errorf("width %d running refresh toggle shows %q, want the pause icon", width, tool.ShownIcons[0])
+			}
+			if !tool.LabelShown {
+				t.Errorf("width %d %s short label %q is not shown", width, tool.ID, tool.Label)
+			}
+			if tool.Label == "" || !strings.Contains(tool.Name, tool.Label) || tool.Name == tool.Label {
+				t.Errorf("width %d %s accessible name %q, want a full name containing the short label %q",
+					width, tool.ID, tool.Name, tool.Label)
+			}
 		}
-		if len(got.Controls) != wantControls {
-			t.Errorf("width %d visible header controls = %d, want %d: %+v",
-				width, len(got.Controls), wantControls, got.Controls)
+		if len(got.Controls) != 11 {
+			t.Errorf("width %d visible header controls = %d, want 11 with the brand: %+v",
+				width, len(got.Controls), got.Controls)
 		}
 	}
 }
@@ -2001,6 +2157,89 @@ func TestRedesignUIHeaderLayout(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignModulePage(t, "UTC")
 	assertRedesignRealHeaderLayout(t, ctx, []int{360, 400, 520, 521, 760, 820, 1100, 1101, 1150, 1200, 1440})
+}
+
+// TestRedesignUIContentPadding checks the content margins: the demo's 12px
+// sides at 900px and below, and the desktop bottom margin at every width.
+func TestRedesignUIContentPadding(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModulePage(t, "UTC")
+	for _, width := range []int{360, 820, 900, 901, 1440} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", width, err)
+		}
+		got := homepageEval[[]string](t, ctx, `(() => {
+			const style = getComputedStyle(document.getElementById("content"));
+			return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
+		})()`)
+		want := []string{"16px", "24px", "72px", "24px"}
+		if width <= 900 {
+			want = []string{"12px", "12px", "72px", "12px"}
+		}
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("width %d content padding = %v, want %v", width, got, want)
+		}
+	}
+}
+
+// TestRedesignUIPanelHeadSegmented checks that a segmented control in a panel
+// head is as high as the demo's, 2px padding around a 13px line at 1.45, so the
+// panel head is as high as the demo's, and that its padding does not shrink at
+// narrow widths, while the header's language switch keeps its 32px targets.
+func TestRedesignUIPanelHeadSegmented(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModulePage(t, "UTC")
+	if ok := homepageEval[bool](t, ctx, `(async () => {
+		const ui = await import("/shared/ui.js");
+		const group = ui.h("span", { class: "segmented", role: "group", "aria-label": "Work layout" },
+			ui.h("button", { type: "button", class: "seg", "aria-pressed": "true" }, "Board"),
+			ui.h("button", { type: "button", class: "seg", "aria-pressed": "false" }, "Plan"));
+		const section = ui.panel("Board", { id: "segmented-probe", aside: group });
+		document.getElementById("content").appendChild(section);
+		return true;
+	})()`); !ok {
+		t.Fatal("failed to build the panel head fixture")
+	}
+	type probe struct {
+		Seg          float64   `json:"seg"`
+		Group        float64   `json:"group"`
+		Head         float64   `json:"head"`
+		Padding      []string  `json:"padding"`
+		LanguageSegs []float64 `json:"languageSegs"`
+	}
+	const demoSeg = 13*1.45 + 4
+	for _, width := range []int{1440, 1200, 900, 760, 360} {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
+			t.Fatalf("setting viewport %d: %v", width, err)
+		}
+		got := homepageEval[probe](t, ctx, `(() => {
+			const panel = document.getElementById("segmented-probe");
+			const seg = panel.querySelector(".seg");
+			const style = getComputedStyle(seg);
+			return {
+				seg: seg.getBoundingClientRect().height,
+				group: panel.querySelector(".segmented").getBoundingClientRect().height,
+				head: panel.querySelector(".panel-head").getBoundingClientRect().height,
+				padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft],
+				languageSegs: Array.from(document.querySelectorAll("#language .seg")).map((node) => node.getBoundingClientRect().height),
+			};
+		})()`)
+		if math.Abs(got.Seg-demoSeg) > 0.5 {
+			t.Errorf("width %d panel head segmented button height = %.2f, want the demo's %.2f", width, got.Seg, demoSeg)
+		}
+		if math.Abs(got.Group-(demoSeg+6)) > 0.5 || math.Abs(got.Head-(demoSeg+6)) > 0.5 {
+			t.Errorf("width %d segmented control %.2f and panel head %.2f, want the demo's %.2f",
+				width, got.Group, got.Head, demoSeg+6)
+		}
+		if strings.Join(got.Padding, " ") != "2px 10px 2px 10px" {
+			t.Errorf("width %d panel head segmented button padding = %v, want the base 2px 10px", width, got.Padding)
+		}
+		for _, height := range got.LanguageSegs {
+			if height < 32 {
+				t.Errorf("width %d header language button height = %.2f, want at least 32", width, height)
+			}
+		}
+	}
 }
 
 // TestRedesignUIHeaderScrollOffset verifies anchors and the skip link leave

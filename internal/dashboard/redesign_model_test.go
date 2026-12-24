@@ -57,8 +57,10 @@ func evaluateRedesignModelChecks(t *testing.T, ctx context.Context, body string)
     const b = JSON.stringify(expected);
     if (a !== b) failures.push(message + ": got " + a + ", expected " + b);
   };
-  const mod = await import("/redesign/model.js");
   const trainsMod = await import("/trains.js");
+  const trainsLoader = await import("/redesign/trains-loader.js");
+  await trainsLoader.loadTrains();
+  const mod = await import("/redesign/model.js");
 `
 	const suffix = `
   return { failures: failures, checks: checks };
@@ -268,7 +270,7 @@ const detailApp = trainsMod.normalizeTrainView({
   head: "h1", next_base: "b1", phase: "running",
   segments: [{
     id: 9, position: 1, kind: "fix", branch: "b", base: "ba", head: "h",
-    state: "queued", phase: "waiting", tag: "v1", requested_by: "eng",
+    state: "passed", phase: "waiting", tag: "v1", requested_by: "eng",
     accepted_at: iso(-120), age_seconds: 60,
     blocker: { reason: "conflict", detail: { a: 1 } }, failure: null,
   }],
@@ -592,6 +594,61 @@ eq(shelvedModel.attention.filter((item) => item.key === "shelved").map((item) =>
 `)
 }
 
+func TestRedesignTrainsLoaderFallbackAndDelegation(t *testing.T) {
+	ctx := openRedesignModelTestPage(t, "UTC")
+	got := homepageEval[struct {
+		BeforeFleet     map[string]string `json:"beforeFleet"`
+		BeforeView      map[string]string `json:"beforeView"`
+		BeforeDuration  string            `json:"beforeDuration"`
+		BeforeLandings  int               `json:"beforeLandings"`
+		Loaded          bool              `json:"loaded"`
+		SameModule      bool              `json:"sameModule"`
+		MatchesFleet    bool              `json:"matchesFleet"`
+		MatchesView     bool              `json:"matchesView"`
+		MatchesDuration bool              `json:"matchesDuration"`
+		MatchesLandings bool              `json:"matchesLandings"`
+	}](t, ctx, `(async () => {
+  const loader = await import("/redesign/trains-loader.js");
+  const fleetEntry = { phase: "running", paused: false, broken: false };
+  const view = { phase: "running", paused: null, breakage: null };
+  const report = { targets: [{ target: "main", landed: [{
+    segment_id: 1, tag: "v1", landed_at: "2026-12-20T11:00:00Z", duration_seconds: 90,
+  }] }] };
+  const beforeFleet = loader.fleetStatus(fleetEntry);
+  const beforeView = loader.trainViewStatus(view);
+  const beforeDuration = loader.formatTrainDuration(90);
+  const beforeLandings = loader.collectRecentLandings(report);
+  const mod = await loader.loadTrains();
+  const trains = await import("/trains.js");
+  const afterFleet = loader.fleetStatus(fleetEntry);
+  const afterView = loader.trainViewStatus(view);
+  const afterDuration = loader.formatTrainDuration(90);
+  const afterLandings = loader.collectRecentLandings(report);
+  return {
+    beforeFleet,
+    beforeView,
+    beforeDuration,
+    beforeLandings: beforeLandings.length,
+    loaded: Boolean(mod),
+    sameModule: mod === trains,
+    matchesFleet: JSON.stringify(afterFleet) === JSON.stringify(trains.fleetStatus(fleetEntry)),
+    matchesView: JSON.stringify(afterView) === JSON.stringify(trains.trainViewStatus(view)),
+    matchesDuration: afterDuration === trains.formatTrainDuration(90),
+    matchesLandings: JSON.stringify(afterLandings) === JSON.stringify(trains.collectRecentLandings(report)),
+  };
+})()`)
+	if got.BeforeFleet["key"] != "unknown" || got.BeforeFleet["label"] != "Disconnected" ||
+		got.BeforeView["key"] != "unknown" || got.BeforeView["label"] != "Disconnected" ||
+		got.BeforeDuration != "—" || got.BeforeLandings != 0 {
+		t.Errorf("unloaded fallback = fleet %v view %v duration %q landings %d, want safe neutral fallback",
+			got.BeforeFleet, got.BeforeView, got.BeforeDuration, got.BeforeLandings)
+	}
+	if !got.Loaded || !got.SameModule || !got.MatchesFleet || !got.MatchesView ||
+		!got.MatchesDuration || !got.MatchesLandings {
+		t.Errorf("loaded delegation = %+v, want loaded module delegation to trains.js", got)
+	}
+}
+
 func TestRedesignModelObserveAttentionAndActivity(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignModelTestPage(t, "UTC")
@@ -600,7 +657,7 @@ const observed = mod.buildModel(raw, "", observe, {});
 eq(observed.trains.map((group) => group.project), ["example/app", "example/web"], "train groups by project");
 const appGroup = observed.trains[0];
 const webGroup = observed.trains[1];
-eq(Object.keys(appGroup).sort(), ["project", "targets", "landings", "reportErrors", "fleetError", "reportError", "stale", "unavailable", "updatedAt"].sort(), "train group fields");
+eq(Object.keys(appGroup).sort(), ["project", "targets", "landings", "landingsTotal", "reportErrors", "fleetError", "reportError", "stale", "unavailable", "updatedAt"].sort(), "train group fields");
 eq([appGroup.fleetError, appGroup.reportError, appGroup.stale, appGroup.unavailable, appGroup.updatedAt], ["", "", true, false, "2026-12-20T11:59:00Z"], "train group state");
 eq(appGroup.targets.map((target) => target.target), ["main", "release/1", "paused", "broken", "failed"], "target order");
 const mainTarget = appGroup.targets[0];
@@ -618,10 +675,11 @@ eq(brokenTarget.status, { key: "broken", label: "Broken", tone: "critical" }, "b
 eq(failedTarget.status, { key: "failed", label: "Failed", tone: "critical" }, "failed status");
 eq([brokenTarget.busy, failedTarget.busy], [true, false], "busy flags");
 eq(appGroup.landings.length, 5, "recent landings capped at five");
+eq(appGroup.landingsTotal, 7, "landings total counts raw report window before cap");
 eq(appGroup.landings, trainsMod.collectRecentLandings(reportApp), "landings reuse trains.js");
 eq(appGroup.landings[0], { target: "main", segment_id: 6, tag: "t6", landed_at: iso(-60), duration_seconds: 65 }, "first landing");
 eq(appGroup.reportErrors, [{ target: "main", cause: "boom" }, { target: "release/1", cause: "" }], "report errors preserved");
-eq([webGroup.targets, webGroup.landings, webGroup.fleetError, webGroup.reportError, webGroup.stale, webGroup.unavailable, webGroup.updatedAt], [[], [], "Request timed out", "Recent landings unavailable: unavailable", true, false, ""], "failed project group");
+eq([webGroup.targets, webGroup.landings, webGroup.landingsTotal, webGroup.fleetError, webGroup.reportError, webGroup.stale, webGroup.unavailable, webGroup.updatedAt], [[], [], 0, "Request timed out", "Recent landings unavailable: unavailable", true, false, ""], "failed project group");
 
 const failedFetch = clone(observe);
 failedFetch["example/app"].fleetError = "Train status unavailable: boom";
@@ -645,7 +703,7 @@ const emptyObserve = {
 };
 const emptyModel = mod.buildModel(raw, "example/app", emptyObserve, {});
 const emptyGroup = emptyModel.trains[0];
-eq([emptyGroup.targets, emptyGroup.landings, emptyGroup.reportErrors, emptyGroup.fleetError, emptyGroup.reportError, emptyGroup.stale, emptyGroup.unavailable], [[], [], [], "", "", false, true], "unavailable empty observe");
+eq([emptyGroup.targets, emptyGroup.landings, emptyGroup.landingsTotal, emptyGroup.reportErrors, emptyGroup.fleetError, emptyGroup.reportError, emptyGroup.stale, emptyGroup.unavailable], [[], [], 0, [], "", "", false, true], "unavailable empty observe");
 check(!emptyModel.attention.some((item) => item.key.startsWith("train-")), "empty observe has no train attention");
 
 const attentionRaw = clone(raw);
@@ -859,7 +917,7 @@ func TestRedesignModelSourceBoundaries(t *testing.T) {
 	}
 	for _, want := range []string{
 		`from "/shared/time.js"`,
-		`from "/trains.js"`,
+		`from "./trains-loader.js"`,
 		`from "/shared/ui.js"`,
 	} {
 		if !strings.Contains(source, want) {
@@ -880,4 +938,119 @@ func TestRedesignModelSourceBoundaries(t *testing.T) {
 			t.Errorf("redesign/model.js missing export %q", want)
 		}
 	}
+}
+
+// redesignTimeCountModule stands in for /shared/time.js on the time counting
+// page: it re-exports the real module and records every parseTime argument.
+const redesignTimeCountModule = `import * as real from "/shared/time-real.js";
+export * from "/shared/time-real.js";
+export function parseTime(value) {
+  (globalThis.__timeParses || (globalThis.__timeParses = [])).push(value);
+  return real.parseTime(value);
+}
+`
+
+// openRedesignModelTimeCountPage serves the embedded web files from a blank
+// page like openRedesignModelTestPage, with /shared/time.js replaced by
+// redesignTimeCountModule and the real module at /shared/time-real.js.
+func openRedesignModelTimeCountPage(t *testing.T) context.Context {
+	t.Helper()
+	realTime := readSharedWebFile(t, "shared/time.js")
+	files := http.FileServerFS(WebFS())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/blank":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, "<!doctype html><html lang=\"en\"><body></body></html>")
+		case "/shared/time.js":
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = io.WriteString(w, redesignTimeCountModule)
+		case "/shared/time-real.js":
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = io.WriteString(w, realTime)
+		default:
+			files.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	ctx := browser.New(t)
+	setHomepageBrowserTimezone(t, ctx, "UTC")
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/blank")); err != nil {
+		t.Fatalf("failed to open blank time counting page: %v", err)
+	}
+	return ctx
+}
+
+// TestRedesignModelTimeCache checks that building the model keeps parsed time
+// strings across builds: a second build from the same time strings parses none
+// of them again, a changed string is parsed alone, the cache holds up to 20,000
+// strings and is cleared when one more arrives, and every result equals the
+// uncached parser's for valid, odd, invalid and non-string values.
+func TestRedesignModelTimeCache(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModelTimeCountPage(t)
+	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
+const time = await import("/shared/time-real.js");
+const parsed = () => (globalThis.__timeParses || []).filter((value) => typeof value === "string");
+const build = (input) => {
+  globalThis.__timeParses = [];
+  const model = mod.buildModel(clone(input), "", {}, { now: nowMs });
+  return { model, parses: parsed() };
+};
+
+const first = build(raw);
+check(first.parses.length > 0, "the first build parses the time strings of the response");
+const known = new Set(first.parses);
+eq(known.size, first.parses.length, "the first build parses each distinct time string once");
+eq(build(raw).parses, [], "a second build from the same time strings parses none of them again");
+const changed = clone(raw);
+changed.decisions[0].at = "2026-12-20T11:58:00.250Z";
+eq(build(changed).parses, ["2026-12-20T11:58:00.250Z"], "a changed time string is parsed alone");
+known.add("2026-12-20T11:58:00.250Z");
+
+const limit = 20000;
+const decisionsAt = (times) => ({
+  now: times[0],
+  projects: ["p"],
+  waiting: [],
+  active: { tasks: [], units: [] },
+  anomalies: [],
+  stats: [],
+  finished: [],
+  sessions: [],
+  decisions: times.slice(1).map((at, index) => ({
+    project: "p", id: index + 1, source: "user", question: "Q", options: [], choice: "C",
+    reason: "", undo: "", by: "u", at, corrected_at: null, item: null, category: "user",
+    dismiss_anomaly_ids: [],
+  })),
+});
+const fresh = (count, base) => Array.from({ length: count }, (_, index) =>
+  new Date(Date.UTC(2031, 0, 1) + (base + index) * 1000).toISOString());
+const fill = fresh(limit - known.size, 0);
+eq(build(decisionsAt(fill)).parses.length, fill.length, "new strings up to the limit are parsed once");
+eq(build(decisionsAt(fill)).parses, [], "the cache holds the limit of strings");
+const over = [...fill, fresh(1, limit)[0]];
+eq(build(decisionsAt(over)).parses, [over[over.length - 1]], "one string beyond the limit is parsed");
+eq(build(decisionsAt(fill)).parses.length, fill.length, "the string beyond the limit cleared the cache");
+
+const inputs = [
+  "2026-12-20T12:00:00Z", "2026-12-20T12:00:00.123456789Z", "2026-12-20T20:00:00+08:00",
+  "2026-12-20t12:00:00z", "2024-02-29T00:00:00Z", "2026-12-20T12:00:00.5-05:30",
+  " 2026-12-20T12:00:00Z", "2026-12-20T12:00Z", "2026-12-20T12:00:00+0800",
+  "2026-12-20T12:00:00.1234567890Z", "2026-12-31T23:59:60Z", "2026-02-29T00:00:00Z",
+  "2026-13-01T00:00:00Z", "2026-12-20T24:00:00Z", "2026-12-20T12:00:00+24:00",
+  "2026-12-20 12:00:00Z", "not-a-time", "", null, undefined, 0, 1767225600000, {}, [],
+];
+const oddRaw = decisionsAt(["2026-12-20T12:00:00Z", ...inputs]);
+for (const round of ["first", "cached"]) {
+  const model = build(oddRaw).model;
+  const got = model.decisions.map((decision) => decision.atMs);
+  const want = inputs.map((value) => time.parseTime(value));
+  eq(got.length, want.length, round + " build keeps every decision");
+  for (let index = 0; index < inputs.length; index += 1) {
+    check(Object.is(got[index], want[index]),
+      round + " build parses " + JSON.stringify(inputs[index]) + " as " + want[index] + ", got " + got[index]);
+  }
+}
+`)
 }

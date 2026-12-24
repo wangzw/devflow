@@ -1,21 +1,14 @@
-// View registry. Each entry is replaced by its view work item (#754-#757).
-// The empty entries carry the four stable keys and English message-key labels
-// so the header can navigate and write the address before views exist.
+// View registry. An entry marked placeholder keeps its stable key and English
+// message-key label and renders nothing until its view replaces it.
+
+import { nowView } from "./views/now.js";
 
 export const VIEWS = [
-  {
-    key: "now",
-    label: "Now",
-    badge() {
-      return null;
-    },
-    blocks() {
-      return [];
-    },
-  },
+  nowView,
   {
     key: "work",
     label: "Work",
+    placeholder: true,
     badge() {
       return null;
     },
@@ -26,6 +19,7 @@ export const VIEWS = [
   {
     key: "audit",
     label: "Audit",
+    placeholder: true,
     badge() {
       return null;
     },
@@ -36,6 +30,7 @@ export const VIEWS = [
   {
     key: "stats",
     label: "Stats",
+    placeholder: true,
     badge() {
       return null;
     },

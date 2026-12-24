@@ -4,6 +4,7 @@
 // the live document.
 
 const BLOCK_KEY = "data-block-key";
+const GROUP_KEY = "data-block-group";
 const RENDER_KEY = "data-render-key";
 const FOCUS_KEY = "data-focus-key";
 const STATE_KEY = "data-state-key";
@@ -77,6 +78,15 @@ export function createUiStore(initial) {
   };
 }
 
+/**
+ * Creates the renderer of options.root in options.document; it throws without
+ * either. Its render(view, model, ctx, hooks) rebuilds the blocks whose
+ * signatures changed, commits them in place and keeps focus, open state,
+ * scroll positions and the selection. It returns { ok, changed }, or
+ * { ok: false, changed: false, error } with the DOM left as it was.
+ * hooks.beforeCommit runs after the page state is read and before the commit,
+ * and only when something is committed.
+ */
 export function createRenderer(options) {
   const opts = options && typeof options === "object" ? options : {};
   const doc = opts.document || (typeof document !== "undefined" ? document : null);
@@ -129,8 +139,14 @@ export function createRenderer(options) {
         if (target !== node) {
           parent.insertBefore(node, target);
         }
-      } else if (node.parentNode === parent) {
-        parent.removeChild(node);
+        return;
+      }
+      if (node.parentNode) {
+        node.parentNode.removeChild(node);
+      }
+      if (oldParent) {
+        const target = oldParent.childNodes[Math.min(oldIndex, oldParent.childNodes.length)] || null;
+        oldParent.insertBefore(node, target);
       }
     });
   }
@@ -710,19 +726,33 @@ export function createRenderer(options) {
 
   function collectBlocks() {
     const blocks = new Map();
+    const groups = new Map();
     const all = [];
-    for (const child of Array.from(root.children)) {
-      const key = child.getAttribute(BLOCK_KEY);
+    const collect = (node) => {
+      const key = node.getAttribute(BLOCK_KEY);
       if (!key) {
-        continue;
+        return;
       }
-      all.push(child);
+      all.push(node);
       if (!blocks.has(key)) {
         blocks.set(key, []);
       }
-      blocks.get(key).push(child);
+      blocks.get(key).push(node);
+    };
+    for (const child of Array.from(root.children)) {
+      const group = child.getAttribute(GROUP_KEY);
+      if (group !== null) {
+        if (!groups.has(group)) {
+          groups.set(group, child);
+        }
+        for (const nested of Array.from(child.children)) {
+          collect(nested);
+        }
+        continue;
+      }
+      collect(child);
     }
-    return { blocks, all };
+    return { blocks, all, groups };
   }
 
   function normalizedDescriptors(value) {
@@ -750,7 +780,8 @@ export function createRenderer(options) {
       if (typeof build !== "function") {
         throw new Error(`Block ${key} build must be a function`);
       }
-      return { key, signature, build };
+      const group = typeof entry.group === "string" ? entry.group : "";
+      return { key, signature, build, group };
     });
   }
 
@@ -951,18 +982,17 @@ export function createRenderer(options) {
         }
       }
     }
+    // Positions are read before the commit; reading them back here would lay
+    // out the whole committed page. A container that was not scrolled is at
+    // the start whether it was kept, moved or rebuilt, so it needs no write.
     for (const node of root.querySelectorAll(`[${SCROLL_KEY}]`)) {
       const key = node.getAttribute(SCROLL_KEY);
       const position = key ? saved.scroll.get(key) : null;
-      if (!position) {
+      if (!position || (position.left === 0 && position.top === 0)) {
         continue;
       }
-      if (node.scrollLeft !== position.left) {
-        node.scrollLeft = position.left;
-      }
-      if (node.scrollTop !== position.top) {
-        node.scrollTop = position.top;
-      }
+      node.scrollLeft = position.left;
+      node.scrollTop = position.top;
     }
     if (saved.focusKey) {
       for (const node of root.querySelectorAll(`[${FOCUS_KEY}]`)) {
@@ -1092,54 +1122,121 @@ export function createRenderer(options) {
     }
   }
 
+  function createGroupNode(name) {
+    const node = doc.createElement("div");
+    node.className = "block-group";
+    node.setAttribute(GROUP_KEY, name);
+    return node;
+  }
+
   function commitBlocks(spec) {
-    const { switching, descriptors, built, existing, existingAll, undo, listeners } = spec;
-    if (switching) {
-      const nodes = descriptors
-        .map((desc) => built.get(desc.key).node)
-        .filter((node) => node !== null);
-      for (const node of existingAll) {
-        removeNode(root, node, undo);
-      }
-      placeInOrder(root, nodes, undo);
-      return;
-    }
-    const usedExisting = new Set();
-    const finalNodes = [];
+    const { switching, descriptors, built, existing, existingAll, existingGroups, undo, listeners } = spec;
+    const groupNames = [];
+    const seenGroups = new Set();
     for (const desc of descriptors) {
-      const entry = built.get(desc.key);
-      const old = existing.get(desc.key) || null;
-      if (entry.unchanged) {
-        if (old) {
-          usedExisting.add(old);
-          finalNodes.push(old);
+      if (desc.group !== "" && !seenGroups.has(desc.group)) {
+        seenGroups.add(desc.group);
+        groupNames.push(desc.group);
+      }
+    }
+    const groupNodes = new Map();
+    for (const name of groupNames) {
+      groupNodes.set(name, existingGroups.get(name) || createGroupNode(name));
+    }
+    const finalByParent = new Map();
+    const finalFor = new Map();
+    const placeFinal = (parent, descriptorKey, node) => {
+      if (!node) {
+        return;
+      }
+      finalFor.set(descriptorKey, node);
+      if (!finalByParent.has(parent)) {
+        finalByParent.set(parent, []);
+      }
+      finalByParent.get(parent).push(node);
+    };
+    const usedExisting = new Set();
+    if (switching) {
+      for (const node of existingAll) {
+        const parent = node.parentNode;
+        if (parent) {
+          removeNode(parent, node, undo);
+        }
+      }
+      for (const group of existingGroups.values()) {
+        if (group.parentNode === root) {
+          removeNode(root, group, undo);
+        }
+      }
+      for (const desc of descriptors) {
+        const entry = built.get(desc.key);
+        if (!entry || !entry.node) {
+          continue;
+        }
+        const parent = desc.group !== "" ? groupNodes.get(desc.group) : root;
+        placeFinal(parent, desc.key, entry.node);
+      }
+    } else {
+      for (const desc of descriptors) {
+        const entry = built.get(desc.key);
+        const old = existing.get(desc.key) || null;
+        const parent = desc.group !== "" ? groupNodes.get(desc.group) : root;
+        if (entry.unchanged) {
+          if (old) {
+            usedExisting.add(old);
+            placeFinal(parent, desc.key, old);
+          }
+          continue;
+        }
+        const node = entry.node;
+        if (node && old) {
+          if (listeners && listeners.reuse && compatible(old, node)) {
+            usedExisting.add(old);
+            patchNode(old, node, undo, listeners);
+            placeFinal(parent, desc.key, old);
+          } else {
+            placeFinal(parent, desc.key, node);
+          }
+        } else if (node) {
+          placeFinal(parent, desc.key, node);
+        }
+      }
+      for (const node of existingAll) {
+        if (usedExisting.has(node)) {
+          continue;
+        }
+        const parent = node.parentNode;
+        if (parent) {
+          removeNode(parent, node, undo);
+        }
+      }
+    }
+    for (const [name, group] of existingGroups) {
+      const keep = groupNodes.get(name) === group;
+      if (!keep && group.parentNode === root) {
+        removeNode(root, group, undo);
+      }
+    }
+    for (const group of groupNodes.values()) {
+      placeInOrder(group, finalByParent.get(group) || [], undo);
+    }
+    const rootNodes = [];
+    const addedGroups = new Set();
+    for (const desc of descriptors) {
+      if (desc.group === "") {
+        const node = finalFor.get(desc.key);
+        if (node) {
+          rootNodes.push(node);
         }
         continue;
       }
-      const node = entry.node;
-      if (node && old) {
-        usedExisting.add(old);
-        if (listeners && listeners.reuse && compatible(old, node)) {
-          patchNode(old, node, undo, listeners);
-          finalNodes.push(old);
-        } else {
-          insertBefore(root, node, old, undo);
-          removeNode(root, old, undo);
-          finalNodes.push(node);
-        }
-      } else if (node) {
-        finalNodes.push(node);
-      } else if (old) {
-        usedExisting.add(old);
-        removeNode(root, old, undo);
+      const group = groupNodes.get(desc.group);
+      if (group && !addedGroups.has(desc.group)) {
+        addedGroups.add(desc.group);
+        rootNodes.push(group);
       }
     }
-    for (const node of existingAll) {
-      if (!usedExisting.has(node)) {
-        removeNode(root, node, undo);
-      }
-    }
-    placeInOrder(root, finalNodes, undo);
+    placeInOrder(root, rootNodes, undo);
   }
 
   function dispatchCommit() {
@@ -1152,7 +1249,7 @@ export function createRenderer(options) {
     doc.dispatchEvent(new EventCtor("devflow:render-commit", { bubbles: true }));
   }
 
-  function render(view, model, ctx) {
+  function render(view, model, ctx, hooks = {}) {
     if (!view || typeof view !== "object" || typeof view.blocks !== "function") {
       return failure(new Error("Invalid view: blocks function required"));
     }
@@ -1166,7 +1263,7 @@ export function createRenderer(options) {
     } catch (error) {
       return failure(error);
     }
-    const { blocks: existingByKeyList, all: existingAll } = collectBlocks();
+    const { blocks: existingByKeyList, all: existingAll, groups: existingGroups } = collectBlocks();
     const existing = new Map();
     for (const [key, list] of existingByKeyList) {
       existing.set(key, list[0]);
@@ -1213,7 +1310,19 @@ export function createRenderer(options) {
     const undo = [];
     const listeners = { capture, applied: appliedListeners, reuse: Boolean(capture) };
     try {
-      commitBlocks({ switching, descriptors, built, existing, existingAll, undo, listeners });
+      if (hooks && typeof hooks.beforeCommit === "function") {
+        hooks.beforeCommit();
+      }
+      commitBlocks({
+        switching,
+        descriptors,
+        built,
+        existing,
+        existingAll,
+        existingGroups,
+        undo,
+        listeners,
+      });
       restoreState(snapshot);
     } catch (error) {
       for (let i = undo.length - 1; i >= 0; i -= 1) {

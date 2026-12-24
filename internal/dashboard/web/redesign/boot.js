@@ -10,9 +10,12 @@
 
   function setIncomplete() {
     const status = document.getElementById("status");
-    if (status !== null) {
+    const label = status !== null ? status.querySelector(".status-text") : null;
+    if (label !== null) {
+      const message = i18n !== null ? i18n.t(INCOMPLETE_MESSAGE) : INCOMPLETE_MESSAGE;
       status.dataset.state = "incomplete";
-      status.textContent = i18n !== null ? i18n.t(INCOMPLETE_MESSAGE) : INCOMPLETE_MESSAGE;
+      label.textContent = message;
+      status.title = message;
     }
     scheduleReload();
   }

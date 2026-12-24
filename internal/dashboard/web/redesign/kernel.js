@@ -4,16 +4,8 @@
 
 import { applyDocumentLanguage, locale, onLocale, setLocale, t } from "/shared/i18n.js";
 import { absTime } from "/shared/time.js";
-import { dur } from "/shared/ui.js";
-import {
-  TRAINS_UNAVAILABLE_MESSAGE,
-  normalizeFleetView,
-  normalizeReportView,
-  normalizeTrainView,
-  requestObserveFleet,
-  requestObserveReport,
-  requestObserveTrain,
-} from "/trains.js";
+import { dur, num } from "/shared/ui.js";
+import { TRAINS_UNAVAILABLE_MESSAGE, loadTrains } from "./trains-loader.js";
 import { buildModel } from "./model.js";
 import { createRenderer, createUiStore, stableSignature } from "./patch.js";
 import { VIEWS } from "./views.js";
@@ -23,6 +15,8 @@ const CLOCK_MS = 1000;
 const TIMEOUT_MS = 10000;
 const PROJECT_LINK_LIMIT = 4;
 const NARROW_PROJECT_WIDTH = 760;
+// At this width and below the status and tools always take a row of their own.
+const TOOLS_OWN_ROW_WIDTH = 900;
 // Header project links need a comfortable minimum budget; below it use the
 // select so platform font metric differences cannot force overlap.
 const PROJECT_LINK_MIN_BUDGET = 280;
@@ -155,7 +149,32 @@ export function createController(options = {}) {
     throw new Error("createController requires #content");
   }
   const renderer = createRenderer({ root: contentRoot, document: doc, window: win });
-  const ui = createUiStore();
+  const uiStore = createUiStore();
+  // Changing page state, such as a pager page or an open row, renders the
+  // active view again, so what the change reveals is built from the current
+  // model instead of the closures of the block's last build.
+  const ui = Object.freeze({
+    get(key, fallback) {
+      return uiStore.get(key, fallback);
+    },
+    has(key) {
+      return uiStore.has(key);
+    },
+    set(key, value) {
+      const changed = !uiStore.has(key) || !Object.is(uiStore.get(key), value);
+      uiStore.set(key, value);
+      if (changed) {
+        renderUiChange();
+      }
+    },
+    delete(key) {
+      const removed = uiStore.delete(key);
+      if (removed) {
+        renderUiChange();
+      }
+      return removed;
+    },
+  });
 
   const state = {
     project: "",
@@ -180,9 +199,18 @@ export function createController(options = {}) {
   let dashboardInFlight = null;
   let dashboardRequest = null;
   let requestEpoch = 0;
+  let lastDashboardText = null;
+  let lastDashboardProject = "";
+  let lastDashboardRaw = null;
   let observeInFlight = null;
   let observeEpoch = 0;
+  let activeRenderBatch = null;
+  let renderDepth = 0;
+  let uiRenderQueued = false;
+  const modelInputs = new WeakMap();
   let unsubscribeLocale = null;
+  let headerObserver = null;
+  let headerOffset = "";
   const detailInFlight = new Map();
   const observeControllers = new Set();
   const listeners = [];
@@ -503,14 +531,14 @@ export function createController(options = {}) {
       ui,
       locale: locale(),
       lastSeen: state.lastSeen,
-      navigate(viewKey, anchor) {
-        navigate(viewKey, anchor);
+      navigate(viewKey, anchor, options) {
+        navigate(viewKey, anchor, options);
       },
       rerender() {
         if (stopped) {
           return;
         }
-        renderViews({ header: false });
+        renderViews({ header: false, reuseModel: true });
       },
       refreshNow() {
         return refreshNow();
@@ -521,8 +549,104 @@ export function createController(options = {}) {
     });
   }
 
+  // The observe state a model is built from, as values compared one by one.
+  function observeInputs() {
+    const values = [];
+    for (const project of Object.keys(state.observe)) {
+      const entry = state.observe[project];
+      values.push(project, entry.fleet, entry.report, entry.fleetError, entry.reportError,
+        entry.updatedAt, entry.stale, entry.unavailable);
+      for (const target of Object.keys(entry.details)) {
+        values.push("detail", target, entry.details[target]);
+      }
+      for (const target of Object.keys(entry.detailErrors)) {
+        values.push("error", target, entry.detailErrors[target]);
+      }
+      for (const target of Object.keys(entry.loading)) {
+        values.push("loading", target, entry.loading[target]);
+      }
+    }
+    return values;
+  }
+
   function buildCurrentModel(raw) {
-    return buildModel(raw, state.project, derivedObserveState(), { now: now() });
+    const model = buildModel(raw, state.project, derivedObserveState(), { now: now() });
+    modelInputs.set(model, {
+      raw,
+      project: state.project,
+      observe: observeInputs(),
+    });
+    return model;
+  }
+
+  // The observe error texts of the train groups are the only texts a model
+  // holds in the current language. After a language switch the model keeps
+  // every other part and only the groups whose errors read differently are
+  // copied with the errors in the new language.
+  function relocalizedModel(model) {
+    if (!isObject(model) || !Array.isArray(model.trains) || model.trains.length === 0) {
+      return model;
+    }
+    const observe = derivedObserveState();
+    const entryFor = (project) => {
+      const name = String(project).toLowerCase();
+      const key = Object.keys(observe).find((candidate) => candidate.toLowerCase() === name);
+      return key === undefined ? null : observe[key];
+    };
+    let changed = false;
+    const trains = model.trains.map((group) => {
+      const entry = isObject(group) ? entryFor(group.project) : null;
+      if (entry === null) {
+        return group;
+      }
+      let targetsChanged = false;
+      const targets = Array.isArray(group.targets)
+        ? group.targets.map((target) => {
+          const detailError = hasOwn(entry.detailErrors, target.target) ? entry.detailErrors[target.target] : "";
+          if (detailError === target.detailError) {
+            return target;
+          }
+          targetsChanged = true;
+          return { ...target, detailError };
+        })
+        : group.targets;
+      if (!targetsChanged && entry.fleetError === group.fleetError && entry.reportError === group.reportError) {
+        return group;
+      }
+      changed = true;
+      return {
+        ...group,
+        fleetError: entry.fleetError,
+        reportError: entry.reportError,
+        targets: targetsChanged ? targets : group.targets,
+      };
+    });
+    if (!changed) {
+      return model;
+    }
+    const next = { ...model, trains };
+    modelInputs.set(next, modelInputs.get(model));
+    return next;
+  }
+
+  // The model of the last render while nothing it was built from has changed.
+  // The language is not one of its inputs: a language switch relocalizes the
+  // observe errors of the last model instead.
+  function reusableModel() {
+    const inputs = state.model ? modelInputs.get(state.model) : undefined;
+    if (inputs === undefined || inputs.raw !== state.raw || inputs.project !== state.project) {
+      return null;
+    }
+    const observe = observeInputs();
+    if (observe.length !== inputs.observe.length) {
+      return null;
+    }
+    for (let index = 0; index < observe.length; index += 1) {
+      if (!Object.is(observe[index], inputs.observe[index])) {
+        return null;
+      }
+    }
+    return state.model;
   }
 
   function renderNotice(kind) {
@@ -562,7 +686,7 @@ export function createController(options = {}) {
     };
     const raw = isObject(state.raw) ? state.raw : {};
     const model = buildCurrentModel(raw);
-    return renderer.render(noticeView, model, makeCtx(model));
+    return renderContent(noticeView, model, makeCtx(model));
   }
 
   // ---- header, status and title --------------------------------------------
@@ -595,7 +719,6 @@ export function createController(options = {}) {
   }
 
   function projectNavMetrics() {
-    const width = Number(win && win.innerWidth);
     let gap = 2;
     const container = doc.getElementById("projects");
     if (container && typeof win.getComputedStyle === "function") {
@@ -621,26 +744,10 @@ export function createController(options = {}) {
       if (style.fontFamily) {
         fontFamily = style.fontFamily;
       }
-    } else if (Number.isFinite(width)) {
-      // Fallback values mirror the breakpoints in style.css.
-      if (width <= 520) {
-        fontSize = 12;
-        paddingX = 8;
-      } else if (width <= 760) {
-        fontSize = 12;
-        paddingX = 10;
-      } else if (width <= 1200) {
-        fontSize = 12;
-        paddingX = 14;
-      } else {
-        fontSize = 13;
-        paddingX = 20;
-      }
-      if (doc.body && typeof win.getComputedStyle === "function") {
-        const bodyFont = win.getComputedStyle(doc.body).fontFamily;
-        if (bodyFont) {
-          fontFamily = bodyFont;
-        }
+    } else if (doc.body && typeof win.getComputedStyle === "function") {
+      const bodyFont = win.getComputedStyle(doc.body).fontFamily;
+      if (bodyFont) {
+        fontFamily = bodyFont;
       }
     }
     return { gap, fontSize, paddingX, fontFamily };
@@ -718,34 +825,104 @@ export function createController(options = {}) {
     }
   }
 
+  function hasClass(node, name) {
+    return String((node && node.className) || "").split(/\s+/).includes(name);
+  }
+
+  function statusReserve(header) {
+    const style = win.getComputedStyle(header);
+    let width = 0;
+    for (const name of ["--status-reserve", "--status-dot-size", "--status-dot-gap"]) {
+      const value = parseFloat(style.getPropertyValue(name));
+      width += Number.isFinite(value) ? value : 0;
+    }
+    return width;
+  }
+
+  // The width the tools take when the header lays out its rows: the status
+  // line counts its reserve, whatever the status says.
+  function toolsBasisWidth(header, tools) {
+    const style = win.getComputedStyle(tools);
+    const gap = parseFloat(style.columnGap || style.gap || "") || 0;
+    let width = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) +
+      (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
+    let count = 0;
+    for (const child of tools.children ? Array.from(tools.children) : []) {
+      if (win.getComputedStyle(child).display === "none") {
+        continue;
+      }
+      count += 1;
+      width += hasClass(child, "status-line") ? statusReserve(header) : child.getBoundingClientRect().width;
+    }
+    return width + gap * Math.max(0, count - 1);
+  }
+
+  // The visible parts of the header with the widths they take when the header
+  // lays out its rows: the select counts its flex basis before it grows into
+  // the room left, and the tools count the status reserve.
+  function headerRowParts(header) {
+    const headerStyle = win.getComputedStyle(header);
+    const paddingLeft = parseFloat(headerStyle.paddingLeft) || 0;
+    const paddingRight = parseFloat(headerStyle.paddingRight) || 0;
+    const parts = [];
+    for (const child of header.children ? Array.from(header.children) : []) {
+      const style = win.getComputedStyle(child);
+      if (style.display === "none") {
+        continue;
+      }
+      let width = child.getBoundingClientRect().width;
+      if (hasClass(child, "topbar-tools")) {
+        width = toolsBasisWidth(header, child);
+      } else if (child.id === "projects" && typeof child.querySelector === "function" &&
+          child.querySelector("select")) {
+        const basis = Math.max(parseFloat(style.flexBasis) || 0, parseFloat(style.minWidth) || 0);
+        width = basis > 0 ? basis : width;
+      }
+      parts.push({ id: child.id, width });
+    }
+    return {
+      parts,
+      gap: parseFloat(headerStyle.columnGap || headerStyle.gap || "") || 0,
+      content: Number.isFinite(header.clientWidth)
+        ? header.clientWidth - paddingLeft - paddingRight
+        : Number(win.innerWidth) - paddingLeft - paddingRight,
+    };
+  }
+
   function projectNavAvailableWidth() {
     const header = typeof doc.querySelector === "function" ? doc.querySelector("header.topbar") : null;
     if (!header || typeof win.getComputedStyle !== "function") {
       return null;
     }
-    const headerStyle = win.getComputedStyle(header);
-    const paddingLeft = parseFloat(headerStyle.paddingLeft) || 0;
-    const paddingRight = parseFloat(headerStyle.paddingRight) || 0;
-    const gap = parseFloat(headerStyle.columnGap || headerStyle.gap || "") || 0;
+    const row = headerRowParts(header);
     let used = 0;
-    let visibleCount = 0;
-    const children = header.children ? Array.from(header.children) : [];
-    for (const child of children) {
-      const style = win.getComputedStyle(child);
-      if (style.display === "none") {
-        continue;
+    for (const part of row.parts) {
+      if (part.id !== "projects") {
+        used += part.width;
       }
-      visibleCount += 1;
-      if (child.id === "projects") {
-        continue;
-      }
-      used += child.getBoundingClientRect().width;
     }
-    const contentWidth = Number.isFinite(header.clientWidth)
-      ? header.clientWidth - paddingLeft - paddingRight
-      : Number(win.innerWidth) - paddingLeft - paddingRight;
-    const available = contentWidth - used - gap * Math.max(0, visibleCount - 1);
+    const available = row.content - used - row.gap * Math.max(0, row.parts.length - 1);
     return Number.isFinite(available) && available > 0 ? available - 8 : 0;
+  }
+
+  // The status shares the views' row only when the whole header fits in one
+  // row with the status at its reserve; otherwise its group has a row of its
+  // own. Neither depends on what the status says.
+  function syncStatusRow(header) {
+    if (typeof win.getComputedStyle !== "function" || typeof header.setAttribute !== "function") {
+      return;
+    }
+    const width = Number(win.innerWidth);
+    let mode = "own";
+    if (Number.isFinite(width) && width > TOOLS_OWN_ROW_WIDTH) {
+      const row = headerRowParts(header);
+      const used = row.parts.reduce((sum, part) => sum + part.width, 0) +
+        row.gap * Math.max(0, row.parts.length - 1);
+      mode = used <= row.content + 0.5 ? "shared" : "own";
+    }
+    if (header.getAttribute("data-status-row") !== mode) {
+      header.setAttribute("data-status-row", mode);
+    }
   }
 
   function projectsNeedSelect(projects, selected) {
@@ -836,9 +1013,10 @@ export function createController(options = {}) {
       const select = make("select", "project-select");
       select.setAttribute("aria-label", t("Project"));
       select.setAttribute("data-focus-key", "project-select");
-      const all = make("option", null, t("All projects"));
+      const allLabel = t("All projects ({n})", { n: num(projects.length) });
+      const all = make("option", null, allLabel);
       all.setAttribute("value", "");
-      all.setAttribute("title", t("All projects"));
+      all.setAttribute("title", allLabel);
       if (selected === "") {
         all.setAttribute("selected", "");
       }
@@ -852,7 +1030,7 @@ export function createController(options = {}) {
         }
         select.appendChild(option);
       }
-      select.setAttribute("title", selected === "" ? t("All projects") : selected);
+      select.setAttribute("title", selected === "" ? allLabel : selected);
       replaceChildren(container, [select]);
       return;
     }
@@ -927,6 +1105,49 @@ export function createController(options = {}) {
     }
   }
 
+  function setHeaderOffset(height) {
+    const root = doc.documentElement;
+    if (!root || !root.style || !Number.isFinite(height) || height <= 0) {
+      return;
+    }
+    const value = `${Math.ceil(height) + 8}px`;
+    if (value !== headerOffset) {
+      headerOffset = value;
+      root.style.setProperty("--header-offset", value);
+    }
+  }
+
+  // The header offset follows every change of the header's height from a
+  // ResizeObserver, after layout; where there is none it is read here.
+  function syncHeaderOffset() {
+    const header = typeof doc.querySelector === "function" ? doc.querySelector("header") : null;
+    if (!header || typeof header.getBoundingClientRect !== "function") {
+      return;
+    }
+    if (hasClass(header, "topbar")) {
+      syncStatusRow(header);
+    }
+    if (headerObserver === null) {
+      setHeaderOffset(header.getBoundingClientRect().height);
+    }
+  }
+
+  function observeHeader() {
+    const header = typeof doc.querySelector === "function" ? doc.querySelector("header") : null;
+    if (!header || typeof win.ResizeObserver !== "function") {
+      return;
+    }
+    headerObserver = new win.ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const box = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
+        setHeaderOffset(box && Number.isFinite(box.blockSize)
+          ? box.blockSize
+          : entry.target.getBoundingClientRect().height);
+      }
+    });
+    headerObserver.observe(header, { box: "border-box" });
+  }
+
   function renderHeader() {
     const header = typeof doc.querySelector === "function" ? doc.querySelector("header") : null;
     const active = doc.activeElement;
@@ -949,13 +1170,15 @@ export function createController(options = {}) {
     }
     const toggle = doc.getElementById("refresh-toggle");
     if (toggle) {
-      setToolLabel(toggle, t(state.paused ? "Resume refresh" : "Pause refresh"));
+      setToolLabel(toggle, t(state.paused ? "Resume" : "Pause"));
+      toggle.setAttribute("aria-label", t(state.paused ? "Resume refresh" : "Pause refresh"));
       toggle.setAttribute("aria-pressed", state.paused ? "true" : "false");
       toggle.setAttribute("data-paused", state.paused ? "true" : "false");
     }
     const nowButton = doc.getElementById("refresh-now");
     if (nowButton) {
-      setToolLabel(nowButton, t("Refresh now"));
+      setToolLabel(nowButton, t("Refresh"));
+      nowButton.setAttribute("aria-label", t("Refresh now"));
     }
     const language = doc.getElementById("language");
     if (language) {
@@ -978,6 +1201,7 @@ export function createController(options = {}) {
     doc.title = needs > 0
       ? `(${needs}) ${t("devflow Dashboard")}`
       : t("devflow Dashboard");
+    syncHeaderOffset();
 
     if (hadHeaderFocus && activeKey) {
       const next = findFocusKey(activeKey);
@@ -1008,8 +1232,8 @@ export function createController(options = {}) {
   }
 
   function computeStatusKind() {
-    if (state.statusIssue === "render" || state.statusIssue === "network") {
-      return "stale";
+    if (state.statusIssue !== "") {
+      return state.contentAt > 0 ? "stale" : "error";
     }
     if (state.unknownProject) {
       return "unknown-project";
@@ -1035,8 +1259,12 @@ export function createController(options = {}) {
       case "paused":
         return t("Paused");
       case "stale":
-        return state.statusIssue === "render"
-          ? t("Cannot display data")
+      case "error":
+        if (state.statusIssue === "render") {
+          return t("Cannot display data");
+        }
+        return state.statusIssue === "timeout"
+          ? t("The service did not answer in 10 seconds")
           : t("Cannot reach the service");
       case "unknown-project":
         return state.project === ""
@@ -1059,8 +1287,17 @@ export function createController(options = {}) {
     if (status.getAttribute("data-state") !== kind) {
       status.setAttribute("data-state", kind);
     }
-    if (status.textContent !== text) {
-      status.textContent = text;
+    const label = status.querySelector(".status-text");
+    if (label && label.textContent !== text) {
+      label.textContent = text;
+    }
+    // A status cut short beside the views shows its whole text on hover.
+    if (text === "") {
+      if (status.getAttribute("title") !== null) {
+        status.removeAttribute("title");
+      }
+    } else if (status.getAttribute("title") !== text) {
+      status.setAttribute("title", text);
     }
   }
 
@@ -1077,7 +1314,7 @@ export function createController(options = {}) {
       const shown = dur(age);
       text = kind === "stale"
         ? t("content from {d} ago", { d: shown })
-        : t("updated {d} ago", { d: shown });
+        : t("{d} ago", { d: shown });
       title = absTime(state.contentAt);
     }
     if (time.textContent !== text) {
@@ -1095,14 +1332,113 @@ export function createController(options = {}) {
 
   // ---- rendering ------------------------------------------------------------
 
+  function renderContent(view, model, ctx, hooks) {
+    renderDepth += 1;
+    try {
+      return renderer.render(view, model, ctx, hooks);
+    } finally {
+      renderDepth -= 1;
+    }
+  }
+
+  // A page state change made while a render runs is rendered right after it.
+  // It changes nothing the model is built from, so the last model is reused.
+  function renderUiChange() {
+    if (!started || stopped) {
+      return;
+    }
+    if (renderDepth > 0) {
+      if (!uiRenderQueued) {
+        uiRenderQueued = true;
+        Promise.resolve().then(() => {
+          uiRenderQueued = false;
+          renderUiChange();
+        });
+      }
+      return;
+    }
+    renderViews({ header: false, reuseModel: true });
+  }
+
   function clearContent() {
     if (stopped) {
       return;
     }
-    renderer.render(EMPTY_VIEW, null, makeCtx(null));
+    renderContent(EMPTY_VIEW, null, makeCtx(null));
   }
 
-  function renderViews({ header = false } = {}) {
+  // A view entry sets usesObserve: false when none of its blocks reads
+  // observe data; any other view is rendered for observe answers.
+  function viewUsesObserve(view) {
+    return !isObject(view) || view.usesObserve !== false;
+  }
+
+  // An observe answer renders the active view only if the view uses observe
+  // data. Otherwise only the model and the view tab badges are refreshed, and
+  // an answer that changes no data, such as a loading flag, does nothing.
+  function renderObserveAnswer({ header = false } = {}) {
+    if (viewUsesObserve(findView(state.view)) || !state.raw || state.unknownProject || state.noProjects) {
+      renderViews({ header });
+      return;
+    }
+    if (header) {
+      state.model = buildCurrentModel(state.raw);
+      renderHeader();
+    }
+  }
+
+  // Observe answers that belong to the active refresh round render together
+  // when the round ends; any other answer renders at once.
+  function requestRender({ header = false } = {}, batch = null) {
+    if (stopped) {
+      return;
+    }
+    if (batch !== null && batch === activeRenderBatch) {
+      batch.pending = true;
+      if (header) {
+        batch.header = true;
+      }
+      return;
+    }
+    renderObserveAnswer({ header });
+  }
+
+  function beginRenderBatch() {
+    const batch = { pending: false, header: false };
+    activeRenderBatch = batch;
+    return batch;
+  }
+
+  function flushRenderBatch(batch) {
+    if (stopped || batch === null || activeRenderBatch !== batch || !batch.pending) {
+      return;
+    }
+    const header = batch.header;
+    batch.pending = false;
+    batch.header = false;
+    renderObserveAnswer({ header });
+  }
+
+  function endRenderBatch(batch) {
+    if (batch === null || activeRenderBatch !== batch) {
+      return;
+    }
+    flushRenderBatch(batch);
+    activeRenderBatch = null;
+  }
+
+  function setSingleMarker(model) {
+    const single = Boolean(model && model.ctx && model.ctx.single);
+    const value = single ? "true" : "false";
+    if (contentRoot.getAttribute("data-single") !== value) {
+      contentRoot.setAttribute("data-single", value);
+    }
+  }
+
+  // Interface changes (page state, a view's own render request, a view switch,
+  // a language switch) pass reuseModel to render with the last model while
+  // nothing it was built from has changed.
+  function renderViews({ header = false, reuseModel = false, hooks = undefined } = {}) {
     if (stopped) {
       return true;
     }
@@ -1136,7 +1472,7 @@ export function createController(options = {}) {
       clearContent();
       return true;
     }
-    const model = buildCurrentModel(state.raw);
+    const model = (reuseModel && reusableModel()) || buildCurrentModel(state.raw);
     const view = findView(state.view);
     if (!view || typeof view.blocks !== "function") {
       state.statusIssue = "render";
@@ -1144,7 +1480,8 @@ export function createController(options = {}) {
       updateStatusTime();
       return false;
     }
-    const result = renderer.render(view, model, makeCtx(model));
+    setSingleMarker(model);
+    const result = renderContent(view, model, makeCtx(model), hooks);
     if (!result.ok) {
       state.statusIssue = "render";
       updateStatus();
@@ -1160,36 +1497,49 @@ export function createController(options = {}) {
 
   // ---- observe --------------------------------------------------------------
 
-  function startDetailRequest(project, target) {
+  // batch is the refresh round that asks for the detail, or null when the
+  // user asks for it; the request renders with that round or at once.
+  function startDetailRequest(project, target, batch) {
     const key = `${project}\u0000${target}`;
     const existing = detailInFlight.get(key);
     if (existing !== undefined) {
-      return existing;
+      return existing.work;
     }
     const epoch = observeEpoch;
     const entry = ensureObserveEntry(project);
+    const request = { work: null, batch };
     entry.loading[target] = true;
-    delete entry.detailErrors[target];
-    renderViews({ header: false });
+    requestRender({ header: false }, request.batch);
     const work = (async () => {
-      const result = await requestObserveTrain(project, target, observeTransport);
+      const trains = await loadTrains();
+      if (stopped || epoch !== observeEpoch) {
+        return null;
+      }
+      if (trains === null) {
+        delete entry.loading[target];
+        entry.detailErrors[target] = TRAINS_UNAVAILABLE_MESSAGE;
+        recomputeObserveStale(entry);
+        requestRender({ header: true }, request.batch);
+        return hasOwn(entry.details, target) ? entry.details[target] : null;
+      }
+      const result = await trains.requestObserveTrain(project, target, observeTransport);
       if (stopped || epoch !== observeEpoch) {
         return null;
       }
       delete entry.loading[target];
       if (result.kind === "ok") {
-        const detail = normalizeTrainView(result.body);
+        const detail = trains.normalizeTrainView(result.body);
         entry.details[target] = detail;
         delete entry.detailErrors[target];
         recomputeObserveStale(entry);
-        renderViews({ header: true });
+        requestRender({ header: true }, request.batch);
         return detail;
       }
       entry.detailErrors[target] = result.kind === "unavailable"
         ? TRAINS_UNAVAILABLE_MESSAGE
         : result.message;
       recomputeObserveStale(entry);
-      renderViews({ header: true });
+      requestRender({ header: true }, request.batch);
       return hasOwn(entry.details, target) ? entry.details[target] : null;
     })().catch(() => {
       if (stopped || epoch !== observeEpoch) {
@@ -1198,11 +1548,12 @@ export function createController(options = {}) {
       delete entry.loading[target];
       return null;
     }).finally(() => {
-      if (detailInFlight.get(key) === work) {
+      if (detailInFlight.get(key) === request) {
         detailInFlight.delete(key);
       }
     });
-    detailInFlight.set(key, work);
+    request.work = work;
+    detailInFlight.set(key, request);
     return work;
   }
 
@@ -1216,13 +1567,15 @@ export function createController(options = {}) {
     const key = `${project}\u0000${target}`;
     const existing = detailInFlight.get(key);
     if (existing !== undefined) {
-      return existing;
+      // The user now waits for this answer, so it leaves its round.
+      existing.batch = null;
+      return existing.work;
     }
     if (hasOwn(entry.details, target) && entry.details[target] !== null &&
         entry.details[target] !== undefined && !(hasOwn(entry.detailErrors, target) && entry.detailErrors[target] !== "")) {
       return Promise.resolve(entry.details[target]);
     }
-    return startDetailRequest(project, target);
+    return startDetailRequest(project, target, null);
   }
 
   function targetBusy(target) {
@@ -1230,30 +1583,37 @@ export function createController(options = {}) {
       (Number(target.open_segments) > 0 || Number(target.failed_segments) > 0);
   }
 
-  function pruneDetailErrors(entry) {
+  function pruneDetailErrors(entry, project) {
     if (!entry.fleet || !Array.isArray(entry.fleet.targets)) {
       return;
     }
-    const busy = new Set();
+    const present = new Map();
     for (const target of entry.fleet.targets) {
-      if (targetBusy(target)) {
-        busy.add(target.target);
+      if (isObject(target) && typeof target.target === "string" && target.target !== "") {
+        present.set(target.target, targetBusy(target));
       }
     }
     for (const target of Object.keys(entry.detailErrors)) {
-      if (!busy.has(target)) {
+      if (!present.has(target)) {
+        delete entry.detailErrors[target];
+        continue;
+      }
+      const expanded = ui.get(`train:${project}:${target}`, false) === true;
+      const hasDetail =
+        hasOwn(entry.details, target) && entry.details[target] !== null && entry.details[target] !== undefined;
+      if (!present.get(target) && !expanded && !hasDetail) {
         delete entry.detailErrors[target];
       }
     }
   }
 
-  function applyObserveStreams(entry, fleetResult, reportResult) {
+  function applyObserveStreams(entry, fleetResult, reportResult, project, trains) {
     const flags = { fleetUnavailable: false, reportUnavailable: false };
     let anyOk = false;
     if (fleetResult.kind === "ok") {
-      entry.fleet = normalizeFleetView(fleetResult.body);
+      entry.fleet = trains.normalizeFleetView(fleetResult.body);
       entry.fleetError = "";
-      pruneDetailErrors(entry);
+      pruneDetailErrors(entry, project);
       anyOk = true;
     } else if (fleetResult.kind === "unavailable") {
       flags.fleetUnavailable = true;
@@ -1261,7 +1621,7 @@ export function createController(options = {}) {
       entry.fleetError = fleetResult.message;
     }
     if (reportResult.kind === "ok") {
-      entry.report = normalizeReportView(reportResult.body);
+      entry.report = trains.normalizeReportView(reportResult.body);
       entry.reportError = "";
       anyOk = true;
     } else if (reportResult.kind === "unavailable") {
@@ -1289,28 +1649,62 @@ export function createController(options = {}) {
     entry.stale = entry.fleetError !== "" || entry.reportError !== "" || hasDetailErrors(entry);
   }
 
-  async function refreshObserveProject(project) {
+  async function refreshObserveStreams(project, batch) {
     const epoch = observeEpoch;
     const entry = ensureObserveEntry(project);
+    const trains = await loadTrains();
+    if (stopped || epoch !== observeEpoch) {
+      return null;
+    }
+    if (trains === null) {
+      entry.fleetError = "";
+      entry.reportError = "";
+      entry.unavailable = true;
+      entry.stale = entry.fleet !== null || entry.report !== null;
+      requestRender({ header: true }, batch);
+      return { project, targets: [] };
+    }
     const [fleetResult, reportResult] = await Promise.all([
-      requestObserveFleet(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
-      requestObserveReport(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
+      trains.requestObserveFleet(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
+      trains.requestObserveReport(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
     ]);
     if (stopped || epoch !== observeEpoch) {
-      return;
+      return null;
     }
-    applyObserveStreams(entry, fleetResult, reportResult);
-    renderViews({ header: true });
-    if (fleetResult.kind !== "ok" || !entry.fleet) {
-      return;
+    applyObserveStreams(entry, fleetResult, reportResult, project, trains);
+    requestRender({ header: true }, batch);
+    if (entry.unavailable || !entry.fleet || !Array.isArray(entry.fleet.targets)) {
+      return { project, targets: [] };
     }
-    const busy = entry.fleet.targets.filter(targetBusy);
-    await Promise.all(busy.map((target) => startDetailRequest(project, target.target)));
+    const targets = new Set();
+    for (const target of entry.fleet.targets) {
+      if (!isObject(target) || typeof target.target !== "string" || target.target === "") {
+        continue;
+      }
+      const name = target.target;
+      const expanded = ui.get(`train:${project}:${name}`, false) === true;
+      const hasDetail =
+        hasOwn(entry.details, name) && entry.details[name] !== null && entry.details[name] !== undefined;
+      if (targetBusy(target) || expanded || hasDetail) {
+        targets.add(name);
+      }
+    }
+    return { project, targets: Array.from(targets) };
+  }
+
+  function detailSettledForRefresh(project, target) {
+    const entry = ensureObserveEntry(project);
+    const hasDetail =
+      hasOwn(entry.details, target) && entry.details[target] !== null && entry.details[target] !== undefined;
+    const hasError = hasOwn(entry.detailErrors, target) && entry.detailErrors[target] !== "";
+    const expanded = ui.get(`train:${project}:${target}`, false) === true;
+    return (hasDetail || hasError) && !expanded;
   }
 
   function cancelObserve() {
     observeEpoch += 1;
     observeInFlight = null;
+    activeRenderBatch = null;
     for (const controller of Array.from(observeControllers)) {
       try {
         controller.abort();
@@ -1338,13 +1732,38 @@ export function createController(options = {}) {
     if (projects.length === 0) {
       return null;
     }
+    const epoch = observeEpoch;
+    const batch = beginRenderBatch();
     let round;
-    round = Promise.all(projects.map((project) => refreshObserveProject(project)))
+    round = (async () => {
+      const prepared = await Promise.all(projects.map((project) => refreshObserveStreams(project, batch)));
+      if (stopped || epoch !== observeEpoch || activeRenderBatch !== batch) {
+        return;
+      }
+      const detailWork = [];
+      let needsLoadingRender = false;
+      for (const item of prepared) {
+        if (!item) {
+          continue;
+        }
+        for (const target of item.targets) {
+          if (!detailSettledForRefresh(item.project, target)) {
+            needsLoadingRender = true;
+          }
+          detailWork.push(startDetailRequest(item.project, target, batch));
+        }
+      }
+      if (needsLoadingRender) {
+        flushRenderBatch(batch);
+      }
+      await Promise.all(detailWork);
+    })()
       .catch(() => undefined)
       .finally(() => {
         if (observeInFlight === round) {
           observeInFlight = null;
         }
+        endRenderBatch(batch);
       });
     observeInFlight = round;
     return round;
@@ -1403,15 +1822,57 @@ export function createController(options = {}) {
     if (response.status !== 200) {
       return { kind: "error" };
     }
+    let text;
+    try {
+      text = await response.text();
+    } catch (_) {
+      return { kind: "error" };
+    }
+    const reusableCache =
+      lastDashboardRaw !== null &&
+      state.raw === lastDashboardRaw &&
+      project === lastDashboardProject &&
+      state.statusIssue === "" &&
+      !state.unknownProject &&
+      !state.noProjects;
+    if (reusableCache && text === lastDashboardText) {
+      return { kind: "unchanged" };
+    }
+    if (reusableCache) {
+      const previousNow = /^\s*\{\s*"now"\s*:\s*"([^"]*)"/.exec(lastDashboardText || "");
+      const currentNow = /^\s*\{\s*"now"\s*:\s*"([^"]*)"/.exec(text);
+      if (
+        previousNow !== null &&
+        currentNow !== null &&
+        (lastDashboardText || "").slice(previousNow[0].length) === text.slice(currentNow[0].length)
+      ) {
+        const previousMs = Date.parse(previousNow[1]);
+        const currentMs = Date.parse(currentNow[1]);
+        lastDashboardText = text;
+        if (
+          Number.isFinite(previousMs) &&
+          Number.isFinite(currentMs) &&
+          Math.floor(previousMs / 60000) === Math.floor(currentMs / 60000)
+        ) {
+          return { kind: "unchanged" };
+        }
+        const raw = { ...lastDashboardRaw, now: currentNow[1] };
+        lastDashboardRaw = raw;
+        return { kind: "ok", raw };
+      }
+    }
     let body;
     try {
-      body = await response.json();
+      body = JSON.parse(text);
     } catch (_) {
       return { kind: "error" };
     }
     if (!isValidDashboard(body)) {
       return { kind: "error" };
     }
+    lastDashboardText = text;
+    lastDashboardProject = project;
+    lastDashboardRaw = body;
     return { kind: "ok", raw: body };
   }
 
@@ -1446,7 +1907,8 @@ export function createController(options = {}) {
       updateStatusTime();
       return false;
     }
-    const result = renderer.render(view, model, makeCtx(model));
+    setSingleMarker(model);
+    const result = renderContent(view, model, makeCtx(model));
     if (!result.ok) {
       state.statusIssue = "render";
       updateStatus();
@@ -1468,6 +1930,17 @@ export function createController(options = {}) {
   }
 
   function handleDashboardResult(outcome) {
+    if (outcome.kind === "unchanged") {
+      state.statusIssue = "";
+      state.unknownProject = false;
+      state.noProjects = false;
+      state.contentAt = now();
+      renderHeader();
+      updateStatus();
+      updateStatusTime();
+      triggerObserveRound(state.raw, state.project);
+      return;
+    }
     if (outcome.kind === "unknown") {
       cancelObserve();
       state.unknownProject = true;
@@ -1482,8 +1955,8 @@ export function createController(options = {}) {
       updateStatusTime();
       return;
     }
-    if (outcome.kind === "error") {
-      state.statusIssue = "network";
+    if (outcome.kind === "error" || outcome.kind === "timeout") {
+      state.statusIssue = outcome.kind === "timeout" ? "timeout" : "network";
       updateStatus();
       updateStatusTime();
       return;
@@ -1509,7 +1982,9 @@ export function createController(options = {}) {
       reject: (error) => rejectTimeout(error),
       promise: null,
     };
+    let timedOut = false;
     request.timerId = timers.setTimeout(() => {
+      timedOut = true;
       controller.abort();
       rejectTimeout(new Error("dashboard request timed out"));
     }, TIMEOUT_MS);
@@ -1524,6 +1999,9 @@ export function createController(options = {}) {
         ]);
       } catch (_) {
         outcome = { kind: "error" };
+      }
+      if (timedOut && outcome.kind === "error") {
+        outcome = { kind: "timeout" };
       }
       if (stopped || epoch !== requestEpoch || requestProject !== state.project) {
         return outcome;
@@ -1564,25 +2042,27 @@ export function createController(options = {}) {
 
   // ---- navigation and language --------------------------------------------
 
-  function navigate(viewKey, anchor) {
+  function navigate(viewKey, anchor, options) {
     if (stopped || typeof viewKey !== "string" || !viewKeys.has(viewKey)) {
       return;
     }
+    const keepUrl = isObject(options) && options.keepUrl === true;
     const nextLayout = viewKey === "work" && (anchor === "plan" || anchor === "board")
       ? anchor
       : state.layout;
     const changed = state.view !== viewKey || state.layout !== nextLayout;
     state.view = viewKey;
     state.layout = nextLayout;
-    if (changed) {
+    if (changed && !keepUrl) {
       syncUrl();
     }
     renderHeader();
-    renderViews({ header: false });
+    renderViews({ header: false, reuseModel: true });
     if (anchor !== undefined && anchor !== null && anchor !== "") {
       const target = doc.getElementById(String(anchor));
       if (target) {
         target.setAttribute("tabindex", "-1");
+        target.setAttribute("data-focus-key", `section:${String(anchor)}`);
         if (typeof target.scrollIntoView === "function") {
           try {
             target.scrollIntoView({ block: "start" });
@@ -1653,7 +2133,7 @@ export function createController(options = {}) {
     state.layout = parsed.layout;
     if (viewChanged) {
       renderHeader();
-      renderViews({ header: false });
+      renderViews({ header: false, reuseModel: true });
       updateStatus();
       updateStatusTime();
     }
@@ -1663,9 +2143,23 @@ export function createController(options = {}) {
     if (stopped || !started) {
       return;
     }
-    applyDocumentLanguage();
+    if (state.model) {
+      state.model = relocalizedModel(state.model);
+    }
+    // The document language changes after the renderer has read the page
+    // state and before it commits, and the header follows the content, so the
+    // new language and content are laid out once and the header measures only
+    // its own change.
+    let languageApplied = false;
+    const applyLanguage = () => {
+      if (!languageApplied) {
+        languageApplied = true;
+        applyDocumentLanguage();
+      }
+    };
+    renderViews({ header: false, reuseModel: true, hooks: { beforeCommit: applyLanguage } });
+    applyLanguage();
     renderHeader();
-    renderViews({ header: false });
     updateStatus();
     updateStatusTime();
   }
@@ -1777,6 +2271,7 @@ export function createController(options = {}) {
     if (stopped) {
       return;
     }
+    syncHeaderOffset();
     if (currentProjectControl() === renderedProjectControl) {
       return;
     }
@@ -1795,9 +2290,6 @@ export function createController(options = {}) {
       return;
     }
     updateStatusTime();
-    if (state.raw && !state.unknownProject && !state.noProjects) {
-      renderViews({ header: false });
-    }
   }
 
   function attachListeners() {
@@ -1827,6 +2319,7 @@ export function createController(options = {}) {
     state.view = parsed.view;
     state.layout = parsed.layout;
     attachListeners();
+    observeHeader();
     renderHeader();
     updateStatus();
     updateStatusTime();
@@ -1851,6 +2344,10 @@ export function createController(options = {}) {
     cancelDashboardRequest();
     cancelObserve();
     removeListeners();
+    if (headerObserver !== null) {
+      headerObserver.disconnect();
+      headerObserver = null;
+    }
     if (typeof unsubscribeLocale === "function") {
       try {
         unsubscribeLocale();
