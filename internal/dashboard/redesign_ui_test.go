@@ -2,7 +2,11 @@ package dashboard
 
 import (
 	"context"
+	"fmt"
+	"math"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -520,8 +524,7 @@ type redesignUIPagerResult struct {
 	InitialRenderCount int                     `json:"initialRenderCount"`
 }
 
-// TestRedesignUI checks the shared UI components and charts on the redesigned
-// page.
+// TestRedesignUI checks the shared UI components on the redesigned page.
 func TestRedesignUI(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignModulePage(t, "UTC")
@@ -1747,8 +1750,6 @@ func TestRedesignUI(t *testing.T) {
 		}
 	})
 
-	runRedesignChartChecks(t, ctx)
-
 	t.Run("anchors and the skip link land below the sticky header", func(t *testing.T) {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 900)); err != nil {
 			t.Fatalf("setting viewport: %v", err)
@@ -1817,45 +1818,69 @@ func TestRedesignUI(t *testing.T) {
 
 // ---- chart adapter ---------------------------------------------------------
 
+type redesignChartShape struct {
+	Class     string   `json:"class"`
+	Width     string   `json:"width"`
+	Role      string   `json:"role"`
+	ViewBox   string   `json:"viewBox"`
+	Gridlines int      `json:"gridlines"`
+	Ticks     []string `json:"ticks"`
+	Lines     int      `json:"lines"`
+	Areas     int      `json:"areas"`
+	Ends      int      `json:"ends"`
+	Bars      int      `json:"bars"`
+	Hits      int      `json:"hits"`
+	Cursor    string   `json:"cursor"`
+}
+
 type redesignChartLineResult struct {
-	FormatSamples    map[string]string `json:"formatSamples"`
-	PointCount       int               `json:"pointCount"`
-	PlotTabindex     string            `json:"plotTabindex"`
-	PlotFocusKey     string            `json:"plotFocusKey"`
-	PlotRole         string            `json:"plotRole"`
-	PlotLabel        string            `json:"plotLabel"`
-	ReadoutRole      string            `json:"readoutRole"`
-	ReadoutLive      string            `json:"readoutLive"`
-	ReadoutAtomic    string            `json:"readoutAtomic"`
-	ReadoutClass     string            `json:"readoutClass"`
-	ReadoutText      string            `json:"readoutText"`
-	DetailsOpen      bool              `json:"detailsOpen"`
-	DetailsKey       string            `json:"detailsKey"`
-	SummaryFocus     string            `json:"summaryFocus"`
-	SummaryText      string            `json:"summaryText"`
-	SummaryAria      string            `json:"summaryAria"`
-	TableAria        string            `json:"tableAria"`
-	MultiAriaEn      []string          `json:"multiAriaEn"`
-	TableHeaders     []string          `json:"tableHeaders"`
-	TableRows        int               `json:"tableRows"`
-	FigCaption       string            `json:"figCaption"`
-	SparkTag         string            `json:"sparkTag"`
-	SparkClass       string            `json:"sparkClass"`
-	SparkRole        string            `json:"sparkRole"`
-	SparkLabel       string            `json:"sparkLabel"`
-	SparkLines       int               `json:"sparkLines"`
-	SparkCircles     int               `json:"sparkCircles"`
-	SparkEmptyKids   int               `json:"sparkEmptyKids"`
-	SparkPlainRole   bool              `json:"sparkPlainRole"`
-	SparkPlainLabel  bool              `json:"sparkPlainLabel"`
-	SparkPlainHidden string            `json:"sparkPlainHidden"`
-	ZhSummary        string            `json:"zhSummary"`
-	ZhSummaryAria    string            `json:"zhSummaryAria"`
-	ZhCaption        string            `json:"zhCaption"`
-	ZhOpen           bool              `json:"zhOpen"`
-	ZhKey            string            `json:"zhKey"`
-	ZhFocus          string            `json:"zhFocus"`
-	ZhMissing        []string          `json:"zhMissing"`
+	Exports          []string           `json:"exports"`
+	LineShape        redesignChartShape `json:"lineShape"`
+	ColumnsShape     redesignChartShape `json:"columnsShape"`
+	CompareSame      bool               `json:"compareSame"`
+	RankSame         bool               `json:"rankSame"`
+	TableSame        bool               `json:"tableSame"`
+	FormatterSame    bool               `json:"formatterSame"`
+	FormatSamples    map[string]string  `json:"formatSamples"`
+	PointCount       int                `json:"pointCount"`
+	PlotTabindex     string             `json:"plotTabindex"`
+	PlotFocusKey     string             `json:"plotFocusKey"`
+	PlotRole         string             `json:"plotRole"`
+	PlotLabel        string             `json:"plotLabel"`
+	ReadoutRole      string             `json:"readoutRole"`
+	ReadoutLive      string             `json:"readoutLive"`
+	ReadoutAtomic    string             `json:"readoutAtomic"`
+	ReadoutClass     string             `json:"readoutClass"`
+	ReadoutText      string             `json:"readoutText"`
+	ReadoutPosition  string             `json:"readoutPosition"`
+	DetailsOpen      bool               `json:"detailsOpen"`
+	DetailsKey       string             `json:"detailsKey"`
+	SummaryFocus     string             `json:"summaryFocus"`
+	SummaryText      string             `json:"summaryText"`
+	SummaryAria      string             `json:"summaryAria"`
+	TableAria        string             `json:"tableAria"`
+	MultiAriaEn      []string           `json:"multiAriaEn"`
+	MultiAriaZh      []string           `json:"multiAriaZh"`
+	TableHeaders     []string           `json:"tableHeaders"`
+	TableRows        int                `json:"tableRows"`
+	FigCaption       string             `json:"figCaption"`
+	SparkTag         string             `json:"sparkTag"`
+	SparkClass       string             `json:"sparkClass"`
+	SparkRole        string             `json:"sparkRole"`
+	SparkLabel       string             `json:"sparkLabel"`
+	SparkLines       int                `json:"sparkLines"`
+	SparkCircles     int                `json:"sparkCircles"`
+	SparkEmptyKids   int                `json:"sparkEmptyKids"`
+	SparkPlainRole   bool               `json:"sparkPlainRole"`
+	SparkPlainLabel  bool               `json:"sparkPlainLabel"`
+	SparkPlainHidden string             `json:"sparkPlainHidden"`
+	ZhSummary        string             `json:"zhSummary"`
+	ZhSummaryAria    string             `json:"zhSummaryAria"`
+	ZhCaption        string             `json:"zhCaption"`
+	ZhOpen           bool               `json:"zhOpen"`
+	ZhKey            string             `json:"zhKey"`
+	ZhFocus          string             `json:"zhFocus"`
+	ZhMissing        []string           `json:"zhMissing"`
 }
 
 type redesignChartInteractionResult struct {
@@ -1875,10 +1900,15 @@ type redesignChartInteractionResult struct {
 	BeforeSummaryFocus redesignChartActive `json:"beforeSummaryFocus"`
 	AfterSummaryFocus  redesignChartActive `json:"afterSummaryFocus"`
 	AfterBlur          redesignChartActive `json:"afterBlur"`
+	ColumnRight        redesignChartActive `json:"columnRight"`
+	ColumnEnd          redesignChartActive `json:"columnEnd"`
+	ColumnEscape       redesignChartActive `json:"columnEscape"`
 	CompareRight       redesignChartActive `json:"compareRight"`
 	CompareEnd         redesignChartActive `json:"compareEnd"`
 	CompareEscape      redesignChartActive `json:"compareEscape"`
 	CompareHover       redesignChartActive `json:"compareHover"`
+	RankRight          redesignChartActive `json:"rankRight"`
+	RankEscape         redesignChartActive `json:"rankEscape"`
 	BeforeCommitHidden bool                `json:"beforeCommitHidden"`
 	CommitHidden       bool                `json:"commitHidden"`
 	CommitText         string              `json:"commitText"`
@@ -1890,20 +1920,22 @@ type redesignChartInteractionResult struct {
 }
 
 type redesignChartNormalizedResult struct {
-	DailyRows        []string `json:"dailyRows"`
-	ColumnsRows      []string `json:"columnsRows"`
-	DailyPoints      []string `json:"dailyPoints"`
-	ColumnPoints     []string `json:"columnPoints"`
-	DailyLatest      string   `json:"dailyLatest"`
-	DailyInputSame   bool     `json:"dailyInputSame"`
-	CompareRows      []string `json:"compareRows"`
-	CompareLabels    []string `json:"compareLabels"`
-	CompareValues    []string `json:"compareValues"`
-	CompareInputSame bool     `json:"compareInputSame"`
-	RankRows         []string `json:"rankRows"`
-	RankLabels       []string `json:"rankLabels"`
-	RankValues       []string `json:"rankValues"`
-	RankInputSame    bool     `json:"rankInputSame"`
+	DailyRows         []string `json:"dailyRows"`
+	ColumnsRows       []string `json:"columnsRows"`
+	DailyPoints       []string `json:"dailyPoints"`
+	ColumnPoints      []string `json:"columnPoints"`
+	DailyLatest       string   `json:"dailyLatest"`
+	DailyLinePaths    int      `json:"dailyLinePaths"`
+	DailyLineSegments int      `json:"dailyLineSegments"`
+	DailyInputSame    bool     `json:"dailyInputSame"`
+	CompareRows       []string `json:"compareRows"`
+	CompareLabels     []string `json:"compareLabels"`
+	CompareValues     []string `json:"compareValues"`
+	CompareInputSame  bool     `json:"compareInputSame"`
+	RankRows          []string `json:"rankRows"`
+	RankLabels        []string `json:"rankLabels"`
+	RankValues        []string `json:"rankValues"`
+	RankInputSame     bool     `json:"rankInputSame"`
 }
 
 type redesignChartActive struct {
@@ -1913,13 +1945,18 @@ type redesignChartActive struct {
 	Readout     string `json:"readout"`
 	TipHidden   bool   `json:"tipHidden"`
 	TipText     string `json:"tipText"`
+	TipValue    string `json:"tipValue"`
+	TipDetail   string `json:"tipDetail"`
 }
 
-func runRedesignChartChecks(t *testing.T, ctx context.Context) {
-	t.Helper()
-	t.Run("chart markup and accessible names", func(t *testing.T) {
+func TestRedesignCharts(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModulePage(t, "UTC")
+
+	t.Run("markup and trend delegation", func(t *testing.T) {
 		got := homepageEval[redesignChartLineResult](t, ctx, `(async () => {
 			const charts = await import("/shared/charts.js");
+			const trend = await import("/trend.js");
 			const i18n = await import("/shared/i18n.js");
 			i18n.setLocale("en");
 			const points = [
@@ -1929,12 +1966,42 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			];
 			const fmt = (value) => String(value) + " u";
 			const line = charts.dailyLine({ title: "Units", unit: "units", points, format: fmt, key: "chart:line" });
+			const columns = charts.dailyColumns({ title: "Units", unit: "units", points, format: fmt, key: "chart:cols" });
+			const shape = (figure) => {
+				const svg = figure.querySelector(".chart-plot > svg");
+				return {
+					class: svg.getAttribute("class") || "",
+					width: svg.getAttribute("width") || "",
+					role: svg.getAttribute("role") || "",
+					viewBox: svg.getAttribute("viewBox") || "",
+					gridlines: svg.querySelectorAll(":scope > .chart-gridline").length,
+					ticks: Array.from(svg.querySelectorAll(".chart-tick")).map((node) => node.textContent || ""),
+					lines: svg.querySelectorAll(".chart-line").length,
+					areas: svg.querySelectorAll(".chart-area").length,
+					ends: svg.querySelectorAll(".chart-end").length,
+					bars: svg.querySelectorAll(".chart-bar").length,
+					hits: svg.querySelectorAll("rect.chart-hit[data-point]").length,
+					cursor: svg.querySelector(".chart-cursor")?.getAttribute("visibility") || "",
+				};
+			};
+			const compareItems = [
+				{ label: "Queued", value: 4, display: "4", exact: "4" },
+				{ label: "Done", value: 2 },
+			];
+			const compare = charts.comparisonBars(compareItems, { title: "Stages", unit: "units", key: "chart:cmp" });
+			const directCompare = trend.comparisonBars(compareItems, { emptyText: "No records" });
+			const rankItems = [{ label: "Input", value: 10 }, { label: "Output", value: 5 }];
+			const rank = charts.rankingBars(rankItems, { title: "Classes", unit: "Tokens", key: "chart:rank" });
+			const directRank = trend.rankingBars(rankItems, { emptyText: "No records" });
 			const rows = [["2026-12-23", 5], ["2026-12-24", 7]];
 			const table = charts.dataTable(["Date", "Value"], rows, "Caption", "chart:key");
+			const directTable = trend.dataTable(["Date", "Value"], rows, "Caption", "chart:key");
+			document.body.appendChild(line);
 			const plot = line.querySelector(".chart-plot");
 			const readout = line.querySelector(".chart-readout");
 			const details = line.querySelector("details.trend-details");
 			const summary = details.querySelector("summary");
+			const style = getComputedStyle(readout);
 			const spark = charts.sparkline([3, null, 5, 7], "Now");
 			const sparkEmpty = charts.sparkline([], "Empty");
 			const sparkPlain = charts.sparkline([1, 2, 3]);
@@ -1952,7 +2019,26 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			i18n.setLocale("zh");
 			const zhTable = charts.dataTable(["Date", "Value"], rows, "", "chart:zh");
 			const zhSummary = zhTable.querySelector("summary");
+			const multiZh = [
+				charts.dailyLine({ title: "Units", points, key: "chart:multi-a" }),
+				charts.dailyLine({ title: "Tokens", points, key: "chart:multi-b" }),
+				charts.dailyLine({ title: "", points, key: "chart:multi-c" }),
+				charts.dailyLine({ title: "", points, key: "chart:multi-d" }),
+			].map((figure) => figure.querySelector("details summary").getAttribute("aria-label") || "");
 			return {
+				exports: Object.keys(charts).sort(),
+				lineShape: shape(line),
+				columnsShape: shape(columns),
+				compareSame: compare.querySelector(".comparison-bars").outerHTML === directCompare.outerHTML,
+				rankSame: rank.querySelector(".ranking-bars").outerHTML === directRank.outerHTML,
+				tableSame: (() => {
+					const copy = table.cloneNode(true);
+					copy.querySelector("summary").removeAttribute("aria-label");
+					return copy.outerHTML === directTable.outerHTML;
+				})(),
+				formatterSame: charts.formatCompactCount === trend.formatCompactCount &&
+					charts.formatExactCount === trend.formatExactCount &&
+					charts.formatShare === trend.formatShare,
 				formatSamples: labels,
 				pointCount: line.querySelectorAll("[data-point]").length,
 				plotTabindex: plot.getAttribute("tabindex") || "",
@@ -1964,6 +2050,7 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				readoutAtomic: readout.getAttribute("aria-atomic") || "",
 				readoutClass: readout.className,
 				readoutText: readout.textContent || "",
+				readoutPosition: style.position,
 				detailsOpen: details.open,
 				detailsKey: details.dataset.key || "",
 				summaryFocus: summary.getAttribute("data-focus-key") || "",
@@ -1986,6 +2073,7 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				sparkPlainHidden: sparkPlain.getAttribute("aria-hidden") || "",
 				zhSummary: zhSummary.textContent || "",
 				zhSummaryAria: zhSummary.getAttribute("aria-label") || "",
+				multiAriaZh: multiZh,
 				zhCaption: zhTable.querySelector("caption")?.textContent || "",
 				zhOpen: zhTable.open,
 				zhKey: zhTable.dataset.key || "",
@@ -1994,6 +2082,33 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			};
 		})()`)
 
+		wantExports := []string{
+			"comparisonBars", "dailyColumns", "dailyLine", "dataTable", "formatCompactCount",
+			"formatExactCount", "formatShare", "hideTip", "rankingBars", "showTip", "sparkline",
+		}
+		if !slices.Equal(got.Exports, wantExports) {
+			t.Errorf("shared/charts.js exports = %v, want %v", got.Exports, wantExports)
+		}
+		if !got.CompareSame || !got.RankSame || !got.TableSame || !got.FormatterSame {
+			t.Errorf("trend.js delegation = compare %t rank %t table %t formatters %t",
+				got.CompareSame, got.RankSame, got.TableSame, got.FormatterSame)
+		}
+		wantLine := redesignChartShape{
+			Class: "chart-svg chart-svg-line", Width: "100%", Role: "img",
+			Gridlines: 1, Ticks: []string{"50 u", "12-21", "12-23"},
+			Lines: 1, Areas: 1, Ends: 1, Hits: 3, Cursor: "hidden",
+		}
+		wantColumns := redesignChartShape{
+			Class: "chart-svg chart-svg-columns", Width: "100%", Role: "img",
+			Gridlines: 1, Ticks: []string{"50 u", "12-21", "12-23"},
+			Bars: 3, Hits: 3,
+		}
+		if !reflect.DeepEqual(got.LineShape, wantLine) {
+			t.Errorf("daily line shape = %+v, want %+v", got.LineShape, wantLine)
+		}
+		if !reflect.DeepEqual(got.ColumnsShape, wantColumns) {
+			t.Errorf("daily columns shape = %+v, want %+v", got.ColumnsShape, wantColumns)
+		}
 		wantSamples := map[string]string{"zip": "1.5M", "exact": "1,200", "share": "33.3%"}
 		for key, want := range wantSamples {
 			if got.FormatSamples[key] != want {
@@ -2006,9 +2121,10 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				got.PointCount, got.PlotTabindex, got.PlotFocusKey, got.PlotRole, got.PlotLabel)
 		}
 		if got.ReadoutRole != "status" || got.ReadoutLive != "polite" || got.ReadoutAtomic != "true" ||
-			got.ReadoutClass != "chart-readout" || got.ReadoutText != "" {
-			t.Errorf("hidden readout = role %q live %q atomic %q class %q text %q",
-				got.ReadoutRole, got.ReadoutLive, got.ReadoutAtomic, got.ReadoutClass, got.ReadoutText)
+			got.ReadoutClass != "chart-readout" || got.ReadoutText != "" || got.ReadoutPosition != "absolute" {
+			t.Errorf("hidden readout = role %q live %q atomic %q class %q text %q position %q",
+				got.ReadoutRole, got.ReadoutLive, got.ReadoutAtomic, got.ReadoutClass,
+				got.ReadoutText, got.ReadoutPosition)
 		}
 		if got.DetailsOpen || got.DetailsKey != "chart:line" || got.SummaryFocus != "chart:line" ||
 			got.SummaryText != "Data table" || got.SummaryAria != "Data table: Units (chart:line)" ||
@@ -2025,7 +2141,7 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 		}
 		if got.ZhSummary != "数据表" || got.ZhCaption != "数据表" || got.ZhOpen ||
 			got.ZhKey != "chart:zh" || got.ZhFocus != "chart:zh" || len(got.ZhMissing) != 0 ||
-			got.ZhSummaryAria != "数据表: chart:zh" {
+			got.ZhSummaryAria != "数据表：chart:zh" {
 			t.Errorf("zh data table = summary %q aria %q caption %q open %t key %q focus %q missing %v",
 				got.ZhSummary, got.ZhSummaryAria, got.ZhCaption, got.ZhOpen, got.ZhKey, got.ZhFocus, got.ZhMissing)
 		}
@@ -2034,8 +2150,13 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			"Data table: Tokens (chart:multi-b)",
 			"Data table: chart:multi-c",
 			"Data table: chart:multi-d",
+		}) || !slices.Equal(got.MultiAriaZh, []string{
+			"数据表：Units（chart:multi-a）",
+			"数据表：Tokens（chart:multi-b）",
+			"数据表：chart:multi-c",
+			"数据表：chart:multi-d",
 		}) {
-			t.Errorf("multi-chart table names = %v", got.MultiAriaEn)
+			t.Errorf("multi-chart table names en = %v zh = %v", got.MultiAriaEn, got.MultiAriaZh)
 		}
 		if got.SparkPlainRole || got.SparkPlainLabel || got.SparkPlainHidden != "true" {
 			t.Errorf("unlabeled sparkline = role %t label %t aria-hidden %q, want hidden decorative",
@@ -2075,6 +2196,8 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			const dailyPoints = pointDates(line);
 			const columnPoints = pointDates(columns);
 			const dailyLatest = line.querySelector(".chart-latest")?.textContent || "";
+			const dailyLinePaths = line.querySelectorAll(".chart-line").length;
+			const dailyLinePath = line.querySelector(".chart-line")?.getAttribute("d") || "";
 			const dailyInputSame = JSON.stringify(dailyInput) === dailyBefore;
 
 			const compareInput = [
@@ -2114,6 +2237,8 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				dailyPoints,
 				columnPoints,
 				dailyLatest,
+				dailyLinePaths,
+				dailyLineSegments: (dailyLinePath.match(/[ML]/g) || []).length,
 				dailyInputSame,
 				compareRows,
 				compareLabels,
@@ -2144,6 +2269,10 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 		}
 		if !got.DailyInputSame {
 			t.Error("daily chart mutated its input")
+		}
+		if got.DailyLinePaths != 1 || got.DailyLineSegments != 4 {
+			t.Errorf("daily line across a missing day = %d paths with %d points, want one continuous path through 4 points",
+				got.DailyLinePaths, got.DailyLineSegments)
 		}
 		wantCompareLabels := []string{"Queued", "Done", "Neg", "Bad", "Exact"}
 		wantCompareValues := []string{"4", "3", "0", "0", "5"}
@@ -2188,11 +2317,16 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			const host = document.createElement("div");
 			document.body.appendChild(host);
 			const line = charts.dailyLine({ title: "Units", unit: "units", points, format: fmt, key: "chart:line" });
+			const columns = charts.dailyColumns({ title: "Units", unit: "units", points, format: fmt, key: "chart:cols" });
 			const compare = charts.comparisonBars([
 				{ label: "Queued", value: 4, display: "4" },
 				{ label: "Done", value: 2, display: "2" },
 			], { title: "Stages", unit: "units", key: "chart:cmp" });
-			host.append(line, compare);
+			const rank = charts.rankingBars([
+				{ label: "Input", value: 10, display: "10" },
+				{ label: "Output", value: 5, display: "5" },
+			], { title: "Classes", unit: "Tokens", key: "chart:rank" });
+			host.append(line, columns, compare, rank);
 			const activeInfo = (figure) => {
 				const points = Array.from(figure.querySelectorAll("[data-point]"));
 				const active = figure.querySelector("[data-point].is-active");
@@ -2204,6 +2338,8 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 					readout: figure.querySelector(".chart-readout").textContent || "",
 					tipHidden: tip ? tip.hidden : true,
 					tipText: tip ? tip.textContent || "" : "",
+					tipValue: tip ? tip.querySelector("strong")?.textContent || "" : "",
+					tipDetail: tip ? Array.from(tip.querySelectorAll("span")).map((node) => node.textContent || "").join("|") : "",
 				};
 			};
 			const press = (target, key) => {
@@ -2243,6 +2379,14 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			document.querySelector(".skip-link").focus();
 			const afterBlur = activeInfo(line);
 
+			const columnPlot = columns.querySelector(".chart-plot");
+			press(columnPlot, "ArrowRight");
+			const columnRight = activeInfo(columns);
+			press(columnPlot, "End");
+			const columnEnd = activeInfo(columns);
+			press(columnPlot, "Escape");
+			const columnEscape = activeInfo(columns);
+
 			const comparePlot = compare.querySelector(".chart-plot");
 			press(comparePlot, "ArrowRight");
 			const compareRight = activeInfo(compare);
@@ -2252,6 +2396,12 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			const compareHover = activeInfo(compare);
 			press(comparePlot, "Escape");
 			const compareEscape = activeInfo(compare);
+
+			const rankPlot = rank.querySelector(".chart-plot");
+			press(rankPlot, "ArrowRight");
+			const rankRight = activeInfo(rank);
+			press(rankPlot, "Escape");
+			const rankEscape = activeInfo(rank);
 
 			press(linePlot, "ArrowRight");
 			const beforeCommit = activeInfo(line);
@@ -2289,10 +2439,15 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				beforeSummaryFocus,
 				afterSummaryFocus,
 				afterBlur,
+				columnRight,
+				columnEnd,
+				columnEscape,
 				compareRight,
 				compareEnd,
 				compareHover,
 				compareEscape,
+				rankRight,
+				rankEscape,
 				beforeCommitHidden: beforeCommit.tipHidden,
 				commitHidden,
 				commitText,
@@ -2321,9 +2476,11 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				state.Readout != wantTip {
 				t.Errorf("%s active = %+v, want index %d readout %q", label, state, index, wantTip)
 			}
-			if tipVisible && (state.TipHidden || !strings.Contains(state.TipText, wantTip)) {
-				t.Errorf("%s tip = hidden %t text %q, want visible with %q",
-					label, state.TipHidden, state.TipText, wantTip)
+			wantValue := []string{"10 u", "20 u", "30 u"}[index]
+			wantDate := "2026-12-" + []string{"21", "22", "23"}[index]
+			if tipVisible && (state.TipHidden || state.TipValue != wantValue || state.TipDetail != wantDate) {
+				t.Errorf("%s tip = hidden %t value %q detail %q, want visible bold %q over %q",
+					label, state.TipHidden, state.TipValue, state.TipDetail, wantValue, wantDate)
 			}
 			if !tipVisible && (!state.TipHidden || state.Readout != "") {
 				t.Errorf("%s cleared = tip hidden %t readout %q", label, state.TipHidden, state.Readout)
@@ -2346,6 +2503,9 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			t.Errorf("keydown default prevented = %t/%t/%t, want true",
 				got.Right1Prevented, got.Right2Prevented, got.EscapePrevented)
 		}
+		checkActive("columns ArrowRight", got.ColumnRight, 0, true)
+		checkActive("columns End", got.ColumnEnd, 2, true)
+		checkActive("columns Escape", got.ColumnEscape, -1, false)
 		checkBar := func(label string, state redesignChartActive, index int, wantText string) {
 			t.Helper()
 			if state.ActiveCount != 1 || state.ActiveIndex != index || state.DataActive != "true" ||
@@ -2357,6 +2517,13 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 		checkBar("compare End", got.CompareEnd, 1, "Done: 2")
 		checkBar("compare hover", got.CompareHover, 0, "Queued: 4")
 		checkActive("compare Escape", got.CompareEscape, -1, false)
+		if got.RankRight.ActiveCount != 1 || got.RankRight.ActiveIndex != 0 ||
+			!strings.Contains(got.RankRight.Readout, "Input") || !strings.Contains(got.RankRight.Readout, "10") {
+			t.Errorf("ranking ArrowRight = %+v", got.RankRight)
+		}
+		if got.RankEscape.ActiveCount != 0 || got.RankEscape.Readout != "" || !got.RankEscape.TipHidden {
+			t.Errorf("ranking Escape = %+v", got.RankEscape)
+		}
 		if got.BeforeCommitHidden || !got.CommitHidden || got.CommitText != "" {
 			t.Errorf("render-commit tip = before hidden %t after hidden %t text %q, want visible before and hidden/cleared after",
 				got.BeforeCommitHidden, got.CommitHidden, got.CommitText)
@@ -2371,5 +2538,95 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 		if !slices.Equal(got.DetailsRows, wantRows) {
 			t.Errorf("data table rows = %v, want %v", got.DetailsRows, wantRows)
 		}
+		assertRedesignClean(t, ctx)
 	})
+
+	t.Run("sparkline markup", func(t *testing.T) {
+		redesignAssertSparklineMarkup(t, ctx)
+		assertRedesignClean(t, ctx)
+	})
+}
+
+// redesignSparkCases gives points, in units of the 88x22 drawing, only where
+// the slots of days without a value matter.
+var redesignSparkCases = []struct {
+	name     string
+	values   string
+	label    string
+	vertices int
+	points   string
+}{
+	{"eight days", `[2, 5, 3, 8, 6, 9, 4, 7]`, "Units finished per day", 8, ""},
+	{"gaps and a trailing gap", `[3, null, 5, 7, null]`, "", 3, "4.0,12.0 44.0,8.0 64.0,4.0"},
+	{"one day", `[5]`, "Returns per day", 0, ""},
+}
+
+type redesignSparkDrawn struct {
+	Role   string `json:"role"`
+	Label  string `json:"label"`
+	Hidden string `json:"hidden"`
+	Points string `json:"points"`
+	DotCX  string `json:"dotCx"`
+	DotCY  string `json:"dotCy"`
+	Dots   int    `json:"dots"`
+}
+
+func redesignAssertSparklineMarkup(t *testing.T, ctx context.Context) {
+	t.Helper()
+	inputs := make([]string, 0, len(redesignSparkCases))
+	for _, spark := range redesignSparkCases {
+		inputs = append(inputs, "["+spark.values+", "+jsLiteral(spark.label)+"]")
+	}
+	got := homepageEval[[]redesignSparkDrawn](t, ctx, fmt.Sprintf(`(async (inputs) => {
+		const charts = await import("/shared/charts.js");
+		const attr = (node, name) => (node && node.getAttribute(name)) || "";
+		return inputs.map(([values, label]) => {
+			const svg = charts.sparkline(values, label);
+			const dot = svg.querySelector(".spark-end");
+			return {
+				role: attr(svg, "role"),
+				label: attr(svg, "aria-label"),
+				hidden: attr(svg, "aria-hidden"),
+				points: attr(svg.querySelector(".spark-line"), "points"),
+				dotCx: attr(dot, "cx"),
+				dotCy: attr(dot, "cy"),
+				dots: svg.querySelectorAll(".spark-end").length,
+			};
+		});
+	})([%s])`, strings.Join(inputs, ", ")))
+	if len(got) != len(redesignSparkCases) {
+		t.Fatalf("drew %d sparklines, want %d", len(got), len(redesignSparkCases))
+	}
+	for i, spark := range redesignSparkCases {
+		drawn := got[i]
+		if spark.label != "" && (drawn.Role != "img" || drawn.Label != spark.label || drawn.Hidden != "") {
+			t.Errorf("%s: role %q label %q aria-hidden %q, want an image named %q",
+				spark.name, drawn.Role, drawn.Label, drawn.Hidden, spark.label)
+		}
+		if spark.label == "" && (drawn.Role != "" || drawn.Label != "" || drawn.Hidden != "true") {
+			t.Errorf("%s: role %q label %q aria-hidden %q, want hidden decoration",
+				spark.name, drawn.Role, drawn.Label, drawn.Hidden)
+		}
+		vertices := strings.Fields(drawn.Points)
+		if len(vertices) != spark.vertices || (spark.points != "" && drawn.Points != spark.points) {
+			t.Errorf("%s: polyline points %q, want %d vertices %s", spark.name, drawn.Points, spark.vertices, spark.points)
+		}
+		if drawn.Dots != 1 {
+			t.Errorf("%s: %d end dots, want 1", spark.name, drawn.Dots)
+			continue
+		}
+		if len(vertices) == 0 {
+			continue
+		}
+		var x, y float64
+		if _, err := fmt.Sscanf(vertices[len(vertices)-1], "%f,%f", &x, &y); err != nil {
+			t.Fatalf("%s: last vertex %q: %v", spark.name, vertices[len(vertices)-1], err)
+		}
+		cx, cxErr := strconv.ParseFloat(strings.TrimSuffix(drawn.DotCX, "%"), 64)
+		cy, cyErr := strconv.ParseFloat(drawn.DotCY, 64)
+		if cxErr != nil || cyErr != nil || !strings.HasSuffix(drawn.DotCX, "%") ||
+			math.Abs(cx/100*88-x) > 0.05 || math.Abs(cy-y) > 0.05 {
+			t.Errorf("%s: end dot at cx %q cy %q, want it on the last vertex %.1f,%.1f", spark.name, drawn.DotCX, drawn.DotCY, x, y)
+		}
+	}
 }
