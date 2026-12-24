@@ -71,7 +71,7 @@ func (s *service) dismiss(tx *gorm.DB, by session.SessionID, ids []AnomalyID, re
 	var notDismissible []string
 	for _, id := range unique {
 		row := byID[id]
-		if row.Kind == KindExternalUnreadable || row.Kind == KindRulesInvalid {
+		if row.Kind == KindExternalUnreadable || row.Kind == KindRulesInvalid || row.Kind == KindNotificationShelved {
 			notDismissible = append(notDismissible, strconv.FormatInt(int64(id), 10))
 		}
 	}

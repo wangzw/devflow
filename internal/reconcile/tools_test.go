@@ -1175,6 +1175,7 @@ func TestToolsDismissErrors(t *testing.T) {
 	normal := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/a", 12, "dismissible", base, &raised, rules.RoleOwner))
 	unreadable := listTestInsert(t, f.db, toolsRow(t, 1, KindExternalUnreadable, "github/outage", 0, "cannot read GitHub", base, &raised, rules.RoleOwner))
 	invalidRules := listTestInsert(t, f.db, toolsRow(t, 1, KindRulesInvalid, "rules", 0, "invalid rules", base, &raised, rules.RoleOwner))
+	shelved := listTestInsert(t, f.db, toolsRow(t, 1, KindNotificationShelved, "project", 0, "notification changes shelved", base, &raised, rules.RoleOwner))
 	normal2 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/b", 12, "also dismissible", base, &raised, rules.RoleOwner))
 
 	t.Run("require errors", func(t *testing.T) {
@@ -1278,6 +1279,7 @@ func TestToolsDismissErrors(t *testing.T) {
 		}{
 			{"external unreadable", unreadable},
 			{"rules invalid", invalidRules},
+			{"notification shelved", shelved},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1298,6 +1300,25 @@ func TestToolsDismissErrors(t *testing.T) {
 					t.Errorf("not-dismissible batch changed rows: %+v", rows)
 				}
 			})
+		}
+	})
+
+	t.Run("notification shelved listed as string kind", func(t *testing.T) {
+		f.sess.setProject(external.Project{ID: 1, Name: "example/app"})
+		f.led.putItem(ledger.Item{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "unit 12", Status: ledger.EventCreated})
+		rec := f.list(nil)
+		out := decodeToolsList(t, rec)
+		found := false
+		for _, anomaly := range out.Anomalies {
+			if anomaly.ID == int64(shelved.ID) {
+				found = true
+				if anomaly.Kind != "notification-shelved" || anomaly.Item != nil {
+					t.Errorf("notification-shelved anomaly = %+v, want kind notification-shelved without item", anomaly)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("list did not include notification-shelved anomaly %d: %+v", shelved.ID, out.Anomalies)
 		}
 	})
 

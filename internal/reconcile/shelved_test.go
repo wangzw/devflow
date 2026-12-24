@@ -14,6 +14,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
@@ -918,6 +919,179 @@ func TestCheckPublishedNotOnErrors(t *testing.T) {
 		}
 		if got := f.notifier.publishedCallCount(); got != 0 {
 			t.Errorf("Published calls = %d, want 0 when nothing was published", got)
+		}
+	})
+}
+
+func TestCheckNotificationShelvedImmediate(t *testing.T) {
+	t.Parallel()
+
+	seedShelved := func(t *testing.T, f *checkFixture, now time.Time, text string, notified bool) anomalyRow {
+		t.Helper()
+		raised := now.Add(-time.Hour)
+		row := anomalyRow{
+			ProjectID: 1,
+			Kind:      KindNotificationShelved,
+			Key:       "project",
+			Since:     raised,
+			Text:      text,
+			Tell:      listTestTell(t, rules.RoleOwner),
+			Basis:     listTestBasis(t, "old basis"),
+			RaisedAt:  &raised,
+		}
+		if notified {
+			row.NotifiedAt = &raised
+		}
+		if err := f.db.Create(&row).Error; err != nil {
+			t.Fatalf("insert notification-shelved anomaly: %v", err)
+		}
+		return row
+	}
+
+	t.Run("keeps notified row and still checks item anomalies", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.led.putOwners(1, 101)
+		f.led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindTask, Title: "Completed task", Status: ledger.EventCompleted, Ended: true, EndedAt: now.Add(-time.Hour), Owner: 101})
+		f.led.putItem(ledger.Item{ID: 11, Parent: 10, Project: 1, Kind: ledger.KindUnit, Title: "Ended unit", Issue: 41, Status: ledger.EventLanded, Ended: true, EndedAt: now.Add(-time.Hour), Owner: 101})
+		f.led.putEvents(11,
+			ledger.EventRecord{ID: 1, Item: 11, Event: ledger.EventCreated, ChangesStatus: true, At: now.Add(-3 * time.Hour)},
+			ledger.EventRecord{ID: 2, Item: 11, Event: ledger.EventStarted, ChangesStatus: true, At: now.Add(-2 * time.Hour)},
+			ledger.EventRecord{ID: 3, Item: 11, Event: ledger.EventLanded, ChangesStatus: true, At: now.Add(-time.Hour)},
+		)
+		f.ext.putFacts(1, external.Facts{
+			Issues: []external.Issue{{Number: 41, Title: "Still-open issue", Open: true}},
+			ReadAt: checkReadAt(now.Add(-time.Minute)),
+		})
+		seeded := seedShelved(t, f, now, "old shelved text", true)
+		oldBasis := seeded.Basis
+		f.notifier.setShelved(
+			shelvedTestChange(1, "external", 1, 1, "new failure", now.Add(-time.Hour), now.Add(-time.Minute)),
+			shelvedTestChange(1, "ledger", 2, 1, "another failure", now.Add(-2*time.Hour), now.Add(-time.Minute)),
+		)
+
+		req := checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t), Task: 10}
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("immediate check: %v", err)
+		}
+		if got := f.notifier.shelvedCallCount(); got != 0 {
+			t.Errorf("Shelved calls during immediate check = %d, want 0", got)
+		}
+		rows := loadCheckAnomalies(t, f.db)
+		if len(rows) != 2 {
+			t.Fatalf("anomalies = %d, want seeded notification-shelved and issue-left-open: %+v", len(rows), rows)
+		}
+		var foundSeed, foundIssue bool
+		for _, row := range rows {
+			switch {
+			case row.ID == seeded.ID:
+				foundSeed = true
+				if row.Text != "old shelved text" || row.Basis != oldBasis {
+					t.Errorf("seeded row text/basis changed: %q/%q, want old text/base", row.Text, row.Basis)
+				}
+				if row.RaisedAt == nil || !row.RaisedAt.Equal(*seeded.RaisedAt) || row.NotifiedAt == nil || !row.NotifiedAt.Equal(*seeded.NotifiedAt) || row.ClearedAt != nil {
+					t.Errorf("seeded row times changed: %+v", row)
+				}
+			case row.Kind == KindIssueLeftOpen:
+				foundIssue = true
+				if row.ItemID == nil || ledger.ItemID(*row.ItemID) != 11 || row.RaisedAt == nil || !row.RaisedAt.Equal(now) || row.NotifiedAt == nil || !row.NotifiedAt.Equal(now) {
+					t.Errorf("issue-left-open row = %+v, want item 11 raised and notified at %v", row, now)
+				}
+				noticeIDs := []int64{int64(row.ID)}
+				notices := loadStandInNotices(t, f.db)
+				if len(notices) != 1 || !slices.Equal(noticeRowDataIDs(t, notices[0]), noticeIDs) {
+					t.Errorf("notices = %+v, want one notice for issue-left-open %d only", notices, row.ID)
+				}
+			}
+		}
+		if !foundSeed || !foundIssue {
+			t.Errorf("anomalies = %+v, want seeded row %d and issue-left-open", rows, seeded.ID)
+		}
+		if pos, ok := checkFlowPosition(t, f.db, 1); ok {
+			t.Errorf("immediate check advanced flow position: %+v", pos)
+		}
+	})
+
+	t.Run("does not clear notified row when shelved is empty", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindTask, Title: "Completed task", Status: ledger.EventCompleted, Ended: true, EndedAt: now.Add(-time.Hour)})
+		seeded := seedShelved(t, f, now, "old shelved text", true)
+		oldBasis := seeded.Basis
+		f.notifier.setShelved()
+
+		req := checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t), Task: 10}
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("immediate check: %v", err)
+		}
+		if got := f.notifier.shelvedCallCount(); got != 0 {
+			t.Errorf("Shelved calls during immediate check = %d, want 0", got)
+		}
+		rows := loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 || rows[0].ID != seeded.ID {
+			t.Fatalf("anomalies = %+v, want only seeded row %d", rows, seeded.ID)
+		}
+		if rows[0].ClearedAt != nil || rows[0].Text != "old shelved text" || rows[0].Basis != oldBasis || rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(*seeded.NotifiedAt) {
+			t.Errorf("seeded row changed after immediate check: %+v", rows[0])
+		}
+		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+			t.Errorf("notices = %+v, want none", notices)
+		}
+	})
+
+	t.Run("keeps unnotified row until scheduled check", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.led.putOwners(1, 101)
+		f.led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindTask, Title: "Completed task", Status: ledger.EventCompleted, Ended: true, EndedAt: now.Add(-time.Hour), Owner: 101})
+		seeded := seedShelved(t, f, now, "stale shelved text", false)
+		f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "new failure", now.Add(-time.Hour), now.Add(-time.Minute)))
+
+		immediate := checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t), Task: 10}
+		if err := f.svc.check(t.Context(), immediate); err != nil {
+			t.Fatalf("immediate check: %v", err)
+		}
+		if got := f.notifier.shelvedCallCount(); got != 0 {
+			t.Errorf("Shelved calls during immediate check = %d, want 0", got)
+		}
+		rows := loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 || rows[0].ID != seeded.ID || rows[0].NotifiedAt != nil || rows[0].ClearedAt != nil || rows[0].RaisedAt == nil || !rows[0].RaisedAt.Equal(*seeded.RaisedAt) {
+			t.Fatalf("unnotified row after immediate check = %+v, want unchanged", rows)
+		}
+		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+			t.Fatalf("notices after immediate check = %+v, want none", notices)
+		}
+
+		later := now.Add(time.Minute)
+		scheduled := checkRequest{Project: 1, Now: later, Rules: checkEmptyRules(t)}
+		if err := f.svc.check(t.Context(), scheduled); err != nil {
+			t.Fatalf("scheduled check: %v", err)
+		}
+		if got := f.notifier.shelvedCallCount(); got != 1 {
+			t.Errorf("Shelved calls after scheduled check = %d, want 1", got)
+		}
+		rows = loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 || rows[0].ID != seeded.ID {
+			t.Fatalf("anomalies after scheduled check = %+v, want row %d", rows, seeded.ID)
+		}
+		if rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(later) {
+			t.Errorf("notified_at = %v, want %v", rows[0].NotifiedAt, later)
+		}
+		if rows[0].RaisedAt == nil || !rows[0].RaisedAt.Equal(*seeded.RaisedAt) {
+			t.Errorf("raised_at changed by scheduled notify: %v, want %v", rows[0].RaisedAt, seeded.RaisedAt)
+		}
+		if rows[0].Text == "stale shelved text" {
+			t.Errorf("scheduled check did not update stale text: %q", rows[0].Text)
+		}
+		notices := loadStandInNotices(t, f.db)
+		if len(notices) != 1 || !slices.Equal(noticeRowDataIDs(t, notices[0]), []int64{int64(seeded.ID)}) {
+			t.Errorf("notices after scheduled check = %+v, want one for %d", notices, seeded.ID)
 		}
 	})
 }

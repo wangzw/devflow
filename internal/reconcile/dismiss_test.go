@@ -280,8 +280,9 @@ func TestDismissNotFound(t *testing.T) {
 	}
 }
 
-// TestDismissNotDismissible checks that external-unreadable and rules-invalid
-// anomalies reject the whole batch with not-dismissible and write nothing.
+// TestDismissNotDismissible checks that external-unreadable, rules-invalid and
+// notification-shelved anomalies reject the whole batch with not-dismissible
+// and write nothing.
 func TestDismissNotDismissible(t *testing.T) {
 	t.Parallel()
 
@@ -293,12 +294,13 @@ func TestDismissNotDismissible(t *testing.T) {
 
 	unreadable := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindExternalUnreadable, "outage:github", 0, "cannot read github", "basis"))
 	rulesInvalid := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindRulesInvalid, "file", 0, "invalid rules file", "basis"))
+	shelved := insertDismissTestRow(t, db, dismissTestRow(t, 3, KindNotificationShelved, "project", 0, "notification changes shelved", "basis"))
 	valid := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "overdue", "basis"))
 
-	ids := []AnomalyID{valid.ID, unreadable.ID, rulesInvalid.ID, unreadable.ID}
+	ids := []AnomalyID{valid.ID, unreadable.ID, rulesInvalid.ID, shelved.ID, unreadable.ID}
 	dismissed, gone, err := runDismissTest(t, db, s, by, ids, "reason", now)
 	e := requireDismissTestCode(t, err, apperr.NotDismissible)
-	wantDetail := fmt.Sprintf("anomaly IDs that cannot be dismissed with a reason: %d, %d; they disappear automatically after recovery", unreadable.ID, rulesInvalid.ID)
+	wantDetail := fmt.Sprintf("anomaly IDs that cannot be dismissed with a reason: %d, %d, %d; they disappear automatically after recovery", unreadable.ID, rulesInvalid.ID, shelved.ID)
 	if e.Detail != wantDetail {
 		t.Errorf("detail = %q, want %q", e.Detail, wantDetail)
 	}
@@ -308,8 +310,8 @@ func TestDismissNotDismissible(t *testing.T) {
 	if got := len(dismissTestDecisions(t, db)); got != 0 {
 		t.Fatalf("got %d decisions after not-dismissible, want 0", got)
 	}
-	rows := loadDismissTestRows(t, db, valid.ID, unreadable.ID, rulesInvalid.ID)
-	for _, id := range []AnomalyID{valid.ID, unreadable.ID, rulesInvalid.ID} {
+	rows := loadDismissTestRows(t, db, valid.ID, unreadable.ID, rulesInvalid.ID, shelved.ID)
+	for _, id := range []AnomalyID{valid.ID, unreadable.ID, rulesInvalid.ID, shelved.ID} {
 		if rows[id].DismissedAt != nil || rows[id].DismissedBasis != nil {
 			t.Errorf("anomaly %d changed after failed batch: dismissed_at=%v dismissed_basis=%v", id, rows[id].DismissedAt, rows[id].DismissedBasis)
 		}
