@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/train"
@@ -64,6 +65,7 @@ func Module(o Options) core.Module {
 			{Token: (*peers.Service)(nil), Optional: true},
 			{Token: (*train.ManagerService)(nil), Optional: true},
 			{Token: (*log.Logger)(nil), Optional: true},
+			{Token: (*metrics.Recorder)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
 			{Token: (*Service)(nil)},
@@ -193,6 +195,13 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		}
 		logger = slog.Default()
 	}
+	recorder, err := core.Resolve[metrics.Recorder](reg)
+	if err != nil {
+		if !errors.Is(err, core.ErrMissingProvider) {
+			return nil, fmt.Errorf("notify: resolve metrics recorder: %w", err)
+		}
+		recorder, _ = metrics.NewNoop()
+	}
 	m := &module{
 		clock:            o.Clock,
 		retention:        o.Retention,
@@ -205,6 +214,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		peers:            peerService,
 		train:            trainService,
 		logger:           logger,
+		recorder:         recorder,
 	}
 	m.background = []background{newRetention(m), newProcessor(m, newHandler(m))}
 	if m.peers != nil {
