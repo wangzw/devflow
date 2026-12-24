@@ -16,8 +16,10 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	speeddb "github.com/vislake/speed/pkg/db"
+	sqlite "github.com/vislake/speed/pkg/db/sqlite"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
@@ -1117,6 +1119,27 @@ func TestConnectorCoversReadPreReadAndPostStateWrappers(t *testing.T) {
 	if len(readObs) < 4 {
 		t.Errorf("Read observations = %d, want at least 4", len(readObs))
 	}
+	countWrappers := func(observations []observation) map[string]int {
+		counts := make(map[string]int)
+		for _, obs := range observations {
+			counts[obs.wrapperType]++
+		}
+		return counts
+	}
+	writeWrappers := countWrappers(writeObs)
+	if writeWrappers["*dbtx.statementTxPool"] < 1 {
+		t.Errorf("Write wrappers = %v, want at least 1 *dbtx.statementTxPool", writeWrappers)
+	}
+	readWrappers := countWrappers(readObs)
+	for wrapper, want := range map[string]int{
+		"*dbtx.statementPool":     1,
+		"*dbtx.readSchemaTracker": 1,
+		"*dbtx.statementTxPool":   2,
+	} {
+		if readWrappers[wrapper] < want {
+			t.Errorf("Read wrappers = %v, %s count = %d, want at least %d", readWrappers, wrapper, readWrappers[wrapper], want)
+		}
+	}
 	check := func(phase string, observations []observation) {
 		t.Helper()
 		for i, obs := range observations {
@@ -1135,4 +1158,117 @@ func TestConnectorCoversReadPreReadAndPostStateWrappers(t *testing.T) {
 	}
 	check("Write", writeObs)
 	check("Read", readObs)
+}
+
+// noConnectorPool is a gorm.ConnPool without gorm.GetDBConnector, so gorm.DB() cannot resolve its original pool.
+type noConnectorPool struct{ err error }
+
+func (p *noConnectorPool) PrepareContext(context.Context, string) (*sql.Stmt, error) {
+	return nil, p.err
+}
+
+func (p *noConnectorPool) ExecContext(context.Context, string, ...interface{}) (sql.Result, error) {
+	return nil, p.err
+}
+
+func (p *noConnectorPool) QueryContext(context.Context, string, ...interface{}) (*sql.Rows, error) {
+	return nil, p.err
+}
+
+func (p *noConnectorPool) QueryRowContext(context.Context, string, ...interface{}) *sql.Row {
+	return nil
+}
+
+// noConnectorTx is a transaction connection without gorm.GetDBConnector.
+type noConnectorTx struct {
+	*noConnectorPool
+	commits   int
+	rollbacks int
+}
+
+func (tx *noConnectorTx) Commit() error {
+	tx.commits++
+	return nil
+}
+
+func (tx *noConnectorTx) Rollback() error {
+	tx.rollbacks++
+	return nil
+}
+
+// noConnectorBeginner is a gorm.ConnPoolBeginner that begins noConnectorTx transactions.
+type noConnectorBeginner struct {
+	*noConnectorPool
+	tx *noConnectorTx
+}
+
+func (b *noConnectorBeginner) BeginTx(context.Context, *sql.TxOptions) (gorm.ConnPool, error) {
+	return b.tx, nil
+}
+
+func openNoConnectorDB(t *testing.T, name string, pool gorm.ConnPool) *gorm.DB {
+	t.Helper()
+	dsn := dbtx.DSN(filepath.Join(t.TempDir(), name))
+	db, err := gorm.Open(observedDialector{inner: sqlite.Dialector(dsn), pool: pool}, &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("gorm.Open: %v", err)
+	}
+	return db
+}
+
+// TestWritePoolFetchErrorReturnsInternal checks that Write wraps gorm.ErrInvalidDB as apperr.Internal, skips fn and rolls back the begun transaction when it cannot resolve the original pool.
+func TestWritePoolFetchErrorReturnsInternal(t *testing.T) {
+	t.Parallel()
+	inner := &noConnectorPool{err: errors.New("unexpected statement")}
+	tx := &noConnectorTx{noConnectorPool: inner}
+	db := openNoConnectorDB(t, "write-pool-fetch-error.db", &noConnectorBeginner{noConnectorPool: inner, tx: tx})
+
+	called := 0
+	err := dbtx.Write(context.Background(), db, func(*gorm.DB) error {
+		called++
+		return nil
+	})
+	if called != 0 {
+		t.Errorf("Write ran fn %d times, want 0", called)
+	}
+	var appErr *apperr.Error
+	if !errors.As(err, &appErr) {
+		t.Fatalf("Write error = %v (%T), want *apperr.Error", err, err)
+	}
+	if appErr.Code != apperr.Internal {
+		t.Errorf("Write error code = %q, want %q", appErr.Code, apperr.Internal)
+	}
+	if !errors.Is(err, gorm.ErrInvalidDB) {
+		t.Errorf("Write error = %v, want gorm.ErrInvalidDB in cause chain", err)
+	}
+	if tx.rollbacks != 1 {
+		t.Errorf("Write rollbacks = %d, want 1", tx.rollbacks)
+	}
+}
+
+// TestReadPoolFetchErrorReturnsInternal checks that Read wraps gorm.ErrInvalidDB as apperr.Internal and skips fn when it cannot resolve the original pool.
+func TestReadPoolFetchErrorReturnsInternal(t *testing.T) {
+	t.Parallel()
+	db := openNoConnectorDB(t, "read-pool-fetch-error.db", &noConnectorPool{err: errors.New("unexpected statement")})
+
+	called := 0
+	err := dbtx.Read(context.Background(), db, func(*gorm.DB) error {
+		called++
+		return nil
+	})
+	if called != 0 {
+		t.Errorf("Read ran fn %d times, want 0", called)
+	}
+	var appErr *apperr.Error
+	if !errors.As(err, &appErr) {
+		t.Fatalf("Read error = %v (%T), want *apperr.Error", err, err)
+	}
+	if appErr.Code != apperr.Internal {
+		t.Errorf("Read error code = %q, want %q", appErr.Code, apperr.Internal)
+	}
+	if !errors.Is(err, gorm.ErrInvalidDB) {
+		t.Errorf("Read error = %v, want gorm.ErrInvalidDB in cause chain", err)
+	}
 }
