@@ -4,7 +4,13 @@
 
 阅读顺序：核心概念与职责给出边界；外部接口契约与依赖是调用方与服务之间的约定；状态一览、核心算法与流程是实现的依据；错误与失败语义、并发与事务边界用于最后自检。走查给出一次并发提交与落地的状态变化。
 
-## devflow 单服务集成
+## 核心概念
+
+模块围绕乐观提交组织。会话通过 `train.status` 查询下一基点，在本地把工作分支 rebase 成一个线性合并段，推送到远端，再通过 `train.submit` 提交。服务只做一次线性校验：普通提交的 base 必须等于下一基点，urgent 提交的 base 必须是有效插入点；head 必须是 base 的线性后代。校验通过就接收并更新下一基点；线性语义校验失败（不是线性后代或含 merge commit）返回 409 与下一基点，会话基于新的下一基点重新构建；git 执行失败返回 502 `github-error`，不带扩展字段；校验等待超时返回 502 `submission timed out`，等待限流窗口超时返回 503 `rate-limited`。
+
+接收之后，合并段成为一个独立的检查与落点单位。检查通过的合并段按接收顺序落地；前面的合并段失败或作废时，后面的合并段一并作废，下一基点回退，会话重新提交（[ADR-no-bisection](../../adr/adr-no-bisection.md)）。服务不拆分合并段，也不把多个会话的工作分支组合成新分支。
+
+### devflow 单服务集成
 
 - `train` 通过 speed 的 `Provides` 能力提供 `*ManagerService`（`Start(ctx)`、`Stop(ctx)`、`Resolve(ctx, project)`），`Resolve` 返回该项目对应的 `*Service`。`Manager` 随项目登记变化创建、替换或停止运行时；显式关闭时 `host` 不装配 train 运行时模块，train 路由、MCP 工具、notify 的 train 事件来源和后台工作都不存在；全新或纯基线数据目录的迁移和 schema 指纹也不含 train，已记录 train 迁移的数据目录保留已发布的 train 迁移作为休眠 schema 并照常执行 pending train 迁移。不引入独立的 `modcontract` 或参考实现 `internal/version`。
 - 所有 train HTTP operation 位于 `/api/v1/trains`，挂在 `api` 端点；MCP 服务为 `devflow`（路径 `/mcp`），每个 operation 都按 operationId 导出为工具，在 Claude Code 中以 `mcp__devflow__` 前缀调用。train 不提供事件流接口；事件只写进 train 内部的流水 `train_events`，由 observe 在进程内读取，并作为 [notify](design-notify.md) 的一个事件来源。会话用 `notify.events` 读取通知，从中得知合并段的结果和目标分支的变化，notify 另经 peers（[REF-peers](../../references.md)）和会话的订阅[唤醒](../../glossary.md)会话；train 不声明 MCP 事件类型，服务唯一的 MCP 事件类型是 notify 声明的 `notify.event`（[ADR-mcp-push-events](../../adr/adr-mcp-push-events.md)）。
@@ -12,13 +18,7 @@
 - 配置：`train.enabled` 是唯一的全局开关（缺省 true，显式 false 关闭）；其余 train 设置可按全局 `train.*` 给出，并由 `train.projects.<owner/repo>` 按项目覆盖（匹配忽略大小写）。项目级 `enabled` 不允许，`train.default-target` 不再支持；有效默认 target 始终是该已登记项目的目标分支。GitHub 坐标取自项目登记，API 地址取自 `external.github-api`，凭据通过共享客户端的懒加载 `gh auth token --hostname github.com` 获取；train 配置不包含 `github.*` 或 `observe.*`。train 配置即使显式关闭 train 也会校验，非法键或值在启动前报 `config-error`；有效的 observe 启用而 train 被关闭时也按 `config-error` 拒绝启动。
 - 统一错误：train 对外只使用 `internal/apperr.Error`、最终 29-code 目录和唯一的 `urn:devflow:<code>` 前缀；旧的错误码与类型已收敛到最终目录。共享 GitHub 客户端内部的 `github.Error` 在 train 边界映射：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited`（保留 `Retry-After`），`BranchProtected` 映射到 `branch-protected`（状态 409），`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`；`external` 的读取失败映射为 `external-unavailable` 或 `invalid-argument`，不引入旧别名。每个 train operation 的响应声明都包含 `stopping` 503；服务停止打断 `Sync` 时返回 500 `internal`。
 - 真实指标由共享 `internal/metrics` 记录，指标名为 `devflow_*`（报告直方图和进程直方图）与 `devflow_observe_*`（observe 计数器），统一带 `project`（`owner/repo`）标签；train 只接收可选的 `metrics.Recorder`，缺省 noop，不移植参考实现自带的 metrics 包。OTel 作用域为 `devflow`，`service.name` 缺省为 `devflow` 且可配置。
-- 迁移和运维：train 缺省启用，其迁移和 schema 指纹贡献缺省声明；缺省配置首次启动已有非空基线数据库时，host 先保存一次迁移安全快照，再执行 train 迁移并写入新的 schema 指纹；空数据库首次启动不创建备份，重复启动不再备份。显式 `train.enabled: false` 时，全新或纯基线数据目录不包含 train 迁移和指纹；已记录 train 迁移的数据目录让已发布的 train 迁移作为休眠 schema 留在迁移清单和指纹集内，pending train 迁移照常执行，表和记录保留；没有待定 train 迁移的开关切换（同一迁移集合）不产生额外备份或指纹变化，存在待定 train 迁移并执行时迁移集合变化，按正常迁移流程产生一次性安全备份并更新指纹；重新启用 train 同理，无待定迁移时不产生多余的备份或指纹变化。详细配置、迁移、备份和 observe 缺省启用约定见 [host](design-host.md#配置) 与 [observe](design-observe.md#配置)。
-
-## 核心概念
-
-模块围绕乐观提交组织。会话通过 `train.status` 查询下一基点，在本地把工作分支 rebase 成一个线性合并段，推送到远端，再通过 `train.submit` 提交。服务只做一次线性校验：普通提交的 base 必须等于下一基点，urgent 提交的 base 必须是有效插入点；head 必须是 base 的线性后代。校验通过就接收并更新下一基点；线性语义校验失败（不是线性后代或含 merge commit）返回 409 与下一基点，会话基于新的下一基点重新构建；git 执行失败返回 502 `github-error`，不带扩展字段；校验等待超时返回 502 `submission timed out`，等待限流窗口超时返回 503 `rate-limited`。
-
-接收之后，合并段成为一个独立的检查与落点单位。检查通过的合并段按接收顺序落地；前面的合并段失败或作废时，后面的合并段一并作废，下一基点回退，会话重新提交（[ADR-no-bisection](../../adr/adr-no-bisection.md)）。服务不拆分合并段，也不把多个会话的工作分支组合成新分支。
+- 迁移和运维：train 缺省启用，其迁移和 schema 指纹贡献缺省声明；缺省配置首次启动已有非空基线数据库时，host 先保存一次迁移安全快照，再执行 train 迁移并写入新的 schema 指纹；空数据库首次启动不创建备份，重复启动不再备份。显式 `train.enabled: false` 时，全新或纯基线数据目录不包含 train 迁移和指纹；已记录 train 迁移的数据目录让已发布的 train 迁移作为休眠 schema 留在迁移清单和指纹集内，pending train 迁移照常执行，表和记录保留；没有尚未执行的 train 迁移的开关切换（同一迁移集合）不产生额外备份或指纹变化，存在尚未执行的 train 迁移并执行时迁移集合变化，按正常迁移流程产生一次性安全备份并更新指纹；重新启用 train 同理，无尚未执行的迁移时不产生多余的备份或指纹变化。详细配置、迁移、备份和 observe 缺省启用约定见 [host](design-host.md#配置) 与 [observe](design-observe.md#配置)。
 
 ## 职责
 
@@ -1501,6 +1501,78 @@ target head 上按 required checks 身份过滤后的 completed checks 出现失
 
 检查运行按合并段记录的 check request 重新查询状态。`accepted` 合并段重新进入调度；`checking` 合并段重新查询检查运行；`passed` 合并段等待前序落地；`failed` 合并段保持等待动作，超过 `failure-timeout` 按超时作废。对账完成后执行一次完整 tick。服务重启后，run 跟踪循环在第一轮查询未结束的 run；作废段的查找期限仍从段的 `ended` 算起。
 
+### 运行时概览
+
+`Manager` 为每个已登记项目建立一个 `Service`，随着项目登记变化创建、替换或停止项目内服务。启用后所有已登记项目都使用合并列车，没有按项目单独开关。`Manager.Start` 校验项目配置并建立运行时，等待 GitHub 的工作放在后台，不阻塞启动。`Manager.Stop` 取消同步循环和运行中的操作，在有界的清理时限内等待各项目服务停止；超时后管理器保持停止中，下一次 `Stop` 继续收尾。
+
+每个 `Service` 负责一个项目内的目标分支。目标分支各有一个 actor，actor 逐个执行任务，使提交和目标修改不会交错；开启检查、同步和定时 tick 通过工作锁与 actor 协调。`Sync` 等待一次 tick 完成，最多等 30 秒，超时返回 `timeout`，并且不写审计事件。合并段从 `accepted` 进入 `checking`，检查完成后成为 `passed` 或 `failed`，也可以 `voided`；落地后成为 `landed`。
+
+tick 读取目标分支的提交和必需检查，观察 check run、commit status 和 workflow run，按结果推进合并段。失败的合并段收集失败的检查、job 日志里的失败测试和改动文件列表，写入 `train_failures` 和 `segment_failed` 事件。对失败段执行 `train.accept` 只修改本地 SQLite：把合并段改成 `passed`，记录 `accepted_failure` 和原因，追加 `segment_passed`，不访问 GitHub，也不改变检查结果。
+
+合并段的检查和清理通过 `train_actions` 中的 pending 动作完成，包括创建检查请求、关闭检查请求、删除分支和取消运行。动作执行器按创建次序处理到期的动作，失败时按退避时间重试。落地意图由目标 tick 核对，落地成功后在一个事务里更新目标分支和合并段，追加 `segment_landed`，并写入 `delete_branch` 和 `close_check_request` 两个清理动作。
+
+最终对外错误统一使用共享的 `internal/apperr.Error` 和 `urn:devflow:<code>` 命名空间，不保留旧错误包、旧前缀或兼容别名。train 的错误值已迁到该契约，本文件按最终契约记录。每个 train 操作的响应声明都包含 `stopping` 的 503。服务停止打断 `Sync` 时返回 500，错误码 `internal`，标题 `Internal Server Error`，`detail` 为 `internal server error`；管理器停止中拒绝新操作时返回 503，错误码 `stopping`，标题 `Service Unavailable`，`detail` 为 `train is stopping`。
+
+### 容量轮询
+
+`newCapacityPoller(s, arb)` 只在 `s == nil` 或 `arb == nil` 时返回 nil。其余情况，包括没有配置 `SelfHostedLabels` 也没有配置 `MaxConcurrentJobs` 的默认配置，都会构造容量轮询器。`New` 构造服务时不做 GitHub、凭据或 goroutine 工作，轮询器在 `Start` 之后才启动。
+
+轮询器每隔 `PollInterval` 刷新一次容量，未配置时使用 20 秒，`Start` 先等一个间隔再刷新，重复 `Start` 不会多起循环。`Stop` 取消循环并等待退出，`WaitIdle` 等待正在进行的刷新结束并等待 arbiter 队列清空。
+
+每轮刷新都读取 hosted 的 `InProgressJobs` 数量；配置了 `SelfHostedLabels` 时同时读取 self-hosted runner 容量。读取成功后更新 arbiter 快照，失败时记录警告并保留原快照。无论快照是否更新成功，每轮都调用 `ExpirePending(now, interval)`，把过期的 pending reservation 通过对应目标 actor 的 try-tick 交还，默认配置下也会执行。
+
+测试覆盖：
+
+- `TestTickExtensionRegistrationAndWiring`、`TestCapacityPollerDisabledConfiguration`、`TestCapacityPollerRefreshUpdateAndStop`、`TestCapacityPollerWaitIdleAndHandBackExpired`、`TestCapacityPollerDefaultConfigHandsBackExpired`
+- `TestBootstrapRuntimeRebuildReconcileAndIdempotence`、`TestBootstrapRuntimeErrorPathsAndStartLifecycle`
+- `TestTickHookRegistrationPreservesSiblingHooks`
+
+### 停机与 pending 动作
+
+后台扩展的启动和停止次序固定为 `[cleanupLoop, actionExecutor, capacityPoller, runFollower]`。`Service.Stop` 先取消服务工作上下文，等待正在进行的 `Sync` 工作、tick 和启动 goroutine，再按上述次序停止扩展，最后让各目标 actor 退出。停止被调用方的截止时间打断时返回错误并保留停止中状态；tick 释放后再次调用 `Stop` 可以完成清理。
+
+动作执行器停止后不再启动 worker，`Kick` 不生效，`ReconcilePending` 返回 `errServiceStopping`，`WaitIdle` 不处理待执行的行。`Enqueue` 拒绝独立写入，包括 `tx == nil` 和传入根数据库连接的情况，返回 `errServiceStopping` 并且不写行。由调用方活动事务持有的写入仍然允许，判断依据是底层连接为 SQL 事务（`txIsTransaction`）。这类行在调用方提交前不可见，提交后保持 pending，回滚则不留行。
+
+停机期间，落地完成事务里的清理动作、`startCheck` 写入的 `create_check_request`、run-follower 写入的 `cancel_run` 以及重试等事务内动作都可以随调用方事务提交。提交后的 pending 行在停机期间不调用处理函数或 GitHub，重启后按动作执行器顺序各处理一次。落地完成、检查开始、run-follower 取消和组合重启的测试分别是 `TestStopPreservesLandingCleanupPendingActions`、`TestStopPreservesStartCheckPendingAction`、`TestStopPreservesRunFollowerCancelPendingAction` 和 `TestStopRestartProcessesTxPendingActions`。
+
+从参考实现迁入并适配的停止和 tick 测试覆盖：
+
+- `TestStopInterruptsBlockedTickAndRestartLands`：`Stop` 在时限内打断阻塞的 tick，`TickNow` 返回 `errServiceStopping`，新服务在同一数据库上可以落地该合并段。
+- `TestStartContextCancelInterruptsSyncWithServiceStopLog`：取消 `Start` 的上下文会打断正在运行的 `Sync`，返回 500 内部错误，只记录一条 INFO 日志 `train sync interrupted by service stop`，不记录 ERROR 或 `train request canceled by caller`，停止后 `Cancel` 仍然可用。
+- `TestStopTimesOutWhileTickIgnoresCancellation`：tick 忽略取消时 `Stop` 超时返回 `context.DeadlineExceeded`，释放 tick 后第二次 `Stop` 成功，不残留 actor goroutine。
+- `TestStopInterruptsBlockedTickAndWaitingSync`：`Stop` 同时释放阻塞的 tick 和等待工作锁的 `Sync`，等待的 `Sync` 返回 500，目标分支末端读取次数保持为 1。
+
+动作执行器停止与事务写入的测试见 `TestActionExecutorAllowsTxEnqueueWhileStopped`、`TestActionExecutorRejectsStandaloneEnqueueWhileStopped`、`TestActionExecutorStoppedTxRollback`，以及既有的 `TestActionExecutorStopAndAfterStopBehavior`、`TestActionExecutorStopWhileWorking`、`TestActionHandlerStoppingSuppressesCall`、`TestActionQueueEnqueueTransactionCommitAndRollback`。
+
+### 必需检查保护与落地
+
+分支保护是可选的：目标分支可以有分支保护但不声明 `required_status_checks`，也可以没有分支保护。未声明或不存在时，共享 GitHub 客户端返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空（见 [external](design-external.md)）；`train` 按默认灵活模式运行，train 仍执行并评估提交上观察到的全部 check run 和 commit status，`train.accept` 之后的下一次 tick 可以正常落地，不出现 `blocked_by=branch_protected`。严格模式由 GitHub 的 `required_status_checks` 声明选择，不需要新增 train 配置项。目标分支声明并强制执行必需检查时，GitHub 对不满足要求的更新引用请求返回 422；带保护标记的 403 也归为 `BranchProtected`。
+
+共享 GitHub 客户端把带保护标记的 403，以及以下必需检查保护消息和大小写、空白差异的等价写法归类为 `BranchProtected`：`Required status check "<name>" is failing.`、`Required status check "<name>" is expected.`、`Required status check "<name>" is queued.`、`Required status checks must pass`。共享客户端内部的 `github.Error` 不引入 `apperr`，分类细节见 [external](design-external.md)。
+
+`train` 在边界把 `BranchProtected` 映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息。不沿用旧前缀，也不提供兼容别名。目标分支声明并强制执行必需检查时，失败、缺失或排队中的必需检查都仍被拒绝，落地和 `train.accept` 都不能绕过它。
+
+严格模式下，落地被必需检查保护拒绝时，land 动作记录为失败，`error_kind` 为 `branch-protected`，结果里保留 GitHub 消息；合并段保持 `passed` 且不结束；目标分支的 `target_head`、`last_landed_head` 和 `next_base` 都不变；不产生 `segment_landed` 事件，第一次被拒绝时产生 `segment_blocked` 事件；`status` 中该段显示 `blocked_by=branch_protected`，`blocked_detail` 为 GitHub 消息。保护规则修好或必需检查通过后，下一次 tick 会重新认领并创建新的落地动作。`train.accept` 只把失败段在本地改为 `passed`、记录 `accepted_failure` 和原因并追加 `segment_passed` 事件，不改变 GitHub 上的检查结果，也不绕过分支保护，之后的落地仍按 GitHub 是否拒绝更新引用判断；只有 GitHub 以 422 因分支保护或必需检查拒绝落地，或以带保护标记的 403 拒绝时，才走 `branch-protected`。落地因保护被拒绝时也不产生失败或作废事件；[notify](design-notify.md) 把 `segment_blocked` 变成 `segment-blocked` 通知。engineer 从 `segment-blocked` 通知得知保护，怎样处理由 [skill](design-skill.md) 规定：收到通知、合并段仍是 `passed` 而 `blocked_by=branch_protected` 时立即处理，engineer 告诉 architect 目标分支声明了必需检查保护（严格模式），不得再放行或自行取消，等 architect 答复。合并段这时是 `passed`，`train.retry` 只接受 `failed` 的合并段，所以 architect 的答复是取消后用同一批准重建：engineer 用 `train.cancel` 取消后重建上车，新合并段重新运行必需检查；新合并段落地再被保护规则拒绝的，按“事件”一节的规则产生它自己的 `segment_blocked`。已经知道目标分支声明了必需检查保护的（事先知道 GitHub 声明了 `required_status_checks`，或者读到过 `blocked_by=branch_protected`），engineer 不得调用 `train.accept`，通知 architect 并等它答复后照答复处理。
+
+`RequiredChecks.All=true` 时，目标分支检查只看关联 `push` workflow run 的 check run；项目没有 push 触发的工作流检查时，目标检查保持 `checking`，不打开断枝。需要目标断枝的项目应让目标分支声明必需检查，或者让 CI 在目标分支产生 push 检查。
+
+测试见 `TestLandingRequiredStatusCheckProtected`、`TestLandingProtectionWithoutRequiredStatusChecks`、`TestEvaluateTargetChecksAllStaysCheckingWithoutPushRun`、`TestRequiredChecksMergeAndSources`、`TestRequiredChecksErrors`、`TestProtectionAndRulesetReads` 和 `TestPushRestrictionAndRequiredCheck422`：`TestLandingRequiredStatusCheckProtected` 验证严格模式下必需检查 422 阻止落地以及 `train.accept` 只修改 SQLite、不绕过分支保护；`TestLandingProtectionWithoutRequiredStatusChecks` 验证保护存在但没有必需检查、保护不存在时接受失败的合并段在 `train.accept` 后能正常落地；`TestEvaluateTargetChecksAllStaysCheckingWithoutPushRun` 固定 `All=true` 且没有关联 push workflow 检查时目标检查保持 `checking`；`TestRequiredChecksMergeAndSources` 覆盖 `required_status_checks` 为 `null`、字段省略、空对象、保护端点 404 和 ruleset 无声明时返回 `All=true` 且无来源，声明必需检查时保留身份与来源；`TestRequiredChecksErrors` 覆盖保护端点和 ruleset 的错误传播以及 404 处理；FakeGitHub 测试覆盖空必需检查保护或无保护时允许更新引用，声明必需检查时失败、排队或缺失返回 422。
+
+### 上车和合并段检查
+
+批准之后，engineer 或它启动的上车 subagent 在临时 worktree 或临时分支上，从 `train.status` 读到的目标分支最新 `next_base` 出发重放本单元提交，不改动已批准的工作分支；机械性冲突在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接提交合并段（REQ-engineer-022、REQ-engineer-050）。批准即上车授权，上车时不再送审或取得新批准，不因变基、解决冲突或修正机械问题重新运行本地测试。
+
+`train.status` 或 `train.submit` 返回 `not-found` 时，是目标分支不存在或没有登记；`train.submit` 的目标不在允许列表里或返回 `max_targets` 时，是目标分支登记不了。engineer 遇到这些情况停止上车并告诉 architect，不重新构建也不重新提交。`train.submit` 收到的每个合并段都进入合并列车队列。train 为每个新合并段运行目标分支要求的全部必需检查，不因合并段基于最新 `next_base` 重建、解决冲突或使用同一批准而跳过检查，也不复用旧合并段或批准前的检查结果（REQ-workflow-061）。
+
+检查失败时，修正前后已批准的行为和测试的预期都不变的机械问题，例如格式、lint、导入、编译错误或漏掉的生成文件，由 engineer 在同一批准下修正后重建合并段：上车变基或冲突解决引入的见 REQ-engineer-029，工作分支上原有的同样处理（REQ-engineer-055）。失败合并段仍是开着的，不能直接修改它或对同一分支重复提交，engineer 先 `train.cancel` 停掉它、登记 `unboarded`，再从最新 `next_base` 重建并重新提交。合并段由工作分支上批准的提交和此前加的机械修正组成，修正作为单独的提交放在最上面；每次重建都从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来仍需要的修正提交，不重放最近一次的合并段本身。最近一次上车的合并段分支是修正的存放处，用同一批准重建时，旧合并段分支等新合并段被接收之后再删，单元落地时由 train 删除最后那个合并段分支（REQ-engineer-055）。每次重新提交都重新运行全部必需检查。修正要改测试的预期或阈值、行为、公开接口、范围或验收标准的，以及失败说明已批准行为有缺陷的，由 engineer 同样先下车并按返工返回 architect（REQ-engineer-029、REQ-engineer-055）。`internal/train` 的提交、检查和落地逻辑不因这套流程改变。
+
+### 有意偏差
+
+下面两条是宿主有意保留的偏差，不是遗漏。除非宿主重新决定，不应改回参考实现的行为；本设计文档保留并展开这两条。
+
+1. 时长取下限时，非正数归零。`internal/train/runtime_helpers.go` 的 `floorReportDurationSeconds` 在 `d <= 0` 时返回 0，正数向零取整到秒。参考实现在负数时向下取整，会产生负的 `duration_seconds`。`AcceptedAt` 晚于落地时刻的时钟偏差因此在 `segment_landed` 事件和报告里都得到 `duration_seconds=0`，报告的直方图和中位数也不会出现负数。测试见 `TestWI5RuntimeHelpersFloorReportDuration`、`TestLandingNegativeDurationClampsToZero` 和 `TestReportNegativeDurationClampsToZero`。
+2. 构建失败证据时遇到上下文取消，不写入不完整的失败记录。`internal/train/evidence.go` 的 `buildSegmentFailure` 在提取改动文件时遇到上下文取消或截止时间错误会返回错误，`internal/train/check_lifecycle.go` 的 `finalizeCheckFailed` 将其作为上下文错误返回，不提交事务。合并段因此保持 `checking`，不产生 `train_failures`、`segment_failed` 事件或部分 diff，下一次正常的 tick 会重新尝试并记录完整的失败证据。非上下文的 diff 读取错误仍带着空 diff 继续记录失败。测试见 `TestEvidenceBuildSegmentFailureCanceled`、`TestEvidenceDiffFailure`、`TestEvidenceBuildSegmentFailure`、`TestCheckLifecycleContextAndStopping`、`TestCheckLifecycleCanceledFinalizeLeavesChecking` 和 `TestCheckLifecycleCanceledFinalizeRetriesOnNextTick`。
+
 ## 错误与失败语义
 
 对外只使用共享的 `internal/apperr.Error`，错误码来自最终 29-code 目录，`type` 使用唯一前缀 `urn:devflow:<code>`；不保留旧错误包、旧前缀或兼容别名。共享 GitHub 客户端内部的 `github.Error` 在 train 边界映射：`Auth` 映射到 `auth-error`，`RateLimited` 映射到 `rate-limited`（保留 `Retry-After`），`BranchProtected` 映射到 `branch-protected`，`NotFound` 映射到 `not-found`，`Conflict` 映射到 `conflict`，其余映射到 `github-error`；上下文取消或截止时间错误按 `errors.Is` 保留，推送结果未知时按 `MayHaveSucceeded` 或未知结果处理。`external` 的读取失败在边界映射为 `external-unavailable` 或 `invalid-argument`；不可用的外部依赖统一映射为 `external-unavailable`。配置错误折叠为 `apperr.NewConfigError` 返回的 `config-error`，`ConfigParts()` 给出键、值与原因。
@@ -1556,78 +1628,6 @@ HTTP 绑定与 MCP 重放共享同一组 operation 声明，但错误来源不�
 
 服务对项目 git 只做读取、校验与 ref 更新，不改变工作树。会话构建合并段时使用自己的 worktree，路径带合并段标识，不会互相覆盖。不同 target 的 actor 并行，检查启动经项目级资源仲裁者串行准入，其他状态转换由各自 actor 串行处理；它们共享同一个 SQLite 连接池，写事务由 SQLite 串行化；读操作与进程内事件读取的只读事务不获取写锁。保留期清理由项目级维护循环在同一数据库上分批执行。run 跟踪循环在 actor 之外访问 GitHub，不取工作锁，写入经 actor 提交一次，在事务里重新检查它依赖的行；它的到期表只放在内存里。http listener 的 drain timeout 必须大于进程内按位置读取的 30 秒等待上限，`observe.changes` 的请求在这段等待里，否则停机时会截断正在等待事件的请求。所有项目的 `Service` 在同一个服务进程和同一个 SQLite 数据库中运行；项目之间只共享进程、SQLite 连接池与指标记录器，每个项目的合并段队列、资源容量与事件状态各自隔离，不跨项目共享。
 
-## 运行时概览
-
-`Manager` 为每个已登记项目建立一个 `Service`，随着项目登记变化创建、替换或停止项目内服务。启用后所有已登记项目都使用合并列车，没有按项目单独开关。`Manager.Start` 校验项目配置并建立运行时，等待 GitHub 的工作放在后台，不阻塞启动。`Manager.Stop` 取消同步循环和运行中的操作，在有界的清理时限内等待各项目服务停止；超时后管理器保持停止中，下一次 `Stop` 继续收尾。
-
-每个 `Service` 负责一个项目内的目标分支。目标分支各有一个 actor，actor 逐个执行任务，使提交和目标修改不会交错；开启检查、同步和定时 tick 通过工作锁与 actor 协调。`Sync` 等待一次 tick 完成，最多等 30 秒，超时返回 `timeout`，并且不写审计事件。合并段从 `accepted` 进入 `checking`，检查完成后成为 `passed` 或 `failed`，也可以 `voided`；落地后成为 `landed`。
-
-tick 读取目标分支的提交和必需检查，观察 check run、commit status 和 workflow run，按结果推进合并段。失败的合并段收集失败的检查、job 日志里的失败测试和改动文件列表，写入 `train_failures` 和 `segment_failed` 事件。对失败段执行 `train.accept` 只修改本地 SQLite：把合并段改成 `passed`，记录 `accepted_failure` 和原因，追加 `segment_passed`，不访问 GitHub，也不改变检查结果。
-
-合并段的检查和清理通过 `train_actions` 中的 pending 动作完成，包括创建检查请求、关闭检查请求、删除分支和取消运行。动作执行器按创建次序处理到期的动作，失败时按退避时间重试。落地意图由目标 tick 核对，落地成功后在一个事务里更新目标分支和合并段，追加 `segment_landed`，并写入 `delete_branch` 和 `close_check_request` 两个清理动作。
-
-最终对外错误统一使用共享的 `internal/apperr.Error` 和 `urn:devflow:<code>` 命名空间，不保留旧错误包、旧前缀或兼容别名。train 的错误值已迁到该契约，本文件按最终契约记录。每个 train 操作的响应声明都包含 `stopping` 的 503。服务停止打断 `Sync` 时返回 500，错误码 `internal`，标题 `Internal Server Error`，`detail` 为 `internal server error`；管理器停止中拒绝新操作时返回 503，错误码 `stopping`，标题 `Service Unavailable`，`detail` 为 `train is stopping`。
-
-## 容量轮询
-
-`newCapacityPoller(s, arb)` 只在 `s == nil` 或 `arb == nil` 时返回 nil。其余情况，包括没有配置 `SelfHostedLabels` 也没有配置 `MaxConcurrentJobs` 的默认配置，都会构造容量轮询器。`New` 构造服务时不做 GitHub、凭据或 goroutine 工作，轮询器在 `Start` 之后才启动。
-
-轮询器每隔 `PollInterval` 刷新一次容量，未配置时使用 20 秒，`Start` 先等一个间隔再刷新，重复 `Start` 不会多起循环。`Stop` 取消循环并等待退出，`WaitIdle` 等待正在进行的刷新结束并等待 arbiter 队列清空。
-
-每轮刷新都读取 hosted 的 `InProgressJobs` 数量；配置了 `SelfHostedLabels` 时同时读取 self-hosted runner 容量。读取成功后更新 arbiter 快照，失败时记录警告并保留原快照。无论快照是否更新成功，每轮都调用 `ExpirePending(now, interval)`，把过期的 pending reservation 通过对应目标 actor 的 try-tick 交还，默认配置下也会执行。
-
-测试覆盖：
-
-- `TestTickExtensionRegistrationAndWiring`、`TestCapacityPollerDisabledConfiguration`、`TestCapacityPollerRefreshUpdateAndStop`、`TestCapacityPollerWaitIdleAndHandBackExpired`、`TestCapacityPollerDefaultConfigHandsBackExpired`
-- `TestBootstrapRuntimeRebuildReconcileAndIdempotence`、`TestBootstrapRuntimeErrorPathsAndStartLifecycle`
-- `TestTickHookRegistrationPreservesSiblingHooks`
-
-## 停机与 pending 动作
-
-后台扩展的启动和停止次序固定为 `[cleanupLoop, actionExecutor, capacityPoller, runFollower]`。`Service.Stop` 先取消服务工作上下文，等待正在进行的 `Sync` 工作、tick 和启动 goroutine，再按上述次序停止扩展，最后让各目标 actor 退出。停止被调用方的截止时间打断时返回错误并保留停止中状态；tick 释放后再次调用 `Stop` 可以完成清理。
-
-动作执行器停止后不再启动 worker，`Kick` 不生效，`ReconcilePending` 返回 `errServiceStopping`，`WaitIdle` 不处理待执行的行。`Enqueue` 拒绝独立写入，包括 `tx == nil` 和传入根数据库连接的情况，返回 `errServiceStopping` 并且不写行。由调用方活动事务持有的写入仍然允许，判断依据是底层连接为 SQL 事务（`txIsTransaction`）。这类行在调用方提交前不可见，提交后保持 pending，回滚则不留行。
-
-停机期间，落地完成事务里的清理动作、`startCheck` 写入的 `create_check_request`、run-follower 写入的 `cancel_run` 以及重试等事务内动作都可以随调用方事务提交。提交后的 pending 行在停机期间不调用处理函数或 GitHub，重启后按动作执行器顺序各处理一次。落地完成、检查开始、run-follower 取消和组合重启的测试分别是 `TestStopPreservesLandingCleanupPendingActions`、`TestStopPreservesStartCheckPendingAction`、`TestStopPreservesRunFollowerCancelPendingAction` 和 `TestStopRestartProcessesTxPendingActions`。
-
-从参考实现迁入并适配的停止和 tick 测试覆盖：
-
-- `TestStopInterruptsBlockedTickAndRestartLands`：`Stop` 在时限内打断阻塞的 tick，`TickNow` 返回 `errServiceStopping`，新服务在同一数据库上可以落地该合并段。
-- `TestStartContextCancelInterruptsSyncWithServiceStopLog`：取消 `Start` 的上下文会打断正在运行的 `Sync`，返回 500 内部错误，只记录一条 INFO 日志 `train sync interrupted by service stop`，不记录 ERROR 或 `train request canceled by caller`，停止后 `Cancel` 仍然可用。
-- `TestStopTimesOutWhileTickIgnoresCancellation`：tick 忽略取消时 `Stop` 超时返回 `context.DeadlineExceeded`，释放 tick 后第二次 `Stop` 成功，不残留 actor goroutine。
-- `TestStopInterruptsBlockedTickAndWaitingSync`：`Stop` 同时释放阻塞的 tick 和等待工作锁的 `Sync`，等待的 `Sync` 返回 500，目标分支末端读取次数保持为 1。
-
-动作执行器停止与事务写入的测试见 `TestActionExecutorAllowsTxEnqueueWhileStopped`、`TestActionExecutorRejectsStandaloneEnqueueWhileStopped`、`TestActionExecutorStoppedTxRollback`，以及既有的 `TestActionExecutorStopAndAfterStopBehavior`、`TestActionExecutorStopWhileWorking`、`TestActionHandlerStoppingSuppressesCall`、`TestActionQueueEnqueueTransactionCommitAndRollback`。
-
-## 必需检查保护与落地
-
-分支保护是可选的：目标分支可以有分支保护但不声明 `required_status_checks`，也可以没有分支保护。未声明或不存在时，共享 GitHub 客户端返回 `RequiredChecks{All: true}`，`Checks` 和 `Sources` 为空（见 [external](design-external.md)）；`train` 按默认灵活模式运行，train 仍执行并评估提交上观察到的全部 check run 和 commit status，`train.accept` 之后的下一次 tick 可以正常落地，不出现 `blocked_by=branch_protected`。严格模式由 GitHub 的 `required_status_checks` 声明选择，不需要新增 train 配置项。目标分支声明并强制执行必需检查时，GitHub 对不满足要求的更新引用请求返回 422；带保护标记的 403 也归为 `BranchProtected`。
-
-共享 GitHub 客户端把带保护标记的 403，以及以下必需检查保护消息和大小写、空白差异的等价写法归类为 `BranchProtected`：`Required status check "<name>" is failing.`、`Required status check "<name>" is expected.`、`Required status check "<name>" is queued.`、`Required status checks must pass`。共享客户端内部的 `github.Error` 不引入 `apperr`，分类细节见 [external](design-external.md)。
-
-`train` 在边界把 `BranchProtected` 映射为共享的 `apperr.Error`：错误码 `branch-protected`，类型 `urn:devflow:branch-protected`，状态 409，统一目录标题 `branch protected`，`detail` 为 GitHub 返回的消息。不沿用旧前缀，也不提供兼容别名。目标分支声明并强制执行必需检查时，失败、缺失或排队中的必需检查都仍被拒绝，落地和 `train.accept` 都不能绕过它。
-
-严格模式下，落地被必需检查保护拒绝时，land 动作记录为失败，`error_kind` 为 `branch-protected`，结果里保留 GitHub 消息；合并段保持 `passed` 且不结束；目标分支的 `target_head`、`last_landed_head` 和 `next_base` 都不变；不产生 `segment_landed` 事件，第一次被拒绝时产生 `segment_blocked` 事件；`status` 中该段显示 `blocked_by=branch_protected`，`blocked_detail` 为 GitHub 消息。保护规则修好或必需检查通过后，下一次 tick 会重新认领并创建新的落地动作。`train.accept` 只把失败段在本地改为 `passed`、记录 `accepted_failure` 和原因并追加 `segment_passed` 事件，不改变 GitHub 上的检查结果，也不绕过分支保护，之后的落地仍按 GitHub 是否拒绝更新引用判断；只有 GitHub 以 422 因分支保护或必需检查拒绝落地，或以带保护标记的 403 拒绝时，才走 `branch-protected`。落地因保护被拒绝时也不产生失败或作废事件；[notify](design-notify.md) 把 `segment_blocked` 变成 `segment-blocked` 通知。engineer 从 `segment-blocked` 通知得知保护，怎样处理由 [skill](design-skill.md) 规定：收到通知、合并段仍是 `passed` 而 `blocked_by=branch_protected` 时立即处理，engineer 告诉 architect 目标分支声明了必需检查保护（严格模式），不得再放行或自行取消，等 architect 答复。合并段这时是 `passed`，`train.retry` 只接受 `failed` 的合并段，所以 architect 的答复是取消后用同一批准重建：engineer 用 `train.cancel` 取消后重建上车，新合并段重新运行必需检查；新合并段落地再被保护规则拒绝的，按“事件”一节的规则产生它自己的 `segment_blocked`。已经知道目标分支声明了必需检查保护的（事先知道 GitHub 声明了 `required_status_checks`，或者读到过 `blocked_by=branch_protected`），engineer 不得调用 `train.accept`，通知 architect 并等它答复后照答复处理。
-
-`RequiredChecks.All=true` 时，目标分支检查只看关联 `push` workflow run 的 check run；项目没有 push 触发的工作流检查时，目标检查保持 `checking`，不打开断枝。需要目标断枝的项目应让目标分支声明必需检查，或者让 CI 在目标分支产生 push 检查。
-
-测试见 `TestLandingRequiredStatusCheckProtected`、`TestLandingProtectionWithoutRequiredStatusChecks`、`TestEvaluateTargetChecksAllStaysCheckingWithoutPushRun`、`TestRequiredChecksMergeAndSources`、`TestRequiredChecksErrors`、`TestProtectionAndRulesetReads` 和 `TestPushRestrictionAndRequiredCheck422`：`TestLandingRequiredStatusCheckProtected` 验证严格模式下必需检查 422 阻止落地以及 `train.accept` 只修改 SQLite、不绕过分支保护；`TestLandingProtectionWithoutRequiredStatusChecks` 验证保护存在但没有必需检查、保护不存在时接受失败的合并段在 `train.accept` 后能正常落地；`TestEvaluateTargetChecksAllStaysCheckingWithoutPushRun` 固定 `All=true` 且没有关联 push workflow 检查时目标检查保持 `checking`；`TestRequiredChecksMergeAndSources` 覆盖 `required_status_checks` 为 `null`、字段省略、空对象、保护端点 404 和 ruleset 无声明时返回 `All=true` 且无来源，声明必需检查时保留身份与来源；`TestRequiredChecksErrors` 覆盖保护端点和 ruleset 的错误传播以及 404 处理；FakeGitHub 测试覆盖空必需检查保护或无保护时允许更新引用，声明必需检查时失败、排队或缺失返回 422。
-
-## 上车和合并段检查
-
-批准之后，engineer 或它启动的上车 subagent 在临时 worktree 或临时分支上，从 `train.status` 读到的目标分支最新 `next_base` 出发重放本单元提交，不改动已批准的工作分支；机械性冲突在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接提交合并段（REQ-engineer-022、REQ-engineer-050）。批准即上车授权，上车时不再送审或取得新批准，不因变基、解决冲突或修正机械问题重新运行本地测试。
-
-`train.status` 或 `train.submit` 返回 `not-found` 时，是目标分支不存在或没有登记；`train.submit` 的目标不在允许列表里或返回 `max_targets` 时，是目标分支登记不了。engineer 遇到这些情况停止上车并告诉 architect，不重新构建也不重新提交。`train.submit` 收到的每个合并段都进入合并列车队列。train 为每个新合并段运行目标分支要求的全部必需检查，不因合并段基于最新 `next_base` 重建、解决冲突或使用同一批准而跳过检查，也不复用旧合并段或批准前的检查结果（REQ-workflow-061）。
-
-检查失败时，修正前后已批准的行为和测试的预期都不变的机械问题，例如格式、lint、导入、编译错误或漏掉的生成文件，由 engineer 在同一批准下修正后重建合并段：上车变基或冲突解决引入的见 REQ-engineer-029，工作分支上原有的同样处理（REQ-engineer-055）。失败合并段仍是开着的，不能直接修改它或对同一分支重复提交，engineer 先 `train.cancel` 停掉它、登记 `unboarded`，再从最新 `next_base` 重建并重新提交。合并段由工作分支上批准的提交和此前加的机械修正组成，修正作为单独的提交放在最上面；每次重建都从批准的提交出发，对着当前的 `next_base` 重新解决冲突，再从最近一次上车的合并段分支上取来仍需要的修正提交，不重放最近一次的合并段本身。最近一次上车的合并段分支是修正的存放处，用同一批准重建时，旧合并段分支等新合并段被接收之后再删，单元落地时由 train 删除最后那个合并段分支（REQ-engineer-055）。每次重新提交都重新运行全部必需检查。修正要改测试的预期或阈值、行为、公开接口、范围或验收标准的，以及失败说明已批准行为有缺陷的，由 engineer 同样先下车并按返工返回 architect（REQ-engineer-029、REQ-engineer-055）。`internal/train` 的提交、检查和落地逻辑不因这套流程改变。
-
-## 有意偏差
-
-下面两条是宿主有意保留的偏差，不是遗漏。除非宿主重新决定，不应改回参考实现的行为；本设计文档保留并展开这两条。
-
-1. 时长取下限时，非正数归零。`internal/train/runtime_helpers.go` 的 `floorReportDurationSeconds` 在 `d <= 0` 时返回 0，正数向零取整到秒。参考实现在负数时向下取整，会产生负的 `duration_seconds`。`AcceptedAt` 晚于落地时刻的时钟偏差因此在 `segment_landed` 事件和报告里都得到 `duration_seconds=0`，报告的直方图和中位数也不会出现负数。测试见 `TestWI5RuntimeHelpersFloorReportDuration`、`TestLandingNegativeDurationClampsToZero` 和 `TestReportNegativeDurationClampsToZero`。
-2. 构建失败证据时遇到上下文取消，不写入不完整的失败记录。`internal/train/evidence.go` 的 `buildSegmentFailure` 在提取改动文件时遇到上下文取消或截止时间错误会返回错误，`internal/train/check_lifecycle.go` 的 `finalizeCheckFailed` 将其作为上下文错误返回，不提交事务。合并段因此保持 `checking`，不产生 `train_failures`、`segment_failed` 事件或部分 diff，下一次正常的 tick 会重新尝试并记录完整的失败证据。非上下文的 diff 读取错误仍带着空 diff 继续记录失败。测试见 `TestEvidenceBuildSegmentFailureCanceled`、`TestEvidenceDiffFailure`、`TestEvidenceBuildSegmentFailure`、`TestCheckLifecycleContextAndStopping`、`TestCheckLifecycleCanceledFinalizeLeavesChecking` 和 `TestCheckLifecycleCanceledFinalizeRetriesOnNextTick`。
-
 ## 实现状态
 
 | 能力 | 状态 | 代码 |
@@ -1648,4 +1648,4 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 | 合并段记录里作废的原因、细节与时刻及其回填 | 已实现 | `internal/train/queue.go` `voidSegmentsTx`、`internal/train/models.go` `segmentRow`、`internal/train/store.go` `updateSegment`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
 | 单服务 Manager/ManagerService、项目范围与配置 | 已实现 | `internal/train/module.go` `Module`、`internal/train/manager.go` `Manager`/`ManagerService`、`internal/train/config.go`、`internal/host/config.go` `EffectiveTrainConfig` |
 | 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/read_meta.go`、`internal/external/github/write_refs.go`、`internal/train/landing.go` |
-| 共享 metrics Recorder | 已实现（#420） | `internal/metrics`、`internal/train/manager.go` `projectMetricsRecorder`；缺省 noop，不引入参考 metrics 包 |
+| 共享 metrics Recorder | 已实现 | `internal/metrics`、`internal/train/manager.go` `projectMetricsRecorder`；缺省 noop，不引入参考 metrics 包；#420 |

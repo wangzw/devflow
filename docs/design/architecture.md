@@ -490,15 +490,25 @@ speed 没有、不够用或者行为不对的地方，devflow 不自己补一套
 | [host](modules/design-host.md) | 部分实现 |
 | [dashboard](modules/design-dashboard.md) | 部分实现 |
 | [stats](modules/design-stats.md) | 已实现 |
-| [observe](modules/design-observe.md) | 部分实现（#420、#468 的 #469 至 #471；缺省装配，显式 `observe.enabled: false` 关闭，OpenAPI fragment 延后 phase 4） |
-| [train](modules/design-train.md) | 部分实现（缺省装配，显式 `train.enabled: false` 关闭；已有 train 迁移时关闭只停运行时、schema 休眠） |
-| [github](modules/design-github.md) | 已实现（`internal/external/github` 共享客户端，external 与 train 共用） |
+| [observe](modules/design-observe.md) | 部分实现 |
+| [train](modules/design-train.md) | 部分实现 |
+| [github](modules/design-github.md) | 已实现 |
 | [reconcile](modules/design-reconcile.md) | 部分实现 |
 | [notify](modules/design-notify.md) | 部分实现 |
 | [telemetry](modules/design-telemetry.md) | 已实现 |
 | [ledger](modules/design-ledger.md) | 部分实现 |
 | [session](modules/design-session.md) | 部分实现 |
 | [external](modules/design-external.md) | 部分实现 |
-| [peers](modules/design-peers.md) | 部分实现（`internal/peers` 模块与专用话题文件；host 装配与 `peers.enabled` 在 #726） |
+| [peers](modules/design-peers.md) | 部分实现 |
 | [skill](modules/design-skill.md) | 部分实现 |
 | [testing](modules/design-testing.md) | 部分实现 |
+
+状态说明：
+
+observe：#420、#468 的 #469 至 #471；缺省装配，显式 `observe.enabled: false` 关闭，OpenAPI fragment 延后 phase 4。
+
+train：缺省装配，显式 `train.enabled: false` 关闭；已有 train 迁移时关闭只停运行时、schema 休眠。
+
+github：`internal/external/github` 共享客户端，external 与 train 共用。
+
+peers：`internal/peers` 模块与专用话题文件；host 装配与 `peers.enabled` 在 #726。

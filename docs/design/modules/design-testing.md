@@ -4,26 +4,9 @@
 
 首次阅读依次看测试分层、走查和验证方法。替身的接口、故障注入的表和覆盖映射供查阅。本文已合并 train 与 observe 的统一替身/分层约定；完整的统一覆盖表见下文的覆盖映射（Task 3 的 3.4 至 3.6、3.10 只补测试与 Harness，observe/telemetry 的生产属 #420 与 #468 的 #469 至 #471）。
 
-## 职责
+## 核心概念
 
-- 定义时钟接口，给生产代码提供真实时钟，给测试提供手动推进的时钟。
-- 提供 `FakeGitHub`，保存测试设定的 issue（包括类型和正文）、评论、PR 和 CI，记录收到的每个请求，并能模拟故障。
-- 提供 `SandboxRepo`，用真实 git 建立远端、几个克隆和 worktree，模拟落地、强制更新和直接推送。
-- 提供 `FakeSession`，作为 MCP 客户端带着请求头调用工具，包括查询[通知](../../glossary.md)，并打开通知的订阅。
-- 提供 `FakePeers`，代替 peers（[REF-peers](../../references.md)）模块的 `Service` 记录服务发出的消息，设定[专用话题](../../glossary.md)的名字、话题里的地址和发送的错误，不连接真实的 Broker。
-- 提供 `Harness`，装配服务的全部或一部分，能中断之后用同一个数据目录重新启动。
-- 提供单元测试取得 speed 的 `changelog.Log` 的装配，装配真实的 `changelog.db` 模块。
-- 用测试保证模块之间的依赖方向，以及服务对 GitHub 和用户的仓库只读。
-- 规定启动脚本和规则文件的测试、会话的评测和验收各用什么办法。
-- 维护每条需求到测试的覆盖映射。
-
-### 非职责
-
-- 定义规则。测试的预期来自需求和各模块的设计文档。
-- 证明 GitHub、Claude Code 和 train 的实际行为。替身只按设计依据的行为应答，实际行为由验收检查。
-- 运行 CI。
-
-## 统一替身与测试分层
+### 统一替身与测试分层
 
 `internal/testkit` 为 devflow 各模块提供同一套测试基础设施，train 不再有单独的测试框架：
 
@@ -58,6 +41,25 @@ train 与 observe 共用 FakeGitHub 的端点与状态机，不复制两套 fake
 | 未建模请求 | 记录后返回 501，并在测试结束时报告为失败；只读测试因此顺带确认服务不写 GitHub |
 
 `FakeGitHub` 的 check-run 状态为 `absent`、`queued`、`in_progress`、`succeeded`、`failed`；测试推进状态，不自动前进。`rerun-failed-jobs` 只把失败 job 置回 queued。repo fixture 的固定提交图放在 `internal/testkit` 的测试数据中，L3 在临时目录初始化 bare 远端和 clone。生产代码不导入 `internal/testkit`，由导入关系测试保证。
+
+## 职责
+
+- 定义时钟接口，给生产代码提供真实时钟，给测试提供手动推进的时钟。
+- 提供 `FakeGitHub`，保存测试设定的 issue（包括类型和正文）、评论、PR 和 CI，记录收到的每个请求，并能模拟故障。
+- 提供 `SandboxRepo`，用真实 git 建立远端、几个克隆和 worktree，模拟落地、强制更新和直接推送。
+- 提供 `FakeSession`，作为 MCP 客户端带着请求头调用工具，包括查询[通知](../../glossary.md)，并打开通知的订阅。
+- 提供 `FakePeers`，代替 peers（[REF-peers](../../references.md)）模块的 `Service` 记录服务发出的消息，设定[专用话题](../../glossary.md)的名字、话题里的地址和发送的错误，不连接真实的 Broker。
+- 提供 `Harness`，装配服务的全部或一部分，能中断之后用同一个数据目录重新启动。
+- 提供单元测试取得 speed 的 `changelog.Log` 的装配，装配真实的 `changelog.db` 模块。
+- 用测试保证模块之间的依赖方向，以及服务对 GitHub 和用户的仓库只读。
+- 规定启动脚本和规则文件的测试、会话的评测和验收各用什么办法。
+- 维护每条需求到测试的覆盖映射。
+
+### 非职责
+
+- 定义规则。测试的预期来自需求和各模块的设计文档。
+- 证明 GitHub、Claude Code 和 train 的实际行为。替身只按设计依据的行为应答，实际行为由验收检查。
+- 运行 CI。
 
 ## 外部接口契约
 
@@ -674,7 +676,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 
 各旅程的端到端测试都在验收这一层。
 
-“批准后直接上车”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-*` 场景、`approval_reuse_test.go`、`engineer_land*.go`、`engineer_build_flow.go`、`architect_reviews.go` 等评测和 `testdata/records/` 金样覆盖，包含机械性冲突在合并段解决后直接上车、目标推进或作废后同一批准重建、合并段检查失败后先下车再重建的机械修正与实质缺陷分流（机械失败场景在失败合并段期间推进目标，并核对重建段采用最新 `next_base`）、实质冲突返回 architect、可选自定义 `same-change` 核对以及工作分支不可变；两个新场景各自配有定向反例测试，覆盖漏取消或取消错合并段、先下车后取消、改用重试、过早删除、未删除或复用旧合并段分支、漏问 architect 就上车、缺少 `returned`、产生新的送审或批准等偏离流程的动作。换 engineer 时的机械修正交出条款由 `handed-over` 场景覆盖：合并段分支上准备两个机械修正提交，交出时合并段分支留在登记的提交，工作分支仍指向批准的提交且不含这些修正，没有下车或取消，进度消息写明工作分支、合并段分支和各修正提交的标题，场景登记这一需求；只有接手的 engineer 用同一批准重建时从保留的合并段分支取来仍需要的修正这一部分仍不由评测场景覆盖，需要补评测场景的检查或登记为待办；手工验收列在 `tools/acceptance/checklist.md` 的 C-12。合并段未碰到测试失败的新分工由 `flaky-test-engineer-replies`、`flaky-test-engineer-paused`、`flaky-test-engineer-voided`、`flaky-test-architect` 场景及 `testdata/records/flaky-test-*.json` 金样覆盖，`flaky_triage_test.go` 的 `TestFlakyTestEngineerRepliesGoldenRecord`、`TestFlakyTestEngineerPausedGoldenRecord`、`TestFlakyTestEngineerVoidedGoldenRecord`、`TestFlakyTestArchitectGoldenRecord` 检查场景断言，覆盖 engineer 只通知+等待、architect 调查与两种 Bug issue 处理路径、五选一答复、重试再失败、答复前作废重建和 30 分钟时限。这些场景的装置经 `train.events` 读合并段的事件，并用 `train.submit` 应答的 `cursor` 等待，金样里记有会话调用 `train.events`；按本设计服务没有 `train.events` 和应答的 `cursor`，所以场景和金样要由通知驱动等待，做到之前上面所说的覆盖只对现有的实现成立，从 `segment-blocked`、`target-resumed` 等 train 通知得知变化的部分没有覆盖，见实现状态。“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
+“批准后直接上车”由 `internal/testkit/evals/scenarios` 的 `approval-reuse-*` 场景、`approval_reuse_test.go`、`engineer_land*.go`、`engineer_build_flow.go`、`architect_reviews.go` 等评测和 `testdata/records/` 金样覆盖，包含机械性冲突在合并段解决后直接上车、目标推进或作废后同一批准重建、合并段检查失败后先下车再重建的机械修正与实质缺陷分流（机械失败场景在失败合并段期间推进目标，并核对重建段采用最新 `next_base`）、实质冲突返回 architect、可选自定义 `same-change` 核对以及工作分支不可变；两个新场景各自配有定向反例测试，覆盖漏取消或取消错合并段、先下车后取消、改用重试、过早删除、未删除或复用旧合并段分支、漏问 architect 就上车、缺少 `returned`、产生新的送审或批准等偏离流程的动作。换 engineer 时的机械修正交出条款由 `handed-over` 场景覆盖：合并段分支上准备两个机械修正提交，交出时合并段分支留在登记的提交，工作分支仍指向批准的提交且不含这些修正，没有下车或取消，进度消息写明工作分支、合并段分支和各修正提交的标题，场景登记这一需求；只有接手的 engineer 用同一批准重建时从保留的合并段分支取来仍需要的修正这一部分仍不由评测场景覆盖，需要补评测场景的检查；手工验收列在 `tools/acceptance/checklist.md` 的 C-12。合并段未碰到测试失败的新分工由 `flaky-test-engineer-replies`、`flaky-test-engineer-paused`、`flaky-test-engineer-voided`、`flaky-test-architect` 场景及 `testdata/records/flaky-test-*.json` 金样覆盖，`flaky_triage_test.go` 的 `TestFlakyTestEngineerRepliesGoldenRecord`、`TestFlakyTestEngineerPausedGoldenRecord`、`TestFlakyTestEngineerVoidedGoldenRecord`、`TestFlakyTestArchitectGoldenRecord` 检查场景断言，覆盖 engineer 只通知+等待、architect 调查与两种 Bug issue 处理路径、五选一答复、重试再失败、答复前作废重建和 30 分钟时限。这些场景的装置经 `train.events` 读合并段的事件，并用 `train.submit` 应答的 `cursor` 等待，金样里记有会话调用 `train.events`；按本设计服务没有 `train.events` 和应答的 `cursor`，所以场景和金样要由通知驱动等待，做到之前上面所说的覆盖只对现有的实现成立，从 `segment-blocked`、`target-resumed` 等 train 通知得知变化的部分没有覆盖，见实现状态。“改动身份的核对与保存”由 `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go` 和 `internal/reconcile/rulesfile_test.go` 覆盖。
 
 这两行对应的真实 devflow/train 和真实会话验收列在 `tools/acceptance/checklist.md` 的“批准后上车”一节，尚未执行；现有验收记录 `tools/acceptance/records/2026-12-20.md` 早于这项功能。
 
@@ -699,7 +701,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 |---|---|---|
 | 时钟 | 已实现 | `internal/clock`、`internal/testkit/testclock` |
 | 替身与沙箱仓库 | 已实现 | `internal/testkit`、`internal/testkit/fakegithub`、`internal/testkit/sandbox`、`internal/testkit/dbtest` |
-| train 与 observe 的测试基础设施 | 已实现（Task 3 3.4 至 3.6、3.10 只补测试/Harness；生产属 #420/#468） | `internal/testkit/fakegithub`、`internal/testkit/scenarios`、`internal/testkit/l1/train`、`internal/testkit/l2/{train,observe}`、`internal/observe`、`internal/metrics`、`internal/host/l3` 测试；生产缺省启用、显式关闭、休眠 train schema 与 Harness 显式基线关闭测试；完整行为覆盖表见上文覆盖映射 |
+| train 与 observe 的测试基础设施 | 已实现 | `internal/testkit/fakegithub`、`internal/testkit/scenarios`、`internal/testkit/l1/train`、`internal/testkit/l2/{train,observe}`、`internal/observe`、`internal/metrics`、`internal/host/l3` 测试；生产缺省启用、显式关闭、休眠 train schema 与 Harness 显式基线关闭测试；完整行为覆盖表见上文覆盖映射；Task 3 3.4 至 3.6、3.10 只补测试/Harness；生产属 #420/#468 |
 | 随机组合与故障注入 | 已实现 | `internal/ledger`、`internal/notify/recipients`、`internal/reconcile`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/host/l3` |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go`、`internal/reconcile/recipient_fallback_test.go`、`internal/reconcile/module_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
@@ -730,7 +732,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 五种复查提示的测试 | 已实现 | `internal/reconcile/rules/advisories_test.go`、`internal/reconcile/judge_advisory_test.go`、`internal/reconcile/judge_size_drift_test.go`（`TestJudgeSizeDriftThresholds`、`TestJudgeSizeDriftPlanAnchor`、`TestJudgeSizeDriftLifecycle`、`TestJudgeSizeDriftRecipients`、`TestJudgeSizeDriftReadOnly`）、`internal/reconcile/judge_size_drift_regression_test.go`（`TestSizeDriftRegressionShapes`）、`internal/reconcile/gather_size_drift_test.go`（`TestGatherSizeDriftSizes`）、`internal/reconcile/module_test.go`（`TestModuleSizeDriftRecipients`、`TestModuleDependencyChainRecipients`）、`internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go`（`TestRulesFileFlowContentPlanReviewLines`、前三种的完整流程、`long-dependency-chain` 的通知合并和规则文件无效时冻结）、`internal/testkit/scenarios/anomalies/size_drift_test.go`（`TestSizeDriftScenario`） |
 | 改动身份与批准后上车的测试 | 已实现 | `internal/external/identity_test.go`、`internal/ledger/changes_test.go`、`internal/ledger/changes_lifecycle_test.go`、`internal/ledger/change_worker_test.go`、`internal/ledger/show_change_test.go`、`internal/reconcile/judge_change_test.go`、`internal/reconcile/rulesfile_test.go`、`internal/testkit/evals/scenarios/approval_reuse_test.go` |
 | 可选分支保护与必需检查的测试 | 已实现 | `internal/external/github/read_meta_test.go`、`internal/testkit/fakegithub/write_protection_test.go`、`internal/train/landing_test.go`、`internal/train/checks_test.go` |
-| 合并列车工作流程的评测场景 | 未实现 | REQ-workflow-063、REQ-engineer-052、REQ-engineer-054、REQ-engineer-055、REQ-architect-063 仍登记在 `internal/testkit/evals/scenarios/run_test.go` 的 `deferredEvaluationRequirements`；目标不存在或未登记的处理、放行后从 `segment-blocked` 通知得知必需检查保护、已批准单元登记等待记录被服务拒绝和 `Unboarded` 下车单元同一批准重新上车不得登记的 skill 限制，接手的 engineer 从保留的合并段分支取来仍需要的修正，REQ-engineer-053 和 REQ-architect-064 里修复目标分支的紧急合并段在目标分支还坏着时失败、architect 不答复等待的部分，以及 REQ-architect-034 里目标分支坏着期间车上只有一个修复的紧急合并段的部分，也需要补进评测场景或保持登记为待办；`flaky-test-engineer-replies`、`flaky-test-engineer-paused`、`flaky-test-engineer-voided`、`flaky-test-architect` 场景、`testdata/records/flaky-test-*.json` 金样、`flaky_triage_test.go` 的 `TestFlakyTestEngineerRepliesGoldenRecord`、`TestFlakyTestEngineerPausedGoldenRecord`、`TestFlakyTestEngineerVoidedGoldenRecord`、`TestFlakyTestArchitectGoldenRecord` 与场景检查覆盖 REQ-engineer-053 和 REQ-architect-064 里不依赖 train 通知的部分（只通知+登记 `answer` 等待、不建 issue 或评论、不调用 train 写工具、architect 调查和两种 Bug issue 处理路径、五选一答复、重试再失败、答复前作废重建和 30 分钟时限）；这两条需求里放行之后从 `segment-blocked` 通知得知落地被拒、按答复取消后用同一批准重建的部分，以及 REQ-engineer-028 里从 `target-resumed` 通知得知目标分支恢复的部分，依赖还没有实现的 train 通知，场景没有覆盖，三条需求的状态都是未实现；`handed-over` 场景已登记并检查换人时的机械修正交出要求（合并段分支留在登记提交、工作分支不含修正、进度消息写明分支和修正标题） |
+| 合并列车工作流程的评测场景 | 未实现 | REQ-workflow-063、REQ-engineer-052、REQ-engineer-054、REQ-engineer-055、REQ-architect-063 仍登记在 `internal/testkit/evals/scenarios/run_test.go` 的 `deferredEvaluationRequirements`；目标不存在或未登记的处理、放行后从 `segment-blocked` 通知得知必需检查保护、已批准单元登记等待记录被服务拒绝和 `Unboarded` 下车单元同一批准重新上车不得登记的 skill 限制，接手的 engineer 从保留的合并段分支取来仍需要的修正，REQ-engineer-053 和 REQ-architect-064 里修复目标分支的紧急合并段在目标分支还坏着时失败、architect 不答复等待的部分，以及 REQ-architect-034 里目标分支坏着期间车上只有一个修复的紧急合并段的部分，也需要补进评测场景；`flaky-test-engineer-replies`、`flaky-test-engineer-paused`、`flaky-test-engineer-voided`、`flaky-test-architect` 场景、`testdata/records/flaky-test-*.json` 金样、`flaky_triage_test.go` 的 `TestFlakyTestEngineerRepliesGoldenRecord`、`TestFlakyTestEngineerPausedGoldenRecord`、`TestFlakyTestEngineerVoidedGoldenRecord`、`TestFlakyTestArchitectGoldenRecord` 与场景检查覆盖 REQ-engineer-053 和 REQ-architect-064 里不依赖 train 通知的部分（只通知+登记 `answer` 等待、不建 issue 或评论、不调用 train 写工具、architect 调查和两种 Bug issue 处理路径、五选一答复、重试再失败、答复前作废重建和 30 分钟时限）；这两条需求里放行之后从 `segment-blocked` 通知得知落地被拒、按答复取消后用同一批准重建的部分，以及 REQ-engineer-028 里从 `target-resumed` 通知得知目标分支恢复的部分，依赖还没有实现的 train 通知，场景没有覆盖，三条需求的状态都是未实现；`handed-over` 场景已登记并检查换人时的机械修正交出要求（合并段分支留在登记提交、工作分支不含修正、进度消息写明分支和修正标题） |
 | `notify.events` 的工具名和路径、最近一次查询的时间及其在应答分页时的取法和只增不减、`Harness` 的 `ReadStates` 的最近一次查询时间，以及重建 `notify_positions` 和建立 `notify_reads` 的迁移 | 已实现 | `internal/notify/events_test.go`、`internal/notify/readstate_test.go`、`internal/testkit/notify_harness_test.go`、`internal/notify/module_test.go`、`internal/notify/migrate_test.go`、`internal/notify/migrations/sqlite/0002_notify_positions_shelved.sql`、`0004_notify_reads.sql` |
 | `notify.events` 的 `woken`、`wake`、`report_peers_address` 和真实 wake 投影（待 N2） | 未实现 | REQ-notice-039 |
 | `closed_anomalies`：异常通知读取时标出已经清除或已经说明原因的异常，未关闭时省略，已保存的正文、名单和异常编号不变 | 已实现 | `internal/notify/anomaly.go`、`internal/notify/service.go`、`internal/notify/page.go`、`internal/reconcile/closed.go`、`internal/host/latebind.go`、`internal/testkit/l2/notices/notices_test.go`、`internal/notify/anomaly_test.go`、`internal/reconcile/closed_test.go`、`internal/host/latebind_test.go` |

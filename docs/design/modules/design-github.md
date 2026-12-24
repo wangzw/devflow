@@ -10,7 +10,7 @@
 
 写入是管线的例外：写入少，每一种都配一条幂等规则，使响应丢失后的重试不产生第二次效果。条件读取、限流等待与写入幂等共同保证：GitHub 短暂不可用或限流时，已接收的合并段保持原状态，下一 tick 从缓存或窗口继续，不丢状态也不重复动作。
 
-## 共享边界
+### 共享边界
 
 共享客户端的读写能力只对 `train` 开放：写操作仅在 `train` 模块装配后使用，用于检查请求、落地时更新目标引用以及清理分支和检查请求（`train` 缺省启用，显式 `train.enabled: false` 关闭）。`external` 的只读观察与 `train` 使用同一包：`external` 通过 `Core` 在 `ExternalReadPolicy` 下只读观察，`train` 通过 `Factory` 和各 target 的 `Client` 视图在 `TrainPolicy` 下读写；`external` 只读 GitHub 和 git 并保存外部快照与变化，不保存 train 的队列、合并段、检查或落地状态。显式关闭 `train` 时，服务没有任何 GitHub 写操作。客户端自身不保存任何项目状态；请求预算、ETag 缓存、限流门与凭据缓存只在进程内存在，重启后重建。
 
