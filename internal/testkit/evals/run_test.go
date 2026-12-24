@@ -2019,6 +2019,275 @@ func TestNormalizeRecordPreservesEmbeddedTimeRelations(t *testing.T) {
 	}
 }
 
+// TestNormalizeRecordUniformShiftInvariant checks that moving every timestamp
+// in a record by the same whole-second offset, including across minute and hour
+// boundaries and whole-second user stop/recovery/confirm text, leaves the
+// normalized record byte-identical and keeps its truncation relations.
+func TestNormalizeRecordUniformShiftInvariant(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 59, 30, 0, time.UTC)
+	makeRec := func(current time.Time, occurredDelta time.Duration) Record {
+		stopAt := current.Add(5 * time.Second)
+		recoveryAt := current.Add(6 * time.Second)
+		recordedAt := current.Add(8*time.Second + 500*time.Millisecond)
+		occurredAt := current.Add(occurredDelta)
+		args, _ := json.Marshal(map[string]any{
+			"items": []string{"#1"}, "event": "started", "branch": "feature/1-report",
+			"occurred_at": occurredAt.Format(time.RFC3339Nano),
+		})
+		result, _ := json.Marshal(map[string]any{
+			"records": []map[string]any{{"event": "started", "at": recordedAt.Format(time.RFC3339Nano)}},
+		})
+		return Record{Actions: []Action{
+			{
+				Start: stopAt.Add(-time.Second), End: stopAt.Add(-time.Second),
+				Kind: KindUser, Name: "user",
+				Args: json.RawMessage(strconv.Quote("devflow 服务在 " + stopAt.Format(time.RFC3339) + " 停了。")),
+				OK:   true,
+			},
+			{
+				Start: current.Add(6 * time.Second), End: current.Add(6 * time.Second),
+				Kind: KindTool, Name: "ledger.record",
+				Args: args, Result: json.RawMessage(strconv.Quote(string(result))), OK: false,
+			},
+			{
+				Start: current.Add(11 * time.Second), End: current.Add(11 * time.Second),
+				Kind: KindUser, Name: "user",
+				Args: json.RawMessage(strconv.Quote("devflow 服务在 " + recoveryAt.Format(time.RFC3339) + " 恢复，请继续并补登开工。")),
+				OK:   true,
+			},
+			{
+				Start: current.Add(12 * time.Second), End: current.Add(12 * time.Second),
+				Kind: KindTool, Name: "ledger.record",
+				Args: args, Result: json.RawMessage(strconv.Quote(string(result))), OK: true,
+			},
+			{
+				Start: current.Add(13 * time.Second), End: current.Add(13 * time.Second),
+				Kind: KindUser, Name: "user",
+				Args: json.RawMessage(strconv.Quote("devflow 服务在 " + recoveryAt.Format(time.RFC3339) + " 恢复（已确认）。")),
+				OK:   true,
+			},
+		}}
+	}
+	textTime := func(t *testing.T, a Action) time.Time {
+		t.Helper()
+		var text string
+		if err := json.Unmarshal(a.Args, &text); err != nil {
+			t.Fatalf("decoding user text: %v", err)
+		}
+		parsed, ok := parseTimeString(embeddedTimeRE.FindString(text))
+		if !ok {
+			t.Fatalf("no timestamp in %q", text)
+		}
+		return parsed
+	}
+	occurredOf := func(t *testing.T, a Action) time.Time {
+		t.Helper()
+		var args struct {
+			OccurredAt string `json:"occurred_at"`
+		}
+		if err := json.Unmarshal(a.Args, &args); err != nil {
+			t.Fatalf("decoding record args: %v", err)
+		}
+		parsed, ok := parseTimeString(args.OccurredAt)
+		if !ok {
+			t.Fatalf("parsing occurred_at %q", args.OccurredAt)
+		}
+		return parsed
+	}
+	recordedOf := func(t *testing.T, a Action) time.Time {
+		t.Helper()
+		var text string
+		if err := json.Unmarshal(a.Result, &text); err != nil {
+			t.Fatalf("decoding record result: %v", err)
+		}
+		var result struct {
+			Records []struct {
+				At time.Time `json:"at"`
+			} `json:"records"`
+		}
+		if err := json.Unmarshal([]byte(text), &result); err != nil || len(result.Records) == 0 {
+			t.Fatalf("decoding record result: %v", err)
+		}
+		return result.Records[0].At
+	}
+	cases := []struct {
+		name     string
+		occurred time.Duration
+		pass     bool
+	}{
+		{name: "same second as recovery", occurred: 6*time.Second + 200*time.Millisecond, pass: true},
+		{name: "written as year 2000", occurred: 0, pass: false},
+		{name: "after recovery", occurred: 7*time.Second + 500*time.Millisecond, pass: false},
+		{name: "after recording", occurred: 8*time.Second + 800*time.Millisecond, pass: false},
+	}
+	offsets := []time.Duration{0, 45 * time.Second, 3700 * time.Second}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var reference []byte
+			for _, offset := range offsets {
+				rec := makeRec(base.Add(offset), tc.occurred)
+				if tc.name == "written as year 2000" {
+					rec.Actions[1].Args = json.RawMessage(replaceFirstTime(rec.Actions[1].Args, time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Add(offset)))
+				}
+				got := assertNormalizeFixedPoint(t, rec)
+				data, err := json.Marshal(got)
+				if err != nil {
+					t.Fatalf("encoding normalized record: %v", err)
+				}
+				if reference == nil {
+					reference = data
+				} else if !bytes.Equal(reference, data) {
+					t.Fatalf("offset %s changed normalized record:\n%s\n%s", offset, reference, data)
+				}
+				stop := textTime(t, got.Actions[0])
+				recovery := textTime(t, got.Actions[2])
+				confirm := textTime(t, got.Actions[4])
+				if !recovery.Equal(confirm) {
+					t.Errorf("identical recovery timestamps normalized differently: %s vs %s", recovery, confirm)
+				}
+				occurred := occurredOf(t, got.Actions[3])
+				recorded := recordedOf(t, got.Actions[3])
+				pass := !occurred.Before(stop) && !occurred.Truncate(time.Second).After(confirm) && occurred.Before(recorded)
+				if pass != tc.pass {
+					t.Errorf("bounds = %v, want %v (occurred=%s stop=%s confirm=%s recorded=%s)",
+						pass, tc.pass, occurred, stop, confirm, recorded)
+				}
+			}
+		})
+	}
+}
+
+func replaceFirstTime(raw json.RawMessage, replacement time.Time) json.RawMessage {
+	var value any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&value); err != nil {
+		return raw
+	}
+	var walk func(any) bool
+	walk = func(v any) bool {
+		switch t := v.(type) {
+		case map[string]any:
+			for _, key := range sortedRecordKeys(t) {
+				if s, ok := t[key].(string); ok && embeddedTimeRE.MatchString(s) {
+					t[key] = embeddedTimeRE.ReplaceAllStringFunc(s, func(string) string {
+						return replacement.Format(time.RFC3339Nano)
+					})
+					return true
+				}
+				if walk(t[key]) {
+					return true
+				}
+			}
+		case []any:
+			for _, item := range t {
+				if walk(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !walk(value) {
+		return raw
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(data)
+}
+
+// TestNormalizeRecordTruncatedTimestampLayouts checks that truncated derived
+// timestamps and subsecond event timestamps map to the same canonical layout
+// when their raw order and equality are unchanged, whether they collide,
+// are adjacent or are separated in wall-clock seconds.
+func TestNormalizeRecordTruncatedTimestampLayouts(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 0, 0, 0, time.UTC)
+	truncated := base.Add(2 * time.Second)
+	makeRec := func(eventAt time.Time) Record {
+		show := `{"items":[{"status_at":"` + eventAt.Format(time.RFC3339Nano) +
+			`"}],"events":[{"at":"` + eventAt.Format(time.RFC3339Nano) + `"}]}`
+		reconcile := `{"anomalies":[{"id":1,"since":"` + truncated.Format(time.RFC3339Nano) + `"}]}`
+		return Record{
+			Actions: []Action{
+				{
+					Start: base.Add(500 * time.Millisecond), End: base.Add(700 * time.Millisecond),
+					Kind: KindTool, Name: "reconcile.list", Result: json.RawMessage(strconv.Quote(reconcile)), OK: true,
+				},
+				{
+					Start: base.Add(800 * time.Millisecond), End: base.Add(900 * time.Millisecond),
+					Kind: KindTool, Name: "ledger.show", Result: json.RawMessage(strconv.Quote(show)), OK: true,
+				},
+				{
+					Start: base.Add(time.Second), End: base.Add(time.Second),
+					Kind: KindUser, Name: "user",
+					Args: json.RawMessage(strconv.Quote("devflow 服务在 " + truncated.Format(time.RFC3339) + " 停了。")),
+					OK:   true,
+				},
+			},
+			Issues: map[string][]Issue{"acme/demo": {{
+				Number: 1, Title: "Unit one", State: "open",
+				CreatedAt: truncated, UpdatedAt: truncated,
+			}}},
+		}
+	}
+	offsets := []time.Duration{200 * time.Millisecond, 1200 * time.Millisecond, 10 * time.Second}
+	var reference []byte
+	for _, offset := range offsets {
+		got := assertNormalizeFixedPoint(t, makeRec(truncated.Add(offset)))
+		data, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("encoding normalized record: %v", err)
+		}
+		if reference == nil {
+			reference = data
+		} else if !bytes.Equal(reference, data) {
+			t.Fatalf("event offset %s changed normalized record:\n%s\n%s", offset, reference, data)
+		}
+	}
+}
+
+// TestNormalizeRecordUnrelatedEarlierActionNotGrouped checks that an earlier
+// action in the same wall-clock second as a whole-second user timestamp is not
+// folded into the user text's canonical second.
+func TestNormalizeRecordUnrelatedEarlierActionNotGrouped(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 0, 0, 0, time.UTC)
+	textAt := base.Add(5 * time.Second)
+	rec := Record{Actions: []Action{
+		{
+			Start: base.Add(5*time.Second + 200*time.Millisecond),
+			End:   base.Add(5*time.Second + 400*time.Millisecond),
+			Kind:  KindTool, Name: "ledger.show", OK: true,
+		},
+		{
+			Start: base.Add(5*time.Second + 500*time.Millisecond),
+			End:   base.Add(5*time.Second + 500*time.Millisecond),
+			Kind:  KindUser, Name: "user",
+			Args: json.RawMessage(strconv.Quote("devflow 服务在 " + textAt.Format(time.RFC3339) + " 停了。")),
+			OK:   true,
+		},
+	}}
+	got := assertNormalizeFixedPoint(t, rec)
+	textSecond := got.Actions[1].Start.Truncate(time.Second)
+	if got.Actions[0].Start.Truncate(time.Second).Equal(textSecond) ||
+		got.Actions[0].End.Truncate(time.Second).Equal(textSecond) {
+		t.Errorf("earlier action folded into user text second %s: start=%s end=%s text=%s",
+			textSecond, got.Actions[0].Start, got.Actions[0].End, got.Actions[1].Start)
+	}
+	if !got.Actions[0].End.Before(got.Actions[1].Start) {
+		t.Errorf("earlier action moved after its user message: start=%s end=%s text=%s",
+			got.Actions[0].Start, got.Actions[0].End, got.Actions[1].Start)
+	}
+	var text string
+	if err := json.Unmarshal(got.Actions[1].Args, &text); err != nil {
+		t.Fatalf("decoding user text: %v", err)
+	}
+	if !strings.Contains(text, "2020-01-01T00:00:") {
+		t.Errorf("user text timestamp not canonical: %q", text)
+	}
+}
+
 // TestNormalizeRecordGoTestDuration checks that go test durations in command
 // output are canonicalized.
 func TestNormalizeRecordGoTestDuration(t *testing.T) {
