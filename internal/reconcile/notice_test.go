@@ -53,13 +53,15 @@ func standInNoticeTableModule(t testing.TB) core.Module {
 }
 
 type fakeNotifier struct {
-	mu           sync.Mutex
-	calls        int
-	hook         func(tx *gorm.DB, n notify.Notice) error
-	shelved      []notify.ShelvedChange
-	shelvedErr   error
-	shelvedHook  func(tx *gorm.DB)
-	shelvedCalls int
+	mu             sync.Mutex
+	calls          int
+	hook           func(tx *gorm.DB, n notify.Notice) error
+	shelved        []notify.ShelvedChange
+	shelvedErr     error
+	shelvedHook    func(tx *gorm.DB)
+	shelvedCalls   int
+	publishedCalls int
+	publishedHook  func()
 }
 
 func (f *fakeNotifier) Publish(tx *gorm.DB, n notify.Notice) (int64, error) {
@@ -95,7 +97,27 @@ func (f *fakeNotifier) Publish(tx *gorm.DB, n notify.Notice) (int64, error) {
 	return row.ID, nil
 }
 
-func (f *fakeNotifier) Published() {}
+func (f *fakeNotifier) Published() {
+	f.mu.Lock()
+	f.publishedCalls++
+	hook := f.publishedHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+func (f *fakeNotifier) publishedCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.publishedCalls
+}
+
+func (f *fakeNotifier) setPublishedHook(hook func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.publishedHook = hook
+}
 
 func (f *fakeNotifier) SetAnomalyStates(notify.AnomalyStates) {}
 

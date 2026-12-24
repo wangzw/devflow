@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
@@ -79,5 +80,11 @@ func shelvedBasis(project external.ProjectID, facts shelvedFacts) string {
 }
 
 func shelvedText(projectName string, facts shelvedFacts) string {
-	return fmt.Sprintf("%s: %d shelved notification changes", projectName, facts.count)
+	return fmt.Sprintf("%s: %d shelved notification changes from %s; first failed at %s; latest error: %s",
+		projectName,
+		facts.count,
+		strings.Join(facts.sources, ", "),
+		clock.Local(facts.first).Format(time.RFC3339),
+		facts.latest.LastError,
+	)
 }

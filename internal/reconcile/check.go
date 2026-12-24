@@ -112,6 +112,7 @@ func (s *service) check(ctx context.Context, r checkRequest) error {
 
 func (s *service) saveCheck(ctx context.Context, r checkRequest, second gatherOutcome, result judgement) error {
 	rollbackErr := errors.New("reconcile: check discarded after clock rollback")
+	published := 0
 	writeErr := dbtx.Write(ctx, s.db, func(tx *gorm.DB) error {
 		rolledBack, checkErr := checkRolledBack(tx, r.Now)
 		if checkErr != nil {
@@ -139,6 +140,7 @@ func (s *service) saveCheck(ctx context.Context, r checkRequest, second gatherOu
 			if publishErr := s.publishNotice(tx, notice.Notice); publishErr != nil {
 				return publishErr
 			}
+			published++
 			notified = append(notified, notice.IDs...)
 		}
 		if markErr := s.markNotified(tx, notified, r.Now); markErr != nil {
@@ -164,7 +166,13 @@ func (s *service) saveCheck(ctx context.Context, r checkRequest, second gatherOu
 	if errors.Is(writeErr, rollbackErr) {
 		return nil
 	}
-	return writeErr
+	if writeErr != nil {
+		return writeErr
+	}
+	if published > 0 && s.notifier != nil {
+		s.notifier.Published()
+	}
+	return nil
 }
 
 func (s *service) prepareCheck(ctx context.Context, r checkRequest, skipTarget bool) (gatherOutcome, bool, error) {

@@ -9,12 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vislake/speed/pkg/core"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 type shelvedWriteTransaction interface {
@@ -135,6 +138,36 @@ func TestShelved(t *testing.T) {
 		earlier, _ := shelvedCandidate(project, earlierFirst)
 		if earlier.Basis == one.Basis {
 			t.Errorf("basis did not change after earliest failure changed: %q", earlier.Basis)
+		}
+	})
+
+	t.Run("text states the shelved facts", func(t *testing.T) {
+		t.Parallel()
+
+		first := time.Date(2026, 6, 1, 2, 0, 0, 0, time.UTC)
+		changes := []notify.ShelvedChange{
+			shelvedTestChange(1, "ledger", 2, 1, "older error", first.Add(time.Hour), first.Add(2*time.Hour)),
+			shelvedTestChange(1, "external", 1, 3, "latest error", first, first.Add(3*time.Hour)),
+			shelvedTestChange(1, "ledger", 1, 1, "middle error", first.Add(2*time.Hour), first.Add(2*time.Hour)),
+		}
+		facts := summarizeShelved(changes)
+		want := fmt.Sprintf("example/app: 3 shelved notification changes from external, ledger; first failed at %s; latest error: latest error", clock.Local(first).Format(time.RFC3339))
+		if got := shelvedText("example/app", facts); got != want {
+			t.Errorf("shelvedText = %q, want %q", got, want)
+		}
+
+		tiedAt := first.Add(4 * time.Hour)
+		tie := []notify.ShelvedChange{
+			shelvedTestChange(1, "ledger", 2, 1, "ledger low sequence", first, tiedAt),
+			shelvedTestChange(1, "external", 9, 1, "external error", first, tiedAt),
+			shelvedTestChange(1, "ledger", 9, 1, "ledger high sequence", first, tiedAt),
+		}
+		tieFacts := summarizeShelved(tie)
+		if tieFacts.latest.Source != "ledger" || tieFacts.latest.Seq != 9 || tieFacts.latest.LastError != "ledger high sequence" {
+			t.Errorf("latest tied failure = %+v, want ledger sequence 9", tieFacts.latest)
+		}
+		if got := shelvedText("example/app", tieFacts); !strings.HasSuffix(got, "latest error: ledger high sequence") {
+			t.Errorf("tie text = %q, want ledger high sequence", got)
 		}
 	})
 }
@@ -560,6 +593,331 @@ func TestCheckNotificationShelved(t *testing.T) {
 		}
 		if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
 			t.Errorf("anomalies created without notifier: %+v", rows)
+		}
+	})
+}
+
+func newShelvedNoticeFixture(t *testing.T, now time.Time, grace time.Duration) *checkFixture {
+	t.Helper()
+	f := newCheckFixture(t, now, Options{Interval: time.Minute, Grace: grace})
+	f.addProject(1, "example/app")
+	f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+	return f
+}
+
+func TestNotificationShelvedNotice(t *testing.T) {
+	t.Parallel()
+
+	t.Run("content and recipients", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.led.putOwners(1, 103, 101)
+		earliest := now.Add(-4 * time.Hour)
+		f.notifier.setShelved(
+			shelvedTestChange(1, "external", 2, 2, "bad payload", earliest, now.Add(-2*time.Hour)),
+			shelvedTestChange(1, "ledger", 1, 1, "older ledger error", now.Add(-3*time.Hour), now.Add(-time.Hour)),
+		)
+		wantText := fmt.Sprintf("example/app: 2 shelved notification changes from external, ledger; first failed at %s; latest error: older ledger error", clock.Local(earliest).Format(time.RFC3339))
+
+		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}); err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		rows := loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 {
+			t.Fatalf("anomalies = %d, want 1: %+v", len(rows), rows)
+		}
+		row := rows[0]
+		if row.Text != wantText {
+			t.Errorf("anomaly text = %q, want %q", row.Text, wantText)
+		}
+		notices := loadStandInNotices(t, f.db)
+		if len(notices) != 1 {
+			t.Fatalf("notices = %d, want 1: %+v", len(notices), notices)
+		}
+		notice := notices[0]
+		if notice.ProjectID != 1 || notice.ItemID != 0 || notice.Event != notify.EventAnomaly || !notice.At.Equal(now) {
+			t.Errorf("notice project=%d item=%d event=%q at=%v", notice.ProjectID, notice.ItemID, notice.Event, notice.At)
+		}
+		if want := fmt.Sprintf("%d  %s", row.ID, wantText); notice.Text != want {
+			t.Errorf("notice text = %q, want %q", notice.Text, want)
+		}
+		if ids := noticeRowDataIDs(t, notice); !slices.Equal(ids, []int64{int64(row.ID)}) {
+			t.Errorf("notice data ids = %v, want [%d]", ids, row.ID)
+		}
+		if !slices.Equal(noticeRowRecipients(t, notice), []session.SessionID{101, 103}) {
+			t.Errorf("notice recipients = %v, want [101 103]", noticeRowRecipients(t, notice))
+		}
+		if strings.Contains(notice.Text, "engineer") || strings.Contains(notice.Text, "architect") {
+			t.Errorf("notice text contains session names: %q", notice.Text)
+		}
+
+		f.led.putOwners(1, 202)
+		current, err := f.svc.Current(f.db, []external.ProjectID{1}, nil)
+		if err != nil {
+			t.Fatalf("Current after owner switch: %v", err)
+		}
+		if len(current) != 1 || !slices.Equal(current[0].Recipients, []session.SessionID{202}) {
+			t.Errorf("current after owner switch = %+v, want recipients [202]", current)
+		}
+		if again := loadStandInNotices(t, f.db); len(again) != 1 || !slices.Equal(noticeRowRecipients(t, again[0]), []session.SessionID{101, 103}) {
+			t.Errorf("published notice recipients changed after owner switch: %+v", again)
+		}
+	})
+
+	t.Run("single row uses its own facts", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.led.putOwners(1, 55)
+		first := now.Add(-2 * time.Hour)
+		last := now.Add(-30 * time.Minute)
+		f.notifier.setShelved(shelvedTestChange(1, "train", 3, 4, "train change failed", first, last))
+		wantText := fmt.Sprintf("example/app: 1 shelved notification changes from train; first failed at %s; latest error: train change failed", clock.Local(first).Format(time.RFC3339))
+
+		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}); err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		rows := loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 || rows[0].Text != wantText {
+			t.Fatalf("anomalies = %+v, want text %q", rows, wantText)
+		}
+		notices := loadStandInNotices(t, f.db)
+		if len(notices) != 1 || !slices.Equal(noticeRowRecipients(t, notices[0]), []session.SessionID{55}) {
+			t.Fatalf("notices = %+v, want one notice to [55]", notices)
+		}
+	})
+
+	t.Run("empty recipients notified later", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "external failure", now.Add(-time.Hour), now.Add(-time.Minute)))
+		req := checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("first check: %v", err)
+		}
+		rows := loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 || rows[0].RaisedAt == nil || rows[0].NotifiedAt != nil {
+			t.Fatalf("anomalies without owners = %+v, want raised notification-shelved without notified_at", rows)
+		}
+		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+			t.Fatalf("notices without owners = %+v, want none", notices)
+		}
+
+		f.led.putOwners(1, 55)
+		later := now.Add(time.Minute)
+		req.Now = later
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("second check: %v", err)
+		}
+		rows = loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 || rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(later) || rows[0].RaisedAt == nil || !rows[0].RaisedAt.Equal(now) {
+			t.Errorf("anomaly after owner exists = %+v, want raised at %v and notified at %v", rows, now, later)
+		}
+		notices := loadStandInNotices(t, f.db)
+		if len(notices) != 1 || !slices.Equal(noticeRowRecipients(t, notices[0]), []session.SessionID{55}) {
+			t.Fatalf("notices after owner exists = %+v, want one to [55]", notices)
+		}
+	})
+
+	t.Run("change keeps one notice and clear adds none", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.led.putOwners(1, 101)
+		f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "first failure", now.Add(-2*time.Hour), now.Add(-time.Hour)))
+		req := checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("first check: %v", err)
+		}
+		firstRows := loadCheckAnomalies(t, f.db)
+		if len(firstRows) != 1 {
+			t.Fatalf("anomalies = %+v, want 1", firstRows)
+		}
+		if got := len(loadStandInNotices(t, f.db)); got != 1 {
+			t.Fatalf("notices after first check = %d, want 1", got)
+		}
+
+		later := now.Add(time.Hour)
+		f.notifier.setShelved(
+			shelvedTestChange(1, "external", 1, 1, "first failure", now.Add(-2*time.Hour), now.Add(-time.Hour)),
+			shelvedTestChange(1, "ledger", 2, 1, "second failure", now.Add(-2*time.Hour), later),
+		)
+		req.Now = later
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("second check: %v", err)
+		}
+		rows := loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 || rows[0].ID != firstRows[0].ID || rows[0].Text == firstRows[0].Text {
+			t.Errorf("anomalies after update = %+v, want same row %d with updated text", rows, firstRows[0].ID)
+		}
+		if rows[0].NotifiedAt == nil || firstRows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(*firstRows[0].NotifiedAt) {
+			t.Errorf("notified_at changed on update: %v -> %v", firstRows[0].NotifiedAt, rows[0].NotifiedAt)
+		}
+		if got := len(loadStandInNotices(t, f.db)); got != 1 {
+			t.Errorf("notices after update = %d, want 1", got)
+		}
+
+		cleared := later.Add(time.Hour)
+		f.notifier.setShelved()
+		req.Now = cleared
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("third check: %v", err)
+		}
+		rows = loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 || rows[0].ClearedAt == nil || !rows[0].ClearedAt.Equal(cleared) {
+			t.Errorf("anomalies after clear = %+v, want cleared at %v", rows, cleared)
+		}
+		if got := len(loadStandInNotices(t, f.db)); got != 1 {
+			t.Errorf("notices after clear = %d, want no new notice", got)
+		}
+	})
+}
+
+func TestCheckPublishedAfterCommit(t *testing.T) {
+	t.Parallel()
+
+	now := checkBase
+	f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+	f.led.putOwners(1, 101)
+	f.ext.putOutages(1, external.Outage{Source: external.SourceGitHub, From: now.Add(-5 * time.Minute), Detail: "cannot read"})
+	f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "external failure", now.Add(-time.Hour), now.Add(-time.Minute)))
+
+	var hookCalls int
+	f.notifier.setPublishedHook(func() {
+		hookCalls++
+		checkNoOpenTransaction(t, f.db)
+		if rows := loadCheckAnomalies(t, f.db); len(rows) != 2 {
+			t.Errorf("Published saw %d committed anomalies, want 2: %+v", len(rows), rows)
+		}
+		if notices := loadStandInNotices(t, f.db); len(notices) != 2 {
+			t.Errorf("Published saw %d committed notices, want 2: %+v", len(notices), notices)
+		}
+	})
+
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if hookCalls != 1 || f.notifier.publishedCallCount() != 1 {
+		t.Errorf("Published calls hook=%d total=%d, want 1", hookCalls, f.notifier.publishedCallCount())
+	}
+	if rows := loadCheckAnomalies(t, f.db); len(rows) != 2 {
+		t.Errorf("anomalies = %d, want 2: %+v", len(rows), rows)
+	}
+	if notices := loadStandInNotices(t, f.db); len(notices) != 2 {
+		t.Errorf("notices = %d, want 2: %+v", len(notices), notices)
+	}
+}
+
+func TestCheckPublishedNotOnErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("publish error", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.led.putOwners(1, 101)
+		f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "external failure", now.Add(-time.Hour), now.Add(-time.Minute)))
+		publishErr := errors.New("notify unavailable")
+		f.notifier.setHook(func(tx *gorm.DB, n notify.Notice) error { return publishErr })
+		err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)})
+		if !errors.Is(err, publishErr) {
+			t.Fatalf("check error = %v, want %v", err, publishErr)
+		}
+		if got := f.notifier.publishedCallCount(); got != 0 {
+			t.Errorf("Published calls = %d, want 0 after publish error", got)
+		}
+		if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
+			t.Errorf("anomalies after publish error = %+v, want none", rows)
+		}
+		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+			t.Errorf("notices after publish error = %+v, want none", notices)
+		}
+	})
+
+	t.Run("write rollback after publish", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		fault := dbtest.NewWriteFault()
+		faultModule := core.Module{
+			Name:      "test-check-published-write-fault",
+			Resources: []any{fault.Plugin()},
+		}
+		db := dbtest.Open(t, Module(Options{}), standInNoticeTableModule(t), faultModule)
+		f := newCheckFixtureOnDB(t, db, now, Options{Interval: time.Minute, Grace: 20 * time.Minute})
+		f.addProject(1, "example/app")
+		f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+		f.led.putOwners(1, 101)
+		f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "external failure", now.Add(-time.Hour), now.Add(-time.Minute)))
+
+		fault.Arm(4)
+		err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)})
+		if err == nil {
+			t.Fatal("check succeeded with an injected write failure")
+		}
+		if !fault.Fired() {
+			t.Fatalf("write fault did not fire for the fourth write: %v", err)
+		}
+		if got := f.notifier.publishedCallCount(); got != 0 {
+			t.Errorf("Published calls = %d, want 0 after rolled-back write", got)
+		}
+		if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
+			t.Errorf("anomalies after rolled-back write = %+v, want none", rows)
+		}
+		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+			t.Errorf("notices after rolled-back write = %+v, want none", notices)
+		}
+	})
+
+	t.Run("clock rollback", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.led.putOwners(1, 101)
+		f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "external failure", now.Add(-time.Hour), now.Add(-time.Minute)))
+		earlier := now.Add(-time.Hour)
+		if err := f.db.Create(&positionRow{Name: positionNameAlive, ProjectID: 0, At: &earlier}).Error; err != nil {
+			t.Fatalf("insert alive position: %v", err)
+		}
+		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}); err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if got := f.notifier.publishedCallCount(); got != 0 {
+			t.Errorf("Published calls = %d, want 0 after clock rollback", got)
+		}
+		if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
+			t.Errorf("anomalies after clock rollback = %+v, want none", rows)
+		}
+		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+			t.Errorf("notices after clock rollback = %+v, want none", notices)
+		}
+	})
+
+	t.Run("no notices", func(t *testing.T) {
+		t.Parallel()
+
+		now := checkBase
+		f := newShelvedNoticeFixture(t, now, 20*time.Minute)
+		f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "external failure", now.Add(-time.Hour), now.Add(-time.Minute)))
+		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}); err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if rows := loadCheckAnomalies(t, f.db); len(rows) != 1 {
+			t.Fatalf("anomalies = %+v, want 1 raised without recipients", rows)
+		}
+		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+			t.Fatalf("notices = %+v, want none without recipients", notices)
+		}
+		if got := f.notifier.publishedCallCount(); got != 0 {
+			t.Errorf("Published calls = %d, want 0 when nothing was published", got)
 		}
 	})
 }
