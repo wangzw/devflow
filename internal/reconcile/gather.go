@@ -249,22 +249,53 @@ func (s *service) gatherLimitSizes(tx *gorm.DB, in *judgeInput) error {
 			break
 		}
 	}
-	if !wantSubmitted {
+	wantSizeDrift := false
+	for _, advisory := range in.Rules.Advisories {
+		if advisory.Check == rules.AdvisorySizeDrift {
+			wantSizeDrift = true
+			break
+		}
+	}
+	if !wantSubmitted && !wantSizeDrift {
 		return nil
 	}
+	seen := make(map[ledger.EventID]bool)
 	var eventIDs []ledger.EventID
+	add := func(id ledger.EventID) {
+		if id == 0 || seen[id] {
+			return
+		}
+		seen[id] = true
+		eventIDs = append(eventIDs, id)
+	}
 	for _, item := range in.Items {
 		if item.Kind != ledger.KindUnit || item.Ended {
 			continue
 		}
-		var latest ledger.EventID
-		for _, event := range in.Events[item.ID] {
-			if event.Event == ledger.EventSubmitted && event.ID > in.LimitsBaseline {
-				latest = event.ID
+		events := in.Events[item.ID]
+		if wantSubmitted {
+			var latest ledger.EventID
+			for _, event := range events {
+				if event.Event == ledger.EventSubmitted && event.ID > in.LimitsBaseline {
+					latest = event.ID
+				}
 			}
+			add(latest)
 		}
-		if latest != 0 {
-			eventIDs = append(eventIDs, latest)
+		if wantSizeDrift {
+			start := 0
+			for i, event := range events {
+				if event.Event == ledger.EventReopened {
+					start = i + 1
+				}
+			}
+			var latest ledger.EventID
+			for _, event := range events[start:] {
+				if event.Event == ledger.EventSubmitted {
+					latest = event.ID
+				}
+			}
+			add(latest)
 		}
 	}
 	if len(eventIDs) == 0 {
