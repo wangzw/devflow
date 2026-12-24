@@ -787,6 +787,9 @@ func TestSubscriptionWakeLifecycleReconnect(t *testing.T) {
 		h.mod.recordWritten(h.state(t, 7), trackedA, 61, base, base)
 		subB, _ := h.openOnChannel(t, 7, "key-7", ch, trackedA)
 		defer subB.Close()
+		waitWakeFor(t, "subscription expiry waiter registered", func() bool {
+			return h.clock.WaitersAt(base.Add(subscriptionWrittenRetention)) >= 1
+		})
 		if got := h.clock.WaitersAt(base.Add(subscriptionWrittenRetention)); got < 1 {
 			t.Fatalf("expiry waiter before closing A = %d, want at least 1", got)
 		}
