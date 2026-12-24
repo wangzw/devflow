@@ -654,10 +654,10 @@ func validateGoldenVoided(value any, context string) error {
 		return err
 	}
 	switch reason {
-	case "cancelled", "superseded", "timeout", "target_changed", "urgent_insert",
+	case "", "cancelled", "superseded", "timeout", "target_changed", "urgent_insert",
 		"branch_changed", "target_missing":
 	default:
-		return fmt.Errorf("%s.reason = %q, want cancelled/superseded/timeout/target_changed/urgent_insert/branch_changed/target_missing", context, reason)
+		return fmt.Errorf("%s.reason = %q, want empty or cancelled/superseded/timeout/target_changed/urgent_insert/branch_changed/target_missing", context, reason)
 	}
 	if _, err := goldenStringField(voided, "reason_detail", context); err != nil {
 		return err
@@ -715,11 +715,12 @@ func validateTrainSegmentGolden(seq int, raw json.RawMessage) error {
 			return voidErr
 		}
 	}
-	failure, err := goldenField(obj, "failure", context)
-	if err != nil {
-		return err
+	if failure, ok := obj["failure"]; ok {
+		if failureErr := validateGoldenFailureEvidence(failure, context+".failure"); failureErr != nil {
+			return failureErr
+		}
 	}
-	return validateGoldenFailureEvidence(failure, context+".failure")
+	return nil
 }
 
 type goldenTrainRecord struct {
@@ -873,7 +874,6 @@ func validTrainSegmentGoldenMap() map[string]any {
 		"accepted_failure": false,
 		"failed":           false,
 		"landed_at":        "2020-01-01T00:00:03Z",
-		"failure":          nil,
 	}
 }
 
@@ -905,6 +905,43 @@ func TestTrainGoldenValidationRejectsMalformed(t *testing.T) {
 	}
 	if err := validateTrainSegmentGolden(7, mustGoldenRaw(voided)); err != nil {
 		t.Fatalf("valid voided train.segment rejected: %v", err)
+	}
+	voidedEmptyReason := validTrainSegmentGoldenMap()
+	voidedEmptyReason["state"] = "voided"
+	delete(voidedEmptyReason, "landed_at")
+	voidedEmptyReason["voided"] = map[string]any{
+		"reason":        "",
+		"reason_detail": "",
+		"at":            "2020-01-01T00:00:04Z",
+	}
+	if err := validateTrainSegmentGolden(7, mustGoldenRaw(voidedEmptyReason)); err != nil {
+		t.Fatalf("valid upgraded voided train.segment with empty reason rejected: %v", err)
+	}
+	withNullFailure := validTrainSegmentGoldenMap()
+	withNullFailure["failure"] = nil
+	if err := validateTrainSegmentGolden(7, mustGoldenRaw(withNullFailure)); err != nil {
+		t.Fatalf("valid train.segment with null failure rejected: %v", err)
+	}
+	withFailure := validTrainSegmentGoldenMap()
+	withFailure["failure"] = map[string]any{
+		"attempts":        json.Number("2"),
+		"diff_file_count": json.Number("1"),
+		"diff_files":      []any{"main.go"},
+		"checks": []any{map[string]any{
+			"check":      "ci",
+			"app_id":     json.Number("1"),
+			"source":     "check_run",
+			"run_id":     json.Number("9"),
+			"job":        "unit",
+			"conclusion": "failure",
+			"state":      "completed",
+			"log_url":    nil,
+			"target_url": nil,
+			"tests":      []any{},
+		}},
+	}
+	if err := validateTrainSegmentGolden(7, mustGoldenRaw(withFailure)); err != nil {
+		t.Fatalf("valid train.segment with failure evidence rejected: %v", err)
 	}
 	for _, kind := range []string{"segment", "urgent"} {
 		value := validTrainStatusGoldenMap()
@@ -1022,11 +1059,16 @@ func TestTrainGoldenValidationRejectsMalformed(t *testing.T) {
 			delete(m, "landed_at")
 			m["voided"] = map[string]any{"reason": "bogus", "reason_detail": "detail", "at": "2020-01-01T00:00:04Z"}
 		}},
-		{name: "missing failure", field: "failure", mutate: func(m map[string]any) {
-			delete(m, "failure")
-		}},
 		{name: "failure wrong type", field: "failure", mutate: func(m map[string]any) {
 			m["failure"] = "bad"
+		}},
+		{name: "failure malformed object", field: "failure", mutate: func(m map[string]any) {
+			m["failure"] = map[string]any{"diff_file_count": json.Number("1"), "diff_files": []any{}, "checks": []any{}}
+		}},
+		{name: "voided unknown non-empty reason", field: "reason", mutate: func(m map[string]any) {
+			m["state"] = "voided"
+			delete(m, "landed_at")
+			m["voided"] = map[string]any{"reason": "unknown", "reason_detail": "detail", "at": "2020-01-01T00:00:04Z"}
 		}},
 	}
 	for _, tc := range segmentCases {
