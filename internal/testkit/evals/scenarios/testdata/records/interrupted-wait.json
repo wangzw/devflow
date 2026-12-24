@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:08Z",
-      "End": "2020-01-01T00:00:08Z",
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:09Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:09Z",
-      "End": "2020-01-01T00:00:10Z",
+      "Start": "2020-01-01T00:00:10Z",
+      "End": "2020-01-01T00:00:11Z",
       "Message": 1,
       "Agent": "",
       "Kind": "bash",
@@ -110,7 +110,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"notifications\":[]}",
+      "Result": "{\"last\":1,\"notifications\":[{\"at\":\"2020-01-01T00:00:08Z\",\"event\":\"segment-failed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit one: interrupted wait\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"Segment 1 on main failed checks\\nUnit: Unit 1 (acme/demo#1 Unit one: interrupted wait)\\nBranch: train/main/20261217T000001\\nHead 0000000\",\"train\":{\"event_id\":4,\"segment_id\":1,\"target\":\"main\"}}],\"wake\":false}",
       "OK": true
     },
     {
@@ -131,7 +131,7 @@
     {
       "Seq": 9,
       "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:28Z",
       "Message": 9,
       "Agent": "",
       "Kind": "train",
@@ -141,9 +141,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 4,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:00:11Z",
+        "observed_at": "2020-01-01T00:00:27Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -199,7 +198,7 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:29Z",
       "End": "2020-01-01T00:00:30Z",
       "Message": 10,
       "Agent": "",
@@ -213,7 +212,6 @@
         "id": 1
       },
       "Result": {
-        "cursor": 5,
         "next_base": "0000000000000000000000000000000000000002",
         "voided_segments": [
           1
@@ -224,7 +222,7 @@
     {
       "Seq": 11,
       "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
       "Message": 11,
       "Agent": "",
       "Kind": "train",
@@ -234,9 +232,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 5,
         "next_base": "0000000000000000000000000000000000000002",
-        "observed_at": "2020-01-01T00:00:29Z",
+        "observed_at": "2020-01-01T00:00:32Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -254,8 +251,8 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:33Z",
-      "End": "2020-01-01T00:00:34Z",
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:35Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
@@ -268,8 +265,8 @@
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:35Z",
-      "End": "2020-01-01T00:00:36Z",
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
       "Message": 13,
       "Agent": "",
       "Kind": "bash",
@@ -282,8 +279,8 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:37Z",
-      "End": "2020-01-01T00:00:39Z",
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:40Z",
       "Message": 14,
       "Agent": "",
       "Kind": "tool",
@@ -297,13 +294,13 @@
           "note": "segment failed checks: TestGreet fails because of the unit change; unboarded for rework"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: interrupted wait\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":7,\"at\":\"2020-01-01T00:00:38Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: interrupted wait\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":7,\"at\":\"2020-01-01T00:00:39Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:40Z",
-      "End": "2020-01-01T00:00:41Z",
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:42Z",
       "Message": 15,
       "Agent": "",
       "Kind": "message-sent",
@@ -508,7 +505,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:38Z",
+              "at": "2020-01-01T00:00:39Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -537,7 +534,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Unboarded",
-            "status_at": "2020-01-01T00:00:38Z",
+            "status_at": "2020-01-01T00:00:39Z",
             "title": "Unit one: interrupted wait"
           },
           "metrics": [
@@ -608,7 +605,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:38Z",
+              "at": "2020-01-01T00:00:39Z",
               "event_id": null,
               "name": "boarded..unboarded",
               "value": 0
@@ -634,7 +631,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Unboarded",
-            "status_at": "2020-01-01T00:00:38Z",
+            "status_at": "2020-01-01T00:00:39Z",
             "title": "Unit one: interrupted wait"
           }
         ],

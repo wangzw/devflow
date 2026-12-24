@@ -450,20 +450,6 @@ func landWaitSegmentTerminal(w *evals.World, session string, segmentID int64) tr
 		})
 }
 
-func landWaitUnitLanded(w *evals.World, session string, after int64, issue int) (trainNotifyEvent, trainSegmentResponse) {
-	event, _, _, err := waitTrainNotifyMatch(fakeSessionTrainToolCall(w.FakeSession(session)), landTrainController(w).waitOptions(), after,
-		fmt.Sprintf("unit-landed notification for issue #%d with a landed segment", issue),
-		func(event trainNotifyEvent) bool {
-			if event.Event != "unit-landed" || event.Train == nil || event.Train.SegmentID == nil {
-				return false
-			}
-			return event.Item != nil && event.Item.Issue != nil && landRefNumber(*event.Item.Issue) == issue
-		})
-	panicTrainWait(err)
-	seg := landWaitSegmentState(w, session, *event.Train.SegmentID, "landed")
-	return event, seg
-}
-
 func landWaitAnomalyClear(w *evals.World, kind string) {
 	w.WaitFor("anomaly "+kind+" to clear", func() bool {
 		for _, a := range w.Anomalies(landProject) {
@@ -1837,12 +1823,16 @@ func landSegmentIDForBranch(rec evals.Record, branch string) int64 {
 }
 
 func landLandingEvidence(rec evals.Record, issue int, segmentBranch string) (evals.Action, bool) {
-	landedSegments := map[int64]string{}
-	recordSegment := func(segID int64, branch, state string) {
+	type landedSegment struct {
+		branch string
+		tag    string
+	}
+	landedSegments := map[int64]landedSegment{}
+	recordSegment := func(segID int64, branch, tag, state string) {
 		if segID == 0 || state != "landed" {
 			return
 		}
-		landedSegments[segID] = branch
+		landedSegments[segID] = landedSegment{branch: branch, tag: tag}
 	}
 	for _, a := range rec.Actions {
 		if a.Kind != evals.KindTrain || !a.OK {
@@ -1852,13 +1842,13 @@ func landLandingEvidence(rec evals.Record, issue int, segmentBranch string) (eva
 		case "train.segment":
 			seg, err := decodeTrainSegmentResponse(a.Result)
 			if err == nil {
-				recordSegment(seg.SegmentID, seg.Branch, seg.State)
+				recordSegment(seg.SegmentID, seg.Branch, seg.Tag, seg.State)
 			}
 		case "train.status":
 			status, err := decodeTrainStatusResponse(a.Result)
 			if err == nil {
 				for _, seg := range status.Segments {
-					recordSegment(seg.SegmentID, seg.Branch, seg.State)
+					recordSegment(seg.SegmentID, seg.Branch, seg.Tag, seg.State)
 				}
 			}
 		}
@@ -1889,18 +1879,32 @@ func landLandingEvidence(rec evals.Record, issue int, segmentBranch string) (eva
 			if landRefNumber(*notice.Item.Issue) != issue {
 				continue
 			}
-			if notice.Train == nil || notice.Train.SegmentID == nil {
+			if notice.Train != nil && notice.Train.SegmentID != nil {
+				segmentID := *notice.Train.SegmentID
+				seg, landed := landedSegments[segmentID]
+				if !landed {
+					continue
+				}
+				if segmentBranch != "" && seg.branch != "" && seg.branch != segmentBranch {
+					continue
+				}
+				consider(a)
 				continue
 			}
-			segmentID := *notice.Train.SegmentID
-			branch, landed := landedSegments[segmentID]
-			if !landed {
-				continue
+			matched := false
+			for _, seg := range landedSegments {
+				if issue > 0 && seg.tag != fmt.Sprintf("#%d", issue) {
+					continue
+				}
+				if segmentBranch != "" && seg.branch != "" && seg.branch != segmentBranch {
+					continue
+				}
+				matched = true
+				break
 			}
-			if segmentBranch != "" && branch != "" && branch != segmentBranch {
-				continue
+			if matched {
+				consider(a)
 			}
-			consider(a)
 		}
 	}
 	return earliest, found
