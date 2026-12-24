@@ -941,3 +941,50 @@ func readExternalCICounts(t *testing.T, h *testkit.Harness, projectName string) 
 	}
 	return out
 }
+
+// seedShelvedChanges inserts rows into notify_shelved as test fixtures for
+// cases that cannot arise from the assembled L1 modules, such as Project=0.
+func seedShelvedChanges(t *testing.T, h *testkit.Harness, rows ...notify.ShelvedChange) {
+	t.Helper()
+	err := dbtx.Write(t.Context(), h.DB(), func(tx *gorm.DB) error {
+		for _, row := range rows {
+			if err := tx.Exec(
+				`INSERT INTO notify_shelved
+				 (stream, seq, project_id, attempts, last_error, first_failed_at, last_failed_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				row.Source, row.Seq, int64(row.Project), row.Attempts, row.LastError,
+				row.FirstFailedAt, row.LastFailedAt,
+			).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seeding notify_shelved: %v", err)
+	}
+}
+
+// readServiceLogRecords parses the JSON lines currently written to the
+// service log.
+func readServiceLogRecords(t *testing.T, h *testkit.Harness) []map[string]any {
+	t.Helper()
+	path := filepath.Join(h.DataDir(), "logs", "devflow.log")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading service log %s: %v", path, err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	records := make([]map[string]any, 0, len(lines))
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("service log line %d is not JSON: %v: %s", i+1, err, line)
+		}
+		records = append(records, record)
+	}
+	return records
+}
