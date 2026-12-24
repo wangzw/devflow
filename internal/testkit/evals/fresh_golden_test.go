@@ -174,7 +174,7 @@ func decodeGoldenTrainResult(seq int, tool string, raw json.RawMessage) (map[str
 	if trimmed[0] == '"' {
 		var text string
 		if err := json.Unmarshal(trimmed, &text); err != nil {
-			return nil, fmt.Errorf("%s: invalid JSON: %v", context, err)
+			return nil, fmt.Errorf("%s: invalid JSON: %w", context, err)
 		}
 		body = bytes.TrimSpace([]byte(text))
 	}
@@ -182,7 +182,7 @@ func decodeGoldenTrainResult(seq int, tool string, raw json.RawMessage) (map[str
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
-		return nil, fmt.Errorf("%s: invalid JSON: %v", context, err)
+		return nil, fmt.Errorf("%s: invalid JSON: %w", context, err)
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
@@ -381,11 +381,11 @@ func validateGoldenFailureChecks(checks []any, context string) error {
 		if source != "check_run" && source != "commit_status" {
 			return fmt.Errorf("%s.source = %q, want check_run or commit_status", checkContext, source)
 		}
-		if err := goldenNullableIntField(check, "run_id", checkContext, 0); err != nil {
+		if err = goldenNullableIntField(check, "run_id", checkContext, 0); err != nil {
 			return err
 		}
 		for _, field := range []string{"job", "conclusion", "state", "log_url", "target_url"} {
-			if err := goldenNullableStringField(check, field, checkContext); err != nil {
+			if err = goldenNullableStringField(check, field, checkContext); err != nil {
 				return err
 			}
 		}
@@ -421,7 +421,7 @@ func validateGoldenFailureEvidence(value any, context string) error {
 		return err
 	}
 	for i, rawFile := range files {
-		if err := goldenStringValue(rawFile, fmt.Sprintf("diff_files[%d]", i), context); err != nil {
+		if err = goldenStringValue(rawFile, fmt.Sprintf("diff_files[%d]", i), context); err != nil {
 			return err
 		}
 	}
@@ -540,16 +540,16 @@ func validateTrainStatusSegment(segment map[string]any, context string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateGoldenSegmentState(state, context); err != nil {
+	if err = validateGoldenSegmentState(state, context); err != nil {
 		return err
 	}
-	if err := goldenNullableIntField(segment, "check_pr", context, 0); err != nil {
+	if err = goldenNullableIntField(segment, "check_pr", context, 0); err != nil {
 		return err
 	}
-	if err := goldenTimeField(segment, "accepted_at", context); err != nil {
+	if err = goldenTimeField(segment, "accepted_at", context); err != nil {
 		return err
 	}
-	if err := goldenNullableStringField(segment, "blocked_detail", context); err != nil {
+	if err = goldenNullableStringField(segment, "blocked_detail", context); err != nil {
 		return err
 	}
 	failure, err := goldenField(segment, "failure", context)
@@ -566,32 +566,32 @@ func validateTrainStatusGolden(seq int, raw json.RawMessage) error {
 		return err
 	}
 	for _, field := range []string{"target", "target_head", "next_base"} {
-		if _, err := goldenStringField(obj, field, context); err != nil {
+		if _, err = goldenStringField(obj, field, context); err != nil {
 			return err
 		}
 	}
-	if err := goldenTimeField(obj, "observed_at", context); err != nil {
+	if err = goldenTimeField(obj, "observed_at", context); err != nil {
 		return err
 	}
 	paused, err := goldenField(obj, "paused", context)
 	if err != nil {
 		return err
 	}
-	if err := validateGoldenPaused(paused, context+".paused"); err != nil {
+	if err = validateGoldenPaused(paused, context+".paused"); err != nil {
 		return err
 	}
 	broken, err := goldenField(obj, "broken", context)
 	if err != nil {
 		return err
 	}
-	if err := validateGoldenBroken(broken, context+".broken"); err != nil {
+	if err = validateGoldenBroken(broken, context+".broken"); err != nil {
 		return err
 	}
 	resources, err := goldenField(obj, "resources", context)
 	if err != nil {
 		return err
 	}
-	if err := validateGoldenResources(resources, context+".resources"); err != nil {
+	if err = validateGoldenResources(resources, context+".resources"); err != nil {
 		return err
 	}
 	segments, err := goldenArrayField(obj, "segments", context)
@@ -617,11 +617,11 @@ func validateTrainSegmentGolden(seq int, raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if _, err := goldenIntField(obj, "segment_id", context, 1); err != nil {
+	if _, err = goldenIntField(obj, "segment_id", context, 1); err != nil {
 		return err
 	}
 	for _, field := range []string{"target", "branch", "base", "head", "tag"} {
-		if _, err := goldenStringField(obj, field, context); err != nil {
+		if _, err = goldenStringField(obj, field, context); err != nil {
 			return err
 		}
 	}
@@ -629,7 +629,7 @@ func validateTrainSegmentGolden(seq int, raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if err := validateGoldenSegmentState(state, context); err != nil {
+	if err = validateGoldenSegmentState(state, context); err != nil {
 		return err
 	}
 	if _, err := goldenBoolField(obj, "accepted_failure", context); err != nil {

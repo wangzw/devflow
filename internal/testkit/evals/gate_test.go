@@ -71,7 +71,7 @@ func TestGateDisabledByDefault(t *testing.T) {
 	if dir := w.gateDir(); dir != "" {
 		t.Fatalf("gateDir() = %q before EnableGate, want empty", dir)
 	}
-	if err := w.startGateService(); err != nil {
+	if err = w.startGateService(); err != nil {
 		t.Fatalf("startGateService() on disabled world: %v", err)
 	}
 	if w.gateServiceRunning() {
@@ -113,20 +113,20 @@ func TestGateEnabledCreatesDirAndDispatches(t *testing.T) {
 	if gotDir := w.gateDir(); gotDir != dir {
 		t.Fatalf("gateDir() = %q, want %q", gotDir, dir)
 	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("gate directory %s created before service start: %v", dir, err)
 	}
-	if err := w.startGateService(); err != nil {
+	if err = w.startGateService(); err != nil {
 		t.Fatalf("startGateService(): %v", err)
 	}
 	if !w.gateServiceRunning() {
 		t.Fatal("gate service is not running after startGateService")
 	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		t.Fatalf("gate directory %s not created: %v", dir, err)
+	if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
+		t.Fatalf("gate directory %s not created: %v", dir, statErr)
 	}
 	for _, tool := range []string{"notify.events", "ledger.show"} {
-		if err := waitGateTool(dir, tool, 5*time.Second); err != nil {
+		if err = waitGateTool(dir, tool, 5*time.Second); err != nil {
 			t.Fatalf("waitGateTool(%q): %v", tool, err)
 		}
 	}
@@ -141,7 +141,7 @@ func TestGateEnabledCreatesDirAndDispatches(t *testing.T) {
 	if w.gateServiceRunning() {
 		t.Fatal("gate service is still running after stopGateService")
 	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("gate directory %s still exists after stopGateService: %v", dir, err)
 	}
 }
@@ -179,7 +179,7 @@ func TestGateProcessesRequestsSequentially(t *testing.T) {
 		active--
 		mu.Unlock()
 	})
-	if err := w.startGateService(); err != nil {
+	if err = w.startGateService(); err != nil {
 		t.Fatalf("startGateService(): %v", err)
 	}
 	defer w.stopGateService()
@@ -233,7 +233,7 @@ func TestGateHandlerPanicPropagates(t *testing.T) {
 		got = append(got, tool)
 		mu.Unlock()
 	})
-	if err := w.startGateService(); err != nil {
+	if err = w.startGateService(); err != nil {
 		t.Fatalf("startGateService(): %v", err)
 	}
 	defer w.stopGateService()
@@ -272,10 +272,10 @@ func TestGateStopStopsServiceAndCleansUp(t *testing.T) {
 	w.EnableGate(func(_ *World, _ string) {
 		calls.Add(1)
 	})
-	if err := w.startGateService(); err != nil {
+	if err = w.startGateService(); err != nil {
 		t.Fatalf("startGateService(): %v", err)
 	}
-	if err := waitGateTool(dir, "one", 5*time.Second); err != nil {
+	if err = waitGateTool(dir, "one", 5*time.Second); err != nil {
 		t.Fatalf("waitGateTool(one): %v", err)
 	}
 	waitForGateDirEmpty(t, dir, time.Second)
@@ -284,11 +284,11 @@ func TestGateStopStopsServiceAndCleansUp(t *testing.T) {
 	if w.gateServiceRunning() {
 		t.Fatal("gate service is still running after stopGateService")
 	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("gate directory %s still exists after stop: %v", dir, err)
 	}
 	waitForNoGateGoroutines(t, baseline, 2*time.Second)
-	if err := os.MkdirAll(dir, gateDirPerm); err != nil {
+	if err = os.MkdirAll(dir, gateDirPerm); err != nil {
 		t.Fatalf("recreating gate directory for stopped-service check: %v", err)
 	}
 	req, err := sendGateRequest(dir, "tool:after-stop")
@@ -345,7 +345,7 @@ func TestWaitGateTimeoutCleansUp(t *testing.T) {
 			<-release
 			close(handlerDone)
 		})
-		if err := w.startGateService(); err != nil {
+		if err = w.startGateService(); err != nil {
 			t.Fatalf("startGateService(): %v", err)
 		}
 		defer w.stopGateService()
