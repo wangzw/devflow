@@ -78,6 +78,9 @@ func newProcessor(m *module, h handler) *processor {
 	}, p.runShelvedRetries)
 	p.registerShelvedSource(streamLedger, ledgerShelvedSource{svc: m.ledger})
 	p.registerShelvedSource(streamExternal, externalShelvedSource{svc: m.external})
+	if source := p.trainSource(); source.enabled() {
+		p.registerShelvedSource(streamTrain, newTrainShelvedSource(source))
+	}
 	return p
 }
 

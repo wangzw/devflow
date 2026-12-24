@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -58,4 +59,29 @@ func (s trainSource) eventAt(tx *gorm.DB, seq int64) (train.SourceEvent, error) 
 		return train.SourceEvent{}, fmt.Errorf("notify: train event %d not found", seq)
 	}
 	return events[0], nil
+}
+
+// projectOf returns the project a train source event belongs to.
+func projectOf(ev train.SourceEvent) external.ProjectID {
+	return ev.Project
+}
+
+type trainShelvedSource struct {
+	source trainSource
+}
+
+func newTrainShelvedSource(source trainSource) trainShelvedSource {
+	return trainShelvedSource{source: source}
+}
+
+func (s trainShelvedSource) resolveChange(tx *gorm.DB, seq int64) (nextChange, bool, error) {
+	ev, err := s.source.eventAt(tx, seq)
+	if err != nil {
+		return nextChange{}, false, err
+	}
+	return nextChange{
+		key:   changeKey{stream: streamTrain, seq: ev.ID},
+		at:    ev.At,
+		train: ev,
+	}, true, nil
 }

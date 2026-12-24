@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/train"
 )
@@ -152,5 +153,113 @@ func TestTrainSourceEventAt(t *testing.T) {
 	fm.setEventsErr(failure)
 	if _, err := source.eventAt(db, 3); !errors.Is(err, failure) {
 		t.Errorf("eventAt error = %v, want %v", err, failure)
+	}
+}
+
+func TestTrainSourceDisabledEventAt(t *testing.T) {
+	t.Parallel()
+	source := newTrainSource(nil)
+	if _, err := source.eventAt(nil, 1); !errors.Is(err, errTrainSourceDisabled) {
+		t.Errorf("trainSource.eventAt() error = %v, want errTrainSourceDisabled", err)
+	}
+}
+
+func TestTrainSourceProjectOf(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		ev   train.SourceEvent
+		want external.ProjectID
+	}{
+		{name: "project", ev: train.SourceEvent{Project: 7}, want: 7},
+		{name: "zero project", ev: train.SourceEvent{}, want: 0},
+	}
+	for _, tc := range cases {
+		if got := projectOf(tc.ev); got != tc.want {
+			t.Errorf("%s: projectOf() = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestTrainSourceRegistrationFollowsEnablement(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	disabled := e.newModule(e.clock)
+	disabledProcessor := newProcessor(disabled, newTestHandler())
+	if _, ok := disabledProcessor.sources[streamTrain]; ok {
+		t.Fatal("train shelved source registered while train is disabled")
+	}
+
+	at := e.base.Add(-time.Minute)
+	ev := train.SourceEvent{ID: 5, Project: 3, Target: "main", Type: "target_paused", At: at}
+	fm := &fakeTrainManager{}
+	fm.putEvent(ev)
+	enabled := e.newTrainModule(fm)
+	enabledProcessor := newProcessor(enabled, newTestHandler())
+	source, ok := enabledProcessor.sources[streamTrain]
+	if !ok {
+		t.Fatal("train shelved source not registered while train is enabled")
+	}
+
+	var txHandle *gorm.DB
+	err := dbtx.Read(t.Context(), e.db, func(tx *gorm.DB) error {
+		txHandle = tx
+		next, err := resolveShelvedChange(source, tx, streamTrain, 5)
+		if err != nil {
+			return err
+		}
+		if next.key != (changeKey{stream: streamTrain, seq: 5}) {
+			t.Errorf("resolved key = %+v, want train/5", next.key)
+		}
+		if next.at != at {
+			t.Errorf("resolved at = %v, want %v", next.at, at)
+		}
+		if next.train.ID != 5 || projectOf(next.train) != 3 {
+			t.Errorf("resolved train event = %+v, want ID 5 project 3", next.train)
+		}
+		if _, err := resolveShelvedChange(source, tx, streamTrain, 6); err == nil || !strings.Contains(err.Error(), "train event 6 not found") {
+			t.Errorf("resolve missing event error = %v, want train event 6 not found", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read transaction: %v", err)
+	}
+	queries := fm.eventsQueries()
+	if len(queries) != 2 {
+		t.Fatalf("SourceEvents calls = %d, want 2 (hit and missing)", len(queries))
+	}
+	if queries[0].after != 4 || queries[0].limit != 1 {
+		t.Errorf("hit SourceEvents args = after %d limit %d, want after 4 limit 1", queries[0].after, queries[0].limit)
+	}
+	if queries[0].handle != txHandle {
+		t.Errorf("hit SourceEvents handle = %p, want %p", queries[0].handle, txHandle)
+	}
+	if queries[1].after != 5 || queries[1].limit != 1 {
+		t.Errorf("missing SourceEvents args = after %d limit %d, want after 5 limit 1", queries[1].after, queries[1].limit)
+	}
+}
+
+func TestTrainSourceRetryResolutionErrors(t *testing.T) {
+	t.Parallel()
+	e := newProcessorEnv(t)
+	fm := &fakeTrainManager{}
+	failure := errors.New("train source failed")
+	fm.setEventsErr(failure)
+	m := e.newTrainModule(fm)
+	p := newProcessor(m, newTestHandler())
+	source, ok := p.sources[streamTrain]
+	if !ok {
+		t.Fatal("train shelved source not registered")
+	}
+	if _, err := resolveShelvedChange(source, e.db, streamTrain, 5); !errors.Is(err, failure) {
+		t.Errorf("resolve error = %v, want %v", err, failure)
+	}
+
+	fm.setEventsErr(nil)
+	fm.putEvent(train.SourceEvent{ID: 5, Project: 2, Target: "main", Type: "target_paused", At: e.base})
+	// Returning a later event than requested must not satisfy the request.
+	if _, err := resolveShelvedChange(source, e.db, streamTrain, 4); err == nil || !strings.Contains(err.Error(), "train event 4 not found") {
+		t.Errorf("resolve ahead event error = %v, want train event 4 not found", err)
 	}
 }
