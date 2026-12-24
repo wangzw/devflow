@@ -221,6 +221,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		sessionStates:    make(map[session.SessionID]*sessionSubscriptionState),
 	}
 	m.background = []background{newRetention(m), newProcessor(m, newHandler(m))}
+	m.subscriptionWakeTimers = newSubscriptionWakeTimers(m)
 	if m.peers != nil {
 		m.wake = newWakeExecutor(m)
 		m.background = append(m.background, m.wake)

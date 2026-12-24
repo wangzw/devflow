@@ -66,6 +66,7 @@ func (m *module) handleSubscriptionWritten(ctx context.Context, st *sessionSubsc
 	}
 	beforeWriteTx := sub.beforeWriteTx
 	st.mu.Unlock()
+	m.flushSubscriptionWakeEvents(st)
 
 	if beforeWriteTx != nil {
 		beforeWriteTx()

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/vislake/speed/pkg/changelog"
 	"github.com/vislake/speed/pkg/changelog/eventsource"
@@ -41,8 +40,10 @@ type openSubscription struct {
 // sessionSubscriptionState holds the subscriptions of one session. Its mutex
 // protects the subscription table and later per-subscription bookkeeping.
 type sessionSubscriptionState struct {
+	id   session.SessionID
 	mu   sync.Mutex
 	subs map[*openSubscription]struct{}
+	wake *sessionSubscriptionWake
 }
 
 func (m *module) sessionSubscriptionState(id session.SessionID) *sessionSubscriptionState {
@@ -53,7 +54,7 @@ func (m *module) sessionSubscriptionState(id session.SessionID) *sessionSubscrip
 	}
 	st, ok := m.sessionStates[id]
 	if !ok {
-		st = &sessionSubscriptionState{subs: make(map[*openSubscription]struct{})}
+		st = &sessionSubscriptionState{id: id, subs: make(map[*openSubscription]struct{})}
 		m.sessionStates[id] = st
 	}
 	return st
@@ -81,12 +82,13 @@ func channelClosed(ch <-chan struct{}) bool {
 
 func (m *module) addSubscription(st *sessionSubscriptionState, sub *openSubscription) {
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	if st.subs == nil {
 		st.subs = make(map[*openSubscription]struct{})
 	}
 	st.subs[sub] = struct{}{}
 	m.onSubscriptionOpenedLocked(st, sub)
+	st.mu.Unlock()
+	m.flushSubscriptionWakeEvents(st)
 }
 
 // removeSubscription marks sub closed, removes it from the table, discards its
@@ -95,9 +97,9 @@ func (m *module) addSubscription(st *sessionSubscriptionState, sub *openSubscrip
 // the takeover channel twice.
 func (m *module) removeSubscription(st *sessionSubscriptionState, sub *openSubscription) bool {
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	sub.closed.Store(true)
 	if _, ok := st.subs[sub]; !ok {
+		st.mu.Unlock()
 		return false
 	}
 	delete(st.subs, sub)
@@ -106,32 +108,9 @@ func (m *module) removeSubscription(st *sessionSubscriptionState, sub *openSubsc
 		close(sub.closeDone)
 	}
 	m.onSubscriptionClosedLocked(st, sub)
+	st.mu.Unlock()
+	m.flushSubscriptionWakeEvents(st)
 	return true
-}
-
-// onSubscriptionOpenedLocked runs under the session state lock after a
-// subscription is added to the table. U15 extends it for wake bookkeeping.
-func (m *module) onSubscriptionOpenedLocked(st *sessionSubscriptionState, sub *openSubscription) {
-}
-
-// onSubscriptionClosedLocked runs under the session state lock after a
-// subscription is removed from the table. U15 extends it for wake bookkeeping.
-func (m *module) onSubscriptionClosedLocked(st *sessionSubscriptionState, sub *openSubscription) {
-}
-
-// onWrittenRecordedLocked runs under the session state lock after a written
-// entry is recorded on sub. U15 extends it for expiry bookkeeping.
-func (m *module) onWrittenRecordedLocked(st *sessionSubscriptionState, sub *openSubscription, number int64, writtenAt, createdAt time.Time) {
-}
-
-// onKeyChannelClosedLocked runs under the session state lock when sub's
-// takeover channel closes. It records the structural state change on sub; the
-// closed channel already excludes sub from counting and the written union. U15
-// extends it for wake bookkeeping.
-func (m *module) onKeyChannelClosedLocked(st *sessionSubscriptionState, sub *openSubscription) {
-	if sub != nil {
-		sub.displacedClosed = true
-	}
 }
 
 // countOpenSubscriptions returns the number of subscriptions of id that are

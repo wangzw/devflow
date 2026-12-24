@@ -30,6 +30,7 @@ func (m *module) watchSubscriptionDisplaced(st *sessionSubscriptionState, sub *o
 				m.onKeyChannelClosedLocked(st, sub)
 			}
 			st.mu.Unlock()
+			m.flushSubscriptionWakeEvents(st)
 		case <-sub.closeDone:
 		}
 	}()

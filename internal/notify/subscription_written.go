@@ -82,8 +82,9 @@ func (m *module) recordWritten(st *sessionSubscriptionState, sub *openSubscripti
 	number int64, writtenAt, createdAt time.Time,
 ) {
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	m.recordWrittenLocked(st, sub, number, writtenAt, createdAt)
+	st.mu.Unlock()
+	m.flushSubscriptionWakeEvents(st)
 }
 
 // recordWrittenLocked records one written report and calls

@@ -48,6 +48,9 @@ type module struct {
 	sessionStatesMu sync.Mutex
 	sessionStates   map[session.SessionID]*sessionSubscriptionState
 
+	subscriptionWakeTimers   *subscriptionWakeTimers
+	subscriptionWakeBackfill func(session.SessionID)
+
 	wakeStateOnce sync.Once
 	wakeStateVal  *wakeState
 }
@@ -98,9 +101,15 @@ func (m *module) Start(ctx context.Context) {
 	for _, b := range m.background {
 		b.Start(ctx)
 	}
+	if m.subscriptionWakeTimers != nil {
+		m.subscriptionWakeTimers.Start(ctx)
+	}
 }
 
 func (m *module) Stop() {
+	if m.subscriptionWakeTimers != nil {
+		m.subscriptionWakeTimers.Stop()
+	}
 	for i := len(m.background) - 1; i >= 0; i-- {
 		m.background[i].Stop()
 	}
@@ -111,6 +120,9 @@ func (m *module) Idle() bool {
 		if !b.Idle() {
 			return false
 		}
+	}
+	if m.subscriptionWakeTimers != nil && !m.subscriptionWakeTimers.Idle() {
+		return false
 	}
 	return true
 }
