@@ -32,8 +32,9 @@ var (
 // matches sql.ErrTxDone or the closed-rows error cancellation causes
 // ("sql: Rows are closed"), Write returns ctx.Err() instead. Other errors are
 // returned unchanged even when ctx has ended. A panic in fn rolls the
-// transaction back and continues the panic. Failures to begin or commit return
-// an apperr.Internal error with the underlying cause; a lock wait that expires
+// transaction back and continues the panic. Failures to begin, to get the
+// original pool, or to commit return an apperr.Internal error with the
+// underlying cause; a lock wait that expires
 // reports that the write lock timed out and nothing changed. Passing a handle
 // already inside a transaction returns apperr.Internal without creating a
 // savepoint; use the tx that was passed in instead.
@@ -66,7 +67,11 @@ func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	if !ok {
 		return apperr.New(apperr.Internal, "the write transaction connection does not support transaction operations")
 	}
-	tx.Statement.ConnPool = newStatementTxPool(base, ctx, true)
+	pool, err := tx.DB()
+	if err != nil {
+		return apperr.Wrap(apperr.Internal, err, "")
+	}
+	tx.Statement.ConnPool = newStatementTxPool(base, pool, ctx, true)
 	if err := fn(tx); err != nil {
 		return normalizeCancellation(ctx, err)
 	}
@@ -93,9 +98,9 @@ func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 // ended and the error's chain matches sql.ErrTxDone or the closed-rows error
 // cancellation causes ("sql: Rows are closed"), Read returns ctx.Err() instead;
 // other errors are returned unchanged even when ctx has ended. A panic in fn
-// rolls back and continues the panic. Failures to obtain a connection, to
-// begin or to read the transaction's state return apperr.Internal with the
-// underlying cause. Passing a handle already inside a
+// rolls back and continues the panic. Failures to obtain a connection or its
+// pool, to begin or to read the transaction's state return apperr.Internal
+// with the underlying cause. Passing a handle already inside a
 // transaction returns apperr.Internal without creating a savepoint; use the tx
 // that was passed in instead. A nil ctx is treated as context.Background().
 func Read(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
@@ -105,10 +110,14 @@ func Read(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	if inTransaction(db) {
 		return apperr.New(apperr.Internal, "%s", nestedDetail)
 	}
+	pool, err := db.DB()
+	if err != nil {
+		return apperr.Wrap(apperr.Internal, err, "")
+	}
 	entered := false
-	err := db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+	err = db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
 		entered = true
-		return runRead(conn, ctx, fn)
+		return runRead(conn, ctx, pool, fn)
 	})
 	if err == nil || entered {
 		return err
@@ -116,10 +125,10 @@ func Read(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	return apperr.Wrap(apperr.Internal, err, "")
 }
 
-func runRead(conn *gorm.DB, ctx context.Context, fn func(tx *gorm.DB) error) error {
+func runRead(conn *gorm.DB, ctx context.Context, pool *sql.DB, fn func(tx *gorm.DB) error) error {
 	// The handle from db.Connection reuses one Statement, and a query after
 	// BEGIN would start the transaction's snapshot.
-	beforeChanges, err := readChanges(withStatementPool(conn, ctx))
+	beforeChanges, err := readChanges(withStatementPool(conn, ctx, pool))
 	if err != nil {
 		return apperr.Wrap(apperr.Internal, normalizeCancellation(ctx, err), "")
 	}
@@ -132,8 +141,8 @@ func runRead(conn *gorm.DB, ctx context.Context, fn func(tx *gorm.DB) error) err
 	if !ok {
 		return apperr.New(apperr.Internal, "the read-only transaction connection does not support transaction operations")
 	}
-	pool := newStatementTxPool(base, ctx, false)
-	tracker := &readSchemaTracker{conn: pool, ctx: tx.Statement.Context}
+	txPool := newStatementTxPool(base, pool, ctx, false)
+	tracker := &readSchemaTracker{conn: txPool, ctx: tx.Statement.Context}
 	tx.Statement.ConnPool = tracker
 	defer func() { tx.Statement.ConnPool = base }()
 	if fnErr := fn(tx); fnErr != nil {
@@ -142,7 +151,7 @@ func runRead(conn *gorm.DB, ctx context.Context, fn func(tx *gorm.DB) error) err
 		}
 		return normalizeCancellation(ctx, fnErr)
 	}
-	tx.Statement.ConnPool = pool
+	tx.Statement.ConnPool = txPool
 	after, err := readState(tx)
 	if err != nil {
 		return apperr.Wrap(apperr.Internal, normalizeCancellation(ctx, err), "")
@@ -150,13 +159,13 @@ func runRead(conn *gorm.DB, ctx context.Context, fn func(tx *gorm.DB) error) err
 	return chooseReadOutcome(beforeChanges, after, tracker)
 }
 
-func withStatementPool(db *gorm.DB, ctx context.Context) *gorm.DB {
+func withStatementPool(db *gorm.DB, ctx context.Context, pool *sql.DB) *gorm.DB {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	// GORM clones Statement only when Session has a non-nil context.
 	session := db.Session(&gorm.Session{NewDB: true, Context: ctx})
-	session.Statement.ConnPool = &statementPool{inner: session.Statement.ConnPool, ctx: ctx}
+	session.Statement.ConnPool = &statementPool{inner: session.Statement.ConnPool, ctx: ctx, db: pool}
 	return session
 }
 
@@ -166,6 +175,16 @@ func withStatementPool(db *gorm.DB, ctx context.Context) *gorm.DB {
 type statementPool struct {
 	inner gorm.ConnPool
 	ctx   context.Context
+	db    *sql.DB
+}
+
+// GetDBConn returns the pool the wrapped connection belongs to. It returns
+// gorm.ErrInvalidDB when the pool is unknown.
+func (p *statementPool) GetDBConn() (*sql.DB, error) {
+	if p.db == nil {
+		return nil, gorm.ErrInvalidDB
+	}
+	return p.db, nil
 }
 
 func (p *statementPool) checkContext(ctx context.Context) error {
@@ -217,15 +236,17 @@ func (p *statementPool) QueryRowContext(ctx context.Context, query string, args 
 	return p.inner.QueryRowContext(statementContext(ctx), query, args...)
 }
 
+// statementTxPool wraps a transaction connection and keeps gorm.TxCommitter
+// and IsWriteTransaction while exposing the original pool through statementPool.
 type statementTxPool struct {
 	*statementPool
 	committer gorm.TxCommitter
 	write     bool
 }
 
-func newStatementTxPool(inner txConn, ctx context.Context, write bool) *statementTxPool {
+func newStatementTxPool(inner txConn, db *sql.DB, ctx context.Context, write bool) *statementTxPool {
 	return &statementTxPool{
-		statementPool: &statementPool{inner: inner, ctx: ctx},
+		statementPool: &statementPool{inner: inner, ctx: ctx, db: db},
 		committer:     inner,
 		write:         write,
 	}
@@ -249,12 +270,21 @@ type txConn interface {
 // before fn's first query starts the snapshot. Comparing the version after fn
 // against this snapshot starting point attributes a schema change to fn even
 // when another connection committed between the pre-read and the snapshot.
+// GetDBConn forwards to conn when conn implements gorm.GetDBConnector and
+// otherwise returns gorm.ErrInvalidDB.
 type readSchemaTracker struct {
 	conn   txConn
 	ctx    context.Context
 	marked bool
 	schema int64
 	err    error
+}
+
+func (t *readSchemaTracker) GetDBConn() (*sql.DB, error) {
+	if connector, ok := t.conn.(gorm.GetDBConnector); ok {
+		return connector.GetDBConn()
+	}
+	return nil, gorm.ErrInvalidDB
 }
 
 func (t *readSchemaTracker) mark() {
