@@ -93,8 +93,8 @@ func TestNotifyShelvingDelayedAndAnomaly(t *testing.T) {
 		t.Fatalf("unit-landed blocker did not fire while processing the second landing")
 	}
 	h.Elapse(10 * time.Minute)
-	if rows := readShelvedChanges(t, h); len(rows) != 1 {
-		t.Fatalf("shelved rows after the second landing within 10 minutes = %+v, want only the first row", rows)
+	if gotRows := readShelvedChanges(t, h); len(gotRows) != 1 {
+		t.Fatalf("shelved rows after the second landing within 10 minutes = %+v, want only the first row", gotRows)
 	}
 	h.Elapse(5 * time.Minute)
 	rows = readShelvedChanges(t, h)

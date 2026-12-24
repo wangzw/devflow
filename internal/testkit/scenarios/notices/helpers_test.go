@@ -287,27 +287,6 @@ func completedJob(name, conclusion string, started, completed time.Time) fakegit
 	}
 }
 
-// presetIssueWithComments stores issue number with creation time createdAt and
-// appends comments whose creation times are set explicitly.
-func presetIssueWithComments(t *testing.T, h *testkit.Harness, number int, title string, createdAt time.Time, comments ...fakegithub.IssueComment) {
-	t.Helper()
-	h.GitHub().SetIssue(project, fakegithub.Issue{
-		Number:    number,
-		Title:     title,
-		State:     "open",
-		CreatedAt: createdAt,
-		UpdatedAt: createdAt,
-	})
-	if len(comments) == 0 {
-		return
-	}
-	if err := h.GitHub().ChangeIssue(project, number, func(detail *fakegithub.IssueDetail) {
-		detail.Comments = append(detail.Comments, comments...)
-	}); err != nil {
-		t.Fatalf("presetting comments on issue %d: %v", number, err)
-	}
-}
-
 func issueComment(author, body string, at time.Time) fakegithub.IssueComment {
 	return fakegithub.IssueComment{Author: author, Body: body, CreatedAt: at}
 }
@@ -333,20 +312,6 @@ func addIssueComment(t *testing.T, h *testkit.Harness, issue int, author, body s
 	t.Helper()
 	if err := h.GitHub().Comment(project, issue, author, body); err != nil {
 		t.Fatalf("adding comment to issue %d: %v", issue, err)
-	}
-}
-
-// addIssueCommentAt appends a comment with an explicit creation and update time.
-func addIssueCommentAt(t *testing.T, h *testkit.Harness, issue int, author, body string, at time.Time) {
-	t.Helper()
-	if err := h.GitHub().ChangeIssue(project, issue, func(detail *fakegithub.IssueDetail) {
-		detail.Comments = append(detail.Comments, fakegithub.IssueComment{
-			Author:    author,
-			Body:      body,
-			CreatedAt: at,
-		})
-	}); err != nil {
-		t.Fatalf("adding comment at %v to issue %d: %v", at, issue, err)
 	}
 }
 
@@ -379,12 +344,6 @@ func setAttemptPassed(h *testkit.Harness, runID int64, attempt int, commit, work
 		jobs[i] = completedJob(name, "success", started, completed)
 	}
 	setAttemptOutcome(h, runID, attempt, commit, workflowName, "success", created, started, completed, jobs...)
-}
-
-func setWorkflowAttempts(h *testkit.Harness, runs ...fakegithub.WorkflowRun) {
-	for _, run := range runs {
-		setWorkflowAttempt(h, run)
-	}
 }
 
 func cloneForTargetMove(t *testing.T, h *testkit.Harness, name string) string {

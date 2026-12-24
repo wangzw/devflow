@@ -689,11 +689,11 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 		return slices.Equal(rows, want)
 	})
 	u22Wait(t, "project A and B initial CI baselines and comments baseline", func() bool {
-		a, okA := u22ReadGithubPosition(t, readDB, projectAID)
-		b, okB := u22ReadGithubPosition(t, readDB, projectBID)
-		return okA && a.Positions["ci.baseline"] != "" && a.Positions["ci.since"] != "" &&
+		a, aOK := u22ReadGithubPosition(t, readDB, projectAID)
+		b, bOK := u22ReadGithubPosition(t, readDB, projectBID)
+		return aOK && a.Positions["ci.baseline"] != "" && a.Positions["ci.since"] != "" &&
 			a.Positions["comments.baseline"] != "" &&
-			okB && b.Positions["ci.baseline"] != "" && b.Positions["ci.since"] != ""
+			bOK && b.Positions["ci.baseline"] != "" && b.Positions["ci.since"] != ""
 	})
 	posA, _ = u22ReadGithubPosition(t, readDB, projectAID)
 	posB, _ := u22ReadGithubPosition(t, readDB, projectBID)
@@ -719,9 +719,9 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	}
 	releaseCIRounds()
 	u22Wait(t, "first CI rounds to finish and clear recheck", func() bool {
-		a, okA := u22ReadGithubPosition(t, readDB, projectAID)
-		b, okB := u22ReadGithubPosition(t, readDB, projectBID)
-		if !okA || !okB {
+		a, aOK := u22ReadGithubPosition(t, readDB, projectAID)
+		b, bOK := u22ReadGithubPosition(t, readDB, projectBID)
+		if !aOK || !bOK {
 			return false
 		}
 		_, hasRecheckA := a.Positions["ci.recheck"]
