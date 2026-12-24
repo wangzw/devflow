@@ -104,7 +104,14 @@ func hasNotificationBetween(tx *gorm.DB, id session.SessionID, after, before int
 }
 
 func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page, error) {
-	return m.readPageWindow(tx, id, after, nil)
+	result, err := m.readPageWindow(tx, id, after, nil)
+	if err != nil {
+		return page{}, err
+	}
+	if err := m.projectPage(tx, &result); err != nil {
+		return page{}, err
+	}
+	return result, nil
 }
 
 func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, before *int64) (page, error) {
@@ -147,14 +154,12 @@ func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, 
 		totalTextBytes += len(row.Text)
 	}
 
-	numbers := make([]int64, 0, len(chosen))
 	for _, row := range chosen {
 		notification, err := notificationFromRow(row)
 		if err != nil {
 			return page{}, err
 		}
 		result.Notifications = append(result.Notifications, notification)
-		numbers = append(numbers, row.Number)
 	}
 	result.Last = result.Notifications[len(result.Notifications)-1].Number
 	result.LastCreatedAt = chosen[len(chosen)-1].CreatedAt
@@ -163,16 +168,28 @@ func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, 
 		return page{}, err
 	}
 	result.More = more
+	return result, nil
+}
 
+// projectPage fills recipient session names and closed anomalies for the
+// notifications selected into result. It writes nothing.
+func (m *module) projectPage(tx *gorm.DB, result *page) error {
+	if len(result.Notifications) == 0 {
+		return nil
+	}
+	numbers := make([]int64, 0, len(result.Notifications))
+	for i := range result.Notifications {
+		numbers = append(numbers, result.Notifications[i].Number)
+	}
 	var recipientRows []struct {
 		Number    int64 `gorm:"column:number"`
 		SessionID int64 `gorm:"column:session_id"`
 	}
-	if err = tx.Raw(
+	if err := tx.Raw(
 		`SELECT number, session_id FROM notification_recipients WHERE number IN ? ORDER BY number ASC, session_id ASC`,
 		numbers,
 	).Scan(&recipientRows).Error; err != nil {
-		return page{}, err
+		return err
 	}
 	byNumber := make(map[int64][]session.SessionID, len(result.Notifications))
 	ids := make([]session.SessionID, 0)
@@ -189,7 +206,7 @@ func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, 
 
 	names, err := m.session.Names(tx, ids)
 	if err != nil {
-		return page{}, err
+		return err
 	}
 	for i := range result.Notifications {
 		notification := &result.Notifications[i]
@@ -198,15 +215,12 @@ func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, 
 		for _, sid := range sessionIDs {
 			name, ok := names[sid]
 			if !ok || name == "" {
-				return page{}, fmt.Errorf("notify: session %d has no name", sid)
+				return fmt.Errorf("notify: session %d has no name", sid)
 			}
 			notification.Recipients = append(notification.Recipients, name)
 		}
 	}
-	if err := m.projectClosedAnomalies(tx, result.Notifications); err != nil {
-		return page{}, err
-	}
-	return result, nil
+	return m.projectClosedAnomalies(tx, result.Notifications)
 }
 
 func notificationFromRow(row pageRow) (notifyNotification, error) {

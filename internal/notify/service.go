@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/train"
@@ -39,6 +40,7 @@ type module struct {
 	wake             *wakeExecutor
 	background       []background
 	logger           *slog.Logger
+	recorder         metrics.Recorder
 
 	anomalyMu   sync.RWMutex
 	anomalyImpl AnomalyStates
