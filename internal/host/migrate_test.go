@@ -178,9 +178,24 @@ func TestMigrateFreshDataDir(t *testing.T) {
 			t.Errorf("db_migrations has no records for module %q", module)
 		}
 	}
-	for _, table := range []string{"projects", "sessions", "items", "notifications", "anomalies", "telemetry_runs"} {
+	for _, table := range []string{
+		"projects", "sessions", "items", "notifications", "anomalies", "telemetry_runs",
+		"external_issue_comments", "external_ci_attempts", "external_ci_tracked", "external_ci_carried",
+		"notify_shelved", "notify_issue_marks", "notify_reads",
+	} {
 		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table); got != 1 {
 			t.Errorf("table %q count = %d, want 1", table, got)
+		}
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM notify_issue_marks WHERE project_id = 0 AND issue = 0 AND seq = 0"); got != 1 {
+		t.Errorf("notify_issue_marks fresh marker count = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM notify_issue_marks"); got != 1 {
+		t.Errorf("notify_issue_marks rows = %d, want 1 fresh marker", got)
+	}
+	for _, table := range []string{"notify_reads", "notify_shelved", "external_issue_comments", "external_ci_attempts", "external_ci_tracked", "external_ci_carried"} {
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM "+table); got != 0 {
+			t.Errorf("fresh table %s rows = %d, want 0", table, got)
 		}
 	}
 	if _, err := os.Stat(paths.Backups); !errors.Is(err, os.ErrNotExist) {
@@ -686,6 +701,22 @@ func TestMigrateDeclaredModulesMatchStart(t *testing.T) {
 	}
 	if len(names) == len(modules) {
 		t.Error("expected non-migration modules to be excluded from declarations")
+	}
+	declared, err := declaredMigrations(modules)
+	if err != nil {
+		t.Fatalf("declaredMigrations: %v", err)
+	}
+	for _, want := range []migrationID{
+		{Module: "external", File: "0004_external_issue_comments.sql"},
+		{Module: "external", File: "0005_external_ci_history.sql"},
+		{Module: "external", File: "0006_external_ci_upgrade_seed.sql"},
+		{Module: "notify", File: "0002_notify_positions_shelved.sql"},
+		{Module: "notify", File: "0003_notify_issue_marks.sql"},
+		{Module: "notify", File: "0004_notify_reads.sql"},
+	} {
+		if !slices.Contains(declared, want) {
+			t.Errorf("declared migrations = %v, want %+v", declared, want)
+		}
 	}
 }
 
