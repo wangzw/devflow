@@ -1,6 +1,6 @@
 # engineer
 
-共用的流程见 [SKILL.md](../SKILL.md)，包括会话启动、动作的次序、issue 状态的对应表，以及收到通知和异常时的总规则。这里写 engineer 自己的流程。
+共用的流程见 [SKILL.md](../SKILL.md)，包括会话启动、动作的次序、issue 状态的对应表，收到通知和异常时的总规则，以及通知的订阅推送和唤醒。这里写 engineer 自己的流程。
 
 ## 职责和限制
 
@@ -359,6 +359,8 @@ architect 的答复五选一，engineer 照答复执行并回报结果：
 - `target-missing`：目标分支已经不在，车上的合并段全部作废，各自另有一条 `segment-voided`，原因是 `target_missing`。自己已上车的单元只登记一次 `unboarded`，已批准的单元不上车，都不重新构建也不重新提交；把受影响的单元一次告诉 architect，两种通知不分别报告，等它答复。
 
 ## 收到通知
+
+推送的事件经 `notify.event` 到达后，仍照 [SKILL.md 的“查询通知”](../SKILL.md#查询通知) 查询一次确认，按[收到通知](../SKILL.md#收到通知)处理；载荷带 `details_omitted` 或通知文本被截断的，以查询返回的为准。订阅以 `-32024`、`error.data.reason` 为 `urn:devflow:taken-over` 结束的，照 [SKILL.md 的“通知订阅”](../SKILL.md#通知订阅) 停下，取消查询通知的定时任务，告诉用户，不自己重新登记，不重新订阅；其他原因结束的照 SKILL.md 继续，这里不另立规则。
 
 | 通知 | 做什么 |
 |---|---|

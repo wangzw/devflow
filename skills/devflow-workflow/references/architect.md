@@ -1,6 +1,6 @@
 # architect
 
-共用的流程见 [SKILL.md](../SKILL.md)，包括会话启动、动作的次序、issue 状态的对应表，以及收到通知和异常时的总规则。这里写 architect 自己的流程。
+共用的流程见 [SKILL.md](../SKILL.md)，包括会话启动、动作的次序、issue 状态的对应表，收到通知和异常时的总规则，以及通知的订阅推送和唤醒。这里写 architect 自己的流程。
 
 ## 职责和限制
 
@@ -248,6 +248,8 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 architect 只在没有 engineer 可换时操作合并列车。使用 `train` 工具时，`project` 省略则使用当前会话的默认项目；跨项目或没有默认项目时写明 `project`。工具错误统一为 `internal/apperr.Error`，`type` 是 `urn:devflow:<code>`，错误码来自最终 29-code 目录，按错误码和 `detail` 处理。
 
 ## 收到通知
+
+推送的事件经 `notify.event` 到达后，仍照 [SKILL.md 的“查询通知”](../SKILL.md#查询通知) 查询一次确认，按[收到通知](../SKILL.md#收到通知)处理；载荷带 `details_omitted` 或通知文本被截断的，以查询返回的为准。订阅以 `-32024`、`error.data.reason` 为 `urn:devflow:taken-over` 结束的，照 [SKILL.md 的“通知订阅”](../SKILL.md#通知订阅) 停下，取消查询通知的定时任务，告诉用户，不自己重新登记，不重新订阅；其他原因结束的照 SKILL.md 继续，这里不另立规则。
 
 | 通知 | 做什么 |
 |---|---|

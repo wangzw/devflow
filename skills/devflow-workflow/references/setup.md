@@ -7,7 +7,7 @@
 都由用户做：
 
 1. 用 `git --version` 检查。需要 git 2.41 或更新的版本：改动规模按提交读 `.gitattributes`，更早的版本上算不出来，服务的其他功能照常。没有 git 或版本低于 2.41 的，先安装或升级到 2.41 或更新的版本，再继续后面的步骤。
-2. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。devflow 只有一个服务和一个名为 `devflow` 的 MCP 服务；合并列车（train）和观察面（observe）都是服务内的模块，默认启用，可在配置里显式关闭，没有另外的服务需要安装、启动或配置 `.mcp.json`。
+2. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill 并重建查询通知的定时任务。服务先支持订阅和 `pushed`，skill 再提示打开订阅。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。devflow 只有一个服务和一个名为 `devflow` 的 MCP 服务；合并列车（train）和观察面（observe）都是服务内的模块，默认启用，可在配置里显式关闭，没有另外的服务需要安装、启动或配置 `.mcp.json`。
 3. 在服务的配置 `~/.config/devflow/config.yaml` 里写明规则文件的位置，需要时调整模块开关，例如：
 
    ```yaml
@@ -26,7 +26,7 @@
    ln -s ~/.claude/skills/devflow-workflow/scripts/cr.sh ~/.local/bin/cr.sh
    ln -s ~/.claude/skills/devflow-workflow/scripts/plan-history.sh ~/.local/bin/plan-history.sh
    ```
-8. 可选：要让服务有新通知时唤醒会话，在本机装 peers，步骤见 https://peers.zhanwei.wang 的说明，让它的 Broker 一直运行，并在 Claude Code 里装上它的 MCP 适配器，会话里就有 `list_agents` 和 `join_topic` 两个工具。服务的 `peers.enabled` 缺省为 `true`，不需要另外配置。没有装 peers，或者把 `peers.enabled` 设为 `false` 的，会话照常工作，只靠定时查询得知通知。
+8. 可选：要让服务有新通知时唤醒会话，在本机装 peers，步骤见 https://peers.zhanwei.wang 的说明，让它的 Broker 一直运行，并在 Claude Code 里装上它的 MCP 适配器，会话里就有 `list_agents` 和 `join_topic` 两个工具。服务的 `peers.enabled` 缺省为 `true`，不需要另外配置。没有装 peers，或者把 `peers.enabled` 设为 `false` 的，会话照常工作；客户端提供订阅手段且打开了 `notify.event` 订阅的会话仍可收推送，两者都没有时只靠定时查询得知通知。
 
 ### 遥测出口
 
