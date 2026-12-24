@@ -817,5 +817,5 @@ flowchart TB
 | 复查提示的核对 | 已实现 | `internal/reconcile/judge_advisory.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/gather.go`、`internal/reconcile/list.go`、`internal/reconcile/rules` |
 | 异常的提出、合并、消失和说明原因 | 已实现 | `internal/reconcile/list.go`、`internal/reconcile/notice.go`、`internal/reconcile/dismiss.go` |
 | `reconcile.list` 和 `reconcile.dismiss` | 已实现 | `internal/reconcile/tools.go` |
-| 通知处理器搁置变化的异常（`notification-shelved`） | 未实现 | — |
-| `Closed`（`notify.AnomalyStates` 的实现） | 未实现 | — |
+| 通知处理器搁置变化的异常（`notification-shelved`） | 已实现 | `internal/reconcile/shelved.go`、`internal/reconcile/check.go`、`internal/reconcile/list.go`、`internal/reconcile/dismiss.go` |
+| `Closed`（`notify.AnomalyStates` 的实现） | 已实现 | `internal/reconcile/closed.go`、`internal/reconcile/types.go` |
