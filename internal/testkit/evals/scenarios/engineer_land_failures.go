@@ -1537,7 +1537,6 @@ func landDependencyLost() evals.Scenario {
 				"requested_by": st.SessionName,
 			},
 		})
-		landDemoTrainStatus(d)
 		landDemoDeleteRemoteBranch(d, st.Clone, seg2)
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "unboarded", map[string]any{
 			"note": "dependency unmet: the base unit was reopened, so the stacked unit left the train",
