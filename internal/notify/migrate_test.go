@@ -189,14 +189,54 @@ func TestNotifyMigrateSQLOnlyKeepsMarkerThenBackfills(t *testing.T) {
 	if err := old.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "external", 42).Error; err != nil {
 		t.Fatalf("seed external position: %v", err)
 	}
+	createdAt := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	for _, number := range []int64{97, 100} {
+		if err := old.Exec("INSERT INTO notifications (number, event, at, text, data, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+			number, "ledger", createdAt, "notice", "{}", createdAt).Error; err != nil {
+			t.Fatalf("seed notification %d: %v", number, err)
+		}
+	}
+	if err := old.Exec("DELETE FROM notifications WHERE number = ?", 100).Error; err != nil {
+		t.Fatalf("delete notification 100: %v", err)
+	}
+	if err := old.Exec("INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)", 7, 97).Error; err != nil {
+		t.Fatalf("seed recipient: %v", err)
+	}
 	closeOld()
 
 	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
-	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql"}; !slices.Equal(got, want) {
+	if got, want := appliedNotifyMigrations(t, db), []string{"0001_notifications.sql", "0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql", "0005_notify_read_positions.sql"}; !slices.Equal(got, want) {
 		t.Fatalf("applied notify migrations = %v, want %v", got, want)
 	}
 	if got, want := readIssueMarks(t, db), []migrateMark{{ProjectID: 0, Issue: 0, Seq: 42}}; !slices.Equal(got, want) {
 		t.Fatalf("marker after SQL migrations = %+v, want %+v", got, want)
+	}
+	type notifyReadRow struct {
+		SessionID int64      `gorm:"column:session_id"`
+		Acked     int64      `gorm:"column:acked"`
+		Offered   int64      `gorm:"column:offered"`
+		QueriedAt *time.Time `gorm:"column:queried_at"`
+	}
+	readRows := func() []notifyReadRow {
+		t.Helper()
+		var rows []notifyReadRow
+		if err := db.Raw("SELECT session_id, acked, offered, queried_at FROM notify_reads ORDER BY session_id").Scan(&rows).Error; err != nil {
+			t.Fatalf("read notify_reads: %v", err)
+		}
+		return rows
+	}
+	wantReads := []notifyReadRow{{SessionID: 0, Acked: 0, Offered: 100, QueriedAt: nil}}
+	if got := readRows(); !slices.Equal(got, wantReads) {
+		t.Fatalf("marker after SQL migrations = %+v, want %+v", got, wantReads)
+	}
+	var recipient struct {
+		DeliveredAt *time.Time `gorm:"column:delivered_at"`
+	}
+	if err := db.Raw("SELECT delivered_at FROM notification_recipients WHERE session_id = ? AND number = ?", 7, 97).Scan(&recipient).Error; err != nil {
+		t.Fatalf("read backfilled recipient: %v", err)
+	}
+	if recipient.DeliveredAt == nil || !recipient.DeliveredAt.Equal(createdAt) {
+		t.Fatalf("recipient delivered_at after SQL migrations = %v, want %v", recipient.DeliveredAt, createdAt)
 	}
 
 	ext := &migrateExternal{refs: []external.IssueRef{{ProjectID: 1, Issue: 41}}}
@@ -207,6 +247,9 @@ func TestNotifyMigrateSQLOnlyKeepsMarkerThenBackfills(t *testing.T) {
 	want := []migrateMark{{ProjectID: 1, Issue: 41, Seq: 42}}
 	if got := readIssueMarks(t, db); !slices.Equal(got, want) {
 		t.Fatalf("notify_issue_marks after Migrate = %+v, want %+v", got, want)
+	}
+	if got := readRows(); !slices.Equal(got, wantReads) {
+		t.Fatalf("notify_reads marker after Migrate = %+v, want %+v", got, wantReads)
 	}
 }
 

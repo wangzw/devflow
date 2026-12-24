@@ -195,7 +195,13 @@ func TestMigrateFreshDataDir(t *testing.T) {
 	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM notify_issue_marks"); got != 1 {
 		t.Errorf("notify_issue_marks rows = %d, want 1 fresh marker", got)
 	}
-	for _, table := range []string{"notify_reads", "notify_shelved", "external_issue_comments", "external_ci_attempts", "external_ci_tracked", "external_ci_carried", "changelog_streams", "changelog_entries", "changelog_positions"} {
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM notify_reads WHERE session_id = 0 AND acked = 0 AND offered = 0 AND queried_at IS NULL"); got != 1 {
+		t.Errorf("notify_reads fresh marker count = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM notify_reads"); got != 1 {
+		t.Errorf("notify_reads rows = %d, want 1 fresh marker", got)
+	}
+	for _, table := range []string{"notify_shelved", "external_issue_comments", "external_ci_attempts", "external_ci_tracked", "external_ci_carried", "changelog_streams", "changelog_entries", "changelog_positions"} {
 		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM "+table); got != 0 {
 			t.Errorf("fresh table %s rows = %d, want 0", table, got)
 		}
@@ -793,6 +799,7 @@ func TestMigrateDeclaredModulesMatchStart(t *testing.T) {
 		{Module: "notify", File: "0002_notify_positions_shelved.sql"},
 		{Module: "notify", File: "0003_notify_issue_marks.sql"},
 		{Module: "notify", File: "0004_notify_reads.sql"},
+		{Module: "notify", File: "0005_notify_read_positions.sql"},
 	} {
 		if !slices.Contains(declared, want) {
 			t.Errorf("declared migrations = %v, want %+v", declared, want)

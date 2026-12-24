@@ -465,12 +465,13 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	u22Exec(t, writeDB, `DROP TABLE notify_reads`)
 	u22Exec(t, writeDB, `DROP TABLE notify_issue_marks`)
 	u22Exec(t, writeDB, `DROP TABLE notify_shelved`)
+	u22Exec(t, writeDB, `ALTER TABLE notification_recipients DROP COLUMN delivered_at`)
 	u22Exec(t, writeDB, `CREATE TABLE notify_positions_old (stream TEXT NOT NULL PRIMARY KEY CHECK (stream IN ('ledger', 'external')), seq INTEGER NOT NULL)`)
 	u22Exec(t, writeDB, `INSERT INTO notify_positions_old (stream, seq) SELECT stream, seq FROM notify_positions WHERE stream IN ('ledger', 'external')`)
 	u22Exec(t, writeDB, `DROP TABLE notify_positions`)
 	u22Exec(t, writeDB, `ALTER TABLE notify_positions_old RENAME TO notify_positions`)
-	u22Exec(t, writeDB, `DELETE FROM db_migrations WHERE module = 'notify' AND file IN (?, ?, ?)`,
-		"0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql")
+	u22Exec(t, writeDB, `DELETE FROM db_migrations WHERE module = 'notify' AND file IN (?, ?, ?, ?)`,
+		"0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql", "0005_notify_read_positions.sql")
 
 	// Reset notifications to a legacy maximum of 100.
 	u22Exec(t, writeDB, `DELETE FROM notification_recipients`)
@@ -571,7 +572,7 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 			t.Errorf("external migration %s rows = %d, want 1", file, got)
 		}
 	}
-	for _, file := range []string{"0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql"} {
+	for _, file := range []string{"0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql", "0005_notify_read_positions.sql"} {
 		if got := queryInt(t, f.dataDir, `SELECT count(*) FROM db_migrations WHERE module = 'notify' AND file = ?`, file); got != 1 {
 			t.Errorf("notify migration %s rows = %d, want 1", file, got)
 		}
@@ -641,8 +642,11 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	if _, ok := u22ReadGithubPosition(t, postRead, projectBID); ok {
 		t.Errorf("project B github position exists after offline migrate, want absent")
 	}
-	if got := queryInt(t, f.dataDir, `SELECT count(*) FROM notify_reads`); got != 0 {
-		t.Errorf("notify_reads rows after offline migrate = %d, want 0", got)
+	if got := queryInt(t, f.dataDir, `SELECT count(*) FROM notify_reads`); got != 1 {
+		t.Errorf("notify_reads rows after offline migrate = %d, want 1 marker row", got)
+	}
+	if got := queryInt(t, f.dataDir, `SELECT count(*) FROM notify_reads WHERE session_id = 0 AND acked = 0 AND offered = ? AND queried_at IS NULL`, u22LegacyNoticeMax); got != 1 {
+		t.Errorf("notify_reads marker after offline migrate count = %d, want 1 with acked 0, offered %d, null queried_at", got, u22LegacyNoticeMax)
 	}
 	if got := queryInt(t, f.dataDir, `SELECT count(*) FROM notify_shelved`); got != 0 {
 		t.Errorf("notify_shelved rows after offline migrate = %d, want 0", got)
