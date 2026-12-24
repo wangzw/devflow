@@ -959,7 +959,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 提交之后的信号和经 peers 唤醒 | 已实现 | `internal/notify/wake.go`、`internal/notify/wake_send.go`、`internal/notify/wake_state.go`、`internal/notify/wake_address.go`、`internal/notify/wake_registration.go`、`internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go` |
 | 交付时延：`delivered_at` 和 `devflow_notification_delivery_seconds` | 已实现 | `internal/notify/delivery.go`、`internal/notify/events.go`、`internal/metrics/catalog.go`、`internal/observe/metrics_collect.go` |
 | 守卫 `notify.state` 的路由、只读检查和 OpenAPI 片段 | 已实现 | `internal/notify/state.go`、`internal/notify/module.go`、`internal/notify/openapi/notify_state.json` |
-| `notify.event` 订阅 | 未实现 | — |
+| `notify.event` 订阅：在 `Resources` 声明事件类型，在 Init 中可选登记 `events.Registry` 来源，`Open` 认出订阅会话并拒绝未登记或已接替的标识，`Match` 按接收者名单和接替通道筛选并渲染通知，事件 ID 由通知编号和通知保存时刻的 UTC Unix 纳秒组成，载荷编码超过 16 KiB 时裁剪并标 `details_omitted`，按表项和接替通道计算打开的订阅计数并在 `Close` 释放 | 已实现 | `internal/notify/event.go`、`internal/notify/event_payload.go`、`internal/notify/payload_trim.go`、`internal/notify/match.go`、`internal/notify/subscription.go`、`internal/notify/page.go`、`internal/notify/module.go`、`internal/notify/openapi/notify_event_payload.json` |
 | 订阅的确认和失效，按写出记录免发 peers 唤醒，订阅结束、接替和失效时的补发 | 未实现 | — |
 | `closed_anomalies` | 已实现 | `internal/notify/anomaly.go`、`internal/notify/service.go`、`internal/notify/page.go`、`internal/reconcile/closed.go`、`internal/host/latebind.go` |
 | `ReadStates` 的最近一次查询时间和 `Shelved` | 已实现 | `internal/notify/readstate.go`、`internal/notify/shelve.go`、`internal/notify/readstate_test.go`、`internal/notify/shelve_test.go` |
