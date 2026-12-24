@@ -61,6 +61,12 @@ func (s *managerResolveSessions) requireCount() int {
 	return s.requireCalls
 }
 
+func (s *managerResolveSessions) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 func (s *managerResolveSessions) ProjectOf(ctx context.Context, tx *gorm.DB, explicit string) (external.Project, error) {
 	s.mu.Lock()
 	s.calls++

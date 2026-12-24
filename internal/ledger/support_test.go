@@ -231,6 +231,12 @@ func (f *fakeSessions) PeersAddresses(tx *gorm.DB) (map[session.SessionID]string
 	return out, nil
 }
 
+func (f *fakeSessions) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 type fakeExternal struct {
 	t  testing.TB
 	db *gorm.DB

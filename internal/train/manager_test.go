@@ -142,6 +142,12 @@ func (*managerTestSessions) Require(context.Context, *gorm.DB) (session.Caller, 
 	return session.Caller{}, apperr.New(apperr.NoSessionKey, "session has no identifier; start it with the startup script")
 }
 
+func (*managerTestSessions) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 type managerTestRecorder struct {
 	mu      sync.Mutex
 	names   []string
