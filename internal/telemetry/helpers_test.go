@@ -118,6 +118,12 @@ func (ledgerTestSessions) ProjectOf(context.Context, *gorm.DB, string) (external
 	return external.Project{ID: 1, Name: "example/app"}, nil
 }
 
+func (ledgerTestSessions) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 func (ledgerTestSessions) Names(_ *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
 	out := make(map[session.SessionID]string, len(ids))
 	for _, id := range ids {

@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -323,6 +324,12 @@ func (f *reportFakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[ses
 		}
 	}
 	return out, nil
+}
+
+func (f *reportFakeSession) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
 }
 
 func reportWantInt(t *testing.T, label string, got *int, want int) {

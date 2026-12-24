@@ -43,6 +43,12 @@ func (s moduleTestSession) ByKey(tx *gorm.DB, key string) (session.SessionID, bo
 	return s.lookup.ByKey(tx, key)
 }
 
+func (moduleTestSession) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 // TestModuleInitRegistersRoutesThroughRegistry checks that Module.New and
 // Module.Init resolve the router and register both OTLP POST routes.
 func TestModuleInitRegistersRoutesThroughRegistry(t *testing.T) {

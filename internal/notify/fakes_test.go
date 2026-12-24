@@ -595,6 +595,12 @@ func (f *fakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.S
 	return out, nil
 }
 
+func (f *fakeSession) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 type issueKey struct {
 	project external.ProjectID
 	number  int

@@ -45,6 +45,12 @@ func (s *eventMetadataSessions) Require(ctx context.Context, tx *gorm.DB) (sessi
 	return caller, nil
 }
 
+func (s *eventMetadataSessions) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 func (s *eventMetadataSessions) setCaller(id session.SessionID) {
 	s.mu.Lock()
 	if id == 0 {
