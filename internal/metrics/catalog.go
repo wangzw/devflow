@@ -176,6 +176,14 @@ func catalogTickBounds() []float64 {
 	return []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5}
 }
 
+func catalogNotificationDeliveryChannelValues() []string {
+	return []string{"subscription", "poll_after_wake", "poll"}
+}
+
+func catalogNotificationDeliveryBounds() []float64 {
+	return []float64{0.1, 0.5, 1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600, 14400}
+}
+
 func buildCatalogDefinitions() []MetricDefinition {
 	targetLabel := catalogAnyLabel("target")
 	return []MetricDefinition{
@@ -383,6 +391,16 @@ func buildCatalogDefinitions() []MetricDefinition {
 			Help:   "Duration in seconds of a target actor tick.",
 			Labels: catalogWithProject(targetLabel),
 			Bounds: catalogTickBounds(),
+		},
+		{
+			Name: "devflow_notification_delivery_seconds",
+			Type: MetricTypeHistogram,
+			Unit: "s",
+			Help: "Seconds from notification creation to first delivery to a recipient session by channel.",
+			Labels: catalogWithProject(
+				catalogEnumLabel("channel", catalogNotificationDeliveryChannelValues()...),
+			),
+			Bounds: catalogNotificationDeliveryBounds(),
 		},
 		{
 			Name: "devflow_observe_requests_total",

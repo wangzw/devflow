@@ -149,6 +149,14 @@ func goldenTickBounds() []float64 {
 	return []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5}
 }
 
+func goldenNotificationDeliveryChannelValues() []string {
+	return []string{"subscription", "poll_after_wake", "poll"}
+}
+
+func goldenNotificationDeliveryBounds() []float64 {
+	return []float64{0.1, 0.5, 1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600, 14400}
+}
+
 func goldenMetrics() []expectedMetric {
 	target := anyLabel("target")
 	return []expectedMetric{
@@ -310,6 +318,12 @@ func goldenMetrics() []expectedMetric {
 			bounds: goldenTickBounds(),
 		},
 		{
+			name: "devflow_notification_delivery_seconds", typ: metrics.MetricTypeHistogram, unit: "s",
+			help:   "Seconds from notification creation to first delivery to a recipient session by channel.",
+			labels: []expectedLabel{enumLabel("channel", goldenNotificationDeliveryChannelValues()...), projectLabel()},
+			bounds: goldenNotificationDeliveryBounds(),
+		},
+		{
 			name: "devflow_observe_requests_total", typ: metrics.MetricTypeCounter, unit: "1",
 			help: "Total number of observe requests handled by this process.",
 			labels: []expectedLabel{
@@ -340,8 +354,8 @@ func goldenByName(t *testing.T) map[string]expectedMetric {
 		}
 		out[metric.name] = metric
 	}
-	if len(out) != 29 {
-		t.Fatalf("golden metric count = %d, want 29", len(out))
+	if len(out) != 30 {
+		t.Fatalf("golden metric count = %d, want 30", len(out))
 	}
 	return out
 }
@@ -356,8 +370,8 @@ func assertDevflowMetricName(t *testing.T, name string) {
 func TestCatalogHas29MetricsWithExactTypesUnitsAndMetadata(t *testing.T) {
 	golden := goldenByName(t)
 	got := metrics.Catalog()
-	if len(got) != 29 {
-		t.Fatalf("Catalog() returned %d metrics, want 29", len(got))
+	if len(got) != 30 {
+		t.Fatalf("Catalog() returned %d metrics, want 30", len(got))
 	}
 
 	typeCounts := map[metrics.MetricType]int{}
@@ -406,7 +420,7 @@ func TestCatalogHas29MetricsWithExactTypesUnitsAndMetadata(t *testing.T) {
 	}
 	wantCounts := map[metrics.MetricType]int{
 		metrics.MetricTypeGauge:     15,
-		metrics.MetricTypeHistogram: 11,
+		metrics.MetricTypeHistogram: 12,
 		metrics.MetricTypeCounter:   3,
 	}
 	if !reflect.DeepEqual(typeCounts, wantCounts) {
@@ -416,8 +430,8 @@ func TestCatalogHas29MetricsWithExactTypesUnitsAndMetadata(t *testing.T) {
 
 func TestCatalogUsesDevflowMetricNamesOnly(t *testing.T) {
 	defs := metrics.Catalog()
-	if len(defs) != 29 {
-		t.Fatalf("Catalog() returned %d metrics, want 29", len(defs))
+	if len(defs) != 30 {
+		t.Fatalf("Catalog() returned %d metrics, want 30", len(defs))
 	}
 	plain := 0
 	observe := 0
@@ -436,8 +450,8 @@ func TestCatalogUsesDevflowMetricNamesOnly(t *testing.T) {
 	if _, ok := metrics.LookupMetric("unknown_metric_xyz"); ok {
 		t.Errorf("LookupMetric accepts unknown metric name %q", "unknown_metric_xyz")
 	}
-	if plain != 26 || observe != 3 {
-		t.Fatalf("prefix counts = %d devflow_* and %d devflow_observe_*, want 26 and 3", plain, observe)
+	if plain != 27 || observe != 3 {
+		t.Fatalf("prefix counts = %d devflow_* and %d devflow_observe_*, want 27 and 3", plain, observe)
 	}
 }
 
@@ -460,8 +474,8 @@ func TestCatalogHistogramBucketsMatchReference(t *testing.T) {
 			t.Errorf("%s bounds length = %d, want %d", def.Name, len(def.Bounds), len(want.bounds))
 		}
 	}
-	if matched != 11 {
-		t.Fatalf("checked %d histograms, want 11", matched)
+	if matched != 12 {
+		t.Fatalf("checked %d histograms, want 12", matched)
 	}
 }
 
@@ -489,6 +503,7 @@ func TestCatalogLabelEnumsAndProjectConstraint(t *testing.T) {
 		{"devflow_events_wait_seconds", "operation", 1},
 		{"devflow_github_request_duration_seconds", "method", 19},
 		{"devflow_github_request_duration_seconds", "outcome", 3},
+		{"devflow_notification_delivery_seconds", "channel", 3},
 		{"devflow_observe_requests_total", "operation", 5},
 		{"devflow_observe_requests_total", "status", 500},
 		{"devflow_observe_events_delivered_total", "type", 16},
@@ -624,6 +639,7 @@ func TestCatalogLabelEnumsAndProjectConstraint(t *testing.T) {
 	checkEnum("devflow_check_wait_seconds", "kind", goldenKindValues()...)
 	checkEnum("devflow_failure_wait_seconds", "action", goldenFailureActionValues()...)
 	checkEnum("devflow_observe_events_delivered_total", "type", goldenEventTypeValues()...)
+	checkEnum("devflow_notification_delivery_seconds", "channel", goldenNotificationDeliveryChannelValues()...)
 }
 
 func TestCatalogLookupAndCopies(t *testing.T) {

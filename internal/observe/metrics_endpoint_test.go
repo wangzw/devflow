@@ -255,6 +255,112 @@ func TestObserveMetricsEndpointPrometheusContentTypeAndEmpty(t *testing.T) {
 	})
 }
 
+// TestObserveMetricsEndpointNotificationDeliveryHistogram checks the
+// notification delivery histogram renders HELP/TYPE, buckets, sum and count
+// with channel and project labels, drops invalid channels and filters by project.
+func TestObserveMetricsEndpointNotificationDeliveryHistogram(t *testing.T) {
+	const (
+		projectA = "acme/app"
+		projectB = "beta/repo"
+		target   = "main"
+	)
+	observedAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	trainReader := &collectTestTrainReader{
+		configFn: func(_ context.Context, project string) (train.ConfigResponse, error) {
+			if project != projectA && project != projectB {
+				return train.ConfigResponse{}, apperr.New(apperr.UnknownProject, "project %s not registered", project)
+			}
+			return train.ConfigResponse{
+				AllowedTargets: []string{"*"},
+				Targets:        []train.TargetConfig{{Name: target, Source: "configured"}},
+			}, nil
+		},
+		statusFn: func(_ context.Context, _, gotTarget string) (train.StatusResponse, error) {
+			return train.StatusResponse{Target: gotTarget, ObservedAt: observedAt}, nil
+		},
+		reportFn: func(_ context.Context, _ string, in train.ReportRequest) (train.ReportResponse, error) {
+			return train.ReportResponse{Target: in.Target}, nil
+		},
+	}
+	projects := &collectTestProjectLister{projects: []external.Project{
+		{ID: 1, Name: projectA},
+		{ID: 2, Name: projectB},
+	}}
+	reader := &collectTestMetricsReader{histograms: []metrics.Histogram{
+		collectTestProcessHistogram(t, metricsNameNotificationDelivery,
+			metrics.Labels{"channel": "poll", "project": projectA},
+			[]uint64{0, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2}, 3.25),
+		collectTestProcessHistogram(t, metricsNameNotificationDelivery,
+			metrics.Labels{"channel": "subscription", "project": projectB},
+			[]uint64{0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 20),
+		collectTestProcessHistogram(t, metricsNameNotificationDelivery,
+			metrics.Labels{"channel": "invalid_channel", "project": projectA},
+			collectTestFlatCounts(t, metricsNameNotificationDelivery, 1), 1),
+	}}
+	svc := metricsEndpointTestNewService(t, projects, trainReader, reader, observedAt)
+	def, ok := metrics.LookupMetric(metricsNameNotificationDelivery)
+	if !ok {
+		t.Fatalf("catalog lacks %s", metricsNameNotificationDelivery)
+	}
+
+	t.Run("all_projects", func(t *testing.T) {
+		recorder := metricsEndpointTestRequest(t, svc, nil, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		metricsEndpointTestAssertSuccessHeaders(t, recorder)
+		body := recorder.Body.String()
+		for _, want := range []string{
+			"# HELP devflow_notification_delivery_seconds " + def.Help,
+			"# TYPE devflow_notification_delivery_seconds histogram",
+			`devflow_notification_delivery_seconds_bucket{channel="poll",project="acme/app",le="0.1"} 0`,
+			`devflow_notification_delivery_seconds_bucket{channel="poll",project="acme/app",le="0.5"} 0`,
+			`devflow_notification_delivery_seconds_bucket{channel="poll",project="acme/app",le="1"} 1`,
+			`devflow_notification_delivery_seconds_bucket{channel="poll",project="acme/app",le="5"} 2`,
+			`devflow_notification_delivery_seconds_bucket{channel="poll",project="acme/app",le="14400"} 2`,
+			`devflow_notification_delivery_seconds_bucket{channel="poll",project="acme/app",le="+Inf"} 2`,
+			`devflow_notification_delivery_seconds_sum{channel="poll",project="acme/app"} 3.25`,
+			`devflow_notification_delivery_seconds_count{channel="poll",project="acme/app"} 2`,
+			`devflow_notification_delivery_seconds_bucket{channel="subscription",project="beta/repo",le="15"} 0`,
+			`devflow_notification_delivery_seconds_bucket{channel="subscription",project="beta/repo",le="30"} 1`,
+			`devflow_notification_delivery_seconds_bucket{channel="subscription",project="beta/repo",le="+Inf"} 1`,
+			`devflow_notification_delivery_seconds_sum{channel="subscription",project="beta/repo"} 20`,
+			`devflow_notification_delivery_seconds_count{channel="subscription",project="beta/repo"} 1`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing %q\n%s", want, body)
+			}
+		}
+		for _, bound := range def.Bounds {
+			want := `devflow_notification_delivery_seconds_bucket{channel="poll",project="acme/app",le="` +
+				promFormatFloat(bound) + `"}`
+			if !strings.Contains(body, want) {
+				t.Errorf("body missing bucket %q\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, "invalid_channel") {
+			t.Errorf("body contains invalid channel sample:\n%s", body)
+		}
+	})
+
+	t.Run("project_filter", func(t *testing.T) {
+		recorder := metricsEndpointTestRequest(t, svc, url.Values{"project": {projectA}}, "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, `devflow_notification_delivery_seconds_count{channel="poll",project="acme/app"} 2`) {
+			t.Errorf("body missing acme/app delivery histogram:\n%s", body)
+		}
+		if strings.Contains(body, projectB) {
+			t.Errorf("body leaked beta/repo delivery histogram:\n%s", body)
+		}
+		if strings.Contains(body, "invalid_channel") {
+			t.Errorf("body contains invalid channel sample:\n%s", body)
+		}
+	})
+}
+
 // TestObserveMetricsEndpointProjectAndTargetFilters checks project and target
 // filtering, ordering of project collection and validation failures.
 func TestObserveMetricsEndpointProjectAndTargetFilters(t *testing.T) {

@@ -67,8 +67,8 @@ func TestRecorderBoundaryPlacementEveryHistogram(t *testing.T) {
 			}
 		})
 	}
-	if checked != 11 {
-		t.Fatalf("checked %d histograms, want 11", checked)
+	if checked != 12 {
+		t.Fatalf("checked %d histograms, want 12", checked)
 	}
 }
 

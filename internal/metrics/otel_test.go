@@ -625,8 +625,8 @@ func TestRecorderOTelLazyInstrumentCreation(t *testing.T) {
 func TestRecorderOTelEveryHistogramRecords(t *testing.T) {
 	reader, rec, rd := newOTelRecorder(t, nil)
 	defs := otelHistogramDefs()
-	if len(defs) != 11 {
-		t.Fatalf("catalog has %d histograms, want 11", len(defs))
+	if len(defs) != 12 {
+		t.Fatalf("catalog has %d histograms, want 12", len(defs))
 	}
 	for _, def := range defs {
 		labels := recorderValidLabels(t, def)
@@ -788,6 +788,7 @@ func TestRecorderOTelConcurrentCreationRecordsAllMetricsAndSerializes(t *testing
 		"devflow_events_wait_seconds":             2.5,
 		"devflow_github_request_duration_seconds": 0.25,
 		"devflow_tick_duration_seconds":           0.5,
+		"devflow_notification_delivery_seconds":   10,
 	}
 	if len(values) != len(defs) {
 		t.Fatalf("test value table has %d entries, catalog has %d histograms", len(values), len(defs))

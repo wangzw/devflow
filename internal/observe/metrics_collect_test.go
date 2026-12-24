@@ -1027,7 +1027,7 @@ func TestMetricsCollectReportHistogramsValidatedAgainstCatalog(t *testing.T) {
 	})
 }
 
-// TestMetricsCollectProcessHistogramsFromReader covers the four in-process
+// TestMetricsCollectProcessHistogramsFromReader covers the five in-process
 // histograms, validation, filtering, empty readers and phase-1 counter absence.
 func TestMetricsCollectProcessHistogramsFromReader(t *testing.T) {
 	const project = "acme/app"
@@ -1038,6 +1038,7 @@ func TestMetricsCollectProcessHistogramsFromReader(t *testing.T) {
 	eventsLabels := metrics.Labels{"operation": "observe.changes", "project": project}
 	githubLabels := metrics.Labels{"method": "BranchHead", "outcome": "ok", "project": project}
 	tickLabels := metrics.Labels{"target": target, "project": project}
+	deliveryLabels := metrics.Labels{"channel": "poll", "project": project}
 
 	operationHist := collectTestProcessHistogram(t, metricsNameOperationDuration,
 		maps.Clone(operationLabels), collectTestFlatCounts(t, metricsNameOperationDuration, 4), 2.5)
@@ -1047,10 +1048,15 @@ func TestMetricsCollectProcessHistogramsFromReader(t *testing.T) {
 		maps.Clone(githubLabels), collectTestFlatCounts(t, metricsNameGitHubRequest, 7), 4.2)
 	tickHist := collectTestProcessHistogram(t, metricsNameTickDuration,
 		maps.Clone(tickLabels), collectTestFlatCounts(t, metricsNameTickDuration, 4), 0.3)
+	deliveryHist := collectTestProcessHistogram(t, metricsNameNotificationDelivery,
+		maps.Clone(deliveryLabels), collectTestFlatCounts(t, metricsNameNotificationDelivery, 5), 42.5)
 
 	invalidOperation := collectTestProcessHistogram(t, metricsNameOperationDuration,
 		metrics.Labels{"operation": "observe.train", "status": "999", "project": project},
 		collectTestFlatCounts(t, metricsNameOperationDuration, 1), 0.5)
+	invalidDelivery := collectTestProcessHistogram(t, metricsNameNotificationDelivery,
+		metrics.Labels{"channel": "invalid_channel", "project": project},
+		collectTestFlatCounts(t, metricsNameNotificationDelivery, 1), 0.5)
 	missingProject := collectTestProcessHistogram(t, metricsNameTickDuration,
 		metrics.Labels{"target": target}, collectTestFlatCounts(t, metricsNameTickDuration, 1), 0.5)
 	reportHist := collectTestProcessHistogram(t, "devflow_check_run_duration_seconds",
@@ -1063,10 +1069,12 @@ func TestMetricsCollectProcessHistogramsFromReader(t *testing.T) {
 		tickHist,
 		reportHist,
 		eventsHist,
+		invalidDelivery,
 		missingProject,
 		unknownHist,
 		githubHist,
 		operationHist,
+		deliveryHist,
 	}}
 	trainReader := &collectTestTrainReader{
 		configFn: func(context.Context, string) (train.ConfigResponse, error) {
@@ -1100,6 +1108,7 @@ func TestMetricsCollectProcessHistogramsFromReader(t *testing.T) {
 		{metricsNameEventsWait, map[string]string(eventsLabels), 12, 3},
 		{metricsNameGitHubRequest, map[string]string(githubLabels), 4.2, 7},
 		{metricsNameTickDuration, map[string]string(tickLabels), 0.3, 4},
+		{metricsNameNotificationDelivery, map[string]string(deliveryLabels), 42.5, 5},
 	}
 	for _, want := range wantHistograms {
 		sample := collectTestRequireHistogram(t, result.samples, want.name, want.labels)
@@ -1120,6 +1129,9 @@ func TestMetricsCollectProcessHistogramsFromReader(t *testing.T) {
 		if sample.Type == metrics.MetricTypeHistogram {
 			if sample.Name == metricsNameOperationDuration && sample.Labels["status"] == "999" {
 				t.Errorf("invalid process histogram emitted: %+v", sample)
+			}
+			if sample.Name == metricsNameNotificationDelivery && sample.Labels["channel"] == "invalid_channel" {
+				t.Errorf("invalid delivery channel histogram emitted: %+v", sample)
 			}
 		}
 		if sample.Type == metrics.MetricTypeCounter {
@@ -1217,6 +1229,12 @@ func TestMetricsCollectAllProjectsAndProjectFilter(t *testing.T) {
 			collectTestProcessHistogram(t, metricsNameOperationDuration,
 				metrics.Labels{"operation": "observe.train", "status": "200", "project": "zeta/two"},
 				collectTestFlatCounts(t, metricsNameOperationDuration, 2), 0.6),
+			collectTestProcessHistogram(t, metricsNameNotificationDelivery,
+				metrics.Labels{"channel": "poll", "project": "zeta/two"},
+				collectTestFlatCounts(t, metricsNameNotificationDelivery, 2), 4),
+			collectTestProcessHistogram(t, metricsNameNotificationDelivery,
+				metrics.Labels{"channel": "poll_after_wake", "project": "acme/app"},
+				collectTestFlatCounts(t, metricsNameNotificationDelivery, 1), 0.5),
 		}}
 		return trainReader, lister, reader
 	}
@@ -1259,6 +1277,10 @@ func TestMetricsCollectAllProjectsAndProjectFilter(t *testing.T) {
 			collectTestRequireHistogram(t, result.samples, metricsNameOperationDuration,
 				map[string]string{"project": project, "operation": "observe.train", "status": "200"})
 		}
+		collectTestRequireHistogram(t, result.samples, metricsNameNotificationDelivery,
+			map[string]string{"project": "zeta/two", "channel": "poll"})
+		collectTestRequireHistogram(t, result.samples, metricsNameNotificationDelivery,
+			map[string]string{"project": "acme/app", "channel": "poll_after_wake"})
 		var queueProjects []string
 		for _, sample := range result.samples {
 			if sample.Labels["project"] != "acme/app" && sample.Labels["project"] != "zeta/two" {
@@ -1306,6 +1328,10 @@ func TestMetricsCollectAllProjectsAndProjectFilter(t *testing.T) {
 			collectTestLabels("zeta/two", target))
 		collectTestRequireNoSample(t, result.samples, metricsNameTickDuration,
 			collectTestLabels("acme/app", target))
+		collectTestRequireHistogram(t, result.samples, metricsNameNotificationDelivery,
+			map[string]string{"project": "zeta/two", "channel": "poll"})
+		collectTestRequireNoSample(t, result.samples, metricsNameNotificationDelivery,
+			map[string]string{"project": "acme/app", "channel": "poll_after_wake"})
 	})
 
 	t.Run("invalid_project_filter", func(t *testing.T) {
