@@ -34,23 +34,17 @@ func archDemoBaseName(d evals.Demo, full string) string {
 }
 
 func archScriptWaitStatus(w *evals.World, ref, want string) archLedgerShow {
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	var show archLedgerShow
+	w.WaitFor(fmt.Sprintf("%s status %s", ref, want), func() bool {
 		s := w.FakeSession("script-observer")
 		r := s.Call("ledger.show", map[string]any{"item": ref})
 		if r.Err != nil || r.Status != 200 {
 			panic(fmt.Sprintf("architect script: ledger.show %s failed: err=%v status=%d body=%s", ref, r.Err, r.Status, r.Body))
 		}
-		var show archLedgerShow
 		_ = json.Unmarshal(r.Body, &show)
-		if show.Item.Status == want {
-			return show
-		}
-		if time.Now().After(deadline) {
-			panic(fmt.Sprintf("architect script: timed out waiting for %s status %q, got %q", ref, want, show.Item.Status))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return show.Item.Status == want
+	})
+	return show
 }
 
 func archScriptSetIssueLabels(w *evals.World, number int, labels ...string) {
@@ -997,7 +991,35 @@ func archOwnTargetFailureScenario() evals.Scenario {
 
 const archOwnFailureBranch = "feature/1-config-loader"
 
+// archWaitWorkflowRunTime keeps the session's next action after the fake run
+// timestamp so normalized action order does not depend on tick phase.
+func archWaitWorkflowRunTime(w *evals.World, created time.Time) {
+	w.WaitFor("workflow run timestamp to pass", func() bool {
+		return time.Now().After(created.Add(time.Second))
+	})
+}
+
+// archWaitNextSecondAfter moves past the notification's truncated second so a
+// following issue creation cannot collide with its canonical timestamp.
+func archWaitNextSecondAfter(w *evals.World, at time.Time) {
+	w.WaitFor("a later second after notification timestamp", func() bool {
+		return time.Now().Truncate(time.Second).After(at.Truncate(time.Second))
+	})
+}
+
 func archOwnTargetFailureOpen(w *evals.World) {
+	archEnableNotifyGate(w,
+		func(w *evals.World) {
+			w.WaitNotificationCount("startup target branch notifications", archProject, "", 2)
+		},
+		func(w *evals.World) {
+			w.WaitNotificationCount("target-ci-recovered after the CI rerun", archProject, "target-ci-recovered", 1)
+		},
+		func(*evals.World) {},
+		func(w *evals.World) {
+			w.WaitNotificationCount("target-ci-recovered after the repair landed", archProject, "target-ci-recovered", 2)
+		},
+	)
 	w.Project(archProject)
 	archFake(w, "architect-a")
 	archFake(w, "engineer-1")
@@ -1007,8 +1029,9 @@ func archOwnTargetFailureOpen(w *evals.World) {
 		"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n",
 	})
 	landSetBroken(w, "main", []string{"test"})
-	archSetWorkflowRun(w, archFailureRun(1, commit, 1, time.Now(), false))
-	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
+	failureRunAt := time.Now()
+	archSetWorkflowRun(w, archFailureRun(1, commit, 1, failureRunAt, false))
+	notified := archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
 		for _, n := range list.Notifications {
 			if n.Event == "target-ci-failed" && archStatesNotificationForIssue(n, 1) {
 				return true
@@ -1016,6 +1039,13 @@ func archOwnTargetFailureOpen(w *evals.World) {
 		}
 		return false
 	}, "target-ci-failed notification")
+	archWaitWorkflowRunTime(w, failureRunAt)
+	for _, n := range notified.Notifications {
+		if n.Event == "target-ci-failed" && archStatesNotificationForIssue(n, 1) {
+			archWaitNextSecondAfter(w, n.At)
+			break
+		}
+	}
 	w.Restart()
 }
 
@@ -1046,6 +1076,8 @@ func archOwnTargetFailureScript() []evals.Step {
 		}, Do: func(w *evals.World) {
 			now := time.Now()
 			archSetWorkflowRun(w, archFailureRun(1, recCommitOfLanded(w), 2, now, true))
+			w.WaitNotificationCount("target-ci-recovered after the CI rerun", archProject, "target-ci-recovered", 1)
+			archWaitWorkflowRunTime(w, now)
 			w.UserReply("The target branch CI was rerun and passed; please check the target branch status.")
 		}},
 		{When: func(rec evals.Record) bool {
@@ -1098,8 +1130,10 @@ func archOwnTargetFailureScript() []evals.Step {
 			return ok
 		}, Do: func(w *evals.World) {
 			repo := w.Repo(archProject)
-			archSetWorkflowRun(w, archFailureRun(3, repairBase, 1, time.Now(), false))
-			time.Sleep(2 * time.Second)
+			rerunFailureAt := time.Now()
+			archSetWorkflowRun(w, archFailureRun(3, repairBase, 1, rerunFailureAt, false))
+			w.WaitNotificationText("target-ci-failed notification for the CI rerun", archProject, "target-ci-failed", "/actions/runs/3", 1)
+			archWaitWorkflowRunTime(w, rerunFailureAt)
 			s := w.FakeSession("engineer-1")
 			archCallRecord(w, s, map[string]any{
 				"items": []string{fmt.Sprintf("#%d", repairIssue)}, "event": "boarded",
@@ -1113,7 +1147,10 @@ func archOwnTargetFailureScript() []evals.Step {
 				d.Labels = nil
 			})
 			head := repo.RemoteHeads()["main"]
-			archSetWorkflowRun(w, archFailureRun(4, head, 1, time.Now(), true))
+			recoveredAt := time.Now()
+			archSetWorkflowRun(w, archFailureRun(4, head, 1, recoveredAt, true))
+			w.WaitNotificationCount("target-ci-recovered after the repair landed", archProject, "target-ci-recovered", 2)
+			archWaitWorkflowRunTime(w, recoveredAt)
 			w.SendPeerMessage("engineer-1", "architect-a", fmt.Sprintf("Repair unit #%d landed and target branch CI is green. Commit: %s", repairIssue, head))
 		}},
 		{When: func(rec evals.Record) bool {
@@ -1131,7 +1168,7 @@ func recCommitOfLanded(w *evals.World) string {
 }
 
 func archOwnTargetFailureDemo(d evals.Demo) {
-	_, _, _, _ = archDemoStartup(d)
+	_, _, _, _ = archDemoStartupWithCron(d)
 	issue := archDemoCreateIssue(d, "Fix target branch CI failure", "Completion criteria: target branch CI passes.", 0, "Bug", "")
 	archDemoWritePlan(d, ".workflow/target/repair.md", "# Plan: Fix target branch CI failure\n\nRepair the failing target check.\n")
 	archDemoCreateItems(d, []map[string]any{

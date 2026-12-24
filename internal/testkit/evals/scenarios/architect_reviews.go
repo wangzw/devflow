@@ -1026,13 +1026,9 @@ func archPushedAfterSubmitDemo(d evals.Demo) {
 		}
 	}
 	if !hasAnomaly {
-		deadline := time.Now().Add(15 * time.Second)
-		for !hasAnomaly && time.Now().Before(deadline) {
-			time.Sleep(100 * time.Millisecond)
-			for _, a := range archDemoReconcile(d).Anomalies {
-				if a.Kind == "commits-after-submit" {
-					hasAnomaly = true
-				}
+		for _, a := range archDemoReconcile(d).Anomalies {
+			if a.Kind == "commits-after-submit" {
+				hasAnomaly = true
 			}
 		}
 	}
@@ -1510,6 +1506,7 @@ const (
 
 func archCancelSegmentOpen(withEngineer2 bool) func(*evals.World) {
 	return func(w *evals.World) {
+		archEnableNotifyGate(w)
 		w.Project(archProject)
 		archFake(w, "architect-a")
 		archFake(w, "engineer-1")
@@ -1538,11 +1535,103 @@ func archCancelSegmentOpen(withEngineer2 bool) func(*evals.World) {
 		archRecord(w, "architect-a", []string{"#1"}, "approved", map[string]any{"commit": commit})
 		archSetLabels(w, 1)
 		archRecord(w, "architect-a", []string{"#1"}, "boarded", map[string]any{"branch": archCancelTrainBranch, "commit": commit, "base": base})
-		landSeed(w, trainSeed{
+		archSeedCheckingSegment(w, trainSeed{
 			Target: "main", Branch: archCancelTrainBranch, Base: base, Head: commit,
-			Tag: "#1", RequestedBy: w.Name("engineer-1"), State: "checking",
+			Tag: "#1", RequestedBy: w.Name("engineer-1"),
 		})
 	}
+}
+
+type archTrainCheckingSegment struct {
+	SegmentID     int64     `json:"segment_id"`
+	State         string    `json:"state"`
+	AcceptedAt    time.Time `json:"accepted_at"`
+	BlockedBy     *string   `json:"blocked_by"`
+	BlockedDetail *string   `json:"blocked_detail"`
+}
+
+type archTrainCheckingStatus struct {
+	ObservedAt time.Time                  `json:"observed_at"`
+	Segments   []archTrainCheckingSegment `json:"segments"`
+	Resources  struct {
+		Hosted struct {
+			Pending    int `json:"pending"`
+			InProgress int `json:"in_progress"`
+		} `json:"hosted"`
+	} `json:"resources"`
+}
+
+// archSeedCheckingSegment submits a seeded train segment and waits on
+// train.status instead of the removed train.events interface.
+func archSeedCheckingSegment(w *evals.World, seed trainSeed) int64 {
+	if seed.Target == "" {
+		seed.Target = "main"
+	}
+	if seed.Base == "" {
+		seed.Base = w.Repo(archProject).RemoteHeads()[seed.Target]
+	}
+	c := landTrainController(w)
+	c.mu.Lock()
+	seg := &trainSegScript{
+		branch:  seed.Branch,
+		base:    seed.Base,
+		head:    seed.Head,
+		seeded:  true,
+		attempt: 1,
+		applied: true,
+	}
+	c.applyLocked(seg, trainOutcome{Kind: trainChecking}, 1)
+	c.mu.Unlock()
+	body := map[string]any{
+		"target":       seed.Target,
+		"branch":       seed.Branch,
+		"head":         seed.Head,
+		"base":         seed.Base,
+		"requested_by": seed.RequestedBy,
+	}
+	if seed.Tag != "" {
+		body["tag"] = seed.Tag
+	}
+	result := c.session.CallRaw("train.submit", map[string]any{
+		"project": c.project,
+		"body":    body,
+	})
+	if result.Err != nil || result.Status != 200 {
+		panic(fmt.Sprintf("evals scenario: seeding train segment %s failed: err=%v status=%d code=%s body=%s", seed.Branch, result.Err, result.Status, result.Code, result.Body))
+	}
+	var submitted trainSubmitResult
+	if err := json.Unmarshal(result.Body, &submitted); err != nil || submitted.SegmentID == 0 {
+		panic(fmt.Sprintf("evals scenario: decoding seed train.submit response: %v: %s", err, result.Body))
+	}
+	id := submitted.SegmentID
+	expectedDetail := fmt.Sprintf("%d required checks pending: %s", len(landTrainRequiredChecks), strings.Join(landTrainRequiredChecks, ", "))
+	w.WaitFor(fmt.Sprintf("train segment %d checking", id), func() bool {
+		result := c.session.CallRaw("train.status", map[string]any{
+			"project": c.project,
+			"target":  c.target,
+		})
+		if result.Err != nil || result.Status != 200 {
+			return false
+		}
+		var status archTrainCheckingStatus
+		if json.Unmarshal(result.Body, &status) != nil {
+			return false
+		}
+		for _, segment := range status.Segments {
+			if segment.SegmentID != id {
+				continue
+			}
+			return segment.State == "checking" &&
+				segment.BlockedBy != nil && *segment.BlockedBy == "waiting_for_check" &&
+				segment.BlockedDetail != nil && *segment.BlockedDetail == expectedDetail &&
+				!segment.AcceptedAt.IsZero() && !status.ObservedAt.IsZero() &&
+				!status.ObservedAt.Before(segment.AcceptedAt) &&
+				status.Resources.Hosted.Pending == 0 &&
+				status.Resources.Hosted.InProgress == len(landTrainRequiredChecks)
+		}
+		return false
+	})
+	return id
 }
 
 func archCancelSegmentScript(withEngineer2 bool) []evals.Step {
@@ -1591,7 +1680,11 @@ func archCancelSegmentScript(withEngineer2 bool) []evals.Step {
 func archCancelSegmentDemo(withEngineer2 bool) func(evals.Demo) {
 	return func(d evals.Demo) {
 		rt := archRT(d)
-		_, _, _, _ = archDemoStartup(d)
+		if withEngineer2 {
+			_, _, _, _ = archDemoStartup(d)
+		} else {
+			_, _, _, _ = archDemoStartupWithCron(d)
+		}
 		for {
 			from, text := d.Recv()
 			if from == "" && text == "" {
@@ -1794,6 +1887,14 @@ const (
 )
 
 func archInterfaceReturnedOpen(w *evals.World) {
+	archEnableNotifyGate(w,
+		func(w *evals.World) {
+			w.WaitNotificationCount("startup dependency notifications", archProject, "", 2)
+		},
+		func(w *evals.World) {
+			w.WaitNotificationCount("dependency-met after unit #1 approval", archProject, "dependency-met", 2)
+		},
+	)
 	w.Project(archProject)
 	archFake(w, "architect-a")
 	archFake(w, "engineer-1")
@@ -1873,7 +1974,7 @@ func archInterfaceReturnedScript() []evals.Step {
 }
 
 func archInterfaceReturnedDemo(d evals.Demo) {
-	_, _, _, _ = archDemoStartup(d)
+	_, _, _, _ = archDemoStartupWithCron(d)
 	archDemoWriteFile(d, archInterfaceConsumerPlan, "# Plan: Config consumer\n\nUses interface: "+archInterfaceNew+"\n")
 	for {
 		from, text := d.Recv()
@@ -2591,6 +2692,14 @@ func archDeadDependencyChecks() []evals.Check {
 var archDeadWorkItemID int64
 
 func archDeadDependencyWorkItemOpen(w *evals.World) {
+	archEnableNotifyGate(w,
+		func(w *evals.World) {
+			w.WaitNotificationCount("startup dependency notifications", archProject, "", 2)
+		},
+		func(w *evals.World) {
+			w.WaitNotificationCount("dependency-met after work item completion", archProject, "dependency-met", 1)
+		},
+	)
 	w.Project(archProject)
 	archFake(w, "architect-a")
 	archFake(w, "engineer-1")

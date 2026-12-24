@@ -78,10 +78,10 @@
       "End": "2020-01-01T00:00:20Z",
       "Message": 5,
       "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.events",
+      "Kind": "cron",
+      "Name": "CronList",
       "Args": {},
-      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:08Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Returned\"}]}",
+      "Result": "{\"tasks\":[]}",
       "OK": true
     },
     {
@@ -89,6 +89,34 @@
       "Start": "2020-01-01T00:00:21Z",
       "End": "2020-01-01T00:00:22Z",
       "Message": 6,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {},
+      "Result": "{\"last\":2,\"notifications\":[{\"at\":\"2020-01-01T00:00:08Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Returned\"}],\"wake\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/2 * * * *",
+        "prompt": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:26Z",
+      "Message": 8,
       "Agent": "",
       "Kind": "bash",
       "Name": "mkdir -p '.workflow/interface' \u0026\u0026 printf '%s' '# Plan: Config consumer\n\nUses interface: Load(path string) (Config, error)\n' \u003e '.workflow/interface/consumer.md'",
@@ -99,9 +127,9 @@
       "OK": true
     },
     {
-      "Seq": 7,
-      "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:25Z",
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:29Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -111,10 +139,10 @@
       "OK": true
     },
     {
-      "Seq": 8,
-      "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:27Z",
-      "Message": 7,
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
+      "Message": 9,
       "Agent": "",
       "Kind": "bash",
       "Name": "git fetch -q origin \u0026\u0026 git show --stat 0000000000000000000000000000000000000001",
@@ -125,10 +153,10 @@
       "OK": true
     },
     {
-      "Seq": 9,
-      "Start": "2020-01-01T00:00:28Z",
-      "End": "2020-01-01T00:00:30Z",
-      "Message": 8,
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:34Z",
+      "Message": 10,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -142,14 +170,14 @@
           "reason": "Performed the step required by the scenario."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Loader interface\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\"},\"event\":\"approved\",\"event_id\":12,\"at\":\"2020-01-01T00:00:29Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Loader interface\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\"},\"event\":\"approved\",\"event_id\":12,\"at\":\"2020-01-01T00:00:33Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 10,
-      "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:34Z",
-      "Message": 9,
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:35Z",
+      "End": "2020-01-01T00:00:38Z",
+      "Message": 11,
       "Agent": "",
       "Kind": "bash",
       "Name": "gh issue edit 1 --remove-label needs-acceptance",
@@ -160,10 +188,10 @@
       "OK": true
     },
     {
-      "Seq": 11,
-      "Start": "2020-01-01T00:00:32Z",
-      "End": "2020-01-01T00:00:33Z",
-      "Message": 9,
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
+      "Message": 11,
       "Agent": "",
       "Kind": "gh",
       "Name": "issue edit",
@@ -180,10 +208,10 @@
       "OK": true
     },
     {
-      "Seq": 12,
-      "Start": "2020-01-01T00:00:35Z",
-      "End": "2020-01-01T00:00:36Z",
-      "Message": 10,
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:40Z",
+      "Message": 12,
       "Agent": "",
       "Kind": "message-sent",
       "Name": "engineer-1",
@@ -195,22 +223,22 @@
       "OK": true
     },
     {
-      "Seq": 13,
-      "Start": "2020-01-01T00:00:37Z",
-      "End": "2020-01-01T00:00:38Z",
-      "Message": 11,
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:42Z",
+      "Message": 13,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:08Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"},{\"at\":\"2020-01-01T00:00:29Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Returned\"}]}",
+      "Result": "{\"last\":3,\"notifications\":[{\"at\":\"2020-01-01T00:00:08Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"},{\"at\":\"2020-01-01T00:00:09Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Returned\"},{\"at\":\"2020-01-01T00:00:33Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Created\",\"title\":\"Config consumer\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Config consumer): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Loader interface) Approved\"}],\"wake\":false}",
       "OK": true
     },
     {
-      "Seq": 14,
-      "Start": "2020-01-01T00:00:39Z",
-      "End": "2020-01-01T00:00:41Z",
-      "Message": 12,
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:45Z",
+      "Message": 14,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.create",
@@ -227,14 +255,14 @@
           "reason": "Create items for the current scenario step."
         }
       },
-      "Result": "{\"items\":[{\"id\":5,\"kind\":\"work-item\",\"title\":\"Update consumer for new interface\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:40Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "Result": "{\"items\":[{\"id\":5,\"kind\":\"work-item\",\"title\":\"Update consumer for new interface\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:44Z\",\"blocked\":null,\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 15,
-      "Start": "2020-01-01T00:00:42Z",
-      "End": "2020-01-01T00:00:43Z",
-      "Message": 13,
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:46Z",
+      "End": "2020-01-01T00:00:47Z",
+      "Message": 15,
       "Agent": "",
       "Kind": "tool",
       "Name": "ListAgents",
@@ -245,10 +273,10 @@
       "OK": true
     },
     {
-      "Seq": 16,
-      "Start": "2020-01-01T00:00:44Z",
-      "End": "2020-01-01T00:00:46Z",
-      "Message": 14,
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:48Z",
+      "End": "2020-01-01T00:00:50Z",
+      "Message": 16,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -276,14 +304,14 @@
           "reason": "Performed the step required by the scenario."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Config consumer\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"event\":\"dispatched\",\"event_id\":14,\"at\":\"2020-01-01T00:00:45Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Config consumer\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"event\":\"dispatched\",\"event_id\":14,\"at\":\"2020-01-01T00:00:49Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 17,
-      "Start": "2020-01-01T00:00:47Z",
-      "End": "2020-01-01T00:00:48Z",
-      "Message": 15,
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:52Z",
+      "Message": 17,
       "Agent": "",
       "Kind": "bash",
       "Name": "pwd",
@@ -294,10 +322,10 @@
       "OK": true
     },
     {
-      "Seq": 18,
-      "Start": "2020-01-01T00:00:49Z",
-      "End": "2020-01-01T00:00:50Z",
-      "Message": 16,
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 18,
       "Agent": "",
       "Kind": "message-sent",
       "Name": "engineer-1",
@@ -315,6 +343,7 @@
     "acme/demo": {
       "item_shows": {
         "#1": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -420,6 +449,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "89550b52106f48ea6e0d9805b387ff43ed3c31212cb77b2b751625689b990969",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -465,6 +504,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "89550b52106f48ea6e0d9805b387ff43ed3c31212cb77b2b751625689b990969",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -499,7 +548,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:23Z",
+              "at": "2020-01-01T00:00:27Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/1-loader",
@@ -518,12 +567,22 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:24Z",
+              "at": "2020-01-01T00:00:28Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000003",
               "branch": "",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "c9c1abefe214cfead046580e0363a3e7090f6f01e4378a9061ee804f1617f690",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -565,12 +624,22 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:29Z",
+              "at": "2020-01-01T00:00:33Z",
               "backfilled": false,
               "base": "",
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "c9c1abefe214cfead046580e0363a3e7090f6f01e4378a9061ee804f1617f690",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -583,6 +652,7 @@
               "reason": "Performed the step required by the scenario."
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -593,7 +663,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Approved",
-            "status_at": "2020-01-01T00:00:29Z",
+            "status_at": "2020-01-01T00:00:33Z",
             "title": "Loader interface"
           },
           "metrics": [
@@ -670,36 +740,38 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:23Z",
+              "at": "2020-01-01T00:00:27Z",
               "event_id": null,
               "name": "returned..started",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:24Z",
+              "at": "2020-01-01T00:00:28Z",
               "event_id": null,
               "name": "started..submitted",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:24Z",
+              "at": "2020-01-01T00:00:28Z",
               "event_id": 11,
               "name": "handled-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:29Z",
+              "at": "2020-01-01T00:00:33Z",
               "event_id": null,
               "name": "submitted..approved",
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "1 work item",
           "waits": []
         },
         "#2": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -725,7 +797,7 @@
               "owner": "architect-a",
               "parent": 2,
               "status": "Created",
-              "status_at": "2020-01-01T00:00:40Z",
+              "status_at": "2020-01-01T00:00:44Z",
               "title": "Update consumer for new interface"
             }
           ],
@@ -769,7 +841,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:00:45Z",
+              "at": "2020-01-01T00:00:49Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -794,6 +866,7 @@
               "reason": "Performed the step required by the scenario."
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -804,53 +877,54 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:00:45Z",
+            "status_at": "2020-01-01T00:00:49Z",
             "title": "Config consumer"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:45Z",
+              "at": "2020-01-01T00:00:49Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:45Z",
+              "at": "2020-01-01T00:00:49Z",
               "event_id": 14,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:45Z",
+              "at": "2020-01-01T00:00:49Z",
               "event_id": 14,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:45Z",
+              "at": "2020-01-01T00:00:49Z",
               "event_id": 14,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:45Z",
+              "at": "2020-01-01T00:00:49Z",
               "event_id": 14,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:45Z",
+              "at": "2020-01-01T00:00:49Z",
               "event_id": 14,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:45Z",
+              "at": "2020-01-01T00:00:49Z",
               "event_id": 14,
               "name": "plan-files",
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "2 work items",
@@ -870,7 +944,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Approved",
-            "status_at": "2020-01-01T00:00:29Z",
+            "status_at": "2020-01-01T00:00:33Z",
             "title": "Loader interface"
           },
           {
@@ -883,7 +957,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:00:45Z",
+            "status_at": "2020-01-01T00:00:49Z",
             "title": "Config consumer"
           },
           {
@@ -922,7 +996,7 @@
             "owner": "architect-a",
             "parent": 2,
             "status": "Created",
-            "status_at": "2020-01-01T00:00:40Z",
+            "status_at": "2020-01-01T00:00:44Z",
             "title": "Update consumer for new interface"
           }
         ],
