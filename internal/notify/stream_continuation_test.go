@@ -360,8 +360,8 @@ func TestContinueStreamPropagatesErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("database handle: %v", err)
 		}
-		if err := sqlDB.Close(); err != nil {
-			t.Fatalf("close database: %v", err)
+		if closeErr := sqlDB.Close(); closeErr != nil {
+			t.Fatalf("close database: %v", closeErr)
 		}
 		logSpy := &continuationLogSpy{}
 		starterSpy := &continuationStarterSpy{}

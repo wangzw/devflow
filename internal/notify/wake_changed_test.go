@@ -88,7 +88,7 @@ func TestWakeExecutorChanged(t *testing.T) {
 		if err != nil {
 			t.Fatalf("publish batch: %v", err)
 		}
-		if !(first < second && second < third) {
+		if first >= second || second >= third {
 			t.Fatalf("batch numbers = %d, %d, %d, want increasing", first, second, third)
 		}
 
