@@ -148,6 +148,7 @@ func startRegistry(
 	for _, module := range modules {
 		reg.Register(module)
 	}
+	registerLateBind(reg, modules)
 
 	reader, err := speedconfig.Load(ctx, reg, []string{"--config", configSourceLocator})
 	if err != nil {
