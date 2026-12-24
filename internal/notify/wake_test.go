@@ -189,7 +189,7 @@ func TestWakeTimerWaitsOnceAndRearmsBoundedly(t *testing.T) {
 	t.Run("real clock", func(t *testing.T) {
 		clk := &countingClock{Clock: clock.Real()}
 		ran := make(chan time.Time, 8)
-		loop := worker.New(clk, worker.Options{Every: time.Hour}, func(context.Context) error {
+		loop := worker.New(clock.Real(), worker.Options{Every: time.Hour}, func(context.Context) error {
 			ran <- clk.Now()
 			return nil
 		})
@@ -215,8 +215,8 @@ func TestWakeTimerWaitsOnceAndRearmsBoundedly(t *testing.T) {
 			t.Fatal("timed out waiting for coalescing timer wake")
 		}
 		e.timerWG.Wait()
-		if got := clk.calls(); got > wakeMaxRearms+1 {
-			t.Fatalf("After calls = %d, want at most %d", got, wakeMaxRearms+1)
+		if got := clk.calls(); got < 1 || got > wakeMaxRearms+1 {
+			t.Fatalf("scheduled timer After calls = %d, want between 1 and %d", got, wakeMaxRearms+1)
 		}
 	})
 

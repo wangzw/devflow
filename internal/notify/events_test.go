@@ -2258,6 +2258,43 @@ func TestEventsQueryRecoveryBackgroundDelivery(t *testing.T) {
 		}
 	})
 
+	t.Run("unbound handoff stays inside active listing", func(t *testing.T) {
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "a1")
+		peer := f.usePeers(true)
+		peer.SetMembers("a1", "free@b")
+		f.invalidateAddress(1, "a1")
+		f.mod.wake = newWakeExecutor(f.mod)
+		f.mod.background = []background{f.mod.wake}
+		t.Cleanup(f.mod.Stop)
+
+		var (
+			handoffCalled bool
+			handoffActive bool
+			handoffIdle   bool
+		)
+		f.mod.wakeAddresses().setUnboundSink(func(addresses []string) {
+			handoffCalled = true
+			handoffActive = f.mod.wakeAddresses().hasActiveListing()
+			handoffIdle = f.mod.Idle()
+			f.mod.wake.enqueueUnbound(addresses)
+		})
+		out := f.query(t, notifyEventsInput{})
+		if !out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report after recovery = %v/%v, want true/false",
+				out.Wake, out.ReportPeersAddress)
+		}
+		if !handoffCalled || !handoffActive {
+			t.Fatalf("unbound handoff called=%v activeListing=%v, want both true", handoffCalled, handoffActive)
+		}
+		if handoffIdle {
+			t.Fatal("module Idle is true during unbound handoff")
+		}
+		if f.mod.Idle() {
+			t.Fatal("module Idle is true with unbound re-report pending handoff")
+		}
+	})
+
 	t.Run("blocked query listing marks module busy", func(t *testing.T) {
 		f := newEventsToolFixture(t)
 		f.setCallerWithAddress(1, "engineer-1", "a1")
