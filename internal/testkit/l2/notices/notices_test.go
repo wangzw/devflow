@@ -1,10 +1,14 @@
 package notices
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/testkit"
 )
 
 // TestNoticeEvents checks the notify.events requirements.
@@ -308,6 +312,146 @@ func TestNoticeEvents(t *testing.T) {
 		if afterOld.Last == nil || *afterOld.Last != added.Number || afterOld.More != nil {
 			t.Fatalf("notify.events after %d after restart last=%v more=%v, want %d and no more",
 				oldLast, afterOld.Last, afterOld.More, added.Number)
+		}
+	})
+}
+
+// TestNoticeDeliveryFields checks the optional notification fields on the wire:
+// normal notifications omit delivery-only fields, shelving retries strictly
+// decode delayed as true, and issue-comments-before decodes exactly.
+func TestNoticeDeliveryFields(t *testing.T) {
+	h, architect, commit := setupNotificationHarness(t, testkit.WithConfig(func(c *host.Config) {
+		c.External.PollInterval = 5 * time.Minute
+		c.Reconcile.Interval = 5 * time.Minute
+	}))
+
+	t.Run("normal notification omits optional delivery fields", func(t *testing.T) {
+		const recipient = "engineer-delivery-normal"
+		engineer := h.Session(project, recipient)
+		ids := createAndLand(t, architect, recipient, []string{"delivery normal unit"}, commit)
+		h.Settle()
+
+		r, body, page := notifyRaw(t, engineer, nil)
+		requireNoticeBody(t, body)
+		notice := requireOneNotification(t, page, 0, "unit-landed", ids[0], recipient)
+		if notice.Delayed || notice.ClosedAnomalies != nil || notice.Train != nil {
+			t.Fatalf("normal notification fields = delayed=%v closed_anomalies=%v train=%+v, want omitted",
+				notice.Delayed, notice.ClosedAnomalies, notice.Train)
+		}
+		raw := rawNotificationObjects(t, body)
+		if len(raw) != 1 {
+			t.Fatalf("notifications raw objects = %d, want 1: %s", len(raw), r.Body)
+		}
+		for _, key := range []string{"delayed", "closed_anomalies", "train"} {
+			if value, ok := raw[0][key]; ok {
+				t.Fatalf("normal notification has optional field %q = %s; body %s", key, value, r.Body)
+			}
+		}
+	})
+
+	t.Run("delayed retry decodes delayed true", func(t *testing.T) {
+		const recipient = "engineer-delivery-delayed"
+		engineer := h.Session(project, recipient)
+		const trigger = "l2_delivery_block_unit_landed"
+		if err := h.DB().Exec(`CREATE TRIGGER ` + trigger + ` BEFORE INSERT ON notifications
+			WHEN NEW.event = 'unit-landed'
+			BEGIN SELECT RAISE(ABORT, 'blocked unit-landed notification'); END`).Error; err != nil {
+			t.Fatalf("creating notification blocker trigger: %v", err)
+		}
+		dropped := false
+		defer func() {
+			if !dropped {
+				_ = h.DB().Exec(`DROP TRIGGER IF EXISTS ` + trigger).Error
+			}
+		}()
+
+		ids := createAndLand(t, architect, recipient, []string{"delivery delayed unit"}, commit)
+		h.Elapse(10 * time.Minute)
+		if got := listNotifications(t, engineer, nil); len(got.Notifications) != 0 {
+			t.Fatalf("engineer received %d notifications before shelving: %+v", len(got.Notifications), got.Notifications)
+		}
+		h.Elapse(5 * time.Minute)
+		if err := h.DB().Exec(`DROP TRIGGER ` + trigger).Error; err != nil {
+			t.Fatalf("dropping notification blocker trigger: %v", err)
+		}
+		dropped = true
+		h.Elapse(time.Hour)
+
+		r, body, page := notifyRaw(t, engineer, nil)
+		requireNoticeBody(t, body)
+		notice := requireOneNotification(t, page, 0, "unit-landed", ids[0], recipient)
+		if !notice.Delayed {
+			t.Fatalf("delayed retry notification delayed = false; body %s", r.Body)
+		}
+		raw := rawNotificationObjects(t, body)
+		if len(raw) != 1 {
+			t.Fatalf("notifications raw objects = %d, want 1: %s", len(raw), r.Body)
+		}
+		rawDelayed, ok := raw[0]["delayed"]
+		if !ok {
+			t.Fatalf("delayed retry notification omits delayed; body %s", r.Body)
+		}
+		var delayed bool
+		if err := json.Unmarshal(rawDelayed, &delayed); err != nil || !delayed {
+			t.Fatalf("delayed field = %s, want true; body %s", rawDelayed, r.Body)
+		}
+		for _, key := range []string{"closed_anomalies", "train"} {
+			if value, ok := raw[0][key]; ok {
+				t.Fatalf("delayed retry notification has optional field %q = %s; body %s", key, value, r.Body)
+			}
+		}
+	})
+
+	t.Run("issue-comments-before strict fields", func(t *testing.T) {
+		const issue = 77
+		const title = "Earlier comments unit"
+		const ownerName = "architect-delivery-summary"
+		owner := h.Session(project, ownerName)
+		base := h.Clock().Now().UTC()
+		latest := base.Add(2 * time.Minute)
+		presetIssueWithComments(t, h, issue, title, base,
+			issueComment("alice", "first earlier comment", base.Add(time.Minute)),
+			issueComment("bob", "second earlier comment", latest),
+		)
+		h.Elapse(5 * time.Minute)
+		out := createItems(t, owner, []map[string]any{{"kind": "unit", "title": title, "issue": issue}})
+		itemID := out.Items[0].ID
+		h.Settle()
+
+		r, body, page := notifyRaw(t, owner, nil)
+		requireNoticeBody(t, body)
+		if len(page.Notifications) != 1 {
+			t.Fatalf("owner received %d notifications, want one issue-comments-before: %s", len(page.Notifications), r.Body)
+		}
+		notice := page.Notifications[0]
+		if notice.Event != "issue-comments-before" {
+			t.Fatalf("notification event = %q, want issue-comments-before; body %s", notice.Event, r.Body)
+		}
+		wantText := expectedIssueCommentsBeforeText(itemID, issue, title, 2, latest)
+		if notice.Text != wantText {
+			t.Fatalf("notification text = %q, want %q; body %s", notice.Text, wantText, r.Body)
+		}
+		if len(notice.Recipients) != 1 || notice.Recipients[0] != ownerName {
+			t.Fatalf("notification recipients = %v, want [%s]; body %s", notice.Recipients, ownerName, r.Body)
+		}
+		if notice.Project == nil || *notice.Project != project {
+			t.Fatalf("notification project = %v, want %q; body %s", notice.Project, project, r.Body)
+		}
+		if notice.Item == nil || notice.Item.ID != itemID {
+			t.Fatalf("notification item = %+v, want item %d; body %s", notice.Item, itemID, r.Body)
+		}
+		if notice.Delayed || notice.ClosedAnomalies != nil || notice.Train != nil {
+			t.Fatalf("summary notification fields = delayed=%v closed_anomalies=%v train=%+v, want omitted",
+				notice.Delayed, notice.ClosedAnomalies, notice.Train)
+		}
+		raw := rawNotificationObjects(t, body)
+		if len(raw) != 1 {
+			t.Fatalf("notifications raw objects = %d, want 1: %s", len(raw), r.Body)
+		}
+		for _, key := range []string{"delayed", "closed_anomalies", "train"} {
+			if value, ok := raw[0][key]; ok {
+				t.Fatalf("summary notification has optional field %q = %s; body %s", key, value, r.Body)
+			}
 		}
 	})
 }
