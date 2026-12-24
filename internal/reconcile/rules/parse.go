@@ -30,17 +30,18 @@ const (
 )
 
 var (
-	requiredTopLevelKeys    = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
-	topLevelKeys            = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey, waitsKey, limitsKey, advisoriesKey}
-	withinKeys              = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
-	previousKeys            = []string{"event", "kind", "previous", "same-commit", "same-change", "require", "tell"}
-	issueStateKeys          = []string{"event", "kind", "state", "by"}
-	contentKeys             = []string{"event", "kind", "require", "tell"}
-	waitKeys                = []string{"wait", "limit"}
-	limitsKeys              = []string{"limit", "max"}
-	advisoryKeys            = []string{"check", "min-ready", "max-active", "min-waiters", "min-age"}
-	advisoryParallelismKeys = []string{"check", "min-ready", "max-active", "min-age"}
-	advisoryWaitersKeys     = []string{"check", "min-waiters", "min-age"}
+	requiredTopLevelKeys        = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
+	topLevelKeys                = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey, waitsKey, limitsKey, advisoriesKey}
+	withinKeys                  = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
+	previousKeys                = []string{"event", "kind", "previous", "same-commit", "same-change", "require", "tell"}
+	issueStateKeys              = []string{"event", "kind", "state", "by"}
+	contentKeys                 = []string{"event", "kind", "require", "tell"}
+	waitKeys                    = []string{"wait", "limit"}
+	limitsKeys                  = []string{"limit", "max"}
+	advisoryKeys                = []string{"check", "min-ready", "max-active", "min-waiters", "min-age", "max-units"}
+	advisoryParallelismKeys     = []string{"check", "min-ready", "max-active", "min-age"}
+	advisoryWaitersKeys         = []string{"check", "min-waiters", "min-age"}
+	advisoryDependencyChainKeys = []string{"check", "max-units"}
 
 	contentFixedMetrics = map[string][]ledger.Event{
 		"tokens":              nil,
@@ -1563,7 +1564,7 @@ func (p *parser) parseSizeLimitRule(m *yaml.Node) (SizeLimit, bool) {
 
 func isAdvisoryCheckName(s string) bool {
 	switch s {
-	case AdvisoryParallelism, AdvisorySharedPrerequisite, AdvisoryTaskCloseout:
+	case AdvisoryParallelism, AdvisorySharedPrerequisite, AdvisoryTaskCloseout, AdvisoryDependencyChain:
 		return true
 	default:
 		return false
@@ -1590,6 +1591,8 @@ func (p *parser) advisoryAllowedKeys(m *yaml.Node) []string {
 		return advisoryParallelismKeys
 	case AdvisorySharedPrerequisite, AdvisoryTaskCloseout:
 		return advisoryWaitersKeys
+	case AdvisoryDependencyChain:
+		return advisoryDependencyChainKeys
 	default:
 		return advisoryKeys
 	}
@@ -1601,6 +1604,8 @@ func advisoryRequiredKeys(check string) []string {
 		return []string{"min-ready", "max-active", "min-age"}
 	case AdvisorySharedPrerequisite, AdvisoryTaskCloseout:
 		return []string{"min-waiters", "min-age"}
+	case AdvisoryDependencyChain:
+		return []string{"max-units"}
 	default:
 		return nil
 	}
@@ -1665,7 +1670,7 @@ func (p *parser) parseAdvisoryRule(m *yaml.Node) (Advisory, bool) {
 				a.Check = s
 				checkValid = true
 			} else {
-				p.add(nodeLine(f.value), "key 'check' value '%s' is unknown; it must be parallelism, shared-prerequisite or task-closeout", s)
+				p.add(nodeLine(f.value), "key 'check' value '%s' is unknown; it must be parallelism, shared-prerequisite, task-closeout or dependency-chain", s)
 				compareOK = false
 			}
 		} else {
@@ -1708,6 +1713,13 @@ func (p *parser) parseAdvisoryRule(m *yaml.Node) (Advisory, bool) {
 		if !isAliasNode(f.value) {
 			if d, ok := p.parseAdvisoryMinAge(f.value); ok {
 				a.MinAge = d
+			}
+		}
+	}
+	if f, ok := fields["max-units"]; ok {
+		if !isAliasNode(f.value) {
+			if v, ok := p.parseAdvisoryCount(f.value, "max-units", false); ok {
+				a.MaxUnits = v
 			}
 		}
 	}

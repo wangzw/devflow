@@ -1597,6 +1597,68 @@ func TestParseInvalid(t *testing.T) {
 	runInvalidCases(t, cases)
 }
 
+// TestParseAdvisoryDependencyChain checks that dependency-chain advisories parse from a full document and report errors on the rule or key line.
+func TestParseAdvisoryDependencyChain(t *testing.T) {
+	t.Parallel()
+	const valid = `status-labels: []
+within: []
+previous: []
+issue-state: []
+advisories:
+  - {check: dependency-chain, max-units: 3}
+`
+	got, err := Parse([]byte(valid))
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	want := []Advisory{{Check: AdvisoryDependencyChain, MaxUnits: 3}}
+	if !reflect.DeepEqual(got.Advisories, want) {
+		t.Fatalf("Advisories = %#v, want %#v", got.Advisories, want)
+	}
+
+	cases := []struct {
+		name string
+		line string
+		want []wantProblem
+	}{
+		{
+			"missing max-units",
+			"  - {check: dependency-chain}",
+			[]wantProblem{{6, []string{"missing key 'max-units'"}}},
+		},
+		{
+			"zero max-units",
+			"  - {check: dependency-chain, max-units: 0}",
+			[]wantProblem{{6, []string{"key 'max-units' value '0' must be greater than zero"}}},
+		},
+		{
+			"unknown key",
+			"  - {check: dependency-chain, max-units: 3, min-age: 1h}",
+			[]wantProblem{{6, []string{"unknown key 'min-age'", "only check, max-units are allowed"}}},
+		},
+		{
+			"unknown check",
+			"  - {check: dependency-chain-v2, max-units: 3}",
+			[]wantProblem{{6, []string{"key 'check' value 'dependency-chain-v2' is unknown", "dependency-chain"}}},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const prefix = "status-labels: []\nwithin: []\nprevious: []\nissue-state: []\nadvisories:\n"
+			got, err := Parse([]byte(prefix + tc.line + "\n"))
+			if err == nil {
+				t.Fatalf("Parse accepted invalid dependency-chain rule %q", tc.line)
+			}
+			if got != nil {
+				t.Fatalf("Parse returned Rules %#v with error, want nil", got)
+			}
+			checkProblems(t, err, tc.want)
+		})
+	}
+}
+
 // TestParseValidEdgeCases checks accepted spellings and defaults.
 func TestParseValidEdgeCases(t *testing.T) {
 	t.Parallel()

@@ -59,6 +59,23 @@ advisories:
   - {check: task-closeout, min-waiters: 2, min-age: 1h}
 `
 
+const baseAdvisoriesDependencyChainFlow = `status-labels: []
+within: []
+previous: []
+issue-state: []
+advisories:
+  - {check: dependency-chain, max-units: 3}
+`
+
+const baseAdvisoriesDependencyChainBlock = `status-labels: []
+within: []
+previous: []
+issue-state: []
+advisories:
+  - check: dependency-chain
+    max-units: 3
+`
+
 // TestAdvisoriesParse checks the advisories sections accepted by Parse and their parsed fields.
 func TestAdvisoriesParse(t *testing.T) {
 	t.Parallel()
@@ -147,6 +164,70 @@ func TestAdvisoriesParse(t *testing.T) {
 			t.Fatalf("Advisories = %#v, want %#v", got.Advisories, want)
 		}
 	})
+
+	t.Run("dependency-chain flow", func(t *testing.T) {
+		t.Parallel()
+		got, err := Parse([]byte(baseAdvisoriesDependencyChainFlow))
+		if err != nil {
+			t.Fatalf("Parse returned error: %v", err)
+		}
+		want := []Advisory{{Check: AdvisoryDependencyChain, MaxUnits: 3}}
+		if !reflect.DeepEqual(got.Advisories, want) {
+			t.Fatalf("Advisories = %#v, want %#v", got.Advisories, want)
+		}
+	})
+
+	t.Run("dependency-chain block", func(t *testing.T) {
+		t.Parallel()
+		got, err := Parse([]byte(baseAdvisoriesDependencyChainBlock))
+		if err != nil {
+			t.Fatalf("Parse returned error: %v", err)
+		}
+		want := []Advisory{{Check: AdvisoryDependencyChain, MaxUnits: 3}}
+		if !reflect.DeepEqual(got.Advisories, want) {
+			t.Fatalf("Advisories = %#v, want %#v", got.Advisories, want)
+		}
+	})
+
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"1", 1},
+		{"7", 7},
+		{"42", 42},
+	} {
+		t.Run("dependency-chain max-units "+tc.value, func(t *testing.T) {
+			t.Parallel()
+			data := strings.Replace(baseAdvisoriesDependencyChainFlow, "max-units: 3", "max-units: "+tc.value, 1)
+			got, err := Parse([]byte(data))
+			if err != nil {
+				t.Fatalf("Parse returned error: %v", err)
+			}
+			want := []Advisory{{Check: AdvisoryDependencyChain, MaxUnits: tc.want}}
+			if !reflect.DeepEqual(got.Advisories, want) {
+				t.Fatalf("Advisories = %#v, want %#v", got.Advisories, want)
+			}
+		})
+	}
+
+	t.Run("all four checks in file order", func(t *testing.T) {
+		t.Parallel()
+		data := baseAdvisoriesFlow + "  - {check: dependency-chain, max-units: 3}\n"
+		got, err := Parse([]byte(data))
+		if err != nil {
+			t.Fatalf("Parse returned error: %v", err)
+		}
+		want := []Advisory{
+			{Check: AdvisoryParallelism, MinReady: 4, MaxActive: 1, MinAge: time.Hour},
+			{Check: AdvisorySharedPrerequisite, MinWaiters: 3, MinAge: 30 * time.Minute},
+			{Check: AdvisoryTaskCloseout, MinWaiters: 2, MinAge: time.Hour},
+			{Check: AdvisoryDependencyChain, MaxUnits: 3},
+		}
+		if !reflect.DeepEqual(got.Advisories, want) {
+			t.Fatalf("Advisories = %#v, want %#v", got.Advisories, want)
+		}
+	})
 }
 
 // TestAdvisoriesInvalid checks that each malformed advisories section or rule is rejected with one problem on the right line.
@@ -205,7 +286,7 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		old:            "check: parallelism",
 		new:            "check: parallel",
 		wantLineMarker: "check: parallel",
-		want:           []string{"key 'check' value 'parallel' is unknown", "parallelism, shared-prerequisite or task-closeout"},
+		want:           []string{"key 'check' value 'parallel' is unknown", "parallelism, shared-prerequisite, task-closeout or dependency-chain"},
 	})
 	add(invalidCase{
 		name:           "advisories empty check",
@@ -248,6 +329,7 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		{"shared-prerequisite missing min-age", baseAdvisoriesSharedFlow, ", min-age: 30m}", "}", "min-age", "  - {check: shared-prerequisite"},
 		{"task-closeout missing min-waiters", baseAdvisoriesTaskFlow, "min-waiters: 2, ", "", "min-waiters", "  - {check: task-closeout"},
 		{"task-closeout missing min-age", baseAdvisoriesTaskFlow, ", min-age: 1h}", "}", "min-age", "  - {check: task-closeout"},
+		{"dependency-chain missing max-units", baseAdvisoriesDependencyChainFlow, "check: dependency-chain, max-units: 3", "check: dependency-chain", "max-units", "  - {check: dependency-chain}"},
 	} {
 		add(invalidCase{
 			name:           "advisories " + tc.name,
@@ -292,6 +374,34 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		wantLineMarker: "tell: [owner]",
 		want:           []string{"unknown key 'tell'", "check, min-ready, max-active, min-age"},
 	})
+	for _, tc := range []struct {
+		name   string
+		old    string
+		new    string
+		marker string
+		key    string
+	}{
+		{"dependency-chain unknown key min-age", "max-units: 3}", "max-units: 3, min-age: 1h}", "min-age: 1h", "min-age"},
+		{"dependency-chain unknown key tell", "max-units: 3}", "max-units: 3, tell: [owner]}", "tell: [owner]", "tell"},
+		{"dependency-chain unknown key min-waiters", "max-units: 3}", "max-units: 3, min-waiters: 2}", "min-waiters: 2", "min-waiters"},
+	} {
+		add(invalidCase{
+			name:           tc.name,
+			base:           baseAdvisoriesDependencyChainFlow,
+			old:            tc.old,
+			new:            tc.new,
+			wantLineMarker: tc.marker,
+			want:           []string{"unknown key '" + tc.key + "'", "only check, max-units are allowed"},
+		})
+	}
+	add(invalidCase{
+		name:           "task-closeout unknown key max-units",
+		base:           baseAdvisoriesTaskFlow,
+		old:            "min-age: 1h}",
+		new:            "min-age: 1h, max-units: 3}",
+		wantLineMarker: "max-units: 3",
+		want:           []string{"unknown key 'max-units'", "check, min-waiters, min-age"},
+	})
 
 	// Numeric fields.
 	for _, field := range []struct {
@@ -303,6 +413,7 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		{"min-ready", baseAdvisoriesParallelismFlow, "min-ready: 4", "positive"},
 		{"max-active", baseAdvisoriesParallelismFlow, "max-active: 1", "non-negative"},
 		{"min-waiters", baseAdvisoriesSharedFlow, "min-waiters: 3", "positive"},
+		{"max-units", baseAdvisoriesDependencyChainFlow, "max-units: 3", "positive"},
 	} {
 		field := field
 		for _, tc := range []struct {
@@ -367,6 +478,14 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state: []\nadvisories:\n  - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}\n  - {check: parallelism, min-ready: 5, max-active: 1, min-age: 1h}\n",
 		wantLineMarker: "  - {check: parallelism, min-ready: 5, max-active: 1, min-age: 1h}",
+		want:           []string{"duplicate advisories rule: both rules have the same check name", "the previous one is on line 6"},
+	})
+	add(invalidCase{
+		name:           "duplicate dependency-chain check",
+		base:           baseAllEmpty,
+		old:            "issue-state: []\n",
+		new:            "issue-state: []\nadvisories:\n  - {check: dependency-chain, max-units: 3}\n  - {check: dependency-chain, max-units: 5}\n",
+		wantLineMarker: "  - {check: dependency-chain, max-units: 5}",
 		want:           []string{"duplicate advisories rule: both rules have the same check name", "the previous one is on line 6"},
 	})
 	add(invalidCase{

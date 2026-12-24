@@ -923,7 +923,7 @@ func TestRulesFileContentRejectsInvalidAdvisories(t *testing.T) {
 			"unknown check",
 			"check: task-closeout",
 			"check: task-close",
-			[]string{"key 'check' value 'task-close' is unknown", "parallelism, shared-prerequisite or task-closeout"},
+			[]string{"key 'check' value 'task-close' is unknown", "parallelism, shared-prerequisite, task-closeout or dependency-chain"},
 		},
 		{
 			"duplicate check",
