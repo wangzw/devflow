@@ -199,8 +199,22 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	writeTime := h.Clock().Now().UTC()
 
 	db := h.DB()
+	withoutDeliveredAt := func(rows []notifyStateRow) []notifyStateRow {
+		out := make([]notifyStateRow, len(rows))
+		for i, row := range rows {
+			cloned := make(notifyStateRow, len(row))
+			for key, value := range row {
+				if key == "delivered_at" {
+					continue
+				}
+				cloned[key] = value
+			}
+			out[i] = cloned
+		}
+		return out
+	}
 	readsBefore := notifyStateTableRows(t, db, "notify_reads", "session_id")
-	recipientsBefore := notifyStateTableRows(t, db, "notification_recipients", "session_id, number")
+	recipientsBefore := withoutDeliveredAt(notifyStateTableRows(t, db, "notification_recipients", "session_id, number"))
 	notificationsBefore := notifyStateTableRows(t, db, "notifications", "number")
 	if len(readsBefore) == 0 {
 		t.Fatal("prepared notify_reads is empty")
@@ -238,7 +252,7 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 		t.Fatalf("prepared unqueried notification %d delivered_at = %v, want NULL", freshNumber, got)
 	}
 
-	sub, _ := subscribe(t, engineer, notifyStreamRequest(cursorString("0")))
+	sub, stop := subscribe(t, engineer, notifyStreamRequest(cursorString("0")))
 	reader := newSubscriptionReader(t, sub)
 	active := reader.requireActive(t, subscriptionReadTimeout)
 	if active.Cursor != "0" || active.Truncated {
@@ -249,9 +263,10 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	if !slices.Equal(numbers, []int64{deliveredNumber, freshNumber}) {
 		t.Fatalf("pushed event numbers = %v, want [%d %d]", numbers, deliveredNumber, freshNumber)
 	}
+	waitNotificationDeliveredAt(t, h, recipient, freshNumber)
 
 	readsAfter := notifyStateTableRows(t, db, "notify_reads", "session_id")
-	recipientsAfter := notifyStateTableRows(t, db, "notification_recipients", "session_id, number")
+	recipientsAfter := withoutDeliveredAt(notifyStateTableRows(t, db, "notification_recipients", "session_id, number"))
 	notificationsAfter := notifyStateTableRows(t, db, "notifications", "number")
 	if !reflect.DeepEqual(readsAfter, readsBefore) {
 		t.Errorf("subscription open/push changed notify_reads:\nbefore %+v\nafter  %+v", readsBefore, readsAfter)
@@ -268,6 +283,7 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	if got := readDeliveredAt(deliveredNumber); got == nil || !got.Equal(queryTime) {
 		t.Errorf("subscription open/push changed notification %d delivered_at = %v, want query time %v", deliveredNumber, got, queryTime)
 	}
+	stopSubscriptionAndWait(t, h, stop)
 }
 
 func TestNotifyEventOpenRejections(t *testing.T) {
