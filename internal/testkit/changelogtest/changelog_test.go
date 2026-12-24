@@ -1,10 +1,12 @@
 package changelogtest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,8 +15,11 @@ import (
 
 	"github.com/vislake/speed/pkg/changelog"
 	changelogdb "github.com/vislake/speed/pkg/changelog/db"
+	"github.com/vislake/speed/pkg/config"
+	jsonformat "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
+	"github.com/vislake/speed/pkg/db/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -102,9 +107,10 @@ func TestStartResolvesCapabilities(t *testing.T) {
 		t.Errorf("db_migrations rows for changelog.db/0001_changelog.sql = %d, want 1", got)
 	}
 
-	if err := assembly.DB.Transaction(func(tx *gorm.DB) error {
+	err = assembly.DB.Transaction(func(tx *gorm.DB) error {
 		return assembly.Starter.StartAfter(tx, continuedStream, 10)
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("StartAfter on %q: %v", continuedStream, err)
 	}
 	latest, err = assembly.Log.Latest(assembly.DB, continuedStream)
@@ -123,11 +129,12 @@ func TestStartResolvesCapabilities(t *testing.T) {
 			continuedStream, len(page.Entries), page.Next, page.Floor, page.More)
 	}
 	var continuedPosition int64
-	if err := assembly.DB.Transaction(func(tx *gorm.DB) error {
-		var err error
-		continuedPosition, err = assembly.Log.Append(tx, continuedStream, changelog.Record{Kind: "test.continued"})
-		return err
-	}); err != nil {
+	err = assembly.DB.Transaction(func(tx *gorm.DB) error {
+		var appendErr error
+		continuedPosition, appendErr = assembly.Log.Append(tx, continuedStream, changelog.Record{Kind: "test.continued"})
+		return appendErr
+	})
+	if err != nil {
 		t.Fatalf("appending after StartAfter on %q: %v", continuedStream, err)
 	}
 	if continuedPosition != 11 {
@@ -240,16 +247,147 @@ func TestStartFailsOnStreamErrors(t *testing.T) {
 	}
 
 	t.Run("no drive remains", func(t *testing.T) {
+		baseline := runtime.NumGoroutine()
 		assembly, stop, err := start(t, Options{},
-			[]core.Module{Streams(changelog.Stream{Name: "test.events"})})
+			[]core.Module{Streams(
+				changelog.Stream{Name: "test.duplicate"},
+				changelog.Stream{Name: "test.duplicate"},
+			)})
+		if err == nil {
+			if stop != nil {
+				if stopErr := stop(); stopErr != nil {
+					t.Errorf("stopping a wrongly accepted assembly: %v", stopErr)
+				}
+			}
+			t.Fatal("start accepted duplicate stream declarations")
+		}
+		if !errors.Is(err, changelogdb.ErrDuplicateStream) {
+			t.Errorf("start error = %v, want an error wrapping %v", err, changelogdb.ErrDuplicateStream)
+		}
+		if assembly != nil {
+			t.Errorf("start returned an assembly with error %v", err)
+		}
+		if stop != nil {
+			t.Error("start returned a stop function alongside an error")
+		}
+		waitForDriveExit(t)
+		waitForGoroutinesAtMost(t, baseline)
+	})
+}
+
+const driveGoroutineMarker = "changelogtest.start.func1"
+
+func waitForDriveExit(t *testing.T) {
+	t.Helper()
+	for range 10000 {
+		if !bytes.Contains(goroutineStacks(), []byte(driveGoroutineMarker)) {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("goroutine %s remained after start returned", driveGoroutineMarker)
+}
+
+func waitForGoroutinesAtMost(t *testing.T, want int) {
+	t.Helper()
+	for range 10000 {
+		if got := runtime.NumGoroutine(); got <= want {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("goroutines = %d, want at most %d", runtime.NumGoroutine(), want)
+}
+
+func goroutineStacks() []byte {
+	size := 64 << 10
+	for {
+		buf := make([]byte, size)
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return buf[:n]
+		}
+		size *= 2
+	}
+}
+
+// TestValidateModules checks that caller modules with reserved, empty or
+// duplicate names are rejected before the assembly is built.
+func TestValidateModules(t *testing.T) {
+	reserved := []string{
+		config.ModuleName,
+		jsonformat.ModuleName,
+		sqlite.ModuleName,
+		changelogdb.ModuleName,
+		configSourceModuleName,
+	}
+	for _, name := range reserved {
+		err := validateModules([]core.Module{{Name: name}})
+		if err == nil {
+			t.Errorf("validateModules accepted reserved module name %q", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "reserved") || !strings.Contains(err.Error(), name) {
+			t.Errorf("validateModules error for reserved name %q = %v, want it to name the reserved module", name, err)
+		}
+	}
+
+	err := validateModules([]core.Module{{Name: "test.duplicate"}, {Name: "test.duplicate"}})
+	if err == nil {
+		t.Fatal("validateModules accepted duplicate module names")
+	}
+	if !strings.Contains(err.Error(), "duplicate") || !strings.Contains(err.Error(), "test.duplicate") {
+		t.Errorf("validateModules error for duplicate names = %v, want it to name the duplicate module", err)
+	}
+
+	if err := validateModules([]core.Module{{Name: ""}}); err == nil {
+		t.Error("validateModules accepted an empty module name")
+	}
+	if err := validateModules([]core.Module{{Name: "test.first"}, {Name: "test.second"}}); err != nil {
+		t.Errorf("validateModules rejected distinct caller module names: %v", err)
+	}
+}
+
+// TestStartWithKeepsAssemblyDSN checks that Options.DBItems cannot override the
+// dsn the assembly sets for its temporary database.
+func TestStartWithKeepsAssemblyDSN(t *testing.T) {
+	t.Run("config document", func(t *testing.T) {
+		document, err := configDocument(Options{DBItems: map[string]any{
+			"dsn":            "file:/forbidden.db",
+			"max-open-conns": 7,
+		}}, "assembly-dsn")
 		if err != nil {
-			t.Fatalf("start after failed stream declarations: %v", err)
+			t.Fatalf("configDocument: %v", err)
 		}
-		if assembly == nil || stop == nil {
-			t.Fatal("start returned an incomplete handle for a valid assembly")
+		var decoded struct {
+			DB struct {
+				SQLite map[string]any `json:"sqlite"`
+			} `json:"db"`
 		}
-		if err := stop(); err != nil {
-			t.Fatalf("stopping the follow-up assembly: %v", err)
+		if err := json.Unmarshal(document, &decoded); err != nil {
+			t.Fatalf("decoding the configuration document: %v", err)
+		}
+		if got := decoded.DB.SQLite["dsn"]; got != "assembly-dsn" {
+			t.Errorf("db.sqlite.dsn = %v, want assembly-dsn", got)
+		}
+		if got := decoded.DB.SQLite["max-open-conns"]; got != float64(7) {
+			t.Errorf("db.sqlite.max-open-conns = %v, want 7", got)
+		}
+	})
+
+	t.Run("start ignores overriding dsn", func(t *testing.T) {
+		unusablePath := t.TempDir()
+		assembly := StartWith(t, Options{DBItems: map[string]any{"dsn": unusablePath}},
+			Streams(changelog.Stream{Name: "test.events"}))
+		if assembly == nil || assembly.DB == nil || assembly.Log == nil {
+			t.Fatal("StartWith with an overriding dsn returned an incomplete assembly")
+		}
+		latest, err := assembly.Log.Latest(assembly.DB, "test.events")
+		if err != nil {
+			t.Fatalf("Latest on the assembly database: %v", err)
+		}
+		if latest != 0 {
+			t.Errorf("Latest of empty stream = %d, want 0", latest)
 		}
 	})
 }
