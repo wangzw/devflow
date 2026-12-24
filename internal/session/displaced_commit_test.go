@@ -494,6 +494,87 @@ func TestSessionDisplacedRollbackLeavesTable(t *testing.T) {
 	})
 }
 
+// TestSessionDisplacedCommitLeavesUnrelatedKey checks that a successful commit only changes the displaced and request keys, leaving an unrelated key open.
+func TestSessionDisplacedCommitLeavesUnrelatedKey(t *testing.T) {
+	t.Parallel()
+
+	assertUnrelatedUntouched := func(t *testing.T, f *serviceFixture, ch <-chan struct{}) {
+		t.Helper()
+		assertChannelOpen(t, ch)
+		view, ok := displacedViewOf(f.svc, "unrelated-key")
+		if !ok || view.ch != ch || view.holders != 1 || view.closed {
+			t.Fatalf("unrelated entry after commit = %+v (found %v)", view, ok)
+		}
+	}
+
+	t.Run("fresh registration keeps unrelated key open", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		unrelatedCh, unrelatedRelease := f.svc.Displaced(displacedCallCtx("unrelated-key"))
+		res, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{Key: "new-key"})
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		if res.RequestKey != "new-key" || res.Displaced != "" {
+			t.Fatalf("claimed = %+v", res)
+		}
+		assertUnrelatedUntouched(t, f, unrelatedCh)
+		unrelatedRelease()
+		if displacedTableSize(f.svc) != 0 {
+			t.Fatal("table not empty after releasing unrelated key")
+		}
+	})
+
+	t.Run("takeover register keeps unrelated key open", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "old-key", registeredAt: claimSeedAt})
+		oldCh, oldRelease := f.svc.Displaced(displacedCallCtx("old-key"))
+		unrelatedCh, unrelatedRelease := f.svc.Displaced(displacedCallCtx("unrelated-key"))
+		res, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{Key: "new-key", Takeover: true})
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		if res.RequestKey != "new-key" || res.Displaced != "old-key" {
+			t.Fatalf("claimed = %+v", res)
+		}
+		assertChannelClosed(t, oldCh)
+		assertUnrelatedUntouched(t, f, unrelatedCh)
+		if _, ok := displacedViewOf(f.svc, "new-key"); ok {
+			t.Fatal("request key created a table entry")
+		}
+		oldRelease()
+		assertUnrelatedUntouched(t, f, unrelatedCh)
+		unrelatedRelease()
+		if displacedTableSize(f.svc) != 0 {
+			t.Fatal("table not empty after releasing all keys")
+		}
+	})
+
+	t.Run("rename reconnect keeps unrelated key open", func(t *testing.T) {
+		f := newClaimFixture(t, claimTestStart)
+		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "old-key", registeredAt: claimSeedAt})
+		oldCh, oldRelease := f.svc.Displaced(displacedCallCtx("old-key"))
+		unrelatedCh, unrelatedRelease := f.svc.Displaced(displacedCallCtx("unrelated-key"))
+		res, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{Key: "new-key"})
+		if err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if res.RequestKey != "new-key" || res.Displaced != "old-key" {
+			t.Fatalf("claimed = %+v", res)
+		}
+		assertChannelClosed(t, oldCh)
+		assertUnrelatedUntouched(t, f, unrelatedCh)
+		if _, ok := displacedViewOf(f.svc, "new-key"); ok {
+			t.Fatal("request key created a table entry")
+		}
+		oldRelease()
+		assertUnrelatedUntouched(t, f, unrelatedCh)
+		unrelatedRelease()
+		if displacedTableSize(f.svc) != 0 {
+			t.Fatal("table not empty after releasing all keys")
+		}
+	})
+}
+
 // TestSessionDisplacedCommitConcurrent checks concurrent commits, acquires and releases under the race detector.
 func TestSessionDisplacedCommitConcurrent(t *testing.T) {
 	t.Parallel()
