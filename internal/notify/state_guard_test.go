@@ -19,7 +19,6 @@ import (
 	"github.com/vislake/speed/pkg/mcp"
 	"github.com/vislake/speed/pkg/mcp/events"
 	"github.com/vislake/speed/pkg/mcp/eventsclient"
-	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
@@ -131,13 +130,14 @@ func stateGuardEventsModule(source events.Source) core.Module {
 func withStateGuardHTTPAssembly(
 	t *testing.T,
 	clk *testclock.Clock,
-	handle *gorm.DB,
+	assembly *notifyAssembly,
 	sess *fakeSession,
 	peer *fakePeers,
 	source *stateGuardTestSource,
 	action func(address string, dispatcher speedhttp.Dispatcher),
 ) {
 	t.Helper()
+	handle := assembly.DB
 	reg := core.New()
 	reg.Register(config.Module())
 	reg.Register(cfgjson.Module())
@@ -147,9 +147,11 @@ func withStateGuardHTTPAssembly(
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), &fakeExternal{}))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), sess))
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
+	registerChangelogProviders(reg, assembly)
 	participants := []string{
 		ModuleName, speedhttp.ModuleName, mcp.ModuleName,
 		"test-db", "test-external", "test-session", "test-ledger",
+		"test-changelog",
 		"events-tool-config", stateGuardEventsModuleName,
 	}
 	if peer != nil {
@@ -205,7 +207,7 @@ func TestNotifyStateGuardFoundByMCPInit(t *testing.T) {
 	f.setCaller(7, "engineer-1")
 	source := newStateGuardTestSource()
 
-	withStateGuardHTTPAssembly(t, f.clock, f.db, f.session, nil, source, func(_ string, dispatcher speedhttp.Dispatcher) {
+	withStateGuardHTTPAssembly(t, f.clock, f.assembly, f.session, nil, source, func(_ string, dispatcher speedhttp.Dispatcher) {
 		listResponse := eventsToolMCPRPC(t, dispatcher, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -259,7 +261,7 @@ func TestNotifyStateGuardReplayResponses(t *testing.T) {
 	}
 	source := newStateGuardTestSource()
 
-	withStateGuardHTTPAssembly(t, f.clock, f.db, f.session, peer, source, func(address string, _ speedhttp.Dispatcher) {
+	withStateGuardHTTPAssembly(t, f.clock, f.assembly, f.session, peer, source, func(address string, _ speedhttp.Dispatcher) {
 		endpoint := "http://" + address + "/mcp"
 		currentClient := &eventsclient.Client{
 			URL:    endpoint,

@@ -161,7 +161,7 @@ func TestNotifyStateHandler(t *testing.T) {
 				t.Errorf("output on error = %+v, want zero", out)
 			}
 
-			withEventsToolHTTPAssembly(t, f.clock, f.db, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
+			withEventsToolHTTPAssembly(t, f.clock, f.assembly, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
 				status, body := eventsToolDispatch(t, dispatcher, http.MethodGet, stateRoutePath, nil, nil)
 				if status != tc.wantStatus {
 					t.Fatalf("GET %s answered %d, want %d; body %s", stateRoutePath, status, tc.wantStatus, body)
