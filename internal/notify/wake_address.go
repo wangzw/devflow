@@ -144,7 +144,7 @@ func (a *wakeAddressState) hasActiveListing() bool {
 }
 
 func (a *wakeAddressState) listAfterRegistration(ctx context.Context) error {
-	listing, err := a.list(ctx, true)
+	listing, err := a.list(ctx, true, nil)
 	if listing.attempted {
 		a.reportUnbound(ctx, listing.unbound)
 	}
@@ -152,7 +152,7 @@ func (a *wakeAddressState) listAfterRegistration(ctx context.Context) error {
 }
 
 func (a *wakeAddressState) listBeforeSend(ctx context.Context) bool {
-	listing, _ := a.list(ctx, false)
+	listing, _ := a.list(ctx, false, nil)
 	if listing.attempted {
 		a.reportUnbound(ctx, listing.unbound)
 	}
@@ -160,7 +160,7 @@ func (a *wakeAddressState) listBeforeSend(ctx context.Context) bool {
 }
 
 func (a *wakeAddressState) listAfterSendError(ctx context.Context) bool {
-	listing, _ := a.list(ctx, false)
+	listing, _ := a.list(ctx, false, nil)
 	if listing.attempted {
 		a.reportUnbound(ctx, listing.unbound)
 	}
@@ -200,14 +200,11 @@ func (a *wakeAddressState) recoverAfterQuery(ctx context.Context, check wakeQuer
 	if !check.List {
 		return nil
 	}
-	listing, err := a.list(ctx, false)
-	if len(listing.unbound) > 0 {
-		a.queueUnbound(listing.unbound)
-	}
+	_, err := a.list(ctx, false, a.queueUnbound)
 	return err
 }
 
-func (a *wakeAddressState) list(ctx context.Context, postRegistration bool) (wakeListing, error) {
+func (a *wakeAddressState) list(ctx context.Context, postRegistration bool, handoff func([]string)) (wakeListing, error) {
 	if a.peers == nil {
 		return wakeListing{}, nil
 	}
@@ -250,7 +247,11 @@ func (a *wakeAddressState) list(ctx context.Context, postRegistration bool) (wak
 		a.logger.Error("notify: peers topic bound addresses failed")
 		return wakeListing{attempted: true}, err
 	}
-	return wakeListing{attempted: true, unbound: unboundAddresses(members, bound)}, nil
+	unbound := unboundAddresses(members, bound)
+	if handoff != nil && len(unbound) > 0 {
+		handoff(unbound)
+	}
+	return wakeListing{attempted: true, unbound: unbound}, nil
 }
 
 func (a *wakeAddressState) savedAddresses(ctx context.Context) (map[session.SessionID]string, error) {
