@@ -610,16 +610,6 @@ func arWaitTargetChangedNotification(w *evals.World, min int) {
 }
 
 //nolint:unused // Kept for engineer_land scenarios until their migration.
-func arFindTrainEvent(events landTrainEvents, eventType string, segmentID int64) (landTrainEvent, bool) {
-	for _, ev := range events.Events {
-		if ev.Type == eventType && (segmentID == 0 || ev.SegmentID == segmentID) {
-			return ev, true
-		}
-	}
-	return landTrainEvent{}, false
-}
-
-//nolint:unused // Kept for engineer_land scenarios until their migration.
 func arHasTrainEvent(rec evals.Record, eventType string, segmentID int64) bool {
 	for _, a := range rec.Actions {
 		if a.Kind != evals.KindTrain || !a.OK {
@@ -852,26 +842,6 @@ func arWaitTestedTrainChecking(w *evals.World) {
 		}
 		return false
 	})
-}
-
-func arStartUnit(w *evals.World, arch, eng *testkit.FakeSession, issue int, engineer, branch string) {
-	ref := fmt.Sprintf("#%d", issue)
-	declared := landWorkItemCount(arch, ref)
-	if declared == 0 {
-		declared = 1
-	}
-	landRecord(arch, []string{ref}, "dispatched", map[string]any{
-		"assignee": w.Name(engineer),
-		"reason":   fmt.Sprintf("Dispatch unit #%d for implementation.", issue),
-		"metrics": []map[string]any{
-			{"name": "plan-declared-items", "value": declared},
-			{"name": "plan-code-lines", "value": 10},
-			{"name": "plan-files", "value": 1},
-			{"name": "plan-review-lines", "value": 0},
-		},
-	})
-	landRecord(eng, []string{ref}, "started", map[string]any{"branch": branch})
-	landIssueLabels(w, issue, "in-progress")
 }
 
 func arPrepareManualTrainWorld(w *evals.World) {
@@ -1191,9 +1161,9 @@ func arWaitNoAnomaly(w *evals.World, session, kind string, issue int, what strin
 	})
 }
 
-// arConfigureCustomSameChangeRules enables the optional same-change check for
-// the approval-reuse scenarios that exercise custom rules.
-func arConfigureCustomSameChangeRules(w *evals.World) {
+// arConfigureRules copies the rules file and edits the copy for the current
+// approval-reuse scenario.
+func arConfigureRules(w *evals.World, edit func(map[string]any)) {
 	w.Project(landProject)
 	w.ShortenLimit("target-ci-failed", "", []string{"target-ci-recovered"}, "owner", 24*time.Hour)
 	w.Settle()
@@ -1206,23 +1176,7 @@ func arConfigureCustomSameChangeRules(w *evals.World) {
 	if decodeErr := yaml.Unmarshal(data, &doc); decodeErr != nil {
 		panic(fmt.Sprintf("evals scenario: decoding rules copy %s: %v", path, decodeErr))
 	}
-	previous, ok := doc["previous"].([]any)
-	if !ok {
-		panic(fmt.Sprintf("evals scenario: rules copy %s has no previous list", path))
-	}
-	found := false
-	for _, raw := range previous {
-		rule, ok := raw.(map[string]any)
-		if !ok || fmt.Sprint(rule["event"]) != "boarded" {
-			continue
-		}
-		rule["same-change"] = "approved"
-		found = true
-		break
-	}
-	if !found {
-		panic(fmt.Sprintf("evals scenario: rules copy %s has no boarded rule", path))
-	}
+	edit(doc)
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		panic(fmt.Sprintf("evals scenario: encoding rules copy %s: %v", path, err))
@@ -1232,6 +1186,64 @@ func arConfigureCustomSameChangeRules(w *evals.World) {
 	}
 	w.Restart()
 	w.Settle()
+}
+
+// arConfigureCustomSameChangeRules enables the optional same-change check for
+// the approval-reuse scenarios that exercise custom rules.
+func arConfigureCustomSameChangeRules(w *evals.World) {
+	arConfigureRules(w, func(doc map[string]any) {
+		previous, ok := doc["previous"].([]any)
+		if !ok {
+			panic("evals scenario: rules copy has no previous list")
+		}
+		found := false
+		for _, raw := range previous {
+			rule, ok := raw.(map[string]any)
+			if !ok || fmt.Sprint(rule["event"]) != "boarded" {
+				continue
+			}
+			rule["same-change"] = "approved"
+			found = true
+			break
+		}
+		if !found {
+			panic("evals scenario: rules copy has no boarded rule")
+		}
+	})
+}
+
+// arConfigureApprovalRules keeps the approval-reuse scenarios focused on
+// approval reuse rather than plan-size reporting, matching the base records.
+func arConfigureApprovalRules(w *evals.World) {
+	arConfigureRules(w, func(doc map[string]any) {
+		content, ok := doc["content"].([]any)
+		if !ok {
+			panic("evals scenario: rules copy has no content list")
+		}
+		removed := false
+		for _, raw := range content {
+			rule, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			require, ok := rule["require"].([]any)
+			if !ok {
+				continue
+			}
+			kept := make([]any, 0, len(require))
+			for _, item := range require {
+				if fmt.Sprint(item) == "plan-review-lines" {
+					removed = true
+					continue
+				}
+				kept = append(kept, item)
+			}
+			rule["require"] = kept
+		}
+		if !removed {
+			panic("evals scenario: rules copy has no plan-review-lines requirement")
+		}
+	})
 }
 
 func arRulesCopyPath(w *evals.World) string {

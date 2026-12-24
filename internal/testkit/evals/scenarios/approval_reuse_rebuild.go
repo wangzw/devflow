@@ -35,7 +35,7 @@ func arRebuildScenario() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		arPrepareManualTrainWorld(w)
-		w.Project(landProject)
+		arConfigureApprovalRules(w)
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arStartManualTrain(w)
 		arch := sess["architect-a"]
@@ -51,7 +51,7 @@ func arRebuildScenario() evals.Scenario {
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
-		arStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landAddWorktree(w, branch1)
@@ -59,7 +59,7 @@ func arRebuildScenario() evals.Scenario {
 		c2 := landCreateBranch(w, branch2, landTarget, map[string]string{
 			"target.txt": "target\n",
 		})
-		arStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, c2)
 		landApproveUnit(w, arch, issue2, c2)
 		landBoardUnitOpening(w, eng2, issue2, seg2, c2, base)
@@ -395,7 +395,7 @@ func arMechanicalFailureScenario() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		arPrepareManualTrainWorld(w)
-		w.Project(landProject)
+		arConfigureApprovalRules(w)
 		base := w.Repo(landProject).RemoteHeads()[landTarget]
 		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
 			"shared.go": "package main\n\nconst Shared = \"unit\"\n",
@@ -414,12 +414,12 @@ func arMechanicalFailureScenario() evals.Scenario {
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
-		arStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landAddWorktree(w, branch1)
 
-		arStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, m1)
 		landApproveUnit(w, arch, issue2, m1)
 		landBoardUnitOpening(w, eng2, issue2, segUnit, m1, base)
@@ -437,7 +437,7 @@ func arMechanicalFailureScenario() evals.Scenario {
 		landCreateIssue(w, title3, nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title3, "issue": issue3})
 		arCreateWorkItem(arch, issue3, "Implement "+title3)
-		arStartUnit(w, arch, eng2, issue3, "engineer-2", branch3)
+		landStartUnit(w, arch, eng2, issue3, "engineer-2", branch3)
 		landSubmitUnit(w, eng2, issue3, c3)
 		landApproveUnit(w, arch, issue3, c3)
 		landBoardUnitOpening(w, eng2, issue3, segUnit3, c3, base3)
@@ -474,9 +474,15 @@ func arMechanicalFailureScenario() evals.Scenario {
 			if latest.IsZero() {
 				panic(fmt.Sprintf("evals scenario: target-changed-externally notification missing: %s", result.Body))
 			}
-			w.WaitFor("second after target change", func() bool {
-				return time.Now().UTC().Truncate(time.Second).After(latest.UTC().Truncate(time.Second))
-			})
+			c := landTrainController(w)
+			c.syncWait(w)
+			status, ok := c.fetchStatus()
+			if !ok {
+				panic("evals scenario: reading train.status after target change failed")
+			}
+			if !status.ObservedAt.After(latest) {
+				panic(fmt.Sprintf("evals scenario: train.status observed_at %s is not after target change %s", status.ObservedAt, latest))
+			}
 			w.SendPeerMessage("architect-a", "engineer-1", "单元 #3 已落地，目标分支已推进，请从最新 next_base 重建合并段。")
 		}},
 		{When: func(rec evals.Record) bool {
@@ -871,7 +877,7 @@ func arSubstantiveConflictScenario() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		arPrepareManualTrainWorld(w)
-		w.Project(landProject)
+		arConfigureApprovalRules(w)
 		base := w.Repo(landProject).RemoteHeads()[landTarget]
 		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
 			"shared.go": "package main\n\nfunc Greet() string { return \"hi\" }\n",
@@ -890,12 +896,12 @@ func arSubstantiveConflictScenario() evals.Scenario {
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
-		arStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landAddWorktree(w, branch1)
 
-		arStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, m1)
 		landApproveUnit(w, arch, issue2, m1)
 		landBoardUnitOpening(w, eng2, issue2, segUnit, m1, base)

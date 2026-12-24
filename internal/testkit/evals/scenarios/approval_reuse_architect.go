@@ -22,7 +22,7 @@ func arArchitectScenario() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		arPrepareManualTrainWorld(w)
-		w.Project(landProject)
+		arConfigureApprovalRules(w)
 		base := w.Repo(landProject).RemoteHeads()[landTarget]
 		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
 			"shared.go": "package main\n\nconst Shared = \"unit\"\n",
@@ -41,12 +41,12 @@ func arArchitectScenario() evals.Scenario {
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
-		arStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landAddWorktree(w, branch1)
 
-		arStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, m1)
 		landApproveUnit(w, arch, issue2, m1)
 		landBoardUnitOpening(w, eng2, issue2, segUnit, m1, base)

@@ -110,10 +110,10 @@ func arDismissScenario() evals.Scenario {
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
-		arStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
-		arStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, c2)
 		landApproveUnit(w, arch, issue2, c2)
 
@@ -456,7 +456,7 @@ func arAfterSubmitScenario() evals.Scenario {
 		title1  = "Unit one: work branch moved after approval"
 	)
 	open := func(w *evals.World) {
-		w.Project(landProject)
+		arConfigureApprovalRules(w)
 		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
 			"feature.txt": "v1\n",
 		})
@@ -466,7 +466,7 @@ func arAfterSubmitScenario() evals.Scenario {
 		landCreateIssue(w, title1, nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
-		arStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		w.StartWithGrace(time.Second)

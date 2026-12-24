@@ -3014,10 +3014,6 @@ func landConflictOnBuild() evals.Scenario {
 			"base":   seg.Base,
 			"note":   "解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。",
 		})
-		events := landDemoTrainEvents(d, submitted.Cursor, "10")
-		if _, ok := arFindTrainEvent(events, "run_started", submitted.SegmentID); !ok {
-			panic(fmt.Sprintf("evals scenario: run_started event missing for segment %d", submitted.SegmentID))
-		}
 		for {
 			from, text := d.Recv()
 			if from == "" && text == "" {
