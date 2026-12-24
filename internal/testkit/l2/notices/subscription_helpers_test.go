@@ -2,22 +2,30 @@ package notices
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	speeddb "github.com/vislake/speed/pkg/db"
 	"github.com/vislake/speed/pkg/mcp/eventsclient"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit"
@@ -547,4 +555,441 @@ func requireNoDBConditionErrors(t *testing.T, obs subscriptionObservation) {
 	if obs.ended != nil {
 		t.Fatalf("subscription ended unexpectedly: %v", obs.ended)
 	}
+}
+
+func (r *subscriptionReader) awaitTerminated(t *testing.T, timeout time.Duration) eventsclient.Terminated {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out at %s waiting for Terminated", deadline.Format(time.RFC3339Nano))
+		}
+		frame, arrived, err := r.nextWithin(time.Until(deadline))
+		if err != nil {
+			t.Fatalf("reading frames while waiting for Terminated: %v", err)
+		}
+		if !arrived {
+			t.Fatalf("timed out at %s waiting for Terminated", deadline.Format(time.RFC3339Nano))
+		}
+		switch f := frame.(type) {
+		case eventsclient.Terminated:
+			return f
+		case eventsclient.Heartbeat:
+			continue
+		case eventsclient.Active:
+			continue
+		case eventsclient.Event:
+			t.Fatalf("received Event %q while waiting for Terminated", f.ID)
+		case eventsclient.StreamError:
+			t.Fatalf("received StreamError while waiting for Terminated: %+v", f)
+		case eventsclient.Final:
+			t.Fatalf("subscription ended %+v while waiting for Terminated", f)
+		default:
+			t.Fatalf("unexpected frame %T while waiting for Terminated", frame)
+		}
+	}
+}
+
+func requireTakenOverTerminated(t *testing.T, terminated eventsclient.Terminated) {
+	t.Helper()
+	if terminated.Code != eventsclient.CodeForbidden {
+		t.Fatalf("Terminated code = %d, want %d (-32024); message %q data %s",
+			terminated.Code, eventsclient.CodeForbidden, terminated.Message, terminated.Data)
+	}
+	if len(terminated.Data) == 0 {
+		t.Fatal("Terminated has no data")
+	}
+	var data struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(terminated.Data, &data); err != nil {
+		t.Fatalf("decoding Terminated data %s: %v", terminated.Data, err)
+	}
+	if data.Reason != "urn:devflow:taken-over" {
+		t.Fatalf("Terminated data reason = %q, want urn:devflow:taken-over; data %s", data.Reason, terminated.Data)
+	}
+}
+
+func requireTakenOverSubscriptionOpen(t *testing.T, s *testkit.FakeSession) *eventsclient.RPCError {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), subscriptionReadTimeout)
+	defer cancel()
+	sub, err := s.Subscribe(ctx, notifyStreamRequest(cursorString("0")))
+	if sub != nil {
+		_ = sub.Close()
+		t.Fatalf("Subscribe on taken-over key returned non-nil subscription with error %v", err)
+	}
+	var rpcErr *eventsclient.RPCError
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("Subscribe on taken-over key error = %T %v, want *eventsclient.RPCError", err, err)
+	}
+	var httpErr *eventsclient.HTTPError
+	if errors.As(err, &httpErr) {
+		t.Fatalf("Subscribe on taken-over key error = %T, want only *eventsclient.RPCError", err)
+	}
+	if rpcErr.Code != eventsclient.CodeForbidden {
+		t.Fatalf("Subscribe on taken-over key code = %d, want %d (-32024); error %v",
+			rpcErr.Code, eventsclient.CodeForbidden, rpcErr)
+	}
+	if len(rpcErr.Data) == 0 {
+		t.Fatal("Subscribe on taken-over key error has no data")
+	}
+	var data struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+		t.Fatalf("decoding taken-over RPCError data %s: %v", rpcErr.Data, err)
+	}
+	if data.Reason != "urn:devflow:taken-over" {
+		t.Fatalf("Subscribe on taken-over key reason = %q, want urn:devflow:taken-over; data %s",
+			data.Reason, rpcErr.Data)
+	}
+	return rpcErr
+}
+
+func latestNotificationNumber(t *testing.T, h *testkit.Harness) int64 {
+	t.Helper()
+	var rows []struct {
+		Number int64 `gorm:"column:number"`
+	}
+	if err := h.DB().Raw(`SELECT number FROM notifications ORDER BY number DESC LIMIT 1`).Scan(&rows).Error; err != nil {
+		t.Fatalf("reading latest notification number: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Number <= 0 {
+		t.Fatalf("latest notification rows = %+v, want one positive number", rows)
+	}
+	return rows[0].Number
+}
+
+func waitNotificationDeliveredAt(t *testing.T, h *testkit.Harness, recipient string, number int64) *time.Time {
+	t.Helper()
+	h.WaitFor(fmt.Sprintf("delivered_at for notification %d", number), func() bool {
+		return notificationDeliveredAt(t, h, recipient, number) != nil
+	})
+	delivered := notificationDeliveredAt(t, h, recipient, number)
+	if delivered == nil {
+		t.Fatalf("delivered_at for notification %d = NULL, want a time", number)
+	}
+	return delivered
+}
+
+type recordedMetricCall struct {
+	name    string
+	labels  metrics.Labels
+	seconds float64
+}
+
+type subscriptionMetricRecorder struct {
+	mu      sync.Mutex
+	samples []recordedMetricCall
+}
+
+func (r *subscriptionMetricRecorder) RecordHistogram(name string, labels metrics.Labels, seconds float64) {
+	cloned := make(metrics.Labels, len(labels))
+	for key, value := range labels {
+		cloned[key] = value
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.samples = append(r.samples, recordedMetricCall{name: name, labels: cloned, seconds: seconds})
+}
+
+func (r *subscriptionMetricRecorder) snapshot() []recordedMetricCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.samples)
+}
+
+func (r *subscriptionMetricRecorder) deliverySamples() []recordedMetricCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]recordedMetricCall, 0)
+	for _, sample := range r.samples {
+		if sample.name == deliveryMetricsName {
+			out = append(out, sample)
+		}
+	}
+	return out
+}
+
+func deliverySamplesByChannel(samples []recordedMetricCall, channel string) []recordedMetricCall {
+	out := make([]recordedMetricCall, 0)
+	for _, sample := range samples {
+		if sample.name == deliveryMetricsName && sample.labels["channel"] == channel {
+			out = append(out, sample)
+		}
+	}
+	return out
+}
+
+func waitDeliverySampleCount(t *testing.T, h *testkit.Harness, recorder *subscriptionMetricRecorder,
+	channel string, want int,
+) []recordedMetricCall {
+	t.Helper()
+	h.WaitFor(fmt.Sprintf("%d delivery samples on channel %q", want, channel), func() bool {
+		return len(deliverySamplesByChannel(recorder.snapshot(), channel)) == want
+	})
+	got := deliverySamplesByChannel(recorder.snapshot(), channel)
+	if len(got) != want {
+		t.Fatalf("delivery samples on channel %q = %d, want %d: %+v", channel, len(got), want, got)
+	}
+	return got
+}
+
+func requireDeliveryMetricLabels(t *testing.T, call recordedMetricCall, project, channel string) {
+	t.Helper()
+	if call.name != deliveryMetricsName {
+		t.Fatalf("metric name = %q, want %q", call.name, deliveryMetricsName)
+	}
+	want := map[string]string{"project": project, "channel": channel}
+	if !reflect.DeepEqual(call.labels, want) {
+		t.Fatalf("metric labels = %v, want %v", call.labels, want)
+	}
+}
+
+func waitForServiceLog(t *testing.T, h *testkit.Harness, what string, match func(level, msg string) bool) {
+	t.Helper()
+	deadline := time.Now().Add(subscriptionCollectTimeout)
+	for {
+		if serviceLogMatches(t, h, match) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out after %s waiting for service log %s", subscriptionCollectTimeout, what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func serviceLogMatches(t *testing.T, h *testkit.Harness, match func(level, msg string) bool) bool {
+	t.Helper()
+	for _, record := range readCompleteServiceLogRecords(t, h) {
+		var level, msg string
+		if raw, ok := record["level"]; ok {
+			_ = json.Unmarshal(raw, &level)
+		}
+		if raw, ok := record["msg"]; ok {
+			_ = json.Unmarshal(raw, &msg)
+		}
+		if match(level, msg) {
+			return true
+		}
+	}
+	return false
+}
+
+func serviceLogCount(t *testing.T, h *testkit.Harness, msgWant string) int {
+	t.Helper()
+	return serviceLogMatchCount(t, h, func(_, msg string) bool { return msg == msgWant })
+}
+
+func serviceLogMatchCount(t *testing.T, h *testkit.Harness, match func(level, msg string) bool) int {
+	t.Helper()
+	count := 0
+	for _, record := range readCompleteServiceLogRecords(t, h) {
+		var level, msg string
+		if raw, ok := record["level"]; ok {
+			_ = json.Unmarshal(raw, &level)
+		}
+		if raw, ok := record["msg"]; ok {
+			_ = json.Unmarshal(raw, &msg)
+		}
+		if match(level, msg) {
+			count++
+		}
+	}
+	return count
+}
+
+func readCompleteServiceLogRecords(t *testing.T, h *testkit.Harness) []map[string]json.RawMessage {
+	t.Helper()
+	path := filepath.Join(h.DataDir(), "logs", "devflow.log")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatalf("reading service log %s: %v", path, err)
+	}
+	text := string(data)
+	lastNewline := strings.LastIndexByte(text, '\n')
+	if lastNewline < 0 {
+		return nil
+	}
+	text = text[:lastNewline]
+	var records []map[string]json.RawMessage
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var record map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			continue
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+func waitForServiceLogCount(t *testing.T, h *testkit.Harness, what, msg string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(subscriptionCollectTimeout)
+	for {
+		if serviceLogCount(t, h, msg) >= want {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out after %s waiting for %d service log %s", subscriptionCollectTimeout, want, what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func stopSubscriptionAndWait(t *testing.T, h *testkit.Harness, stop context.CancelFunc) {
+	t.Helper()
+	const endedMessage = "mcp: an event subscription has ended"
+	before := serviceLogCount(t, h, endedMessage)
+	stop()
+	waitForServiceLogCount(t, h, "ended subscriptions", endedMessage, before+1)
+}
+
+var errSubscriptionRecipientUpdateInjected = errors.New("testkit: injected notification_recipients update failure")
+
+type noticesCallbackProcessor interface {
+	Get(string) func(*gorm.DB)
+	Replace(string, func(*gorm.DB)) error
+}
+
+// notificationRecipientFault fails UPDATE statements against
+// notification_recipients while active, leaving all other statements alone.
+type notificationRecipientFault struct {
+	active atomic.Bool
+	failed atomic.Int64
+}
+
+func (f *notificationRecipientFault) Plugin() speeddb.Plugin { return speeddb.Plugin{Plugin: f} }
+
+func (f *notificationRecipientFault) Name() string {
+	return "testkit:notification-recipient-update-fault"
+}
+
+func (f *notificationRecipientFault) SetActive(active bool) { f.active.Store(active) }
+
+func (f *notificationRecipientFault) Failed() int64 { return f.failed.Load() }
+
+func (f *notificationRecipientFault) Initialize(g *gorm.DB) error {
+	registrations := []struct {
+		name string
+		proc noticesCallbackProcessor
+	}{
+		{"gorm:create", g.Callback().Create()},
+		{"gorm:update", g.Callback().Update()},
+		{"gorm:delete", g.Callback().Delete()},
+		{"gorm:raw", g.Callback().Raw()},
+		{"gorm:query", g.Callback().Query()},
+		{"gorm:row", g.Callback().Row()},
+	}
+	for _, registration := range registrations {
+		original := registration.proc.Get(registration.name)
+		if original == nil {
+			return fmt.Errorf("testkit: GORM callback %q not found", registration.name)
+		}
+		if err := registration.proc.Replace(registration.name, f.wrap(original)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *notificationRecipientFault) wrap(original func(*gorm.DB)) func(*gorm.DB) {
+	return func(tx *gorm.DB) {
+		if !f.active.Load() || tx.Error != nil || tx.DryRun || tx.Statement == nil || tx.Statement.ConnPool == nil {
+			original(tx)
+			return
+		}
+		inner := tx.Statement.ConnPool
+		tx.Statement.ConnPool = &notificationRecipientFaultPool{inner: inner, fault: f}
+		defer func() { tx.Statement.ConnPool = inner }()
+		original(tx)
+	}
+}
+
+func isNotificationRecipientUpdate(query string) bool {
+	trimmed := strings.TrimSpace(query)
+	upper := strings.ToUpper(trimmed)
+	if !strings.HasPrefix(upper, "UPDATE") {
+		return false
+	}
+	return strings.Contains(strings.ToLower(trimmed), "notification_recipients")
+}
+
+type notificationRecipientFaultPool struct {
+	inner gorm.ConnPool
+	fault *notificationRecipientFault
+}
+
+func (p *notificationRecipientFaultPool) check(query string) error {
+	if p.fault.active.Load() && isNotificationRecipientUpdate(query) {
+		p.fault.failed.Add(1)
+		return errSubscriptionRecipientUpdateInjected
+	}
+	return nil
+}
+
+func (p *notificationRecipientFaultPool) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	if err := p.check(query); err != nil {
+		return nil, err
+	}
+	return p.inner.PrepareContext(ctx, query)
+}
+
+func (p *notificationRecipientFaultPool) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if err := p.check(query); err != nil {
+		return nil, err
+	}
+	return p.inner.ExecContext(ctx, query, args...)
+}
+
+func (p *notificationRecipientFaultPool) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if err := p.check(query); err != nil {
+		return nil, err
+	}
+	return p.inner.QueryContext(ctx, query, args...)
+}
+
+func (p *notificationRecipientFaultPool) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if err := p.check(query); err != nil {
+		return notificationRecipientFailingRow(err)
+	}
+	return p.inner.QueryRowContext(ctx, query, args...)
+}
+
+type notificationRecipientFailingConnector struct{ err error }
+
+func (c notificationRecipientFailingConnector) Connect(context.Context) (driver.Conn, error) {
+	return nil, c.err
+}
+
+func (c notificationRecipientFailingConnector) Driver() driver.Driver {
+	return notificationRecipientFailingDriver(c)
+}
+
+type notificationRecipientFailingDriver struct{ err error }
+
+func (d notificationRecipientFailingDriver) Open(string) (driver.Conn, error) {
+	return nil, d.err
+}
+
+var notificationRecipientFailingRows sync.Map
+
+func notificationRecipientFailingRow(err error) *sql.Row {
+	var db *sql.DB
+	if cached, ok := notificationRecipientFailingRows.Load(err); ok {
+		db = cached.(*sql.DB)
+	} else {
+		db = sql.OpenDB(notificationRecipientFailingConnector{err: err})
+		notificationRecipientFailingRows.Store(err, db)
+	}
+	return db.QueryRowContext(context.Background(), "")
 }
