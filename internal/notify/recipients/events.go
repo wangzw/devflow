@@ -27,6 +27,27 @@ const (
 	EventTargetCIFailed = "target-ci-failed"
 	// EventTargetCIRecovered notifies that target branch CI recovered.
 	EventTargetCIRecovered = "target-ci-recovered"
+	// EventSegmentFailed notifies that a merge segment failed checks.
+	EventSegmentFailed = "segment-failed"
+	// EventSegmentVoided notifies that a merge segment was voided.
+	EventSegmentVoided = "segment-voided"
+	// EventSegmentBlocked notifies that a merge segment was blocked.
+	EventSegmentBlocked = "segment-blocked"
+	// EventTargetBreakageOpened notifies that target branch breakage opened.
+	EventTargetBreakageOpened = "target-breakage-opened"
+	// EventTargetBreakageClosed notifies that target branch breakage closed.
+	EventTargetBreakageClosed = "target-breakage-closed"
+	// EventTargetPaused notifies that a target was paused.
+	EventTargetPaused = "target-paused"
+	// EventTargetResumed notifies that a target was resumed.
+	EventTargetResumed = "target-resumed"
+	// EventTargetChangedExternally notifies that a target changed outside the
+	// merge train.
+	EventTargetChangedExternally = "target-changed-externally"
+	// EventTargetMissing notifies that a target branch no longer exists.
+	EventTargetMissing = "target-missing"
+	// EventTargetCapacityAvailable notifies that a target has free capacity.
+	EventTargetCapacityAvailable = "target-capacity-available"
 	// EventAnomaly notifies about reconcile anomalies.
 	EventAnomaly = "anomaly"
 )
