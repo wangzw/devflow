@@ -248,14 +248,15 @@ func processorRecipients(t *testing.T, db *gorm.DB, number int64) []session.Sess
 	return out
 }
 
-func seedProcessorNotification(t *testing.T, db *gorm.DB, number int64, at time.Time) {
+func seedProcessorNotification(t *testing.T, assembly *notifyAssembly, number int64, at time.Time) {
 	t.Helper()
-	if err := db.Exec(
+	if err := assembly.DB.Exec(
 		`INSERT INTO notifications (number, event, at, text, data, created_at) VALUES (?, 'anomaly', ?, 'old', '{"anomalies":[1]}', ?)`,
 		number, at, at,
 	).Error; err != nil {
 		t.Fatalf("seed notification %d: %v", number, err)
 	}
+	startContinuationStream(t, assembly, number)
 }
 
 // TestProcessorOrdersChangesByTimeThenLedger_REQNotice024 checks changes are
@@ -598,7 +599,7 @@ func TestProcessorWalkthrough_REQNotice028(t *testing.T) {
 			Step: ledger.StepStart, CausedByItem: unit12.ID, CausedByEvent: ledger.EventLanded,
 		}),
 	}
-	seedProcessorNotification(t, e.db, 60, e.base.Add(-time.Hour))
+	seedProcessorNotification(t, e.assembly, 60, e.base.Add(-time.Hour))
 	e.setPosition(t, streamLedger, 310)
 	e.setPosition(t, streamExternal, 200)
 	e.led.putChange(change311)

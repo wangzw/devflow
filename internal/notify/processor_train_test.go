@@ -438,7 +438,7 @@ func TestProcessorTrainNoRecipientsAndProcessEventsAdvancePositions(t *testing.T
 	base := e.base
 	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	e.ext.putProject(external.Project{ID: 3, Name: "example/empty", Target: "main"})
-	seedProcessorNotification(t, e.db, 10, base.Add(-time.Hour))
+	seedProcessorNotification(t, e.assembly, 10, base.Add(-time.Hour))
 	fm := &fakeTrainManager{}
 	process := trainProcessorEvent(1, base, "run_started")
 	noRecipients := trainProcessorEvent(2, base.Add(time.Second), "target_paused")
