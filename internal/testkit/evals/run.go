@@ -720,36 +720,14 @@ func (s *canonicalIssueTimes) mapTime(at time.Time, known map[int64]time.Time) t
 
 type canonicalTimeInfo struct {
 	at             time.Time
-	minOrder       int
+	resultOrder    int
 	coarseFirst    int
 	coarseLast     int
 	toolArgActions []int
 	userCoarse     bool
 	nonUser        bool
 	truncated      bool
-}
-
-var (
-	timestampFieldBeforeRE = regexp.MustCompile(`\\*"([^"\\]+)\\*"\s*:\s*\\*"$`)
-	nonTruncatedTimeFields = map[string]bool{
-		"commit_at":   true,
-		"observed_at": true,
-		"accepted_at": true,
-		"landed_at":   true,
-		"traced_at":   true,
-	}
-)
-
-func isTruncatedFieldValue(s string, start int) bool {
-	prefix := s[:start]
-	if len(prefix) > 200 {
-		prefix = prefix[len(prefix)-200:]
-	}
-	match := timestampFieldBeforeRE.FindStringSubmatch(prefix)
-	if match == nil {
-		return false
-	}
-	return !nonTruncatedTimeFields[match[1]]
+	boundary       bool
 }
 
 // canonicalTimeMap maps distinct record timestamps to canonical times while
@@ -762,11 +740,15 @@ func isTruncatedFieldValue(s string, start int) bool {
 // and without folding earlier unrelated actions into the text group.
 //
 // A truncated whole-second timestamp derived from service output can share a
-// raw second with precise timestamps; its position in that second follows
+// raw second with precise result timestamps; its position among them follows
 // record occurrence order rather than the fractional tail, while precise
-// timestamps keep their raw order. Pure user-text keys are reported so
-// truncated issue times do not anchor to rounded text that has no non-user
-// appearance.
+// timestamps keep their raw order. Action Start and End boundaries are exact
+// instants and always keep their raw order against truncated timestamps, so
+// the same raw relation normalizes identically whether the boundary shares the
+// truncated second or follows it. Every whole-second non-user value outside
+// action boundaries is truncated regardless of field name or container.
+// Pure user-text keys are reported so truncated issue times do not anchor to
+// rounded text that has no non-user appearance.
 func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int64]bool) {
 	infos := map[int64]*canonicalTimeInfo{}
 	nextOrder := 0
@@ -775,27 +757,29 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 		nextOrder++
 		return order
 	}
-	infoFor := func(t time.Time, order int) *canonicalTimeInfo {
+	infoFor := func(t time.Time) *canonicalTimeInfo {
 		u := t.UTC()
 		key := u.UnixNano()
 		info, ok := infos[key]
 		if !ok {
-			info = &canonicalTimeInfo{at: u, minOrder: order, coarseFirst: -1, coarseLast: -1}
+			info = &canonicalTimeInfo{at: u, resultOrder: -1, coarseFirst: -1, coarseLast: -1}
 			infos[key] = info
-		} else if order < info.minOrder {
-			info.minOrder = order
 		}
 		return info
+	}
+	recordResultOrder := func(info *canonicalTimeInfo) {
+		order := takeOrder()
+		if info.resultOrder < 0 || order < info.resultOrder {
+			info.resultOrder = order
+		}
 	}
 	addBoundary := func(t time.Time) {
 		if t.IsZero() {
 			return
 		}
-		info := infoFor(t, takeOrder())
+		info := infoFor(t)
 		info.nonUser = true
-		if info.at.Nanosecond() == 0 {
-			info.truncated = true
-		}
+		info.boundary = true
 	}
 	addString := func(s string, actionIndex int, argsOfTool, userMessage bool) {
 		for _, loc := range embeddedTimeRE.FindAllStringIndex(s, -1) {
@@ -803,12 +787,16 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 			if !ok {
 				continue
 			}
-			info := infoFor(parsed, takeOrder())
+			info := infoFor(parsed)
+			recordResultOrder(info)
 			if argsOfTool && actionIndex >= 0 {
 				info.toolArgActions = append(info.toolArgActions, actionIndex)
 			}
 			if !userMessage {
 				info.nonUser = true
+				if parsed.Nanosecond() == 0 {
+					info.truncated = true
+				}
 			} else if parsed.Nanosecond() == 0 && actionIndex >= 0 {
 				info.userCoarse = true
 				if info.coarseFirst < 0 || actionIndex < info.coarseFirst {
@@ -818,17 +806,18 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 					info.coarseLast = actionIndex
 				}
 			}
-			if !userMessage && parsed.Nanosecond() == 0 && isTruncatedFieldValue(s, loc[0]) {
-				info.truncated = true
-			}
 		}
 		for _, loc := range gitDateRE.FindAllStringIndex(s, -1) {
 			parsed, err := time.Parse(gitDateLayout, s[loc[0]:loc[1]])
 			if err != nil {
 				continue
 			}
-			info := infoFor(parsed, takeOrder())
+			info := infoFor(parsed)
+			recordResultOrder(info)
 			info.nonUser = true
+			if parsed.Nanosecond() == 0 {
+				info.truncated = true
+			}
 		}
 	}
 	for i, a := range rec.Actions {
@@ -888,17 +877,24 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 		if j-i > 1 {
 			first := ordered[i]
 			info := infos[first]
-			if info.at.Equal(second) && info.truncated && !info.userCoarse {
-				precise := append([]int64(nil), ordered[i+1:j]...)
+			if info.at.Equal(second) && info.truncated && !info.userCoarse && !info.boundary {
+				limit := j
+				for k := i + 1; k < j; k++ {
+					if infos[ordered[k]].boundary {
+						limit = k
+						break
+					}
+				}
+				precise := append([]int64(nil), ordered[i+1:limit]...)
 				bestGap, bestViolations := 0, -1
 				for gap := 0; gap <= len(precise); gap++ {
 					violations := 0
 					for index, key := range precise {
 						if index < gap {
-							if infos[key].minOrder > info.minOrder {
+							if infos[key].resultOrder > info.resultOrder {
 								violations++
 							}
-						} else if infos[key].minOrder < info.minOrder {
+						} else if infos[key].resultOrder < info.resultOrder {
 							violations++
 						}
 					}
@@ -906,11 +902,11 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 						bestGap, bestViolations = gap, violations
 					}
 				}
-				reordered := make([]int64, 0, j-i)
+				reordered := make([]int64, 0, limit-i)
 				reordered = append(reordered, precise[:bestGap]...)
 				reordered = append(reordered, first)
 				reordered = append(reordered, precise[bestGap:]...)
-				copy(ordered[i:j], reordered)
+				copy(ordered[i:limit], reordered)
 			}
 		}
 		i = j

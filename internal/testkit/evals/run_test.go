@@ -2370,6 +2370,214 @@ func TestNormalizeRecordTruncatedTimestampLayouts(t *testing.T) {
 	})
 }
 
+// TestNormalizeRecordTruncatedResultBoundaryOrder checks that a truncated
+// whole-second result timestamp keeps its raw order relative to action Start
+// and End boundaries whether they share its wall-clock second or follow it.
+func TestNormalizeRecordTruncatedResultBoundaryOrder(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 0, 0, 0, time.UTC)
+	truncated := base.Add(2 * time.Second)
+	makeRec := func(start, end time.Time) Record {
+		reconcile := `{"anomalies":[{"id":1,"since":"` + truncated.Format(time.RFC3339Nano) + `"}]}`
+		return Record{Actions: []Action{{
+			Start: start, End: end, Kind: KindTool, Name: "reconcile.list",
+			Result: json.RawMessage(strconv.Quote(reconcile)), OK: true,
+		}}}
+	}
+	cases := []struct {
+		name       string
+		start, end time.Time
+	}{
+		{name: "same second", start: truncated.Add(100 * time.Millisecond), end: truncated.Add(200 * time.Millisecond)},
+		{name: "adjacent previous second", start: truncated.Add(time.Second + 100*time.Millisecond), end: truncated.Add(time.Second + 200*time.Millisecond)},
+	}
+	var reference []byte
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := assertNormalizeFixedPoint(t, makeRec(tc.start, tc.end))
+			data, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("encoding normalized record: %v", err)
+			}
+			if reference == nil {
+				reference = data
+			} else if !bytes.Equal(reference, data) {
+				t.Fatalf("boundary seconds changed normalized record:\n%s\n%s", reference, data)
+			}
+			page, ok := decodeResultObject(got.Actions[0].Result)
+			if !ok {
+				t.Fatalf("decoding normalized result: %s", got.Actions[0].Result)
+			}
+			anomalies, _ := page["anomalies"].([]any)
+			if len(anomalies) == 0 {
+				t.Fatalf("reconcile result lacks anomalies: %s", got.Actions[0].Result)
+			}
+			first, _ := anomalies[0].(map[string]any)
+			since, ok := parseTimeString(jsonStringValue(first["since"]))
+			if !ok {
+				t.Fatalf("parsing normalized since from %s", got.Actions[0].Result)
+			}
+			if !since.Before(got.Actions[0].Start) || !got.Actions[0].Start.Before(got.Actions[0].End) {
+				t.Errorf("truncated since %s lost order before start %s and end %s",
+					since.Format(time.RFC3339Nano),
+					got.Actions[0].Start.Format(time.RFC3339Nano),
+					got.Actions[0].End.Format(time.RFC3339Nano))
+			}
+		})
+	}
+}
+
+// TestNormalizeRecordTruncatedTimestampSources checks that every whole-second
+// timestamp outside action boundaries and user text is treated as truncated
+// regardless of the field name or whether it appears in an array or plain text.
+func TestNormalizeRecordTruncatedTimestampSources(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 0, 0, 0, time.UTC)
+	derived := base.Add(2 * time.Second)
+	derivedText := derived.Format(time.RFC3339Nano)
+	makeRec := func(eventAt time.Time, result string) Record {
+		show := `{"items":[{"status_at":"` + eventAt.Format(time.RFC3339Nano) + `"}]}`
+		return Record{Actions: []Action{
+			{
+				Start: base.Add(100 * time.Millisecond), End: base.Add(200 * time.Millisecond),
+				Kind: KindTool, Name: "ledger.show",
+				Result: json.RawMessage(strconv.Quote(show)), OK: true,
+			},
+			{
+				Start: base.Add(500 * time.Millisecond), End: base.Add(600 * time.Millisecond),
+				Kind: KindTool, Name: "reconcile.list",
+				Result: json.RawMessage(strconv.Quote(result)), OK: true,
+			},
+		}}
+	}
+	var cases []struct{ name, result string }
+	for _, field := range []string{
+		"since", "created_at", "updated_at", "closed_at", "voided_at",
+		"started_at", "ended_at", "resolved_at", "removed_at", "archived_at",
+	} {
+		cases = append(cases, struct{ name, result string }{field + " field", `{"` + field + `":"` + derivedText + `"}`})
+	}
+	cases = append(cases,
+		struct{ name, result string }{"array value", `{"times":["` + derivedText + `"]}`},
+		struct{ name, result string }{"plain text", "closed at " + derivedText},
+	)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var layout []byte
+			for _, offset := range []time.Duration{200 * time.Millisecond, 700 * time.Millisecond} {
+				got := assertNormalizeFixedPoint(t, makeRec(derived.Add(offset), tc.result))
+				data, err := json.Marshal(got)
+				if err != nil {
+					t.Fatalf("encoding normalized record: %v", err)
+				}
+				if layout == nil {
+					layout = data
+				} else if !bytes.Equal(layout, data) {
+					t.Fatalf("event offset %s changed normalized record:\n%s\n%s", offset, layout, data)
+				}
+				page, ok := decodeResultObject(got.Actions[0].Result)
+				if !ok {
+					t.Fatalf("decoding normalized ledger.show result: %s", got.Actions[0].Result)
+				}
+				items, _ := page["items"].([]any)
+				if len(items) == 0 {
+					t.Fatalf("ledger.show result lacks items: %s", got.Actions[0].Result)
+				}
+				first, _ := items[0].(map[string]any)
+				event, ok := parseTimeString(jsonStringValue(first["status_at"]))
+				if !ok {
+					t.Fatalf("parsing normalized event time from %s", got.Actions[0].Result)
+				}
+				match := embeddedTimeRE.FindString(string(got.Actions[1].Result))
+				parsed, ok := parseTimeString(match)
+				if !ok {
+					t.Fatalf("parsing normalized derived time from %s", got.Actions[1].Result)
+				}
+				if !event.Before(parsed) {
+					t.Errorf("event %s did not normalize before truncated value %s from %s",
+						event.Format(time.RFC3339Nano), parsed.Format(time.RFC3339Nano), tc.result)
+				}
+			}
+		})
+	}
+}
+
+// TestNormalizeRecordTruncatedOccurrenceClassification checks that a whole
+// second timestamp appearing as both an action boundary and a result field is
+// anchored by the exact boundary occurrence rather than a merged truncated
+// flag.
+func TestNormalizeRecordTruncatedOccurrenceClassification(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 0, 0, 0, time.UTC)
+	shared := base.Add(2 * time.Second)
+	eventAt := shared.Add(500 * time.Millisecond)
+	makeRec := func(withResult bool) Record {
+		show := `{"items":[{"status_at":"` + eventAt.Format(time.RFC3339Nano) + `"}]}`
+		actions := []Action{
+			{
+				Start: base.Add(100 * time.Millisecond), End: base.Add(200 * time.Millisecond),
+				Kind: KindTool, Name: "ledger.show",
+				Result: json.RawMessage(strconv.Quote(show)), OK: true,
+			},
+			{
+				Start: shared, End: shared.Add(700 * time.Millisecond),
+				Kind: KindTool, Name: "reconcile.list", OK: true,
+			},
+		}
+		if withResult {
+			reconcile := `{"anomalies":[{"id":1,"since":"` + shared.Format(time.RFC3339Nano) + `"}]}`
+			actions[1].Result = json.RawMessage(strconv.Quote(reconcile))
+		}
+		return Record{Actions: actions}
+	}
+	for _, tc := range []struct {
+		name       string
+		withResult bool
+	}{
+		{name: "boundary only"},
+		{name: "boundary and result", withResult: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := assertNormalizeFixedPoint(t, makeRec(tc.withResult))
+			page, ok := decodeResultObject(got.Actions[0].Result)
+			if !ok {
+				t.Fatalf("decoding normalized ledger.show result: %s", got.Actions[0].Result)
+			}
+			items, _ := page["items"].([]any)
+			if len(items) == 0 {
+				t.Fatalf("ledger.show result lacks items: %s", got.Actions[0].Result)
+			}
+			first, _ := items[0].(map[string]any)
+			event, ok := parseTimeString(jsonStringValue(first["status_at"]))
+			if !ok {
+				t.Fatalf("parsing normalized event time from %s", got.Actions[0].Result)
+			}
+			start, end := got.Actions[1].Start, got.Actions[1].End
+			if !start.Before(event) || !event.Before(end) {
+				t.Errorf("boundary %s moved past event %s before end %s",
+					start.Format(time.RFC3339Nano), event.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+			}
+			if !tc.withResult {
+				return
+			}
+			reconcile, ok := decodeResultObject(got.Actions[1].Result)
+			if !ok {
+				t.Fatalf("decoding normalized reconcile result: %s", got.Actions[1].Result)
+			}
+			anomalies, _ := reconcile["anomalies"].([]any)
+			if len(anomalies) == 0 {
+				t.Fatalf("reconcile result lacks anomalies: %s", got.Actions[1].Result)
+			}
+			anomaly, _ := anomalies[0].(map[string]any)
+			since, ok := parseTimeString(jsonStringValue(anomaly["since"]))
+			if !ok {
+				t.Fatalf("parsing normalized since from %s", got.Actions[1].Result)
+			}
+			if !since.Equal(start) {
+				t.Errorf("result since %s does not equal boundary %s",
+					since.Format(time.RFC3339Nano), start.Format(time.RFC3339Nano))
+			}
+		})
+	}
+}
+
 // TestNormalizeRecordUnrelatedEarlierActionNotGrouped checks that an earlier
 // action in the same wall-clock second as a whole-second user timestamp is not
 // folded into the user text's canonical second.
