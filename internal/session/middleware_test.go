@@ -430,8 +430,8 @@ func TestMiddlewareOnlineCallKinds(t *testing.T) {
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), oldKey)
 		env.check(isError, "displaced require isError = false: %s", text)
 		typ, status := env.problemType(text)
-		env.check(typ == "urn:devflow:taken-over" && status == 409,
-			"displaced require problem = (%q, %d), want taken-over 409", typ, status)
+		env.check(typ == "urn:devflow:taken-over" && status == http.StatusGone,
+			"displaced require problem = (%q, %d), want taken-over 410", typ, status)
 		if at, online := env.svc.lastCall(oldKey); !at.IsZero() || online {
 			env.check(false, "displaced key lastCall = (%v, %v), want zero false", at, online)
 		}

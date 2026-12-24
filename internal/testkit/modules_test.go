@@ -467,8 +467,8 @@ func TestModulesSessionTakeover(t *testing.T) {
 	if result.Err != nil {
 		t.Fatalf("displaced session Call failed: %v", result.Err)
 	}
-	if result.Status != http.StatusConflict || result.Code != string(apperr.TakenOver) {
-		t.Fatalf("displaced session Call = (%d, %q, %s), want 409 taken-over",
+	if result.Status != http.StatusGone || result.Code != string(apperr.TakenOver) {
+		t.Fatalf("displaced session Call = (%d, %q, %s), want 410 taken-over",
 			result.Status, result.Code, result.Body)
 	}
 	current.Do(t, "ledger.create", map[string]any{

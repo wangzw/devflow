@@ -151,7 +151,7 @@ func TestSessionContract(t *testing.T) {
 		registerGood(t, second, "engineer-1-006", project, appDir, false)
 		requireSession(t, h, "engineer-1-006", row.ID)
 
-		problem = callProblem(t, first, "notify.events", nil, 409, "taken-over")
+		problem = callProblem(t, first, "notify.events", nil, 410, "taken-over")
 		requireDetailContains(t, problem, "engineer-1-006", "registered by another session")
 	})
 
@@ -230,7 +230,7 @@ func TestSessionContract(t *testing.T) {
 		requireItemAssigneeID(t, h, unit, original.ID)
 
 		old := h.Connect("engineer-1-key-011")
-		problem := callProblem(t, old, "ledger.show", nil, 409, "taken-over")
+		problem := callProblem(t, old, "ledger.show", nil, 410, "taken-over")
 		requireDetailContains(t, problem, "engineer-9-011", "registered by another session")
 	})
 
@@ -291,7 +291,7 @@ func TestSessionContract(t *testing.T) {
 		requireOwnerAssignee(t, show.Item, "engineer-1-021", "")
 
 		displaced := h.Connect("old-key-021")
-		problem = callProblem(t, displaced, "ledger.show", nil, 409, "taken-over")
+		problem = callProblem(t, displaced, "ledger.show", nil, 410, "taken-over")
 		requireDetailContains(t, problem, "engineer-1-021", "registered by another session")
 	})
 
@@ -327,7 +327,7 @@ func TestSessionContract(t *testing.T) {
 		registerGood(t, replacement, "engineer-1-restart", project, appDir, false)
 		requireSession(t, h, "engineer-1-restart", row.ID)
 
-		problem := callProblem(t, old, "ledger.show", nil, 409, "taken-over")
+		problem := callProblem(t, old, "ledger.show", nil, 410, "taken-over")
 		requireDetailContains(t, problem, "engineer-1-restart", "registered by another session")
 	})
 }

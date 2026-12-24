@@ -1285,7 +1285,7 @@ func TestAssemblySessionToolsRegistration(t *testing.T) {
 		env.checkNullField(raw, "directory")
 
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
-		doc := env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		doc := env.requireProblem(text, isError, "urn:devflow:taken-over", 410)
 		env.checkContains(doc.Detail, "engineer-1")
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
 		env.check(!isError, "require after takeover failed: %s", text)
@@ -1393,7 +1393,7 @@ func TestAssemblySessionOnlineRules(t *testing.T) {
 		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1", "takeover": true}), key2)
 		env.check(!isError, "takeover register failed: %s", text)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
-		env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		env.requireProblem(text, isError, "urn:devflow:taken-over", 410)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
 		env.check(!isError, "require after takeover failed: %s", text)
 		env.check(env.decodeToolOut(text).Session == "engineer-1", "takeover session = %q, want engineer-1", env.decodeToolOut(text).Session)
@@ -1408,7 +1408,7 @@ func TestAssemblySessionOnlineRules(t *testing.T) {
 		out, _ := env.decodeSessionOut(text)
 		env.check(out.Name == "engineer-2", "reclaimed name = %q, want engineer-2", out.Name)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key3)
-		env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		env.requireProblem(text, isError, "urn:devflow:taken-over", 410)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key4)
 		env.check(!isError, "require after offline reclaim failed: %s", text)
 		env.check(env.decodeToolOut(text).Session == "engineer-2", "reclaimed session = %q, want engineer-2", env.decodeToolOut(text).Session)
@@ -1447,7 +1447,7 @@ func TestAssemblySessionRenameFromOnlineRules(t *testing.T) {
 		out, _ := env.decodeSessionOut(text)
 		env.check(out.Name == "engineer-9", "renamed name = %q, want engineer-9", out.Name)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
-		env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		env.requireProblem(text, isError, "urn:devflow:taken-over", 410)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
 		env.check(!isError, "require after rename takeover failed: %s", text)
 		env.check(env.decodeToolOut(text).Session == "engineer-9", "session after rename takeover = %q, want engineer-9", env.decodeToolOut(text).Session)
@@ -1462,7 +1462,7 @@ func TestAssemblySessionRenameFromOnlineRules(t *testing.T) {
 		out, _ = env.decodeSessionOut(text)
 		env.check(out.Name == "engineer-new", "reclaimed rename name = %q, want engineer-new", out.Name)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key3)
-		env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		env.requireProblem(text, isError, "urn:devflow:taken-over", 410)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key4)
 		env.check(!isError, "require after offline rename reclaim failed: %s", text)
 		env.check(env.decodeToolOut(text).Session == "engineer-new", "reclaimed renamed session = %q, want engineer-new", env.decodeToolOut(text).Session)
@@ -1518,7 +1518,7 @@ func TestAssemblySessionTakenOverDetail(t *testing.T) {
 		env.check(!isError, "takeover register failed: %s", text)
 
 		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "whatever"}), key1)
-		doc := env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		doc := env.requireProblem(text, isError, "urn:devflow:taken-over", 410)
 		env.checkContains(doc.Detail, "engineer-1", "shut it down first without renaming it", "explicitly take over", "takeover true",
 			"register again", "session.rename using from and takeover", "with from set to this name")
 
@@ -1526,7 +1526,7 @@ func TestAssemblySessionTakenOverDetail(t *testing.T) {
 		env.check(!isError, "displacer rename failed: %s", text)
 
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
-		doc = env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		doc = env.requireProblem(text, isError, "urn:devflow:taken-over", 410)
 		env.checkContains(doc.Detail, "engineer-9", "shut it down first without renaming it", "explicitly take over", "takeover true",
 			"register again", "session.rename using from and takeover", "with from set to this name")
 		env.check(!strings.Contains(doc.Detail, "engineer-1"),
@@ -1542,7 +1542,7 @@ func TestAssemblySessionTakenOverDetail(t *testing.T) {
 		env.check(!isError, "require after recovery failed: %s", text)
 		env.check(env.decodeToolOut(text).Session == "engineer-1", "recovered session = %q, want engineer-1", env.decodeToolOut(text).Session)
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
-		env.checkContains(env.requireProblem(text, isError, "urn:devflow:taken-over", 409).Detail, "engineer-1")
+		env.checkContains(env.requireProblem(text, isError, "urn:devflow:taken-over", 410).Detail, "engineer-1")
 	})
 }
 

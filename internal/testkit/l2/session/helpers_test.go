@@ -546,9 +546,9 @@ func probeSessionKey(t *testing.T, h *testkit.Harness, key string) (int, string,
 func requireKeyTakenOver(t *testing.T, h *testkit.Harness, key, wantName string) {
 	t.Helper()
 	status, code, problem := probeSessionKey(t, h, key)
-	if status != http.StatusConflict || code != "taken-over" {
+	if status != http.StatusGone || code != "taken-over" {
 		t.Fatalf("key %q answered status %d, code %q; want status %d, code taken-over",
-			key, status, code, http.StatusConflict)
+			key, status, code, http.StatusGone)
 	}
 	requireDetailContains(t, problem, wantName, "registered by another session")
 }

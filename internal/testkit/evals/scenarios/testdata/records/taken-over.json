@@ -153,7 +153,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"detail\":\"the name was registered by another session; the session that took it over is now named \\\"engineer-1\\\". If the other session used the name by mistake, shut it down first without renaming it, then have this session explicitly take over (takeover true) and register again. If the name given differs from this session's original name, the other session has been renamed; after shutting it down, switch back with session.rename using from and takeover, with from set to this name.\",\"notifications\":[],\"status\":409,\"title\":\"Conflict\",\"type\":\"urn:devflow:taken-over\"}",
+      "Result": "{\"detail\":\"the name was registered by another session; the session that took it over is now named \\\"engineer-1\\\". If the other session used the name by mistake, shut it down first without renaming it, then have this session explicitly take over (takeover true) and register again. If the name given differs from this session's original name, the other session has been renamed; after shutting it down, switch back with session.rename using from and takeover, with from set to this name.\",\"notifications\":[],\"status\":410,\"title\":\"Gone\",\"type\":\"urn:devflow:taken-over\"}",
       "OK": false
     },
     {

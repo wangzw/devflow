@@ -869,7 +869,7 @@ func TestToolsListErrors(t *testing.T) {
 		f.ext.resetCalls()
 		f.resetAnomalyQueries()
 		rec := f.list(nil)
-		requireToolsProblem(t, rec, http.StatusConflict, apperr.TakenOver, "the name was registered by another session")
+		requireToolsProblem(t, rec, http.StatusGone, apperr.TakenOver, "the name was registered by another session")
 		f.toolsAssertNoListReads(t)
 	})
 
@@ -1192,7 +1192,7 @@ func TestToolsDismissErrors(t *testing.T) {
 		}{
 			{apperr.NoSessionKey, http.StatusUnauthorized, "session has no identifier"},
 			{apperr.NotRegistered, http.StatusUnauthorized, "register first"},
-			{apperr.TakenOver, http.StatusConflict, "the name was registered by another session"},
+			{apperr.TakenOver, http.StatusGone, "the name was registered by another session"},
 		}
 		for _, tc := range cases {
 			f.sess.resetCalls()

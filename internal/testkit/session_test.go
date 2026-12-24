@@ -540,7 +540,7 @@ func TestFakeSessionCallRawSendsArgumentsAsIs(t *testing.T) {
 // errors and connection refusal results, plus Decode and Do.
 func TestFakeSessionCallResults(t *testing.T) {
 	t.Parallel()
-	const problem = `{"type":"urn:devflow:taken-over","title":"Conflict","status":409,"detail":"taken over"}`
+	const problem = `{"type":"urn:devflow:taken-over","title":"Gone","status":410,"detail":"taken over"}`
 	const plain = "the argument \"extra\" is not declared by the tool"
 	state := &sessionTestMCP{}
 	state.add("test.ok", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -590,8 +590,8 @@ func TestFakeSessionCallResults(t *testing.T) {
 
 	t.Run("problem document", func(t *testing.T) {
 		r := s.Call("test.problem", map[string]any{"name": "x"})
-		if r.Status != http.StatusConflict || r.Code != "taken-over" || r.Err != nil {
-			t.Fatalf("Call = status %d code %q err %v, want 409 taken-over", r.Status, r.Code, r.Err)
+		if r.Status != http.StatusGone || r.Code != "taken-over" || r.Err != nil {
+			t.Fatalf("Call = status %d code %q err %v, want 410 taken-over", r.Status, r.Code, r.Err)
 		}
 		if string(r.Body) != problem {
 			t.Errorf("Body = %s, want the original problem document", r.Body)
@@ -639,8 +639,8 @@ func TestFakeSessionProblemDocuments(t *testing.T) {
 	}{
 		{
 			name:       "valid with extensions",
-			body:       `{"type":"urn:devflow:taken-over","title":"Conflict","status":409,"detail":"taken over","retry_after":5,"errors":[{"field":"name"}]}`,
-			wantStatus: http.StatusConflict,
+			body:       `{"type":"urn:devflow:taken-over","title":"Gone","status":410,"detail":"taken over","retry_after":5,"errors":[{"field":"name"}]}`,
+			wantStatus: http.StatusGone,
 			wantCode:   "taken-over",
 		},
 		{
@@ -1787,7 +1787,7 @@ func TestFakeSessionFailuresStopTests(t *testing.T) {
 		return sessionTestText(`{"ok":true}`), nil
 	})
 	state.add("test.problem", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return sessionTestError(`{"type":"urn:devflow:taken-over","title":"Conflict","status":409,"detail":"taken over"}`), nil
+		return sessionTestError(`{"type":"urn:devflow:taken-over","title":"Gone","status":410,"detail":"taken over"}`), nil
 	})
 	state.add("test.badjson", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return sessionTestText(`not JSON`), nil
@@ -1804,8 +1804,8 @@ func TestFakeSessionFailuresStopTests(t *testing.T) {
 			t.Fatal("Do did not fail on a problem document")
 		}
 		joined := strings.Join(capture.messagesCopy(), "\n")
-		if !strings.Contains(joined, "409") || !strings.Contains(joined, "taken-over") {
-			t.Errorf("failure output = %q, want status 409 and code taken-over", joined)
+		if !strings.Contains(joined, "410") || !strings.Contains(joined, "taken-over") {
+			t.Errorf("failure output = %q, want status 410 and code taken-over", joined)
 		}
 	})
 
