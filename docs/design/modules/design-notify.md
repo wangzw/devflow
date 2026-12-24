@@ -551,7 +551,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 编号和保存 | 已实现 | `internal/notify/publish.go` |
 | 保留期 | 已实现 | `internal/notify/retention.go` |
 | 升级的迁移：重建 `notify_positions`，`notify_reads`、`notify_shelved` 和 `notify_issue_marks`，Migrate 阶段补建每个 issue 的评论位置 | 未实现 | — |
-| train 事件作为第三个来源和 train 通知 | 未实现 | — |
+| train 事件作为第三个来源和 train 通知 | 已实现 | `internal/notify/processor.go`、`internal/notify/handle_train.go`、`internal/notify/train_source.go`、`internal/notify/recipients/train.go`、`internal/notify/recipients/train_text.go` |
 | 按处理次序判断评论的条目是否已经登记，`issue-comments-before` | 已实现 | `internal/notify/comments.go`、`internal/notify/handle.go`、`internal/notify/migrate.go`、`internal/notify/recipients`、`internal/notify/publish.go`、`internal/notify/migrations/sqlite/0003_notify_issue_marks.sql` |
 | 搁置 | 已实现 | `internal/notify/processor.go`、`internal/notify/shelve.go`、`internal/notify/publish.go` |
 | `notify.events` 和最近一次查询的时间 | 已实现 | `internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go`、`internal/notify/migrations/sqlite/0004_notify_reads.sql` |

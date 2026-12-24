@@ -281,7 +281,7 @@ func retryStreamRank(stream string) int {
 		return 0
 	case streamExternal:
 		return 1
-	case "train":
+	case streamTrain:
 		return 2
 	default:
 		return 3
@@ -356,7 +356,7 @@ func (p *processor) shelvedProject(tx *gorm.DB, next nextChange) external.Projec
 	case streamExternal:
 		return next.external.ProjectID
 	case streamTrain:
-		return next.train.Project
+		return projectOf(next.train)
 	default:
 		return 0
 	}
