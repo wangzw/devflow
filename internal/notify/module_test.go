@@ -1614,6 +1614,65 @@ func notifyOptionalRegistry(t *testing.T, peerServices []*fakeNotifyPeersService
 	return reg
 }
 
+// TestWakeRegistrationModuleStartOrdering checks module Start registers the
+// OnRegistered callback before reading Registered, handles an already
+// registered service at startup and keeps repeated Start calls idempotent.
+func TestWakeRegistrationModuleStartOrdering(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	peer := newFakePeers(clk)
+	m, db := newWakeModule(t, clk, peer)
+	number := seedWakeNotice(t, db, clk.Now(), session.SessionID(1))
+	peer.SetRegistered(true)
+
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+	waitWakeFor(t, "module idle after startup registration", m.Idle)
+	calls := peer.Calls()
+	requireWakeOrder(t, calls, "on-registered", "registered")
+	requireWakeOrder(t, calls, "registered", "members")
+	if peer.MembersCalls() != 1 {
+		t.Fatalf("Members calls = %d, want 1", peer.MembersCalls())
+	}
+	if !m.wake.sendsAllowed() {
+		t.Fatal("send gate is closed after startup registration listing")
+	}
+	m.wake.mu.Lock()
+	scanned := m.wake.scannedMax
+	m.wake.mu.Unlock()
+	if scanned != number {
+		t.Fatalf("scanned max = %d, want %d", scanned, number)
+	}
+
+	m.wake.Start(t.Context())
+	waitWakeFor(t, "module idle after repeated wake Start", m.Idle)
+	if peer.OnRegisteredCount() != 1 {
+		t.Fatalf("registered callbacks = %d, want 1 after repeated wake Start", peer.OnRegisteredCount())
+	}
+	if peer.RegisteredCalls() != 1 {
+		t.Fatalf("Registered calls = %d, want 1 after repeated wake Start", peer.RegisteredCalls())
+	}
+	if peer.MembersCalls() != 1 {
+		t.Fatalf("Members calls = %d, want 1 after repeated wake Start", peer.MembersCalls())
+	}
+}
+
+// TestWakeRegistrationModulePeersDisabled checks a module without peers has no
+// wake executor and Start/Stop never invokes any peers registration callback.
+func TestWakeRegistrationModulePeersDisabled(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	m, _ := newWakeModule(t, clk, nil)
+	if m.peers != nil || m.wake != nil {
+		t.Fatalf("peers=%#v wake=%#v, want both nil", m.peers, m.wake)
+	}
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+	waitWakeFor(t, "module idle with peers disabled", m.Idle)
+	m.Stop()
+	if !m.Idle() {
+		t.Fatal("module Idle is false after Stop with peers disabled")
+	}
+}
+
 // TestNotifyModuleOptionalPeersAndTrain checks that notify declares optional
 // peers.Service and train.ManagerService requirements, stores resolved
 // instances on its module fields, leaves missing ones nil and propagates other
