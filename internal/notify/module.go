@@ -14,6 +14,7 @@ import (
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/log"
+	"github.com/vislake/speed/pkg/mcp/events"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
@@ -66,6 +67,7 @@ func Module(o Options) core.Module {
 			{Token: (*train.ManagerService)(nil), Optional: true},
 			{Token: (*log.Logger)(nil), Optional: true},
 			{Token: (*metrics.Recorder)(nil), Optional: true},
+			{Token: (*events.Registry)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
 			{Token: (*Service)(nil)},
@@ -82,6 +84,7 @@ func Module(o Options) core.Module {
 				Document: notifyEventsDocument,
 			},
 			notifyStateSpec,
+			notifyEventType(),
 		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			return newModule(o, reg)
@@ -119,7 +122,7 @@ func Module(o Options) core.Module {
 				notifyEventsOperation.Handle(apperr.Handler(m.events)))
 			endpoint.Route(notifyStateOperation.Method, stateRoutePath,
 				notifyStateOperation.Handle(apperr.Handler(m.state)))
-			return nil
+			return m.registerEventSource(reg)
 		},
 		Start: func(ctx context.Context, _ *core.Registry, instance any) error {
 			m, ok := instance.(*module)
