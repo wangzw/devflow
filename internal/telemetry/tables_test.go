@@ -448,8 +448,12 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 		"idx_telemetry_agents_workflow_run_id",
 		"idx_telemetry_events_agent_id",
 		"idx_telemetry_events_at",
+		"idx_telemetry_events_name_agent_id_id",
+		"idx_telemetry_events_name_attributed_link_id_id",
 		"idx_telemetry_events_name_id",
+		"idx_telemetry_events_name_workflow_run_id_id",
 		"idx_telemetry_events_received_at",
+		"idx_telemetry_events_run_agent_name_id",
 		"idx_telemetry_events_session_at",
 		"idx_telemetry_events_workflow_run_id",
 		"idx_telemetry_points_at",
@@ -462,12 +466,16 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 		t.Fatalf("telemetry indexes = %v, want %v", indexes, wantIndexes)
 	}
 	for index, want := range map[string][]string{
-		"idx_telemetry_agents_agent_id":        {"agent_id"},
-		"idx_telemetry_agents_run_parent":      {"run_id", "parent_agent_id"},
-		"idx_telemetry_agents_workflow_run_id": {"workflow_run_id"},
-		"idx_telemetry_events_agent_id":        {"agent_id"},
-		"idx_telemetry_events_name_id":         {"name", "id"},
-		"idx_telemetry_events_workflow_run_id": {"workflow_run_id"},
+		"idx_telemetry_agents_agent_id":                   {"agent_id"},
+		"idx_telemetry_agents_run_parent":                 {"run_id", "parent_agent_id"},
+		"idx_telemetry_agents_workflow_run_id":            {"workflow_run_id"},
+		"idx_telemetry_events_agent_id":                   {"agent_id"},
+		"idx_telemetry_events_name_agent_id_id":           {"name", "agent_id", "id"},
+		"idx_telemetry_events_name_attributed_link_id_id": {"name", "attributed", "link_id", "id"},
+		"idx_telemetry_events_name_id":                    {"name", "id"},
+		"idx_telemetry_events_name_workflow_run_id_id":    {"name", "workflow_run_id", "id"},
+		"idx_telemetry_events_run_agent_name_id":          {"run_id", "agent_id", "name", "id"},
+		"idx_telemetry_events_workflow_run_id":            {"workflow_run_id"},
 	} {
 		if got := tableIndexColumns(t, handle, index); !slices.Equal(got, want) {
 			t.Errorf("index %s columns = %v, want %v", index, got, want)
@@ -840,7 +848,7 @@ func TestMigrationUpgradeFrom0001(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -978,7 +986,7 @@ func TestMigrationUpgradeFrom0002(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -1190,7 +1198,7 @@ func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -1934,7 +1942,7 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -2674,4 +2682,49 @@ func TestMigrationUpgradeFrom0004StringRequestTokensStayNonNegative(t *testing.T
 	requireLinkTokenRows(t, handle, linkTokenRowsFor(9, 1, day, 2, Tokens{}))
 	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, link, 2, Tokens{}))
 	env.stop()
+}
+
+// TestMigrationUpgradeFrom0005AddsRecomputeAffectedIndexes checks the affected-request indexes are added when upgrading the previous schema version without changing stored events.
+func TestMigrationUpgradeFrom0005AddsRecomputeAffectedIndexes(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openTelemetryMigrationsAt(t, path, telemetryMigrationsThrough(t, "0005_recompute_numeric_summaries.sql"))
+	at := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	runID := seedBackfillRun(t, old, 1, at)
+	if err := old.Exec(
+		`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs, agent_id, workflow_run_id, attributed, link_id)
+		 VALUES (?, 1, 'api_request', 1, ?, ?, '{"input_tokens":10}', 'a1', 'wf1', 'link', 7)`,
+		runID, normalizeTime(at), normalizeTime(at),
+	).Error; err != nil {
+		t.Fatalf("seed attributed event: %v", err)
+	}
+	closeOld()
+
+	handle, _ := openTelemetryMigrationsAt(t, path, loadMigrationFiles(t))
+	var applied []string
+	if err := handle.Raw(
+		`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, telemetryMigrationsModuleName,
+	).Scan(&applied).Error; err != nil {
+		t.Fatalf("read applied migrations: %v", err)
+	}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
+	if !slices.Equal(applied, wantApplied) {
+		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
+	}
+	for index, want := range map[string][]string{
+		"idx_telemetry_events_name_agent_id_id":           {"name", "agent_id", "id"},
+		"idx_telemetry_events_name_workflow_run_id_id":    {"name", "workflow_run_id", "id"},
+		"idx_telemetry_events_run_agent_name_id":          {"run_id", "agent_id", "name", "id"},
+		"idx_telemetry_events_name_attributed_link_id_id": {"name", "attributed", "link_id", "id"},
+	} {
+		if got := tableIndexColumns(t, handle, index); !slices.Equal(got, want) {
+			t.Errorf("index %s columns = %v, want %v", index, got, want)
+		}
+	}
+
+	events := readEvents(t, handle)
+	if len(events) != 1 || events[0].AgentID != "a1" || events[0].WorkflowRunID != "wf1" ||
+		events[0].Attributed != link || events[0].LinkID != 7 {
+		t.Errorf("upgraded events = %+v, want preserved attributed api_request", events)
+	}
 }
