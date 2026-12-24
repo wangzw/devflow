@@ -2487,8 +2487,8 @@ func TestShelvedRetryUnregisteredSource(t *testing.T) {
 			4: {
 				key: changeKey{stream: "train", seq: 4},
 				at:  at,
-				external: external.Change{
-					Seq: 4, ProjectID: 1, At: at, Kind: external.ChangeTargetMoved,
+				train: train.SourceEvent{
+					ID: 4, Project: 1, Target: "main", Type: "target_paused", At: at,
 				},
 			},
 		}}
