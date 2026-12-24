@@ -309,10 +309,12 @@ type fakeSession struct {
 	mu            sync.Mutex
 	caller        session.Caller
 	requireErr    error
+	requireFn     func(context.Context, *gorm.DB) (session.Caller, error)
 	requireCalls  int
 	requireHandle *gorm.DB
 	requireCtx    context.Context
 	requireHook   func(context.Context, *gorm.DB)
+	displacedFn   func(context.Context) (<-chan struct{}, func())
 	names         map[session.SessionID]string
 	namesErr      error
 	namesCalls    int
@@ -344,6 +346,18 @@ func (f *fakeSession) setRequireErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requireErr = err
+}
+
+func (f *fakeSession) setRequireFn(fn func(context.Context, *gorm.DB) (session.Caller, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requireFn = fn
+}
+
+func (f *fakeSession) setDisplacedFn(fn func(context.Context) (<-chan struct{}, func())) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.displacedFn = fn
 }
 
 func (f *fakeSession) setNames(names map[session.SessionID]string) {
@@ -495,9 +509,13 @@ func (f *fakeSession) Require(ctx context.Context, tx *gorm.DB) (session.Caller,
 	hook := f.requireHook
 	caller := f.caller
 	err := f.requireErr
+	fn := f.requireFn
 	f.mu.Unlock()
 	if hook != nil {
 		hook(ctx, tx)
+	}
+	if fn != nil {
+		return fn(ctx, tx)
 	}
 	if err != nil {
 		return session.Caller{}, err
@@ -595,7 +613,13 @@ func (f *fakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.S
 	return out, nil
 }
 
-func (f *fakeSession) Displaced(context.Context) (<-chan struct{}, func()) {
+func (f *fakeSession) Displaced(ctx context.Context) (<-chan struct{}, func()) {
+	f.mu.Lock()
+	fn := f.displacedFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
 	ch := make(chan struct{})
 	close(ch)
 	return ch, func() {}

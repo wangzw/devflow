@@ -215,6 +215,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		train:            trainService,
 		logger:           logger,
 		recorder:         recorder,
+		sessionStates:    make(map[session.SessionID]*sessionSubscriptionState),
 	}
 	m.background = []background{newRetention(m), newProcessor(m, newHandler(m))}
 	if m.peers != nil {

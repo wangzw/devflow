@@ -45,6 +45,9 @@ type module struct {
 	anomalyMu   sync.RWMutex
 	anomalyImpl AnomalyStates
 
+	sessionStatesMu sync.Mutex
+	sessionStates   map[session.SessionID]*sessionSubscriptionState
+
 	wakeStateOnce sync.Once
 	wakeStateVal  *wakeState
 }
