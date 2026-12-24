@@ -105,6 +105,7 @@ func TestConfigDefaultsOnlyRules(t *testing.T) {
 	want.Observe.PageSize = 200
 	want.Observe.ReportWindow = 24 * time.Hour
 	want.Observe.MetricsTimeout = 2 * time.Second
+	want.Peers.Enabled = true
 	want.TrainEnabled = true
 	if got != want {
 		t.Errorf("LoadConfig = %+v, want %+v", got, want)
@@ -174,6 +175,8 @@ observe:
   report-window: 48h
   metrics: true
   metrics-timeout: 5s
+peers:
+  enabled: false
 http:
   listeners:
     main:
@@ -209,6 +212,7 @@ log:
 	want.Observe.ReportWindow = 48 * time.Hour
 	want.Observe.Metrics = true
 	want.Observe.MetricsTimeout = 5 * time.Second
+	want.Peers.Enabled = false
 	want.TrainEnabled = true
 	if got != want {
 		t.Errorf("LoadConfig = %+v, want %+v", got, want)
@@ -289,6 +293,8 @@ observe:
   report-window: null
   metrics: null
   metrics-timeout: null
+peers:
+  enabled: null
 http:
   listeners: null
 log:
@@ -319,6 +325,7 @@ log:
 	want.Observe.PageSize = 200
 	want.Observe.ReportWindow = 24 * time.Hour
 	want.Observe.MetricsTimeout = 2 * time.Second
+	want.Peers.Enabled = true
 	want.TrainEnabled = true
 	if got != want {
 		t.Errorf("LoadConfig with nulls = %+v, want %+v", got, want)
@@ -1062,7 +1069,7 @@ func TestConfigNullSections(t *testing.T) {
 	t.Setenv("HOME", home)
 	dir := t.TempDir()
 	rules := configTestRules(t, dir)
-	for _, section := range []string{"host", "train", "external", "notify", "telemetry", "observe", "observability", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "notify", "telemetry", "observe", "observability", "peers", "http", "log"} {
 		t.Run(section, func(t *testing.T) {
 			configPath := configTestWriteFile(t, filepath.Join(dir, "null-"+section+".yaml"),
 				fmt.Sprintf("%s: null\nreconcile:\n  rules: %s\n", section, configTestQuote(rules)))
@@ -1090,6 +1097,7 @@ func TestConfigNullSections(t *testing.T) {
 			want.Observe.PageSize = 200
 			want.Observe.ReportWindow = 24 * time.Hour
 			want.Observe.MetricsTimeout = 2 * time.Second
+			want.Peers.Enabled = true
 			want.TrainEnabled = true
 			if got != want {
 				t.Errorf("LoadConfig with %s: null = %+v, want %+v", section, got, want)
@@ -1105,7 +1113,7 @@ func TestConfigNullSections(t *testing.T) {
 
 // TestConfigSectionMappings checks that a scalar or list at a section is reported as a mapping error.
 func TestConfigSectionMappings(t *testing.T) {
-	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "observability", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "observability", "peers", "http", "log"} {
 		for _, form := range []struct {
 			name  string
 			value string
