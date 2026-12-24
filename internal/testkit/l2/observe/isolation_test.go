@@ -770,7 +770,7 @@ func TestObserveIsolationBehaviorMap(t *testing.T) {
 			expected[name] = true
 		}
 	}
-	requirementPattern := regexp.MustCompile(`^REQ-observability-00[1-9]$`)
+	requirementPattern := regexp.MustCompile(`^REQ-observability-0(0[1-9]|10)$`)
 	ids := make(map[string]bool, len(entries))
 	testOwners := make(map[string]string)
 	covered := make(map[string]bool, len(expected))
@@ -948,5 +948,13 @@ var observeBehaviorHandoffEntries = []observeBehaviorHandoff{
 		},
 		ReferenceTests: []string{"TestObservabilityResponsesExcludeToken"},
 		Notes:          "New cross-cutting test: concurrent reads across two private projects stay byte-identical and race-free, add no train events, and leak no token in responses, requests, events or data-dir files.",
+	},
+	{
+		ID:              "observe-changes-new-event-types",
+		WorkItem:        521,
+		Tests:           []string{"TestObservabilityChangesNewEventTypes"},
+		PRDRequirements: []string{"REQ-observability-010"},
+		ReferenceTests:  []string{},
+		Notes:           "New cross-cutting test: real train flows read back segment_blocked and target_capacity_available through observe.changes with positional envelope, cursor and projected payload, and repeat cursor reads leave observe.train and stored event totals unchanged.",
 	},
 }
