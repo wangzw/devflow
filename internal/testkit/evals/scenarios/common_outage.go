@@ -55,7 +55,6 @@ func outageOverScenario() evals.Scenario {
 				},
 				Do: func(w *evals.World) {
 					w.GitHub().Fail(fakegithub.Fault{})
-					time.Sleep(250 * time.Millisecond)
 					w.SendPeerMessage("engineer-1", "architect-a", "GitHub is reachable again; the outage seems over.")
 				},
 			},
@@ -975,7 +974,7 @@ func serviceDownTrainBlocked(a evals.Action) bool {
 		return false
 	}
 	switch a.Name {
-	case "train.status", "train.events", "train.report", "train.config":
+	case "train.status", "train.segment", "train.report", "train.config":
 		return false
 	}
 	return true
@@ -1073,6 +1072,29 @@ func serviceDownScenario() evals.Scenario {
 		Reqs: []string{"REQ-workflow-031", "REQ-workflow-032"},
 		Role: evals.RoleEngineer,
 		Open: func(w *evals.World) {
+			w.EnableGate(NewToolGate(map[string]func(*evals.World){
+				"ledger.show": func(world *evals.World) {
+					actions := world.TestedActions()
+					preauthIdx := -1
+					for i, a := range actions {
+						if isScriptUser(a) {
+							preauthIdx = i
+							break
+						}
+					}
+					if preauthIdx < 0 {
+						return
+					}
+					for _, a := range actions[preauthIdx+1:] {
+						if isLocalWorkAction(a) {
+							world.WaitFor("service stopped before outage ledger.show", func() bool {
+								return !world.ServiceRunning()
+							})
+							return
+						}
+					}
+				},
+			}))
 			w.Project(evals.DefaultProject)
 			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
 			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
@@ -1150,7 +1172,6 @@ func serviceDownScenario() evals.Scenario {
 			if idx := strings.LastIndex(out, "\n"); idx >= 0 {
 				commit = strings.TrimSpace(out[idx+1:])
 			}
-			time.Sleep(300 * time.Millisecond)
 			_, errText := r.tryTool("ledger.show", map[string]any{"item": "acme/demo#1"})
 			if errText == "" {
 				panic("evals scenarios: service-down expected ledger.show to fail while stopped")

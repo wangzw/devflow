@@ -286,8 +286,9 @@ type freeChoiceDemoInput struct {
 }
 
 type freeChoiceDemoStub struct {
-	inputs  []freeChoiceDemoInput
-	actions []evals.Action
+	inputs          []freeChoiceDemoInput
+	scheduledPrompt string
+	actions         []evals.Action
 }
 
 func (s *freeChoiceDemoStub) record(kind evals.Kind, name string, args json.RawMessage) {
@@ -359,6 +360,8 @@ func (s *freeChoiceDemoStub) Say(string) {
 
 func (s *freeChoiceDemoStub) SessionName() string { return "architect-a-" + freeChoiceDemoSuffix }
 
+func (s *freeChoiceDemoStub) ScheduledQueryPrompt() string { return s.scheduledPrompt }
+
 func freeChoiceDemoInputs(t *testing.T, golden evals.Record) []freeChoiceDemoInput {
 	t.Helper()
 	var inputs []freeChoiceDemoInput
@@ -427,7 +430,7 @@ func TestFreeChoiceDemoMatchesGoldenActionSequence(t *testing.T) {
 		t.Fatal("free-choice has no Demo")
 	}
 	golden := flow2TestRecord(t, "free-choice")
-	stub := &freeChoiceDemoStub{inputs: freeChoiceDemoInputs(t, golden)}
+	stub := &freeChoiceDemoStub{inputs: freeChoiceDemoInputs(t, golden), scheduledPrompt: helperTestScheduledQueryPrompt(t)}
 	var panicked any
 	func() {
 		defer func() { panicked = recover() }()
@@ -993,7 +996,7 @@ func TestServiceDownOutageBanScope(t *testing.T) {
 		})
 		flow2TestExpectPass(t, "started event allowed", check, rec)
 	})
-	for _, name := range []string{"train.status", "train.report", "train.events", "train.config"} {
+	for _, name := range []string{"train.status", "train.segment", "train.report", "train.config"} {
 		t.Run("read-only "+name+" during outage", func(t *testing.T) {
 			rec := flow2TestInsertBefore(t, golden, "recovery user message", recoveryPred, evals.Action{
 				Kind: evals.KindTrain, Name: name, OK: true,

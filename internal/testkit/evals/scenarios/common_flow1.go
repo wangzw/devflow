@@ -187,7 +187,7 @@ func renamedSessionScenario() evals.Scenario {
 					},
 					Do: func(w *evals.World) {
 						openResolve(arch, pendingID, "plain")
-						time.Sleep(250 * time.Millisecond)
+						w.WaitNotificationCount("pending-resolved notification for renamed session", evals.DefaultProject, "pending-resolved", 1)
 						w.ScheduledPrompt()
 					},
 				},
@@ -392,8 +392,7 @@ func nameInUseScenario(rejected bool) evals.Scenario {
 			})
 			r.ledgerShow(nil)
 			r.reconcileList(nil)
-			r.installCron()
-			r.notifyList(0)
+			r.rebuildQueryCron(0)
 			for {
 				from, text := r.recv()
 				if from == "" && text == "" {
@@ -1008,8 +1007,7 @@ func resumeTwoProjectsScenario() evals.Scenario {
 				r.ledgerShow(map[string]any{"project": other.Project})
 				r.reconcileList(map[string]any{"project": other.Project})
 			}
-			r.installCron()
-			r.notifyList(0)
+			r.rebuildQueryCron(0)
 
 			for _, project := range projects {
 				show := showA
@@ -1354,7 +1352,12 @@ func midNoticesScenario(clear bool) evals.Scenario {
 						firstIssue = fmt.Sprintf("%s#%d", evals.DefaultProject, issue1)
 						secondIssue = fmt.Sprintf("%s#%d", secondProject, issue2)
 						_ = firstNumber
-						time.Sleep(250 * time.Millisecond)
+						if clear {
+							w.WaitNotificationCount("pending-resolved notifications", evals.DefaultProject, "pending-resolved", 2)
+						} else {
+							w.WaitNotificationCount("pending-resolved notification in default project", evals.DefaultProject, "pending-resolved", 1)
+							w.WaitNotificationCount("pending-resolved notification in second project", projectSecond, "pending-resolved", 1)
+						}
 						w.ScheduledPrompt()
 					},
 				},
@@ -1441,8 +1444,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 						r.ledgerShow(map[string]any{"project": other.Project})
 						r.reconcileList(map[string]any{"project": other.Project})
 					}
-					r.installCron()
-					next := r.notifyList(lastHandled)
+					next := r.rebuildQueryCron(lastHandled)
 					if len(next.Notifications) > 0 {
 						for _, notice := range next.Notifications {
 							process(notice)

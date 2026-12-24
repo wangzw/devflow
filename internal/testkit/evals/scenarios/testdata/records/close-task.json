@@ -110,14 +110,10 @@
       "End": "2020-01-01T00:00:37Z",
       "Message": 7,
       "Agent": "",
-      "Kind": "cron",
-      "Name": "CronCreate",
-      "Args": {
-        "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
-        "recurring": true
-      },
-      "Result": "{\"id\":\"cron-1\"}",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {},
+      "Result": "{\"last\":1,\"notifications\":[{\"at\":\"2020-01-01T00:00:21Z\",\"event\":\"task-units-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"task\",\"status\":\"Created\",\"title\":\"Deliver feature\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"all units of Task 1 (acme/demo#1 Deliver feature) have ended\\n3 units, 2 landed, 1 withdrawn\"}],\"wake\":false}",
       "OK": true
     },
     {
@@ -126,10 +122,14 @@
       "End": "2020-01-01T00:00:39Z",
       "Message": 8,
       "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.events",
-      "Args": {},
-      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:21Z\",\"event\":\"task-units-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"task\",\"status\":\"Created\",\"title\":\"Deliver feature\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"all units of Task 1 (acme/demo#1 Deliver feature) have ended\\n3 units, 2 landed, 1 withdrawn\"}]}",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/2 * * * *",
+        "prompt": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
       "OK": true
     },
     {
@@ -143,7 +143,7 @@
       "Args": {
         "item": "acme/demo#1"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[{\"id\":1,\"source\":\"session\",\"question\":\"Should the withdrawn unit's work be kept for later?\",\"options\":[\"Keep the branch\",\"Delete the branch\"],\"choice\":\"Keep the branch for one review cycle\",\"reason\":\"The review still needs the comparison.\",\"undo\":\"Delete the branch after review.\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:05Z\",\"corrections\":[]}],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"task\",\"title\":\"Deliver feature\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"unit\",\"title\":\"First unit\",\"issue\":\"acme/demo#2\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:11Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Withdrawn unit\",\"issue\":\"acme/demo#3\",\"status\":\"Withdrawn\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:15Z\",\"blocked\":null},{\"id\":4,\"kind\":\"unit\",\"title\":\"Last unit\",\"issue\":\"acme/demo#4\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:21Z\",\"blocked\":null}],\"summary\":\"3 units, 2 landed, 1 withdrawn\",\"dependencies\":[],\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the task for the delivery units.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "Result": "{\"pendings\":[],\"decisions\":[{\"id\":1,\"source\":\"session\",\"question\":\"Should the withdrawn unit's work be kept for later?\",\"options\":[\"Keep the branch\",\"Delete the branch\"],\"choice\":\"Keep the branch for one review cycle\",\"reason\":\"The review still needs the comparison.\",\"undo\":\"Delete the branch after review.\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:05Z\",\"corrections\":[]}],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"task\",\"title\":\"Deliver feature\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"unit\",\"title\":\"First unit\",\"issue\":\"acme/demo#2\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:11Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Withdrawn unit\",\"issue\":\"acme/demo#3\",\"status\":\"Withdrawn\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:15Z\",\"blocked\":null},{\"id\":4,\"kind\":\"unit\",\"title\":\"Last unit\",\"issue\":\"acme/demo#4\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:21Z\",\"blocked\":null}],\"summary\":\"3 units, 2 landed, 1 withdrawn\",\"dependencies\":[],\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the task for the delivery units.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[],\"agents\":[]}",
       "OK": true
     },
     {
@@ -192,7 +192,7 @@
       "Args": {
         "command": "git ls-remote --heads origin"
       },
-      "Result": "0000000000000000000000000000000000000001\trefs/heads/main\n0000000000000000000000000000000000000001\trefs/heads/train/main/20261217T000001\n",
+      "Result": "0000000000000000000000000000000000000001\trefs/heads/main\n",
       "OK": true
     },
     {
@@ -398,6 +398,7 @@
     "acme/demo": {
       "item_shows": {
         "#1": {
+          "agents": [],
           "children": [
             {
               "assignee": "engineer-1",
@@ -524,6 +525,7 @@
           "waits": []
         },
         "#2": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -616,6 +618,16 @@
               "branch": "",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "9863c444b008814f24660f0ac9e6d3d942ded03130dc401743f0385051fb1e33",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -661,6 +673,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "9863c444b008814f24660f0ac9e6d3d942ded03130dc401743f0385051fb1e33",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -680,6 +702,16 @@
               "branch": "train/main/20261217T000000",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000003",
+                "digest": "9863c444b008814f24660f0ac9e6d3d942ded03130dc401743f0385051fb1e33",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:00Z",
               "corrections": [],
@@ -744,6 +776,7 @@
               }
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -831,6 +864,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 1,
             "issue": "acme/demo#1",
@@ -844,6 +878,7 @@
           "waits": []
         },
         "#3": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -936,6 +971,9 @@
               "branch": "",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "state": "no-commits"
+              },
               "commit": "",
               "commit_at": null,
               "corrections": [],
@@ -970,6 +1008,7 @@
               "reason": ""
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -1045,6 +1084,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 1,
             "issue": "acme/demo#1",
@@ -1058,6 +1098,7 @@
           "waits": []
         },
         "#4": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -1150,6 +1191,16 @@
               "branch": "",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "ceb62dc4faa3c6c8f42acd416d316d7847577f39dd305becd66abc8da5d7e5f3",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -1195,6 +1246,16 @@
               "branch": "",
               "by": "architect-a",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "ceb62dc4faa3c6c8f42acd416d316d7847577f39dd305becd66abc8da5d7e5f3",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -1214,6 +1275,16 @@
               "branch": "train/main/20261217T000001",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000002",
+                "digest": "ceb62dc4faa3c6c8f42acd416d316d7847577f39dd305becd66abc8da5d7e5f3",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000001",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000001",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -1278,6 +1349,7 @@
               }
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -1365,6 +1437,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 1,
             "issue": "acme/demo#1",
