@@ -63,6 +63,7 @@ const (
 	ruleOpenAPIGeneratorProduction = "openapi-generator-production-forbidden"
 	ruleGitHubErrorBoundary        = "github-error-boundary"
 	rulePeersSDKBoundary           = "peers-sdk-boundary"
+	rulePeersImportBoundary        = "peers-import-boundary"
 	ruleLegacyMarkers              = "legacy-marker-forbidden"
 	ruleLegacyTables               = "legacy-table-forbidden"
 	ruleErrorContract              = "error-contract-urn"
@@ -448,6 +449,38 @@ func checkPeersSDKBoundary(pairs []importPair) []violation {
 	return out
 }
 
+// peersImportAllowedOwners lists the packages outside testkit that may import
+// internal/peers.
+var peersImportAllowedOwners = []string{"host", "session", "notify"}
+
+// checkPeersImportBoundary allows only host, session, notify, testkit and peers
+// itself to import internal/peers.
+func checkPeersImportBoundary(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if !isPackageOrSubpackage(p.imported, peersImportPath) {
+			continue
+		}
+		if isPeersAllowedImporter(p.importer) {
+			continue
+		}
+		out = append(out, violation{rulePeersImportBoundary, p.importer, p.imported})
+	}
+	return out
+}
+
+func isPeersAllowedImporter(importPath string) bool {
+	if isTestkitPackage(importPath) {
+		return true
+	}
+	for _, owner := range peersImportAllowedOwners {
+		if isPackageOrSubpackage(importPath, internalImport(owner)) {
+			return true
+		}
+	}
+	return isPackageOrSubpackage(importPath, peersImportPath)
+}
+
 func isDeriveOrJudgeFile(file string) bool {
 	file = path.Clean(filepath.ToSlash(file))
 	base := path.Base(file)
@@ -480,6 +513,7 @@ var packageRules = []importRule{
 	{ruleOpenAPIGeneratorProduction, checkOpenAPIGeneratorProductionImports},
 	{ruleGitHubErrorBoundary, checkGitHubErrorBoundary},
 	{rulePeersSDKBoundary, checkPeersSDKBoundary},
+	{rulePeersImportBoundary, checkPeersImportBoundary},
 }
 
 func checkPackageImports(pairs []importPair, scannedPackages []string) []violation {
@@ -1036,6 +1070,8 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"notify imports peers", importPair{internalImport("notify"), peersImportPath}, false},
 		{"peers imports external", importPair{peersImportPath, internalImport("external")}, true},
 		{"peers imports ledger", importPair{peersImportPath, internalImport("ledger")}, true},
+		{"peers imports dashboard", importPair{peersImportPath, internalImport("dashboard")}, true},
+		{"peers imports train", importPair{peersImportPath, trainImportPath}, true},
 		{"external imports peers", importPair{internalImport("external"), peersImportPath}, false},
 	})
 }
@@ -1461,6 +1497,32 @@ func TestImportGitHubErrorBoundaryRule(t *testing.T) {
 	})
 }
 
+// TestPeersImportBoundaryRule checks that only host, session, notify, testkit
+// and peers itself import internal/peers.
+func TestPeersImportBoundaryRule(t *testing.T) {
+	runRuleCases(t, rulePeersImportBoundary, checkPeersImportBoundary, []ruleCase{
+		{"host imports peers", importPair{internalImport("host"), peersImportPath}, false},
+		{"host subpackage imports peers", importPair{internalImport("host", "l3"), peersImportPath}, false},
+		{"session imports peers", importPair{internalImport("session"), peersImportPath}, false},
+		{"notify imports peers", importPair{internalImport("notify"), peersImportPath}, false},
+		{"testkit imports peers", importPair{internalImport("testkit"), peersImportPath}, false},
+		{"testkit subpackage imports peers", importPair{internalImport("testkit", "l2", "notices"), peersImportPath}, false},
+		{"peers subpackage imports peers", importPair{peersImportPath + "/sub", peersImportPath}, false},
+		{"host imports ledger", importPair{internalImport("host"), internalImport("ledger")}, false},
+		{"host imports standard library", importPair{internalImport("host"), "context"}, false},
+		{"ledger imports peers", importPair{internalImport("ledger"), peersImportPath}, true},
+		{"external imports peers", importPair{internalImport("external"), peersImportPath}, true},
+		{"observe imports peers", importPair{internalImport("observe"), peersImportPath}, true},
+		{"dashboard imports peers", importPair{internalImport("dashboard"), peersImportPath}, true},
+		{"train imports peers", importPair{trainImportPath, peersImportPath}, true},
+		{"stats imports peers", importPair{internalImport("stats"), peersImportPath}, true},
+		{"reconcile imports peers", importPair{internalImport("reconcile"), peersImportPath}, true},
+		{"telemetry imports peers", importPair{internalImport("telemetry"), peersImportPath}, true},
+		{"command imports peers", importPair{modulePath + "/cmd/devflow", peersImportPath}, true},
+		{"outside module imports peers", importPair{"example.com/other", peersImportPath}, true},
+	})
+}
+
 // TestImportPeersSDKBoundary checks that only internal/peers imports the peers SDK.
 func TestImportPeersSDKBoundary(t *testing.T) {
 	runRuleCases(t, rulePeersSDKBoundary, checkPeersSDKBoundary, []ruleCase{
@@ -1727,6 +1789,7 @@ func TestCheckPackageImportsReportsEveryRule(t *testing.T) {
 		{trainImportPath, openAPIGeneratorImportPath},
 		{externalGitHubImportPath, internalImport("apperr")},
 		{internalImport("host"), peersSDKImportPath + "/pkg/peers"},
+		{internalImport("external"), peersImportPath},
 	}
 	scanned := []string{
 		testkitImportPath,

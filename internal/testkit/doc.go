@@ -12,4 +12,11 @@
 // Harness.EnableWrites enable writes per project, link the project's SandboxRepo
 // as its remote bridge and mark its clone snapshot checks writable; projects not
 // named keep the read-only 501 and unmodelled-request behavior.
+//
+// FakePeers is an in-memory peers.Service test double; WithPeers injects it into
+// the Harness and keeps peers baseline-off otherwise. Harness.ReadStates reads
+// notify read state in a read-only transaction. FakeSession.Notifications and
+// FakeSession.Woken query and confirm notify.events, while Harness.WaitNotify
+// and Harness.WaitPeersMessage poll a FakeSession or FakePeers without
+// advancing the clock.
 package testkit
