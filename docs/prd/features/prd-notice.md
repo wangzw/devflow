@@ -501,8 +501,8 @@ issue 被关闭或重开，系统不得作为通知发出。
 会话被接替时，被接替的会话标识上打开的订阅必须立即结束，不等订阅的定期核对，结束原因写明被接替（错误码 -32024，原因 `urn:devflow:taken-over`）；被接替的会话标识打开订阅必须被拒，原因同样写明被接替；接替之后产生的通知不得再推送给被接替的标识上的订阅。
 
 - **验收**：engineer-1 打开了订阅，用户用 engineer-1 这个名字启动新会话接替它；旧会话的订阅在订阅的一次心跳间隔之内以 -32024 结束，不等到订阅的定期核对，原因是 `urn:devflow:taken-over`；之后单元 12 落地，这条通知没有推送给旧会话；旧会话再打开订阅，被拒，-32024，原因相同。被接替的标识之后用一个没有记录的名字登记成为当前标识的，能照常打开订阅并收到推送。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l2/notices/subscription_test.go` `TestNoticeSubscriptionRecheckImmediateEnd`、`TestNoticeSubscriptionNoPushAfterTakeover`，`internal/testkit/l2/notices/subscription_open_test.go` `TestNotifyEventOpenRejections`，`internal/testkit/l2/notices/subscription_takeover_test.go` `TestNotifyEventTakeoverStopsMatching`、`TestNotifyEventReclaimedKeyReceivesPush`
 
 ### REQ-notice-072
 
