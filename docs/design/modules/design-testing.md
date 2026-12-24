@@ -728,7 +728,8 @@ Dashboard 的每个夹具里，每个会话都有 `unread`、`oldest_unread_at` 
 | 指标目录含 `devflow_notification_delivery_seconds`、共 30 项 | 未实现 | REQ-observability-011 |
 | 未读、未交出和 Dashboard 的 `unread`、`oldest_unread_at`、`oldest_unoffered_at`、卡片文字与关注条件的测试 | 未实现 | REQ-dashboard-016、REQ-dashboard-061、REQ-dashboard-062 |
 | `taken-over` 答 410 和各操作声明 410 的测试，断言 `taken-over` 状态码的测试断言 410 | 未实现 | REQ-session-021 |
-| 订阅 `notify.event`、守卫 `notify.state`、守卫重放不记账、接替通道、筛选时读取出错、事件 ID、载荷裁剪、写出回报和推送不改 `notify_reads` 的测试，以及 `FakeSession.Subscribe` | 未实现 | REQ-notice-066、REQ-notice-069 至 REQ-notice-072 |
+| 会话一侧的接替通道：`Displaced` 的表规则、持有者计数和幂等释放，以及登记和改名提交后关闭旧标识的通道、清理当前标识的已关闭通道（`TestSessionDisplaced*`） | 已实现 | `internal/session/displaced_test.go`、`internal/session/displaced_commit_test.go` |
+| 订阅 `notify.event`、守卫 `notify.state`、守卫重放不记账、筛选时读取出错、事件 ID、载荷裁剪、写出回报和推送不改 `notify_reads` 的测试，以及 `FakeSession.Subscribe` | 未实现 | REQ-notice-066、REQ-notice-069 至 REQ-notice-072 |
 | 会话一侧 `reset` 的处理和通知订阅的验收 | 未实现 | REQ-workflow-076 至 REQ-workflow-079 |
 | train 事件到通知与提交合并段的会话，含过程事件不产生通知，以及放行之后落地被拒的合并段取消、用同一批准重建之后新合并段再被拒时的 `segment-blocked` | 未实现 | REQ-notice-014、REQ-notice-031 至 REQ-notice-034、REQ-notice-054、REQ-notice-055、REQ-queue-011 |
 | train 事件行的内部列与引起事件的会话 | 已实现 | `internal/train/event_metadata_test.go`、`internal/train/retention_metadata_test.go`、`internal/train/migration_test.go` |
