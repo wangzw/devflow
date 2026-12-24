@@ -16,7 +16,9 @@ fi
 group_targets=(
   check-go-external
   check-go-ledger
-  check-go-scenarios
+  check-go-scenarios-1
+  check-go-scenarios-2
+  check-go-scenarios-3
   check-go-l1
   check-go-l2
   check-go-l3

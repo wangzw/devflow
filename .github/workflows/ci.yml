@@ -278,9 +278,16 @@ jobs:
         run: make check-go-ledger
 
   go-test-scenarios:
-    name: go-test-scenarios
+    name: go-test-scenarios (${{ matrix.target }})
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - check-go-scenarios-1
+          - check-go-scenarios-2
+          - check-go-scenarios-3
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -318,8 +325,8 @@ jobs:
             go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
             go-build-${{ runner.os }}-
 
-      - name: Run make check-go-scenarios
-        run: make check-go-scenarios
+      - name: Run make ${{ matrix.target }}
+        run: make ${{ matrix.target }}
 
   go-test-l2:
     name: go-test-l2 (${{ matrix.target }})

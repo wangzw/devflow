@@ -5,7 +5,8 @@ Test-name shards select exact top-level test names with -run, while the L2 rest 
 select disjoint package lists. This guard reads the Makefile and CI workflow, discovers
 every runnable test in each test-name sharded package, and fails if a test is missing
 from the shards, assigned twice, or unknown to the package; it also fails if the L2
-rest package shards do not partition every rest package exactly once.
+rest package shards do not partition every rest package exactly once, and the scenario
+package shards do not partition every scenarios package exactly once.
 
 Supported CI workflow YAML subset
 ---------------------------------
@@ -157,6 +158,39 @@ L2_MATRIX_TARGETS = [
     "check-go-l2-train",
     *L2_REST_TARGETS,
 ]
+# (label, target, explicit package list); together the shards must cover every
+# package under ./internal/testkit/scenarios/... exactly once.
+SCENARIOS_SHARDS = [
+    (
+        "anomalies",
+        "check-go-scenarios-1",
+        [
+            "./internal/testkit/scenarios/anomalies",
+            "./internal/testkit/scenarios/stats",
+            "./internal/testkit/scenarios/replayreads",
+        ],
+    ),
+    (
+        "notices",
+        "check-go-scenarios-2",
+        [
+            "./internal/testkit/scenarios/notices",
+            "./internal/testkit/scenarios/landing",
+            "./internal/testkit/scenarios/completion",
+        ],
+    ),
+    (
+        "faults",
+        "check-go-scenarios-3",
+        [
+            "./internal/testkit/scenarios/faults",
+            "./internal/testkit/scenarios/scene",
+            "./internal/testkit/scenarios/content",
+        ],
+    ),
+]
+SCENARIOS_MATRIX_TARGETS = [target for _, target, _ in SCENARIOS_SHARDS]
+SCENARIOS_PACKAGE_PATTERN = "./internal/testkit/scenarios/..."
 LEDGER_PACKAGES = [
     "./internal/ledger/...",
     "./internal/reconcile/...",
@@ -716,6 +750,7 @@ def check_targets(root, make_lines):
         "check-go-l3",
         "check-go-l3-1",
         "check-go-l3-2",
+        *SCENARIOS_MATRIX_TARGETS,
     ):
         require(target in phony, f"Makefile: .PHONY must include {target}")
 
@@ -871,16 +906,47 @@ def check_targets(root, make_lines):
         + ", ".join(train_go["packages"]),
     )
 
-    scenarios_recipe = makefile_recipe(make_lines, "check-go-scenarios")
-    check_no_relaxed_timeout(scenarios_recipe, "check-go-scenarios")
-    scenarios_args = single_go_test(scenarios_recipe, "check-go-scenarios")
-    scenarios = parse_go_test_args(scenarios_args, "check-go-scenarios")
-    check_common_flags(scenarios, "check-go-scenarios", SCENARIOS_GO_TIMEOUT)
-    require(not scenarios["runs"], "check-go-scenarios: must not use -run")
+    expected_scenarios = go_list_packages(
+        root, [SCENARIOS_PACKAGE_PATTERN], "scenarios shards"
+    )
+    actual_scenarios = set()
+    scenario_counts = []
+    for label, target, expected_packages in SCENARIOS_SHARDS:
+        scenarios_recipe = makefile_recipe(make_lines, target)
+        check_no_relaxed_timeout(scenarios_recipe, target)
+        scenarios_args = single_go_test(scenarios_recipe, target)
+        scenarios = parse_go_test_args(scenarios_args, target)
+        check_common_flags(scenarios, target, SCENARIOS_GO_TIMEOUT)
+        require(not scenarios["runs"], f"{target}: must not use -run")
+        require(
+            sorted(scenarios["packages"]) == sorted(expected_packages),
+            f"{target}: package list changed from expected explicit {label} scenario list: "
+            + ", ".join(scenarios["packages"]),
+        )
+        require(
+            all(
+                "..." not in pattern and "*" not in pattern
+                for pattern in scenarios["packages"]
+            ),
+            f"{target}: wildcard package is not allowed",
+        )
+        packages = go_list_packages(root, scenarios["packages"], target)
+        repeated = sorted(actual_scenarios & packages)
+        require(
+            not repeated,
+            f"{target}: packages covered by more than one scenario shard: {', '.join(repeated)}",
+        )
+        actual_scenarios |= packages
+        scenario_counts.append(str(len(packages)))
     require(
-        scenarios["packages"] == ["./internal/testkit/scenarios/..."],
-        "check-go-scenarios: expected only package ./internal/testkit/scenarios/..., found "
-        + ", ".join(scenarios["packages"]),
+        actual_scenarios == expected_scenarios,
+        "scenarios shards: package set differs from ./internal/testkit/scenarios/...: "
+        f"missing={sorted(expected_scenarios - actual_scenarios)!r} "
+        f"extra={sorted(actual_scenarios - expected_scenarios)!r}",
+    )
+    summaries.append(
+        f"scenarios {len(expected_scenarios)} packages -> {'/'.join(scenario_counts)} "
+        "(package shards)"
     )
     return summaries
 
@@ -1822,7 +1888,7 @@ def check_ci(path, make_lines):
     all_steps = {job: job_steps(block, job) for job, block in jobs.items()}
     for job, block in jobs.items():
         expected_name = job
-        if job in ("go-test-l3", "go-test-l2"):
+        if job in ("go-test-l3", "go-test-l2", "go-test-scenarios"):
             expected_name = f"{job} (${{{{ matrix.target }}}})"
         name = job_property(block, job, "name")
         require(name == expected_name, f"ci.yml: job {job} name is {name!r}, expected {expected_name!r}")
@@ -1934,6 +2000,88 @@ def check_ci(path, make_lines):
     l2_run_steps = [step for step in l2_steps if step["run"] == "make ${{ matrix.target }}"]
     require(len(l2_run_steps) == 1, "ci.yml: go-test-l2 must run make ${{ matrix.target }}")
 
+    scenarios_block = jobs["go-test-scenarios"]
+    scenarios_fail_fast, scenarios_targets = job_matrix(
+        scenarios_block, "go-test-scenarios"
+    )
+    require(
+        scenarios_fail_fast == "false",
+        f"ci.yml: go-test-scenarios fail-fast is {scenarios_fail_fast!r}",
+    )
+    require(
+        scenarios_targets == SCENARIOS_MATRIX_TARGETS,
+        f"ci.yml: go-test-scenarios matrix targets are {scenarios_targets!r}, "
+        f"expected {SCENARIOS_MATRIX_TARGETS!r}",
+    )
+    scenarios_steps = all_steps["go-test-scenarios"]
+    require(
+        any(
+            step["uses"]
+            and step["uses"].startswith("actions/checkout@")
+            and "ref: ${{ github.event.pull_request.head.sha || github.sha }}"
+            in step["raw"]
+            for step in scenarios_steps
+        ),
+        "ci.yml: go-test-scenarios must check out the pull request head",
+    )
+    scenarios_setup_steps = [
+        step
+        for step in scenarios_steps
+        if step["uses"] and step["uses"].startswith("actions/setup-go@")
+    ]
+    require(
+        len(scenarios_setup_steps) == 1,
+        "ci.yml: go-test-scenarios must have one setup-go step",
+    )
+    require(
+        "cache: false" in scenarios_setup_steps[0]["raw"],
+        "ci.yml: go-test-scenarios setup-go must set cache: false",
+    )
+    scenarios_restore_steps = [
+        step
+        for step in scenarios_steps
+        if step["uses"] and step["uses"].startswith("actions/cache/restore@")
+    ]
+    require(
+        len(scenarios_restore_steps) == 2,
+        "ci.yml: go-test-scenarios must have module and build cache restore steps",
+    )
+    require(
+        any("env.GO_MOD_CACHE" in step["raw"] for step in scenarios_restore_steps),
+        "ci.yml: go-test-scenarios is missing Go module cache restore",
+    )
+    require(
+        any("env.GO_BUILD_CACHE" in step["raw"] for step in scenarios_restore_steps),
+        "ci.yml: go-test-scenarios is missing Go build cache restore",
+    )
+    require(
+        not any(
+            step["uses"]
+            and step["uses"].startswith("actions/cache/save@")
+            for step in scenarios_steps
+        ),
+        "ci.yml: go-test-scenarios must not save caches",
+    )
+    scenarios_run_steps = [
+        step for step in scenarios_steps if step["run"] == "make ${{ matrix.target }}"
+    ]
+    require(
+        len(scenarios_run_steps) == 1,
+        "ci.yml: go-test-scenarios must run make ${{ matrix.target }}",
+    )
+    require(
+        scenarios_run_steps[0]["name"] == "Run make ${{ matrix.target }}",
+        "ci.yml: go-test-scenarios run step must be named Run make ${{ matrix.target }}",
+    )
+    require(
+        all(
+            step is scenarios_run_steps[0] or step["name"] == "Locate Go caches"
+            for step in scenarios_steps
+            if step["run"] is not None
+        ),
+        "ci.yml: go-test-scenarios must run only make ${{ matrix.target }}",
+    )
+
     services_runs = [
         step["run"] for step in all_steps["go-test-services"] if step["run"] is not None
     ]
@@ -1969,7 +2117,7 @@ def check_ci(path, make_lines):
             not forbidden,
             f"ci.yml: job {job} must not invoke full targets: {', '.join(forbidden)}",
         )
-        if job in ("go-test-l3", "go-test-l2"):
+        if job in ("go-test-l3", "go-test-l2", "go-test-scenarios"):
             require(
                 "${{ matrix.target }}" in targets,
                 f"ci.yml: job {job} must run matrix targets",
@@ -2059,7 +2207,7 @@ def main():
     print(
         "Check passed: "
         + "; ".join(summaries)
-        + f"; ledger {LEDGER_JOB_TIMEOUT}m job/{LEDGER_GO_TIMEOUT} Go; services 10m job/8m Go; CI L2/L3 wiring valid."
+        + f"; ledger {LEDGER_JOB_TIMEOUT}m job/{LEDGER_GO_TIMEOUT} Go; scenarios 10m job/{SCENARIOS_GO_TIMEOUT} Go; services 10m job/8m Go; CI L2/L3/scenarios wiring valid."
     )
 
 

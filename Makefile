@@ -1,5 +1,5 @@
 .PHONY: check check-skill check-docs check-repo check-go check-go-groups check-go-static \
-	check-go-external check-go-ledger check-go-scenarios check-go-l1 check-go-l2 check-go-l2-dashboard-1 check-go-l2-dashboard-2 check-go-l2-train check-go-l2-rest check-go-l2-rest-2 check-go-l2-rest-3 check-go-l3 check-go-l3-1 check-go-l3-2 check-go-services check-go-observe check-go-train check-train-contract check-go-perf-notice \
+	check-go-external check-go-ledger check-go-scenarios-1 check-go-scenarios-2 check-go-scenarios-3 check-go-l1 check-go-l2 check-go-l2-dashboard-1 check-go-l2-dashboard-2 check-go-l2-train check-go-l2-rest check-go-l2-rest-2 check-go-l2-rest-3 check-go-l3 check-go-l3-1 check-go-l3-2 check-go-services check-go-observe check-go-train check-train-contract check-go-perf-notice \
 	perf check-commits release-binaries evals \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
@@ -80,8 +80,14 @@ check-go-external:
 check-go-ledger:
 	go test -race -count=1 -timeout 5m $(GO_TEST_FLAGS) ./internal/ledger/... ./internal/reconcile/... ./internal/dbtx/...
 
-check-go-scenarios:
-	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/scenarios/...
+check-go-scenarios-1:
+	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/scenarios/anomalies ./internal/testkit/scenarios/stats ./internal/testkit/scenarios/replayreads
+
+check-go-scenarios-2:
+	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/scenarios/notices ./internal/testkit/scenarios/landing ./internal/testkit/scenarios/completion
+
+check-go-scenarios-3:
+	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/scenarios/faults ./internal/testkit/scenarios/scene ./internal/testkit/scenarios/content
 
 check-go-l1:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/l1/...
