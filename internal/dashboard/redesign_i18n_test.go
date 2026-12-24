@@ -499,8 +499,14 @@ func TestRedesignI18n(t *testing.T) {
 		if !slices.Equal(got.ObservedZh, wantObservedZh) {
 			t.Errorf("observed model attention zh = %v, want %v", got.ObservedZh, wantObservedZh)
 		}
-		wantReasonEn := []string{"No telemetry received", "1 open wait", "1 returned or unboarded"}
-		wantReasonZh := []string{"没有收到遥测", "1 条等待未结束", "1 个已退回或已下车"}
+		wantReasonEn := []string{
+			"No telemetry received", "1 open wait", "1 returned or unboarded",
+			"Notifications not offered for over 10m",
+		}
+		wantReasonZh := []string{
+			"没有收到遥测", "1 条等待未结束", "1 个已退回或已下车",
+			"超过 10 分钟未交出通知",
+		}
 		if !slices.Equal(got.ReasonEn, wantReasonEn) {
 			t.Errorf("session reason descriptors en = %v, want %v", got.ReasonEn, wantReasonEn)
 		}

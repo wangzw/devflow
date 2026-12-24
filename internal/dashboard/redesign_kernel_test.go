@@ -177,6 +177,9 @@ const redesignKernelHarnessPrefix = `(async () => {
     registered_at: "2026-12-20T09:00:00Z",
     last_received: null,
     no_telemetry_received: false,
+    unread: 0,
+    oldest_unread_at: null,
+    oldest_unoffered_at: null,
     ...(extra || {}),
   });
   const fleetBody = (targets) => ({ schema: "devflow.observe.fleet/v1", targets });

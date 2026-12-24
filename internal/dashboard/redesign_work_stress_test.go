@@ -355,6 +355,7 @@ func redesignWorkStressData(nowMs int64) (map[string]any, map[string]map[string]
 			"name": display, "owner_units": owned[name].owner, "assignee_units": owned[name].assignee, "waits": waits,
 			"last_recorded": lastRecorded, "registered_at": at(float64(600 + i*30)), "last_received": lastReceived,
 			"no_telemetry_received": i%15 == 4, "last_queried_at": lastQueried, "wake": wake,
+			"unread": 0, "oldest_unread_at": nil, "oldest_unoffered_at": nil,
 		})
 	}
 

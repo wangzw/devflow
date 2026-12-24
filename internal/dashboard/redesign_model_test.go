@@ -203,26 +203,31 @@ const sessions = [
     assignee_units: [brief("example/app", u102.item), brief("example/web", p2u201.item)],
     waits: [], last_recorded: null, registered_at: iso(-7200), last_received: iso(-60),
     no_telemetry_received: false, last_queried_at: null, wake: "ineffective",
+    unread: 2, oldest_unread_at: iso(-900), oldest_unoffered_at: null,
   },
   {
     name: "architect", owner_units: [brief("example/app", u120.item)], assignee_units: [],
     waits: [waitP1], last_recorded: iso(-600), registered_at: iso(-3600), last_received: null,
     no_telemetry_received: true, last_queried_at: iso(-120), wake: "peers",
+    unread: 1, oldest_unread_at: iso(-720), oldest_unoffered_at: iso(-720),
   },
   {
     name: "quiet", owner_units: [], assignee_units: [], waits: [],
     last_recorded: null, registered_at: iso(-3600), last_received: iso(-60),
     no_telemetry_received: false,
+    unread: 0, oldest_unread_at: null, oldest_unoffered_at: null,
   },
   {
     name: "lazy", owner_units: [], assignee_units: [], waits: [],
     last_recorded: null, registered_at: iso(-3600), last_received: iso(-60),
     no_telemetry_received: false, last_queried_at: "not-a-time", wake: "none",
+    unread: 0, oldest_unread_at: null, oldest_unoffered_at: null,
   },
   {
     name: "weird", owner_units: [], assignee_units: [], waits: [],
     last_recorded: null, registered_at: iso(-3600), last_received: iso(-60),
     no_telemetry_received: false, last_queried_at: null, wake: "bogus",
+    unread: 0, oldest_unread_at: null, oldest_unoffered_at: null,
   },
 ];
 const raw = {
@@ -432,6 +437,7 @@ eq(architect.reasons, [
   { key: "No telemetry received", params: {} },
   { key: "{n} open waits", one: "{n} open wait", count: 1, params: {} },
   { key: "{n} returned or unboarded", params: { n: 1 } },
+  { key: "Notifications not offered for over 10m", params: {} },
 ], "architect reason descriptors");
 eq([architect.flagged, architect.noTelemetry], [true, true], "architect flagged");
 check(Number.isNaN(architect.lastReceived), "missing lastReceived NaN");
@@ -526,6 +532,7 @@ eq([arch.owner, arch.assignee, arch.waits.length, arch.statusCounts, arch.reason
   { key: "No telemetry received", params: {} },
   { key: "{n} open waits", one: "{n} open wait", count: 1, params: {} },
   { key: "{n} returned or unboarded", params: { n: 1 } },
+  { key: "Notifications not offered for over 10m", params: {} },
 ], true], "filtered session keeps selected project relations");
 const eng = filtered.sessions.find((session) => session.name === "engineer");
 eq([eng.owner, eng.assignee, eng.statusCounts, eng.waits.length], [1, 1, [["In progress", 1]], 0], "filtered engineer relations");
@@ -838,6 +845,7 @@ const weird = mod.buildModel({
   sessions: [null, {
     name: "", owner_units: [null], assignee_units: "bad", waits: [null],
     last_queried_at: "bad", wake: "wat",
+    unread: "many", oldest_unread_at: "bad", oldest_unoffered_at: "bad",
   }],
 }, "p", null, { now: 1700000000000 });
 eq(weird.now, 1700000000000, "options.now fallback when raw.now invalid");
