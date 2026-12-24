@@ -96,6 +96,12 @@ type Config struct {
 		Metrics        bool          // observe.metrics, default false; requires Enabled
 		MetricsTimeout time.Duration // observe.metrics-timeout, default 2s, >0
 	}
+	// Peers is peers.enabled: the peers module switch, default true in a
+	// loaded config; the zero value of Config is false. The host assembles
+	// the peers module only when it is true.
+	Peers struct {
+		Enabled bool // peers.enabled, default true
+	}
 	// TrainEnabled is train.enabled: the global train module switch, default
 	// true in a loaded config; the zero value of Config is false. The host
 	// assembles the train module only when it is true. Train settings and
@@ -126,6 +132,8 @@ type Config struct {
 // The optional observability section accepts only the otel, otlp and stdout
 // mappings; otlp and stdout imply otel, and each selected module's nested keys
 // and types are validated by its speed schema.
+// The optional peers section accepts only peers.enabled, the global peers
+// module switch, which defaults to true.
 // Errors are in English and name the file; validation errors of host keys list
 // each offending key on its own line with its value and the requirement.
 // LoadConfig writes no files and creates no directories.
@@ -269,6 +277,9 @@ type configCarrier struct {
 		Metrics        bool          `config:"metrics"`
 		MetricsTimeout time.Duration `config:"metrics-timeout"`
 	} `config:"observe"`
+	Peers struct {
+		Enabled bool `config:"enabled"`
+	} `config:"peers"`
 	HTTP struct {
 		Listeners map[string]configListener `config:"listeners"`
 	} `config:"http"`
@@ -291,6 +302,7 @@ func defaultConfigCarrier() configCarrier {
 	c.Observe.PageSize = configDefaultObservePageSize
 	c.Observe.ReportWindow = configDefaultObserveReportWindow
 	c.Observe.MetricsTimeout = configDefaultObserveMetricsTimeout
+	c.Peers.Enabled = true
 	c.Log.Level = configDefaultLogLevel
 	return c
 }
@@ -313,6 +325,7 @@ func configSchema() config.Schema {
 		"observe.report-window",
 		"observe.metrics",
 		"observe.metrics-timeout",
+		"peers.enabled",
 		"http.listeners",
 		"log.level",
 	}
@@ -388,7 +401,7 @@ func configInvalidError(filePath, line string) error {
 	return fmt.Errorf("invalid configuration file %s:\n%s", filePath, line)
 }
 
-var configSections = []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "observability", "http", "log"}
+var configSections = []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "observability", "peers", "http", "log"}
 
 var configListenerDottedKeys = []string{
 	"http.listeners.main",
@@ -642,6 +655,7 @@ func configTypeMismatchDetail(tree map[string]any) string {
 		{path: "observe.report-window", kind: expectDuration},
 		{path: "observe.metrics", kind: expectBool},
 		{path: "observe.metrics-timeout", kind: expectDuration},
+		{path: "peers.enabled", kind: expectBool},
 	}
 	for _, item := range ordered {
 		value, found := configLookupRaw(tree, item.path)
@@ -919,6 +933,10 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 	if !normalized.invalid["observe"] && !normalized.invalid["train"] &&
 		out.Observe.Enabled && !out.TrainEnabled {
 		add("observe.enabled: invalid value %s, requires train.enabled=true; set observe.enabled: false when disabling train", configRawOr(tree, "observe.enabled", "true"))
+	}
+
+	if !normalized.invalid["peers"] {
+		out.Peers.Enabled = c.Peers.Enabled
 	}
 
 	if !normalized.invalid["log"] {
