@@ -161,6 +161,7 @@ content:
 			{"plan-declared-items", []string{"dispatched", "replanned"}},
 			{"plan-code-lines", []string{"dispatched", "replanned"}},
 			{"plan-files", []string{"dispatched", "replanned"}},
+			{"plan-review-lines", []string{"dispatched", "replanned"}},
 			{"returned-items", []string{"returned"}},
 			{"handled-items", []string{"submitted"}},
 			{"base", []string{"submitted", "landed"}},
@@ -384,7 +385,7 @@ func TestContentInvalid(t *testing.T) {
 			old:            "require: [reason]",
 			new:            "require: [" + value + "]",
 			wantLineMarker: "require: [" + value + "]",
-			want:           []string{"key 'require'", "'" + value + "'", "is unknown", "it must be reason, causes, base"},
+			want:           []string{"key 'require'", "'" + value + "'", "is unknown", "it must be reason, causes, base", "plan-review-lines"},
 		})
 	}
 	for _, name := range []string{"target-ci", "plan-work-items", "plan-longest-chain", "plan-first-batch"} {
@@ -417,6 +418,7 @@ func TestContentInvalid(t *testing.T) {
 		{"plan-declared-items", "dispatched", "submitted"},
 		{"plan-code-lines", "replanned", "returned"},
 		{"plan-files", "dispatched", "landed"},
+		{"plan-review-lines", "dispatched", "landed"},
 		{"returned-items", "returned", "submitted"},
 		{"handled-items", "submitted", "returned"},
 	} {

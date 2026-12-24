@@ -132,6 +132,7 @@ func limitsStateMetrics(items int) []map[string]any {
 		{"name": "plan-declared-items", "value": items},
 		{"name": "plan-code-lines", "value": 0},
 		{"name": "plan-files", "value": 0},
+		{"name": "plan-review-lines", "value": 0},
 	}
 }
 

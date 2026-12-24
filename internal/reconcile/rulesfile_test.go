@@ -121,8 +121,8 @@ type contentWant struct {
 var contentTable = []contentWant{
 	{ledger.EventCreated, []ledger.Kind{ledger.KindTask}, []string{"reason"}, []rules.Role{rules.RoleOwner}},
 	{ledger.EventCreated, []ledger.Kind{ledger.KindUnit}, []string{"reason"}, []rules.Role{rules.RoleOwner}},
-	{ledger.EventDispatched, []ledger.Kind{ledger.KindUnit}, []string{"plan-declared-items", "plan-code-lines", "plan-files"}, []rules.Role{rules.RoleOwner}},
-	{ledger.EventReplanned, []ledger.Kind{ledger.KindUnit}, []string{"reason", "plan-declared-items", "plan-code-lines", "plan-files"}, []rules.Role{rules.RoleOwner}},
+	{ledger.EventDispatched, []ledger.Kind{ledger.KindUnit}, []string{"plan-declared-items", "plan-code-lines", "plan-files", "plan-review-lines"}, []rules.Role{rules.RoleOwner}},
+	{ledger.EventReplanned, []ledger.Kind{ledger.KindUnit}, []string{"reason", "plan-declared-items", "plan-code-lines", "plan-files", "plan-review-lines"}, []rules.Role{rules.RoleOwner}},
 	{ledger.EventSubmitted, []ledger.Kind{ledger.KindUnit}, []string{"reason", "base"}, []rules.Role{rules.RoleAssignee}},
 	{ledger.EventReturned, []ledger.Kind{ledger.KindUnit}, []string{"returned-items"}, []rules.Role{rules.RoleOwner}},
 	{ledger.EventApproved, []ledger.Kind{ledger.KindUnit}, []string{"reason"}, []rules.Role{rules.RoleOwner}},

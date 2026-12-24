@@ -180,6 +180,7 @@ var fixedMetricRules = map[string]fixedMetricRule{
 	"plan-declared-items": {events: []Event{EventDispatched, EventReplanned}, min: 1},
 	"plan-code-lines":     {events: []Event{EventDispatched, EventReplanned}, min: 0},
 	"plan-files":          {events: []Event{EventDispatched, EventReplanned}, min: 0},
+	"plan-review-lines":   {events: []Event{EventDispatched, EventReplanned}, min: 0},
 	"returned-items":      {events: []Event{EventReturned}, min: 1},
 	"handled-items":       {events: []Event{EventSubmitted}, min: 0},
 }

@@ -96,8 +96,8 @@ issue-state:
 content:
   - {event: created, kind: task, require: [reason], tell: [owner]}
   - {event: created, kind: unit, require: [reason], tell: [owner]}
-  - {event: dispatched, require: [plan-declared-items, plan-code-lines, plan-files], tell: [owner]}
-  - {event: replanned, require: [reason, plan-declared-items, plan-code-lines, plan-files], tell: [owner]}
+  - {event: dispatched, require: [plan-declared-items, plan-code-lines, plan-files, plan-review-lines], tell: [owner]}
+  - {event: replanned, require: [reason, plan-declared-items, plan-code-lines, plan-files, plan-review-lines], tell: [owner]}
   - {event: submitted, require: [reason, base], tell: [assignee]}
   - {event: returned, require: [returned-items], tell: [owner]}
   - {event: approved, require: [reason], tell: [owner]}

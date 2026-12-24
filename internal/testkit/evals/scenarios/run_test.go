@@ -406,7 +406,7 @@ func recordLedgerEventRecords(events []archLedgerEvent) []ledger.EventRecord {
 	return out
 }
 
-func recordContentMissingViolations(item recordContentItem, events []archLedgerEvent, content []rules.Content) []string {
+func recordContentMissingViolations(item recordContentItem, events []archLedgerEvent, content []rules.Content, historicalGolden bool) []string {
 	records := recordLedgerEventRecords(events)
 	var out []string
 	for idx, ev := range events {
@@ -416,6 +416,11 @@ func recordContentMissingViolations(item recordContentItem, events []archLedgerE
 		record := records[idx]
 		for _, req := range reconcile.ContentRequirements(record.Event, item.kind, content) {
 			if reconcile.ContentRequirementExempt(record, records, idx, req.Name) {
+				continue
+			}
+			// Decision 748: historical goldens predate plan-review-lines; exempt only those golden checks.
+			if historicalGolden && req.Name == "plan-review-lines" &&
+				(ev.Event == string(ledger.EventDispatched) || ev.Event == string(ledger.EventReplanned)) {
 				continue
 			}
 			if !reconcile.ContentRequirementMet(record, req.Name) {
@@ -646,6 +651,10 @@ func recordActionItemEvents(rec evals.Record, issueLess map[int64]archLedgerItem
 }
 
 func recordContentViolations(rec evals.Record, rs *rules.Rules, scope recordContentScope) ([]string, error) {
+	return recordContentViolationsWith(rec, rs, scope, false)
+}
+
+func recordContentViolationsWith(rec evals.Record, rs *rules.Rules, scope recordContentScope, historicalGolden bool) ([]string, error) {
 	if rs == nil || rs.Content == nil {
 		return nil, nil
 	}
@@ -750,7 +759,7 @@ func recordContentViolations(rec evals.Record, rs *rules.Rules, scope recordCont
 				}
 			}
 			events := recordActiveEvents(item.events)
-			violations = append(violations, recordContentMissingViolations(item, events, rs.Content)...)
+			violations = append(violations, recordContentMissingViolations(item, events, rs.Content, historicalGolden)...)
 			violations = append(violations, recordReturnCountViolations(item, events, scope)...)
 			violations = append(violations, recordWorkItemCountViolations(item, events, scope)...)
 		}
@@ -767,7 +776,7 @@ func TestRecordsContentRules(t *testing.T) {
 		t.Run(sc.Name, func(t *testing.T) {
 			rec := readGoldenRecord(t, sc.Name)
 			scope := recordContentScope{since: firstRecordActionStart(rec)}
-			violations, err := recordContentViolations(rec, rs, scope)
+			violations, err := recordContentViolationsWith(rec, rs, scope, true)
 			if err != nil {
 				t.Fatalf("%s: checking content rules: %v", sc.Name, err)
 			}
@@ -935,7 +944,7 @@ func TestRecordsContentRulesRejectsViolations(t *testing.T) {
 		rec := recordSyntheticUnit(t, "acme/demo", "#1", []archLedgerEvent{
 			{ID: 1, Event: "created", By: "architect-a", Reason: "Create the unit", At: since},
 			{ID: 2, Event: "dispatched", By: "architect-a", At: since.Add(time.Minute), Metrics: map[string]float64{
-				"plan-declared-items": 2, "plan-code-lines": 10, "plan-files": 1,
+				"plan-declared-items": 2, "plan-code-lines": 10, "plan-files": 1, "plan-review-lines": 0,
 			}},
 		}, []archLedgerItem{{ID: 2, Kind: string(ledger.KindWorkItem), Title: "Work", Status: "Created"}})
 		got, err := recordContentViolations(rec, rs, recordContentScope{since: since})
@@ -952,7 +961,7 @@ func TestRecordsContentRulesRejectsViolations(t *testing.T) {
 		rec := recordSyntheticUnit(t, "acme/demo", "#1", []archLedgerEvent{
 			{ID: 1, Event: "created", By: "architect-a", Reason: "Create the unit", At: since},
 			{ID: 2, Event: "replanned", By: "architect-a", Reason: "Adjust the plan", At: since.Add(time.Minute), Metrics: map[string]float64{
-				"plan-declared-items": 1, "plan-code-lines": 10, "plan-files": 1,
+				"plan-declared-items": 1, "plan-code-lines": 10, "plan-files": 1, "plan-review-lines": 0,
 			}},
 		}, nil)
 		got, err := recordContentViolations(rec, rs, recordContentScope{since: since})
@@ -969,7 +978,7 @@ func TestRecordsContentRulesRejectsViolations(t *testing.T) {
 		rec := recordSyntheticUnitWithStatus(t, "acme/demo", "#1", string(ledger.EventWithdrawn.Label()), []archLedgerEvent{
 			{ID: 1, Event: "created", By: "architect-a", Reason: "Create the unit", At: since},
 			{ID: 2, Event: "dispatched", By: "architect-a", At: since.Add(time.Minute), Metrics: map[string]float64{
-				"plan-declared-items": 2, "plan-code-lines": 10, "plan-files": 1,
+				"plan-declared-items": 2, "plan-code-lines": 10, "plan-files": 1, "plan-review-lines": 0,
 			}},
 			{ID: 3, Event: "withdrawn", By: "architect-a", At: since.Add(2 * time.Minute)},
 		}, []archLedgerItem{{ID: 2, Kind: string(ledger.KindWorkItem), Title: "Work", Status: string(ledger.EventWithdrawn.Label())}})
@@ -1013,7 +1022,7 @@ func TestRecordsContentRulesRejectsViolations(t *testing.T) {
 	t.Run("deleted plan report before live dispatch", func(t *testing.T) {
 		rec := recordSyntheticUnit(t, "acme/demo", "#1", []archLedgerEvent{
 			{ID: 1, Event: "dispatched", By: "architect-a", Metrics: map[string]float64{
-				"plan-declared-items": 1, "plan-code-lines": 10, "plan-files": 1,
+				"plan-declared-items": 1, "plan-code-lines": 10, "plan-files": 1, "plan-review-lines": 0,
 			}, Deleted: &archLedgerDeleted{}},
 			{ID: 2, Event: "dispatched", By: "architect-a", Metrics: map[string]float64{}},
 		}, nil)

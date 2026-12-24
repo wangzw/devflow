@@ -628,6 +628,7 @@ func rfFillPlanMetrics(f *judgeFixture, id ledger.ItemID, e *ledger.EventRecord)
 	rfSetMetric(e, "plan-declared-items", float64(count))
 	rfSetMetric(e, "plan-code-lines", 0)
 	rfSetMetric(e, "plan-files", 0)
+	rfSetMetric(e, "plan-review-lines", 0)
 }
 
 func rfPendingReturn(evs []ledger.EventRecord) (float64, bool) {
@@ -2953,6 +2954,75 @@ func TestRulesFileFlowContentFilled(t *testing.T) {
 	rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c1})
 	rfSyncUnitIssue(f, unit)
 	rfCheckClean(t, f, h, "complete content")
+}
+
+// TestRulesFileFlowContentPlanReviewLines checks that dispatched and replanned
+// events missing plan-review-lines raise content-incorrect with the shipped
+// rules and adding the metric clears the anomaly.
+func TestRulesFileFlowContentPlanReviewLines(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dispatched", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = loadRulesFile(t)
+		h := newRFHistory()
+		base := h.commit()
+		f.in.Facts.TargetHead = base
+		f.in.UnitOf = make(map[string]ledger.ItemID)
+
+		unit := rfNewUnit(f, 93, "Unit missing review lines on dispatch")
+		rfSyncUnitIssue(f, unit)
+		dispatchID := f.record(unit, ledger.EventRecord{
+			Event: ledger.EventDispatched, Assignee: 7, By: 1,
+			Metrics: map[string]float64{"plan-declared-items": 0, "plan-code-lines": 0, "plan-files": 0},
+		})
+		rfSyncUnitIssue(f, unit)
+
+		j := rfEvaluate(t, f, h)
+		rfRequireSingleFlow(t, f, j, "dispatch missing plan-review-lines", KindContentIncorrect, rfEventKey(dispatchID), unit, []rules.Role{rules.RoleOwner})
+		if c := j.Flow.Found[0]; !strings.Contains(c.Text, "is missing plan-review-lines") {
+			t.Errorf("content text = %q, want missing plan-review-lines", c.Text)
+		}
+		for i := range f.in.Events[unit] {
+			if f.in.Events[unit][i].ID == dispatchID {
+				f.in.Events[unit][i].Metrics["plan-review-lines"] = 0
+			}
+		}
+		rfCheckClean(t, f, h, "dispatch with plan-review-lines")
+	})
+
+	t.Run("replanned", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = loadRulesFile(t)
+		h := newRFHistory()
+		base := h.commit()
+		f.in.Facts.TargetHead = base
+		f.in.UnitOf = make(map[string]ledger.ItemID)
+
+		unit := rfNewUnit(f, 94, "Unit missing review lines on replan")
+		rfSyncUnitIssue(f, unit)
+		rfRecord(f, unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, unit)
+		replanID := f.record(unit, ledger.EventRecord{
+			Event: ledger.EventReplanned, Reason: "adjust plan", By: 1,
+			Metrics: map[string]float64{"plan-declared-items": 0, "plan-code-lines": 0, "plan-files": 0},
+		})
+		rfSyncUnitIssue(f, unit)
+
+		j := rfEvaluate(t, f, h)
+		rfRequireSingleFlow(t, f, j, "replan missing plan-review-lines", KindContentIncorrect, rfEventKey(replanID), unit, []rules.Role{rules.RoleOwner})
+		if c := j.Flow.Found[0]; !strings.Contains(c.Text, "is missing plan-review-lines") {
+			t.Errorf("content text = %q, want missing plan-review-lines", c.Text)
+		}
+		for i := range f.in.Events[unit] {
+			if f.in.Events[unit][i].ID == replanID {
+				f.in.Events[unit][i].Metrics["plan-review-lines"] = 0
+			}
+		}
+		rfCheckClean(t, f, h, "replan with plan-review-lines")
+	})
 }
 
 func rfWithinRule(t *testing.T, r *rules.Rules, after string, kind ledger.Kind, expect []string, tell ...rules.Role) rules.Within {

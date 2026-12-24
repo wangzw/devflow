@@ -48,6 +48,7 @@ var (
 		"plan-declared-items": {ledger.EventDispatched, ledger.EventReplanned},
 		"plan-code-lines":     {ledger.EventDispatched, ledger.EventReplanned},
 		"plan-files":          {ledger.EventDispatched, ledger.EventReplanned},
+		"plan-review-lines":   {ledger.EventDispatched, ledger.EventReplanned},
 		"returned-items":      {ledger.EventReturned},
 		"handled-items":       {ledger.EventSubmitted},
 	}
@@ -1747,7 +1748,7 @@ func (p *parser) validateContentRequire(item *yaml.Node, s string, eventValid bo
 		}
 		return
 	}
-	p.add(line, "key 'require' value '%s' is unknown; it must be reason, causes, base, tokens, plan-declared-items, plan-code-lines, plan-files, returned-items or handled-items", s)
+	p.add(line, "key 'require' value '%s' is unknown; it must be reason, causes, base, tokens, plan-declared-items, plan-code-lines, plan-files, plan-review-lines, returned-items or handled-items", s)
 }
 
 func joinEvents(events []ledger.Event) string {

@@ -192,6 +192,7 @@ func (u *Unit) planMetrics() []map[string]any {
 		{"name": "plan-declared-items", "value": u.planDeclaredItems},
 		{"name": "plan-code-lines", "value": 0},
 		{"name": "plan-files", "value": 0},
+		{"name": "plan-review-lines", "value": 0},
 	}
 }
 

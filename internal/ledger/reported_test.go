@@ -1113,6 +1113,14 @@ func TestReportedMetricsRules(t *testing.T) {
 			below:         -1,
 		},
 		{
+			name:          "plan-review-lines",
+			allowedEvents: planEvents,
+			distinct:      ledgerRecordInput{Event: EventReplanned, Note: "plan two"},
+			min:           0,
+			nonInteger:    0.5,
+			below:         -1,
+		},
+		{
 			name:          "returned-items",
 			allowedEvents: map[Event]bool{EventReturned: true},
 			distinct:      ledgerRecordInput{Event: EventReturned, Note: "returned two"},
@@ -1146,7 +1154,10 @@ func TestReportedMetricsRules(t *testing.T) {
 				in.Metrics = []ledgerRecordMetric{{Name: tc.name, Value: &value}}
 				if !tc.allowedEvents[event] {
 					before := dbtest.Dump(t, e.f.db)
-					recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
+					detail := recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
+					if !strings.Contains(detail, tc.name) {
+						t.Errorf("wrong-event detail = %q, want metric %q named", detail, tc.name)
+					}
 					recRequireUnchanged(t, e, before)
 					continue
 				}
@@ -1179,7 +1190,10 @@ func TestReportedMetricsRules(t *testing.T) {
 			nonInteger.Items = []string{fmt.Sprint(unit)}
 			value := tc.nonInteger
 			nonInteger.Metrics = []ledgerRecordMetric{{Name: tc.name, Value: &value}}
-			recRequireError(t, e.record("architect-a", nonInteger), apperr.InvalidArgument)
+			detail := recRequireError(t, e.record("architect-a", nonInteger), apperr.InvalidArgument)
+			if !strings.Contains(detail, tc.name) {
+				t.Errorf("non-integer detail = %q, want metric %q named", detail, tc.name)
+			}
 			recRequireUnchanged(t, e, before)
 
 			below := tc.distinct
@@ -1187,7 +1201,10 @@ func TestReportedMetricsRules(t *testing.T) {
 			below.Note = below.Note + " below"
 			belowValue := tc.below
 			below.Metrics = []ledgerRecordMetric{{Name: tc.name, Value: &belowValue}}
-			recRequireError(t, e.record("architect-a", below), apperr.InvalidArgument)
+			detail = recRequireError(t, e.record("architect-a", below), apperr.InvalidArgument)
+			if !strings.Contains(detail, tc.name) {
+				t.Errorf("below-minimum detail = %q, want metric %q named", detail, tc.name)
+			}
 			recRequireUnchanged(t, e, before)
 		})
 	}

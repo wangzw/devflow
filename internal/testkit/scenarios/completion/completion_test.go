@@ -466,6 +466,7 @@ func TestDowntimeAndRestartedTaskCompletionChecks(t *testing.T) {
 			{"name": "plan-declared-items", "value": 1},
 			{"name": "plan-code-lines", "value": 0},
 			{"name": "plan-files", "value": 0},
+			{"name": "plan-review-lines", "value": 0},
 		},
 	})
 	setStatusLabel(t, h, project, restartedTaskIssue, "in-progress")
