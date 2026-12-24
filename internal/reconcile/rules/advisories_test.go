@@ -592,6 +592,7 @@ func TestAdvisoriesShippedRulesFile(t *testing.T) {
 		{Check: AdvisoryParallelism, MinReady: 4, MaxActive: 1, MinAge: time.Hour},
 		{Check: AdvisorySharedPrerequisite, MinWaiters: 3, MinAge: 30 * time.Minute},
 		{Check: AdvisoryTaskCloseout, MinWaiters: 2, MinAge: time.Hour},
+		{Check: AdvisoryDependencyChain, MaxUnits: 3},
 	}
 	if !reflect.DeepEqual(got.Advisories, want) {
 		t.Fatalf("shipped Advisories = %#v, want %#v", got.Advisories, want)
