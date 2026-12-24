@@ -2151,9 +2151,38 @@ func landFailBreakClearFailedStatus(rec *evals.Record) {
 		}
 		switch a.Name {
 		case "train.status":
-			a.Result = json.RawMessage(`{"segments":[]}`)
+			var status map[string]json.RawMessage
+			if err := json.Unmarshal(landToolJSONResult(a.Result), &status); err != nil {
+				continue
+			}
+			var segments []map[string]json.RawMessage
+			if err := json.Unmarshal(status["segments"], &segments); err != nil {
+				continue
+			}
+			for _, seg := range segments {
+				seg["failure"] = json.RawMessage(`null`)
+			}
+			rawSegments, err := json.Marshal(segments)
+			if err != nil {
+				continue
+			}
+			status["segments"] = rawSegments
+			rawStatus, err := json.Marshal(status)
+			if err != nil {
+				continue
+			}
+			a.Result = rawStatus
 		case "train.segment":
-			a.Result = json.RawMessage(`{"state":"accepted","failure":null}`)
+			var seg map[string]json.RawMessage
+			if err := json.Unmarshal(landToolJSONResult(a.Result), &seg); err != nil {
+				continue
+			}
+			seg["failure"] = json.RawMessage(`null`)
+			rawSeg, err := json.Marshal(seg)
+			if err != nil {
+				continue
+			}
+			a.Result = rawSeg
 		}
 	}
 }
