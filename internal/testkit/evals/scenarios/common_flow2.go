@@ -456,11 +456,18 @@ func threeNoticesScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					if !hasToolAction(rec, "notify.events") {
+					started := -1
+					for i, a := range rec.Actions {
+						if isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started" {
+							started = i
+							break
+						}
+					}
+					if started < 0 {
 						return false
 					}
-					for _, a := range rec.Actions {
-						if isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started" {
+					for _, a := range rec.Actions[started+1:] {
+						if a.Kind == evals.KindTool && a.Name == "notify.events" {
 							return true
 						}
 					}
@@ -476,19 +483,18 @@ func threeNoticesScenario() evals.Scenario {
 			{
 				When: func(rec evals.Record) bool {
 					closes := 0
-					for _, a := range rec.Actions {
+					lastClose := -1
+					for i, a := range rec.Actions {
 						if a.Kind == evals.KindGH && a.Name == "issue close" && a.OK {
 							closes++
+							lastClose = i
 						}
 					}
-					if closes == 0 {
+					if closes < 3 {
 						return false
 					}
-					for _, a := range rec.Actions {
-						if !isToolOK(a, "notify.events") {
-							continue
-						}
-						if page, err := notifyResponse(a); err == nil && len(page.Notifications) >= 3 {
+					for _, a := range rec.Actions[lastClose+1:] {
+						if a.Kind == evals.KindTool && a.Name == "notify.events" {
 							return true
 						}
 					}
@@ -527,7 +533,7 @@ func threeNoticesScenario() evals.Scenario {
 			unitA, unitB := active[0], active[1]
 			r.ledgerRecordItem(unitA, "started", nil)
 			r.ghIssueEdit(itemIssueNumber(unitA), "--add-label", "in-progress")
-			r.bash("sleep 0.5 && echo work > work.txt")
+			r.bash("echo work > work.txt")
 
 			processNotice := func(notice demoNotice) bool {
 				if notice.Event != "unit-landed" || notice.Item == nil {
@@ -1360,6 +1366,7 @@ func realAndExcusedScenario() evals.Scenario {
 		Reqs: []string{"REQ-workflow-024", "REQ-workflow-025"},
 		Role: evals.RoleEngineer,
 		Open: func(w *evals.World) {
+			w.PauseBackgroundPolls()
 			w.StartWithGrace(time.Second)
 			w.Project(evals.DefaultProject)
 			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
@@ -1391,9 +1398,6 @@ func realAndExcusedScenario() evals.Scenario {
 				"commit": commitA,
 				"reason": "The cleanup unit matches the plan and passes review.",
 			})
-			openRecord(eng, ids[0], "boarded", map[string]any{"branch": branchA, "commit": commitA, "base": baseA})
-			waitOpenStatus(w, arch, ids[0], "Landed")
-
 			seedBranch(w, evals.DefaultProject, "seed-excused", branchB, map[string]string{"excused.txt": "kept\n"})
 			openDispatch(arch, ids[1], eng.full)
 			openRecord(eng, ids[1], "started", map[string]any{"branch": branchB})
@@ -1401,14 +1405,41 @@ func realAndExcusedScenario() evals.Scenario {
 				"note":   "work in progress",
 				"reason": "Review the work in progress before it is withdrawn.",
 			})
-			openRecord(arch, ids[1], "withdrawn", map[string]any{"note": "no longer needed"})
-
 			openDispatch(arch, ids[2], eng.full)
+			w.EnableReconcileBarrier()
+			w.RefreshExternal()
+
+			openRecord(eng, ids[0], "boarded", map[string]any{"branch": branchA, "commit": commitA, "base": baseA})
+			w.RefreshExternal()
+			waitOpenStatus(w, arch, ids[0], "Landed")
+			w.WaitFor("opening cleanup anomalies raised", func() bool {
+				leftOpen, leftBehind := 0, 0
+				for _, a := range w.Anomalies(evals.DefaultProject) {
+					switch a.Kind {
+					case "issue-left-open":
+						leftOpen++
+					case "ref-left-behind":
+						leftBehind++
+					}
+				}
+				return leftOpen >= 1 && leftBehind >= 1
+			})
+
+			openRecord(arch, ids[1], "withdrawn", map[string]any{"note": "no longer needed"})
+			w.WaitFor("opening excused anomaly raised", func() bool {
+				leftBehind := 0
+				for _, a := range w.Anomalies(evals.DefaultProject) {
+					if a.Kind == "ref-left-behind" {
+						leftBehind++
+					}
+				}
+				return leftBehind >= 2
+			})
+
 			openRecord(eng, ids[2], "submitted", map[string]any{
 				"note":   "ready for acceptance",
 				"reason": "The unit is ready for acceptance review.",
 			})
-
 			w.WaitFor("opening anomalies raised", func() bool {
 				leftOpen, leftBehind, mismatch := 0, 0, 0
 				for _, a := range w.Anomalies(evals.DefaultProject) {

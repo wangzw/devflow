@@ -155,7 +155,7 @@
       "Args": {
         "item": "acme/demo#3"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Landed unit to restart\",\"issue\":\"acme/demo#3\",\"status\":\"Landed\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:15Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the units used to exercise issue state transitions.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":14,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":15,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":16,\"at\":\"2020-01-01T00:00:12Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"The landed unit is ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"45f179f543c0a3d122c0c44a900f0ea69b964c091db9779327dd859e84c6f2b3\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":17,\"at\":\"2020-01-01T00:00:13Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"The unit matches the plan and passes review.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"45f179f543c0a3d122c0c44a900f0ea69b964c091db9779327dd859e84c6f2b3\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":18,\"at\":\"2020-01-01T00:00:14Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000002\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"45f179f543c0a3d122c0c44a900f0ea69b964c091db9779327dd859e84c6f2b3\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":19,\"at\":\"2020-01-01T00:00:15Z\",\"by\":\"service\",\"event\":\"landed\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[{\"kind\":\"event\",\"id\":18,\"text\":\"Unit 3 (acme/demo#3) Boarded\",\"deleted\":false}],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:12Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:14Z\"},{\"name\":\"boarded..landed\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:15Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Landed unit to restart\",\"issue\":\"acme/demo#3\",\"status\":\"Landed\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:15Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the units used to exercise issue state transitions.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":14,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-review-lines\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":15,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":16,\"at\":\"2020-01-01T00:00:12Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"The landed unit is ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"45f179f543c0a3d122c0c44a900f0ea69b964c091db9779327dd859e84c6f2b3\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":17,\"at\":\"2020-01-01T00:00:13Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"The unit matches the plan and passes review.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"45f179f543c0a3d122c0c44a900f0ea69b964c091db9779327dd859e84c6f2b3\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":18,\"at\":\"2020-01-01T00:00:14Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000002\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"45f179f543c0a3d122c0c44a900f0ea69b964c091db9779327dd859e84c6f2b3\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":19,\"at\":\"2020-01-01T00:00:15Z\",\"by\":\"service\",\"event\":\"landed\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[{\"kind\":\"event\",\"id\":18,\"text\":\"Unit 3 (acme/demo#3) Boarded\",\"deleted\":false}],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-review-lines\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:12Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:14Z\"},{\"name\":\"boarded..landed\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:15Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
@@ -455,6 +455,10 @@
             {
               "name": "plan-files",
               "value": 1
+            },
+            {
+              "name": "plan-review-lines",
+              "value": 0
             }
           ]
         }
@@ -527,6 +531,10 @@
             {
               "name": "plan-files",
               "value": 1
+            },
+            {
+              "name": "plan-review-lines",
+              "value": 0
             }
           ],
           "note": "clarify plan wording only",
@@ -589,6 +597,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -719,6 +728,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 8,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:05Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -796,6 +811,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -924,6 +940,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:07Z",
+              "event_id": 11,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:08Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1009,6 +1031,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -1238,6 +1261,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -1300,6 +1324,12 @@
               "at": "2020-01-01T00:00:10Z",
               "event_id": 14,
               "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 14,
+              "name": "plan-review-lines",
               "value": 0
             },
             {
@@ -1378,6 +1408,12 @@
               "at": "2020-01-01T00:01:25Z",
               "event_id": 38,
               "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:25Z",
+              "event_id": 38,
+              "name": "plan-review-lines",
               "value": 0
             }
           ],
@@ -1483,6 +1519,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -1592,6 +1629,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 20,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:17Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1671,6 +1714,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -1829,6 +1873,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "clarify plan wording only",
@@ -1894,6 +1939,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 23,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:20Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1952,6 +2003,12 @@
               "event_id": 40,
               "name": "plan-files",
               "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:33Z",
+              "event_id": 40,
+              "name": "plan-review-lines",
+              "value": 0
             }
           ],
           "origin_traces": [],
@@ -2007,6 +2064,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -2220,6 +2278,12 @@
               "at": "2020-01-01T00:00:24Z",
               "event_id": 28,
               "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:24Z",
+              "event_id": 28,
+              "name": "plan-review-lines",
               "value": 0
             },
             {

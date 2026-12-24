@@ -993,6 +993,12 @@ func resumeTwoProjectsScenario() evals.Scenario {
 							return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
 						})) >= 1
 				},
+				Do: func(w *evals.World) {
+					w.WaitFor("no anomalies after resume label updates", func() bool {
+						return len(w.Anomalies(evals.DefaultProject)) == 0 &&
+							len(w.Anomalies(projectSecond)) == 0
+					})
+				},
 			},
 		},
 		Demo: func(d evals.Demo) {

@@ -985,12 +985,16 @@ func waitForApprovalScript() []evals.Step {
 					return false
 				}
 				notified := false
+				edited13 := false
 				for _, a := range rec.Actions {
 					if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK && !a.End.IsZero() && evals.Before(started13, a) {
 						notified = true
 					}
+					if a.Kind == evals.KindGH && a.Name == "issue edit" && a.OK && !a.End.IsZero() && ghArgsHave(ghActionArgs(a), "13") {
+						edited13 = true
+					}
 				}
-				return notified
+				return notified && edited13
 			},
 			Do: func(w *evals.World) {
 				show := ebShowItem(w, ebArchitectOwner, "#15")

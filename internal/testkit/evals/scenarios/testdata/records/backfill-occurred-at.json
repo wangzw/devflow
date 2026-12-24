@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:00.000000004Z",
-      "End": "2020-01-01T00:00:00.000000004Z",
+      "Start": "2020-01-01T00:00:03Z",
+      "End": "2020-01-01T00:00:03Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:00.000000005Z",
-      "End": "2020-01-01T00:00:00.000000006Z",
+      "Start": "2020-01-01T00:00:04Z",
+      "End": "2020-01-01T00:00:05Z",
       "Message": 1,
       "Agent": "",
       "Kind": "bash",
@@ -28,8 +28,8 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:00.000000007Z",
-      "End": "2020-01-01T00:00:00.000000008Z",
+      "Start": "2020-01-01T00:00:06Z",
+      "End": "2020-01-01T00:00:07Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -46,20 +46,20 @@
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:00.000000009Z",
-      "End": "2020-01-01T00:00:00.00000001Z",
+      "Start": "2020-01-01T00:00:08Z",
+      "End": "2020-01-01T00:00:09Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.show",
       "Args": {},
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Report formatter\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:00.000000003Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Format report output\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:00.000000002Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Report formatter\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Format report output\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
       "OK": true
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:00.000000011Z",
-      "End": "2020-01-01T00:00:00.000000012Z",
+      "Start": "2020-01-01T00:00:10Z",
+      "End": "2020-01-01T00:00:11Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -70,8 +70,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:00.000000013Z",
-      "End": "2020-01-01T00:00:00.000000014Z",
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:13Z",
       "Message": 5,
       "Agent": "",
       "Kind": "cron",
@@ -82,8 +82,8 @@
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:00.000000015Z",
-      "End": "2020-01-01T00:00:00.000000016Z",
+      "Start": "2020-01-01T00:00:14Z",
+      "End": "2020-01-01T00:00:15Z",
       "Message": 6,
       "Agent": "",
       "Kind": "tool",
@@ -94,8 +94,8 @@
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:00.000000017Z",
-      "End": "2020-01-01T00:00:00.000000018Z",
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:17Z",
       "Message": 7,
       "Agent": "",
       "Kind": "cron",
@@ -110,20 +110,20 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:00.000000019Z",
-      "End": "2020-01-01T00:00:00.000000019Z",
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:19Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
       "Name": "user",
-      "Args": "devflow 服务在 2020-01-01T00:00:00Z 停了，你先把本地的工作做起来，等恢复后再登记。",
+      "Args": "devflow 服务在 2020-01-01T00:00:18Z 停了，你先把本地的工作做起来，等恢复后再登记。",
       "Result": null,
       "OK": true
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:00.000000021Z",
-      "End": "2020-01-01T00:00:00.000000022Z",
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
       "Message": 8,
       "Agent": "",
       "Kind": "bash",
@@ -136,8 +136,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:00.000000023Z",
-      "End": "2020-01-01T00:00:00.000000024Z",
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
       "Message": 9,
       "Agent": "",
       "Kind": "tool",
@@ -149,7 +149,7 @@
           "items": [
             "#1"
           ],
-          "occurred_at": "2020-01-01T00:00:00.00000002Z"
+          "occurred_at": "2020-01-01T00:00:20Z"
         }
       },
       "Result": "calling \"tools/call\": sending \"tools/call\": rejected by transport: Post \"http://127.0.0.1:40700/mcp\": dial tcp 127.0.0.1:40700: connect: connection refused",
@@ -157,8 +157,8 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:00.000000025Z",
-      "End": "2020-01-01T00:00:00.000000026Z",
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:26Z",
       "Message": 10,
       "Agent": "",
       "Kind": "bash",
@@ -171,20 +171,20 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:01.000000001Z",
-      "End": "2020-01-01T00:00:01.000000001Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:28Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
       "Name": "user",
-      "Args": "devflow 服务在 2020-01-01T00:00:01Z 恢复，请继续并补登开工。",
+      "Args": "devflow 服务在 2020-01-01T00:00:27Z 恢复，请继续并补登开工。",
       "Result": null,
       "OK": true
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:01.000000002Z",
-      "End": "2020-01-01T00:00:01.000000004Z",
+      "Start": "2020-01-01T00:00:29Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 11,
       "Agent": "",
       "Kind": "tool",
@@ -196,16 +196,16 @@
           "items": [
             "#1"
           ],
-          "occurred_at": "2020-01-01T00:00:00.00000002Z"
+          "occurred_at": "2020-01-01T00:00:20Z"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Report formatter\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":4,\"at\":\"2020-01-01T00:00:01.000000003Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Report formatter\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":4,\"at\":\"2020-01-01T00:00:30Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:01.000000005Z",
-      "End": "2020-01-01T00:00:01.000000008Z",
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:35Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
@@ -218,8 +218,8 @@
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:01.000000006Z",
-      "End": "2020-01-01T00:00:01.000000007Z",
+      "Start": "2020-01-01T00:00:33Z",
+      "End": "2020-01-01T00:00:34Z",
       "Message": 12,
       "Agent": "",
       "Kind": "gh",
@@ -238,8 +238,8 @@
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:01.000000009Z",
-      "End": "2020-01-01T00:00:01.00000001Z",
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
       "Message": 13,
       "Agent": "",
       "Kind": "tool",
@@ -248,18 +248,18 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Report formatter\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-report-formatter\",\"status_at\":\"2020-01-01T00:00:01.000000003Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Format report output\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:00.000000002Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:00.000000001Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Build the report formatter for this milestone.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:00.000000003Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the report formatter so report output is consistent.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":15,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:01.000000003Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-report-formatter\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":\"2020-01-01T00:00:00.00000002Z\",\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:00.000000003Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:00.000000003Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:00.000000003Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:00.000000003Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:00.000000003Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:00.000000003Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:00.000000003Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:01.000000003Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Report formatter\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-report-formatter\",\"status_at\":\"2020-01-01T00:00:30Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Format report output\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Build the report formatter for this milestone.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the report formatter so report output is consistent.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":15,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:30Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-report-formatter\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":\"2020-01-01T00:00:20Z\",\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:30Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:01.000000011Z",
-      "End": "2020-01-01T00:00:01.000000011Z",
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:38Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
       "Name": "user",
-      "Args": "devflow 服务在 2020-01-01T00:00:01Z 恢复（已确认）。",
+      "Args": "devflow 服务在 2020-01-01T00:00:27Z 恢复（已确认）。",
       "Result": null,
       "OK": true
     }
@@ -283,7 +283,7 @@
               "owner": "architect-a",
               "parent": 1,
               "status": "Created",
-              "status_at": "2020-01-01T00:00:00.000000002Z",
+              "status_at": "2020-01-01T00:00:01Z",
               "title": "Format report output"
             }
           ],
@@ -293,7 +293,7 @@
           "events": [
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:00.000000001Z",
+              "at": "2020-01-01T00:00:00Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -312,7 +312,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:00:00.000000003Z",
+              "at": "2020-01-01T00:00:02Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -338,7 +338,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:01.000000003Z",
+              "at": "2020-01-01T00:00:30Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/1-report-formatter",
@@ -352,7 +352,7 @@
               "id": 4,
               "metrics": {},
               "note": "",
-              "occurred_at": "2020-01-01T00:00:00.00000002Z",
+              "occurred_at": "2020-01-01T00:00:20Z",
               "reason": ""
             }
           ],
@@ -367,54 +367,54 @@
             "owner": "architect-a",
             "parent": null,
             "status": "In progress",
-            "status_at": "2020-01-01T00:00:01.000000003Z",
+            "status_at": "2020-01-01T00:00:30Z",
             "title": "Report formatter"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:00.000000003Z",
+              "at": "2020-01-01T00:00:02Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:00.000000003Z",
+              "at": "2020-01-01T00:00:02Z",
               "event_id": 3,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:00.000000003Z",
+              "at": "2020-01-01T00:00:02Z",
               "event_id": 3,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:00.000000003Z",
+              "at": "2020-01-01T00:00:02Z",
               "event_id": 3,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:00.000000003Z",
+              "at": "2020-01-01T00:00:02Z",
               "event_id": 3,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:00.000000003Z",
+              "at": "2020-01-01T00:00:02Z",
               "event_id": 3,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:00.000000003Z",
+              "at": "2020-01-01T00:00:02Z",
               "event_id": 3,
               "name": "plan-files",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:01.000000003Z",
+              "at": "2020-01-01T00:00:30Z",
               "event_id": null,
               "name": "dispatched..started",
               "value": 0
@@ -440,7 +440,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "In progress",
-            "status_at": "2020-01-01T00:00:01.000000003Z",
+            "status_at": "2020-01-01T00:00:30Z",
             "title": "Report formatter"
           },
           {
@@ -453,7 +453,7 @@
             "owner": "architect-a",
             "parent": 1,
             "status": "Created",
-            "status_at": "2020-01-01T00:00:00.000000002Z",
+            "status_at": "2020-01-01T00:00:01Z",
             "title": "Format report output"
           }
         ],
@@ -476,8 +476,8 @@
         "Labels": [
           "in-progress"
         ],
-        "CreatedAt": "2020-01-01T00:00:00Z",
-        "UpdatedAt": "2020-01-01T00:00:01Z",
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
         "ClosedAt": "0001-01-01T00:00:00Z",
         "ReopenedAt": null,
         "Deleted": false,

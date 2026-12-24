@@ -200,27 +200,27 @@
     {
       "Seq": 14,
       "Start": "2020-01-01T00:00:53Z",
-      "End": "2020-01-01T00:00:57Z",
+      "End": "2020-01-01T00:00:54Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
-      "Name": "sleep 0.5 \u0026\u0026 echo work \u003e work.txt",
+      "Name": "echo work \u003e work.txt",
       "Args": {
-        "command": "sleep 0.5 \u0026\u0026 echo work \u003e work.txt"
+        "command": "echo work \u003e work.txt"
       },
       "Result": "",
       "OK": true
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:58Z",
+      "Start": "2020-01-01T00:00:55Z",
       "End": "2020-01-01T00:00:59Z",
       "Message": 13,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":3,\"notifications\":[{\"at\":\"2020-01-01T00:00:54Z\",\"event\":\"unit-landed\",\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 1\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 3 (acme/demo#3 Landed notice unit 1) landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:55Z\",\"event\":\"unit-landed\",\"item\":{\"id\":4,\"issue\":\"acme/demo#4\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 2\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 4 (acme/demo#4 Landed notice unit 2) landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:56Z\",\"event\":\"unit-landed\",\"item\":{\"id\":5,\"issue\":\"acme/demo#5\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 3\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 5 (acme/demo#5 Landed notice unit 3) landed\\nCommit 0000000\"}],\"wake\":false}",
+      "Result": "{\"last\":3,\"notifications\":[{\"at\":\"2020-01-01T00:00:56Z\",\"event\":\"unit-landed\",\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 1\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 3 (acme/demo#3 Landed notice unit 1) landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:57Z\",\"event\":\"unit-landed\",\"item\":{\"id\":4,\"issue\":\"acme/demo#4\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 2\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 4 (acme/demo#4 Landed notice unit 2) landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:00:58Z\",\"event\":\"unit-landed\",\"item\":{\"id\":5,\"issue\":\"acme/demo#5\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 3\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 5 (acme/demo#5 Landed notice unit 3) landed\\nCommit 0000000\"}],\"wake\":false}",
       "OK": true
     },
     {
@@ -294,7 +294,7 @@
     {
       "Seq": 20,
       "Start": "2020-01-01T00:01:08Z",
-      "End": "2020-01-01T00:01:12Z",
+      "End": "2020-01-01T00:01:11Z",
       "Message": 16,
       "Agent": "",
       "Kind": "bash",
@@ -307,8 +307,8 @@
     },
     {
       "Seq": 21,
-      "Start": "2020-01-01T00:01:10Z",
-      "End": "2020-01-01T00:01:11Z",
+      "Start": "2020-01-01T00:01:09Z",
+      "End": "2020-01-01T00:01:10Z",
       "Message": 16,
       "Agent": "",
       "Kind": "gh",
@@ -327,7 +327,7 @@
     },
     {
       "Seq": 22,
-      "Start": "2020-01-01T00:01:13Z",
+      "Start": "2020-01-01T00:01:12Z",
       "End": "2020-01-01T00:01:14Z",
       "Message": 17,
       "Agent": "",
@@ -336,7 +336,7 @@
       "Args": {
         "after": 3
       },
-      "Result": "{\"last\":4,\"notifications\":[{\"at\":\"2020-01-01T00:01:09Z\",\"event\":\"unit-landed\",\"item\":{\"id\":6,\"issue\":\"acme/demo#6\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 4\"},\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 6 (acme/demo#6 Landed notice unit 4) landed\\nCommit 0000000\"}],\"wake\":false}",
+      "Result": "{\"last\":4,\"notifications\":[{\"at\":\"2020-01-01T00:01:13Z\",\"event\":\"unit-landed\",\"item\":{\"id\":6,\"issue\":\"acme/demo#6\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Landed notice unit 4\"},\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 6 (acme/demo#6 Landed notice unit 4) landed\\nCommit 0000000\"}],\"wake\":false}",
       "OK": true
     },
     {
@@ -507,6 +507,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -591,6 +592,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 7,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:47Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -650,6 +657,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -734,6 +742,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 8,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:01:22Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -793,6 +807,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -933,7 +948,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:54Z",
+              "at": "2020-01-01T00:00:56Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "",
@@ -988,7 +1003,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:00:54Z",
+            "status_at": "2020-01-01T00:00:56Z",
             "title": "Landed notice unit 1"
           },
           "metrics": [
@@ -1035,6 +1050,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:07Z",
+              "event_id": 9,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:08Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1059,7 +1080,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:54Z",
+              "at": "2020-01-01T00:00:56Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -1118,6 +1139,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -1258,7 +1280,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:55Z",
+              "at": "2020-01-01T00:00:57Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "",
@@ -1313,7 +1335,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:00:55Z",
+            "status_at": "2020-01-01T00:00:57Z",
             "title": "Landed notice unit 2"
           },
           "metrics": [
@@ -1360,6 +1382,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 14,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:13Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1384,7 +1412,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:55Z",
+              "at": "2020-01-01T00:00:57Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -1443,6 +1471,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -1583,7 +1612,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:56Z",
+              "at": "2020-01-01T00:00:58Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "",
@@ -1638,7 +1667,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:00:56Z",
+            "status_at": "2020-01-01T00:00:58Z",
             "title": "Landed notice unit 3"
           },
           "metrics": [
@@ -1685,6 +1714,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:17Z",
+              "event_id": 19,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:18Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1709,7 +1744,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:56Z",
+              "at": "2020-01-01T00:00:58Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -1768,6 +1803,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -1908,7 +1944,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:09Z",
+              "at": "2020-01-01T00:01:13Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "",
@@ -1963,7 +1999,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:01:09Z",
+            "status_at": "2020-01-01T00:01:13Z",
             "title": "Landed notice unit 4"
           },
           "metrics": [
@@ -2010,6 +2046,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:22Z",
+              "event_id": 24,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:23Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -2034,7 +2076,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:09Z",
+              "at": "2020-01-01T00:01:13Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0

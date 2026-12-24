@@ -496,7 +496,8 @@ func helperTestPanicContains(t *testing.T, label, want string, fn func()) {
 func TestSmokeDemoPreauthorizationAndSequence(t *testing.T) {
 	parallelTest(t)
 	stub := &helperDemoStub{
-		sessionName: "engineer-1-k7f2",
+		sessionName:     "engineer-1-k7f2",
+		scheduledPrompt: helperTestScheduledQueryPrompt(t),
 		inputs: []helperDemoInput{
 			{from: "user", text: "This is a new session. Follow the session start and resume steps in SKILL.md."},
 			{from: "architect-a", text: "peer message while waiting"},
@@ -556,8 +557,8 @@ func TestSmokeDemoPreauthorizationAndSequence(t *testing.T) {
 	}
 	create := helperDemoLastCall(t, stub.calls, "cron", "CronCreate")
 	createArgs := helperDemoArgMap(t, create)
-	if createArgs["cron"] != "*/10 * * * *" {
-		t.Errorf("CronCreate cron = %v", createArgs["cron"])
+	if createArgs["cron"] != cronIdlePeriod {
+		t.Errorf("CronCreate cron = %v, want %s", createArgs["cron"], cronIdlePeriod)
 	}
 	if recurring, _ := createArgs["recurring"].(bool); !recurring {
 		t.Errorf("CronCreate recurring = %v, want true", createArgs["recurring"])
@@ -1825,7 +1826,7 @@ func TestHelperOpenGitAndConstants(t *testing.T) {
 		t.Errorf("filterLabels(nil) = %v, want empty", got)
 	}
 	metrics := openPlanMetrics(3)
-	if len(metrics) != 3 || metrics[0]["name"] != "plan-declared-items" || metrics[0]["value"] != 3 || metrics[1]["name"] != "plan-code-lines" || metrics[1]["value"] != 10 || metrics[2]["name"] != "plan-files" || metrics[2]["value"] != 1 {
+	if len(metrics) != 4 || metrics[0]["name"] != "plan-declared-items" || metrics[0]["value"] != 3 || metrics[1]["name"] != "plan-code-lines" || metrics[1]["value"] != 10 || metrics[2]["name"] != "plan-files" || metrics[2]["value"] != 1 || metrics[3]["name"] != "plan-review-lines" || metrics[3]["value"] != 0 {
 		t.Errorf("openPlanMetrics = %v", metrics)
 	}
 	if got := firstEventID(json.RawMessage(`{"records":[{"event_id":7}]}`)); got != 7 {
