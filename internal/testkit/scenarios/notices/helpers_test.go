@@ -884,3 +884,60 @@ func notificationBlockerErrorRow(err error) *sql.Row {
 	})
 	return notificationBlockerErrorRowDB.QueryRowContext(context.Background(), "")
 }
+
+// readExternalChangeKinds returns the project's external_changes kinds in
+// sequence order.
+func readExternalChangeKinds(t *testing.T, h *testkit.Harness, projectName string) []string {
+	t.Helper()
+	var kinds []string
+	err := dbtx.Read(t.Context(), h.DB(), func(tx *gorm.DB) error {
+		return tx.Raw(
+			`SELECT c.kind FROM external_changes c JOIN projects p ON p.id = c.project_id
+			 WHERE p.name = ? ORDER BY c.seq ASC`, projectName,
+		).Scan(&kinds).Error
+	})
+	if err != nil {
+		t.Fatalf("reading external_changes for %s: %v", projectName, err)
+	}
+	return kinds
+}
+
+type externalCICounts struct {
+	Attempts int
+	Tracked  int
+	Carried  int
+	TargetCI int
+}
+
+// readExternalCICounts returns the project's CI history and projection row
+// counts.
+func readExternalCICounts(t *testing.T, h *testkit.Harness, projectName string) externalCICounts {
+	t.Helper()
+	var out externalCICounts
+	err := dbtx.Read(t.Context(), h.DB(), func(tx *gorm.DB) error {
+		tables := []struct {
+			table string
+			into  *int
+		}{
+			{"external_ci_attempts", &out.Attempts},
+			{"external_ci_tracked", &out.Tracked},
+			{"external_ci_carried", &out.Carried},
+			{"external_target_ci", &out.TargetCI},
+		}
+		for _, entry := range tables {
+			var count int
+			if err := tx.Raw(
+				`SELECT count(*) FROM `+entry.table+` t JOIN projects p ON p.id = t.project_id WHERE p.name = ?`,
+				projectName,
+			).Scan(&count).Error; err != nil {
+				return err
+			}
+			*entry.into = count
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("reading CI table counts for %s: %v", projectName, err)
+	}
+	return out
+}
