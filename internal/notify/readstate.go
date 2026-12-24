@@ -15,9 +15,37 @@ type notifyReadRow struct {
 	QueriedAt *time.Time        `gorm:"column:queried_at"`
 }
 
+type notifyReadStatsRow struct {
+	SessionID         session.SessionID `gorm:"column:session_id"`
+	Unread            int               `gorm:"column:unread"`
+	OldestUnreadAt    *string           `gorm:"column:oldest_unread_at"`
+	OldestUnofferedAt *string           `gorm:"column:oldest_unoffered_at"`
+}
+
+type notifyReadStats struct {
+	Unread            int
+	OldestUnreadAt    *time.Time
+	OldestUnofferedAt *time.Time
+}
+
+const (
+	readNotifyReadStatsQuery = `
+SELECT nr.session_id AS session_id,
+       SUM(CASE WHEN nr.number > COALESCE(r.acked, 0) THEN 1 ELSE 0 END) AS unread,
+       MIN(CASE WHEN nr.number > COALESCE(r.acked, 0) THEN n.created_at END) AS oldest_unread_at,
+       MIN(CASE WHEN nr.number > COALESCE(r.offered, 0) THEN n.created_at END) AS oldest_unoffered_at
+FROM notification_recipients nr
+JOIN notifications n ON n.number = nr.number
+LEFT JOIN notify_reads r ON r.session_id = nr.session_id
+GROUP BY nr.session_id`
+
+	storedTimeLayout = "2006-01-02 15:04:05.999999999-07:00"
+)
+
 // ReadStates returns the read state of every session in the caller's
 // transaction. Sessions without a notify_reads row or with a NULL queried_at
-// have a nil LastQueriedAt.
+// have a nil LastQueriedAt; sessions without unread or unoffered
+// notifications have Unread 0 and nil oldest times.
 func (m *module) ReadStates(tx *gorm.DB) ([]ReadState, error) {
 	sessions, err := m.session.All(tx)
 	if err != nil {
@@ -27,20 +55,67 @@ func (m *module) ReadStates(tx *gorm.DB) ([]ReadState, error) {
 	if err != nil {
 		return nil, err
 	}
+	stats, err := readNotifyReadStats(tx)
+	if err != nil {
+		return nil, err
+	}
 	states := make([]ReadState, 0, len(sessions))
 	for _, s := range sessions {
+		row := reads[s.ID]
 		var lastQueriedAt *time.Time
-		if row, ok := reads[s.ID]; ok && row.QueriedAt != nil {
+		if row.QueriedAt != nil {
 			at := *row.QueriedAt
 			lastQueriedAt = &at
 		}
+		stat := stats[s.ID]
 		states = append(states, ReadState{
-			Session:       s.ID,
-			LastQueriedAt: lastQueriedAt,
-			Wake:          m.wakeOf(s, lastQueriedAt),
+			Session:           s.ID,
+			Acked:             row.Acked,
+			Offered:           row.Offered,
+			Unread:            stat.Unread,
+			OldestUnreadAt:    stat.OldestUnreadAt,
+			OldestUnofferedAt: stat.OldestUnofferedAt,
+			LastQueriedAt:     lastQueriedAt,
+			Wake:              m.wakeOf(s, lastQueriedAt),
 		})
 	}
 	return states, nil
+}
+
+func readNotifyReadStats(tx *gorm.DB) (map[session.SessionID]notifyReadStats, error) {
+	rows := make([]notifyReadStatsRow, 0)
+	if err := tx.Raw(readNotifyReadStatsQuery).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	stats := make(map[session.SessionID]notifyReadStats, len(rows))
+	for _, row := range rows {
+		oldestUnread, err := parseStoredTime(row.OldestUnreadAt)
+		if err != nil {
+			return nil, err
+		}
+		oldestUnoffered, err := parseStoredTime(row.OldestUnofferedAt)
+		if err != nil {
+			return nil, err
+		}
+		stats[row.SessionID] = notifyReadStats{
+			Unread:            row.Unread,
+			OldestUnreadAt:    oldestUnread,
+			OldestUnofferedAt: oldestUnoffered,
+		}
+	}
+	return stats, nil
+}
+
+func parseStoredTime(value *string) (*time.Time, error) {
+	if value == nil {
+		return nil, nil
+	}
+	parsed, err := time.Parse(storedTimeLayout, *value)
+	if err != nil {
+		return nil, err
+	}
+	at := parsed.UTC()
+	return &at, nil
 }
 
 func readNotifyReadRows(tx *gorm.DB) (map[session.SessionID]notifyReadRow, error) {
