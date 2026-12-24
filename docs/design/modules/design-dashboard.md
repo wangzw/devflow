@@ -821,8 +821,8 @@ Merge train 不在这个事务里读取：浏览器在 Now 的 Merge train 面�
 | 决定的来源和更正 | 已实现 | `internal/dashboard/wire.go`、`internal/dashboard/data.go` |
 | 回放页面 | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/app.js`、`internal/dashboard/web/replay/`，入口由 speed webui 提供 |
 | 回放的数据接口和遥测明细接口 | 已实现 | `internal/dashboard/module.go`、`internal/dashboard/replay.go`、`internal/dashboard/replay_wire.go`、`internal/dashboard/replay_telemetry.go` |
-| 会话卡片的最近一次查询时间和唤醒状态（API 由 #729 提供） | 未实现 | —（页面在字段存在时显示、缺失时省略，测试覆盖存在和缺失两种输入） |
-| Agent anomalies 里认不出项目的搁置的变化（API 由 #729 提供） | 未实现 | —（页面在字段存在时显示、缺失时省略，测试覆盖存在和缺失两种输入） |
+| 会话卡片的最近一次查询时间和唤醒状态 | 已实现 | `internal/dashboard/module.go`、`internal/dashboard/data.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js`、`internal/dashboard/data_test.go`、`internal/dashboard/wire_test.go`、`internal/dashboard/homepage_lower_test.go`、`internal/dashboard/render_test.go`、`internal/testkit/l2/dashboard/data_test.go`、`internal/testkit/l2/dashboard/page_test.go` |
+| Agent anomalies 里认不出项目的搁置的变化 | 已实现 | `internal/dashboard/module.go`、`internal/dashboard/data.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js`、`internal/dashboard/web/style.css`、`internal/dashboard/data_test.go`、`internal/dashboard/wire_test.go`、`internal/dashboard/homepage_shelved_test.go`、`internal/dashboard/render_test.go`、`internal/testkit/l2/dashboard/data_test.go`、`internal/testkit/l2/dashboard/page_test.go` |
 | 四视图页头（第五个 Replay 标签、项目下拉框、语言切换入口）、共享内核、临时 `/redesign/` 入口和失败回滚基线（#753） | 未实现 | 计划 `internal/dashboard/web/` 共享与视图文件、`internal/dashboard/redesign_shell_test.go`、`internal/testkit/l2/dashboard/redesign_shell_test.go` |
 | 界面语言切换、显式消息键、完整中英文资源（519 条中文）和按语言格式化（#753 基础，各视图补充，#758 最终核对） | 未实现 | 计划 `internal/dashboard/web/` 共享语言资源与视图文件、`internal/dashboard/redesign_i18n_test.go`、`internal/testkit/l2/dashboard/redesign_i18n_test.go` |
 | 数据量大时的各列表分页上限、排序、截短和共享分页器（#753 分页器，各视图补充，#758 最终核对） | 未实现 | 计划 `internal/dashboard/web/` 共享分页组件与视图文件、`internal/dashboard/redesign_limits_test.go`、`internal/testkit/l2/dashboard/redesign_limits_test.go` |
