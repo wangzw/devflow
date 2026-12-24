@@ -146,6 +146,9 @@ type trainController struct {
 	manual          bool
 	manualNow       time.Time
 	manualStep      time.Duration
+	waitTimeout     time.Duration
+	waitPoll        time.Duration
+	toolCaller      trainToolCall
 	queue           []trainOutcome
 	pendingSeeds    map[string]*trainSegScript
 	pendingRetries  map[int64]int
@@ -953,10 +956,7 @@ func (c *trainController) manualTick(w *evals.World) {
 		return
 	}
 	c.syncWait(w)
-	var actions []evals.Action
-	if w != nil {
-		actions = w.TestedActions()
-	}
+	actions := w.TestedActions()
 	status, ok := c.fetchStatus()
 	c.mu.Lock()
 	c.observeRetryActionsLocked(actions)
@@ -1003,6 +1003,14 @@ func (c *trainController) waitOptions() trainWaitOptions {
 	if c != nil && c.w != nil {
 		opts = trainWaitOptionsForWorld(c.w)
 	}
+	if c != nil {
+		if c.waitTimeout != 0 {
+			opts.Timeout = c.waitTimeout
+		}
+		if c.waitPoll != 0 {
+			opts.Poll = c.waitPoll
+		}
+	}
 	if c != nil && c.isManual() {
 		opts.Poll = -1
 		progress := opts.Progress
@@ -1019,6 +1027,9 @@ func (c *trainController) waitOptions() trainWaitOptions {
 func (c *trainController) toolCall() trainToolCall {
 	if c == nil {
 		return nil
+	}
+	if c.toolCaller != nil {
+		return c.toolCaller
 	}
 	return fakeSessionTrainToolCall(c.session)
 }

@@ -3,6 +3,7 @@ package scenarios
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -2150,8 +2151,8 @@ func TestTrainControllerWaitHelpers(t *testing.T) {
 		c := &trainController{w: &evals.World{}, project: "acme/demo", target: "main"}
 		stableRaw := trainHelperMarshal(t, stable)
 		call := func(string, map[string]any) (json.RawMessage, error) { return stableRaw, nil }
-		if err := c.waitCheckingStableFor(call, trainWaitOptions{Timeout: time.Second, Poll: -1}, 42); err != nil {
-			t.Fatalf("waitCheckingStableFor: %v", err)
+		if waitErr := c.waitCheckingStableFor(call, trainWaitOptions{Timeout: time.Second, Poll: -1}, 42); waitErr != nil {
+			t.Fatalf("waitCheckingStableFor: %v", waitErr)
 		}
 		unstableRaw := trainHelperMarshal(t, trainHelperStatus())
 		unstableCall := func(string, map[string]any) (json.RawMessage, error) { return unstableRaw, nil }
@@ -2164,8 +2165,81 @@ func TestTrainControllerWaitHelpers(t *testing.T) {
 				t.Fatalf("error %q missing %q", err, part)
 			}
 		}
-		if err := c.waitCheckingStableFor(call, trainWaitOptions{}, 0); err == nil || !strings.Contains(err.Error(), "positive segment id") {
-			t.Fatalf("invalid id error = %v", err)
+		if waitErr := c.waitCheckingStableFor(call, trainWaitOptions{}, 0); waitErr == nil || !strings.Contains(waitErr.Error(), "positive segment id") {
+			t.Fatalf("invalid id error = %v", waitErr)
 		}
 	})
+
+	t.Run("direct wait methods use bounded options", func(t *testing.T) {
+		c := &trainController{w: &evals.World{}, project: "acme/demo", target: "main"}
+		c.waitTimeout = time.Second
+		c.waitPoll = -1
+		var tools []string
+		okRaw := trainHelperMarshal(t, trainHelperStatus())
+		c.toolCaller = func(tool string, _ map[string]any) (json.RawMessage, error) {
+			tools = append(tools, tool)
+			return okRaw, nil
+		}
+		c.waitStatusObservedAfterAccepted(42)
+		if len(tools) == 0 || tools[len(tools)-1] != "train.status" {
+			t.Fatalf("waitStatusObservedAfterAccepted tools = %v, want train.status", tools)
+		}
+
+		stable := trainHelperStatus()
+		seg := trainHelperStatusSegment()
+		seg["blocked_detail"] = "5 required checks pending: check, checks, lint, setup-ci, test"
+		stable["segments"] = []any{seg}
+		stable["resources"] = map[string]any{"hosted": map[string]any{
+			"max_concurrent_jobs": 4, "in_progress": 5, "pending": 0, "available": -1,
+		}}
+		stableRaw := trainHelperMarshal(t, stable)
+		c.toolCaller = func(tool string, _ map[string]any) (json.RawMessage, error) {
+			if tool != "train.status" {
+				return nil, errors.New("unexpected tool")
+			}
+			return stableRaw, nil
+		}
+		c.waitCheckingStable(42)
+
+		c.waitTimeout = time.Nanosecond
+		stale := trainHelperStatus()
+		stale["observed_at"] = "2026-12-14T09:00:00Z"
+		staleRaw := trainHelperMarshal(t, stale)
+		c.toolCaller = func(string, map[string]any) (json.RawMessage, error) { return staleRaw, nil }
+		assertTrainWaitPanic(t, "waitStatusObservedAfterAccepted timeout", func() {
+			c.waitStatusObservedAfterAccepted(42)
+		}, "timed out after", `train.status target "main"`, "last response:")
+		c.toolCaller = func(string, map[string]any) (json.RawMessage, error) {
+			return trainHelperMarshal(t, trainHelperStatus()), nil
+		}
+		assertTrainWaitPanic(t, "waitCheckingStable timeout", func() {
+			c.waitCheckingStable(42)
+		}, "timed out after", `train.status target "main"`, "last response:")
+		assertTrainWaitPanic(t, "waitStatusObservedAfterAccepted invalid id", func() {
+			c.waitStatusObservedAfterAccepted(0)
+		}, "positive segment id")
+		assertTrainWaitPanic(t, "waitCheckingStable invalid id", func() {
+			c.waitCheckingStable(0)
+		}, "positive segment id")
+	})
+}
+
+func assertTrainWaitPanic(t *testing.T, what string, fn func(), want ...string) {
+	t.Helper()
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			t.Fatalf("%s: did not panic", what)
+		}
+		message := fmt.Sprint(recovered)
+		if !strings.Contains(message, "evals scenario:") {
+			t.Fatalf("%s: panic %q missing evals scenario prefix", what, message)
+		}
+		for _, part := range want {
+			if !strings.Contains(message, part) {
+				t.Fatalf("%s: panic %q missing %q", what, message, part)
+			}
+		}
+	}()
+	fn()
 }
