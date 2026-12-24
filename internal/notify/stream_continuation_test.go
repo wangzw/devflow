@@ -53,6 +53,42 @@ func (s *continuationStarterSpy) StartAfter(tx *gorm.DB, stream string, after in
 	return s.Starter.StartAfter(tx, stream, after)
 }
 
+// unexpectedContinuationLog fails the test if any changelog capability is
+// called. It implements every method explicitly so a nil embedded interface
+// cannot panic instead of reporting the unexpected call.
+type unexpectedContinuationLog struct {
+	t *testing.T
+}
+
+func (s *unexpectedContinuationLog) Append(*gorm.DB, string, changelog.Record) (int64, error) {
+	s.t.Fatal("changelog Append called after notifications sequence read failure")
+	return 0, nil
+}
+
+func (s *unexpectedContinuationLog) Read(*gorm.DB, string, int64, int) (changelog.Page, error) {
+	s.t.Fatal("changelog Read called after notifications sequence read failure")
+	return changelog.Page{}, nil
+}
+
+func (s *unexpectedContinuationLog) Latest(*gorm.DB, string) (int64, error) {
+	s.t.Fatal("changelog Latest called after notifications sequence read failure")
+	return 0, nil
+}
+
+func (s *unexpectedContinuationLog) Changed(string) <-chan struct{} {
+	s.t.Fatal("changelog Changed called after notifications sequence read failure")
+	return nil
+}
+
+type unexpectedContinuationStarter struct {
+	t *testing.T
+}
+
+func (s *unexpectedContinuationStarter) StartAfter(*gorm.DB, string, int64) error {
+	s.t.Fatal("changelog StartAfter called after notifications sequence read failure")
+	return nil
+}
+
 func newContinuationModule(assembly *notifyAssembly, log changelog.Log, starter changelog.Starter) *module {
 	clk := testclock.New(time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC))
 	return &module{
@@ -363,19 +399,17 @@ func TestContinueStreamPropagatesErrors(t *testing.T) {
 		if closeErr := sqlDB.Close(); closeErr != nil {
 			t.Fatalf("close database: %v", closeErr)
 		}
-		logSpy := &continuationLogSpy{}
-		starterSpy := &continuationStarterSpy{}
-		m := &module{db: db, changelogLog: logSpy, changelogStarter: starterSpy}
+		m := &module{
+			db:               db,
+			changelogLog:     &unexpectedContinuationLog{t: t},
+			changelogStarter: &unexpectedContinuationStarter{t: t},
+		}
 		err = m.migrateStream(t.Context())
 		if err == nil {
 			t.Fatal("migrateStream with closed database returned nil error")
 		}
 		if !strings.Contains(err.Error(), "notifications sequence") {
 			t.Errorf("migrateStream error = %q, want notifications sequence context", err)
-		}
-		if logSpy.latestCalls != 0 || starterSpy.startCalls != 0 {
-			t.Errorf("changelog calls after sequence read error = latest %d start %d, want 0",
-				logSpy.latestCalls, starterSpy.startCalls)
 		}
 	})
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vislake/speed/pkg/changelog"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -163,18 +164,36 @@ func (f *pageFixture) publishMeta(t *testing.T, n Notice, meta storedMetadata) i
 
 func (f *pageFixture) insertRaw(t *testing.T, event, text, data string, recipients ...session.SessionID) int64 {
 	t.Helper()
-	var number int64
 	now := f.clock.Now()
-	err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
-		var insertErr error
-		number, insertErr = insertStoredNotice(tx, storedNotice{
+	internalIDs := make([]int64, len(recipients))
+	for i, id := range recipients {
+		internalIDs[i] = int64(id)
+	}
+	slices.Sort(internalIDs)
+	recordData, err := json.Marshal(struct {
+		Recipients []int64 `json:"recipients"`
+	}{Recipients: internalIDs})
+	if err != nil {
+		t.Fatalf("encode raw notification stream data: %v", err)
+	}
+	var number int64
+	err = dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+		var appendErr error
+		number, appendErr = f.svc.changelogLog.Append(tx, streamNotifications, changelog.Record{
+			Kind: event,
+			Data: recordData,
+		})
+		if appendErr != nil {
+			return appendErr
+		}
+		if insertErr := insertStoredNoticeWithNumber(tx, storedNotice{
+			Number:    number,
 			Event:     event,
 			At:        now,
 			Text:      text,
 			Data:      data,
 			CreatedAt: now,
-		})
-		if insertErr != nil {
+		}); insertErr != nil {
 			return insertErr
 		}
 		return insertNotificationRecipients(tx, number, recipients)

@@ -8,6 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vislake/speed/pkg/changelog"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
 )
@@ -489,19 +493,36 @@ func TestNoticeDeliveryFields(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encoding stored anomaly notification data: %v", err)
 		}
-		var number int64
-		if err := h.DB().Raw(
-			`INSERT INTO notifications (project_id, item_id, event, at, text, data, created_at)
-			 VALUES (?, 0, 'anomaly', ?, ?, ?, ?) RETURNING number`,
-			projectID, now, "issue remains open in notification delivery test", string(data), now,
-		).Scan(&number).Error; err != nil || number == 0 {
-			t.Fatalf("inserting anomaly notification number = %d, err %v", number, err)
+		recordData, err := json.Marshal(struct {
+			Recipients []int64 `json:"recipients"`
+		}{Recipients: []int64{recipientID}})
+		if err != nil {
+			t.Fatalf("encoding anomaly notification stream data: %v", err)
 		}
-		if err := h.DB().Exec(
-			`INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)`,
-			recipientID, number,
-		).Error; err != nil {
-			t.Fatalf("inserting anomaly notification recipient: %v", err)
+		var number int64
+		err = dbtx.Write(t.Context(), l2StreamServiceDB(t, h), func(tx *gorm.DB) error {
+			var appendErr error
+			number, appendErr = h.ChangelogLog().Append(tx, l2StreamName, changelog.Record{
+				Kind: "anomaly",
+				Data: recordData,
+			})
+			if appendErr != nil {
+				return appendErr
+			}
+			if insertErr := tx.Exec(
+				`INSERT INTO notifications (number, project_id, item_id, event, at, text, data, created_at)
+				 VALUES (?, ?, 0, 'anomaly', ?, ?, ?, ?)`,
+				number, projectID, now, "issue remains open in notification delivery test", string(data), now,
+			).Error; insertErr != nil {
+				return insertErr
+			}
+			return tx.Exec(
+				`INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)`,
+				recipientID, number,
+			).Error
+		})
+		if err != nil || number == 0 {
+			t.Fatalf("inserting anomaly notification number = %d, err %v", number, err)
 		}
 
 		r, body, page := notifyRaw(t, engineer, nil)

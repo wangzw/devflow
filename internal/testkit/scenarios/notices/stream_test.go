@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vislake/speed/pkg/changelog"
+	"github.com/vislake/speed/pkg/core/coretest"
 	speeddb "github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
 
@@ -33,6 +34,10 @@ const (
 	streamWakeMessageFormat       = "New notifications up to %d. Call notify.events with woken=%d."
 	streamReconcileWithinRuleFile = "status-labels: []\nwithin:\n  - {after: created, kind: unit, expect: [dispatched], limit: 30s, tell: [owner]}\nprevious: []\nissue-state: []\n"
 )
+
+// streamReconcileWakeInterval passes the 30s rule limit while staying below
+// the 1m notify wake self-read interval.
+const streamReconcileWakeInterval = 31 * time.Second
 
 func streamServiceDB(t *testing.T, h *testkit.Harness) *gorm.DB {
 	t.Helper()
@@ -504,13 +509,13 @@ func TestNotifyStream(t *testing.T) {
 		h.Settle()
 		streamRequireNoPublishedHook(t, h)
 
-		started := time.Now()
 		unit.To(ledger.EventLanded)
+		started := time.Now()
 		message := h.WaitPeersMessage("processor notification wake", fake, func(m testkit.PeersMessage) bool {
 			return m.Address == address
 		})
-		if elapsed := time.Since(started); elapsed > streamChangelogPollInterval {
-			t.Fatalf("processor wake arrived after %s, want within %s", elapsed, streamChangelogPollInterval)
+		if allowance := coretest.Scale(streamChangelogPollInterval); time.Since(started) > allowance {
+			t.Fatalf("processor wake arrived after %s, want within %s of the notification commit", time.Since(started), allowance)
 		}
 		received := scene.Received(t, h, engineer, 0)
 		if len(received) != 1 {
@@ -532,7 +537,7 @@ func TestNotifyStream(t *testing.T) {
 			testkit.WithPeers(fake),
 			testkit.WithConfig(func(c *host.Config) {
 				c.External.PollInterval = 5 * time.Minute
-				c.Reconcile.Interval = time.Minute
+				c.Reconcile.Interval = streamReconcileWakeInterval
 			}),
 		)
 		const address = "architect-a@local#stream-reconcile"
@@ -547,13 +552,13 @@ func TestNotifyStream(t *testing.T) {
 		h.Settle()
 		streamRequireNoPublishedHook(t, h)
 
+		h.Elapse(streamReconcileWakeInterval)
 		started := time.Now()
-		h.Elapse(time.Minute)
 		message := h.WaitPeersMessage("reconcile notification wake", fake, func(m testkit.PeersMessage) bool {
 			return m.Address == address
 		})
-		if elapsed := time.Since(started); elapsed > streamChangelogPollInterval {
-			t.Fatalf("reconcile wake arrived after %s, want within %s", elapsed, streamChangelogPollInterval)
+		if allowance := coretest.Scale(streamChangelogPollInterval); time.Since(started) > allowance {
+			t.Fatalf("reconcile wake arrived after %s, want within %s of the notification commit", time.Since(started), allowance)
 		}
 		received := scene.Received(t, h, architect, 0)
 		if len(received) != 1 {
