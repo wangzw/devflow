@@ -2,6 +2,7 @@ package notify
 
 import (
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -23,11 +24,12 @@ type wakePending struct {
 
 // wakeSessionState holds the wake confirmation state of one session.
 type wakeSessionState struct {
-	latestNumber int64
-	latestSentAt time.Time
-	recent       map[int64]time.Time
-	pending      *wakePending
-	ineffective  bool
+	latestNumber  int64
+	latestSentAt  time.Time
+	lastSuccessAt time.Time
+	recent        map[int64]time.Time
+	pending       *wakePending
+	ineffective   bool
 }
 
 // wakeState holds the in-memory wake confirmation state for all sessions.
@@ -142,6 +144,7 @@ func (w *wakeState) recordSuccess(sid session.SessionID, number int64) {
 	state.recent[number] = now
 	state.latestNumber = number
 	state.latestSentAt = now
+	state.lastSuccessAt = now
 }
 
 // markIneffective immediately marks the session wake channel ineffective, for
@@ -209,15 +212,24 @@ func (w *wakeState) confirmWake(sid session.SessionID, woken int64) bool {
 	return matched
 }
 
-// lastSuccessNumber returns the latest successful wake number sent to sid.
-// The number is retained after confirmation to prevent duplicate wakes.
-func (w *wakeState) lastSuccessNumber(sid session.SessionID) int64 {
+// lastSuccess returns the latest successful wake number and send time for sid.
+// The number is retained after confirmation to prevent duplicate wakes, and
+// the send time is the anchor of the fifteen-second coalescing window, so a
+// confirmation that clears confirmation timing does not reset it.
+func (w *wakeState) lastSuccess(sid session.SessionID) (int64, time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if state, ok := w.sessions[sid]; ok {
-		return state.latestNumber
+		return state.latestNumber, state.lastSuccessAt
 	}
-	return 0
+	return 0, time.Time{}
+}
+
+// lastSuccessNumber returns the latest successful wake number sent to sid.
+// The number is retained after confirmation to prevent duplicate wakes.
+func (w *wakeState) lastSuccessNumber(sid session.SessionID) int64 {
+	number, _ := w.lastSuccess(sid)
+	return number
 }
 
 // expireSession evaluates the confirmation window at the current time, drops
@@ -267,6 +279,35 @@ func (w *wakeState) clearPendingWake(sid session.SessionID) {
 	if state, ok := w.sessions[sid]; ok {
 		state.pending = nil
 	}
+}
+
+// hasDuePending reports whether any session's coalesced send deadline has
+// been reached at now.
+func (w *wakeState) hasDuePending(now time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, state := range w.sessions {
+		if state.pending != nil && !state.pending.Deadline.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// takeDuePending removes and returns the sessions whose coalesced send
+// deadlines have been reached at now, in session order.
+func (w *wakeState) takeDuePending(now time.Time) []session.SessionID {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var ids []session.SessionID
+	for sid, state := range w.sessions {
+		if state.pending != nil && !state.pending.Deadline.After(now) {
+			state.pending = nil
+			ids = append(ids, sid)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }
 
 // status computes the wake state of sid from its saved address, the address

@@ -9,6 +9,7 @@ import (
 	"github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/worker"
@@ -24,6 +25,7 @@ const (
 type wakeExecutor struct {
 	m      *module
 	db     *gorm.DB
+	clk    clock.Clock
 	loop   *worker.Loop
 	logger *slog.Logger
 
@@ -35,6 +37,7 @@ type wakeExecutor struct {
 	stopped               bool
 	cancel                context.CancelFunc
 	startWG               sync.WaitGroup
+	timerWG               sync.WaitGroup
 	scannedMax            int64
 	registrationInstalled bool
 	registrationPending   bool
@@ -47,16 +50,22 @@ type wakeExecutor struct {
 var _ background = (*wakeExecutor)(nil)
 
 func newWakeExecutor(m *module) *wakeExecutor {
+	clk := m.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
 	e := &wakeExecutor{
 		m:       m,
 		db:      m.db,
+		clk:     clk,
 		logger:  m.logger,
-		address: newWakeAddressState(m),
+		address: m.wakeAddresses(),
 	}
-	e.loop = worker.New(m.clock, worker.Options{
+	e.loop = worker.New(clk, worker.Options{
 		Name:  wakeWorkerName,
 		Every: wakeSelfReadEvery,
 	}, e.run)
+	e.deliverSignals = e.handleSignals
 	return e
 }
 
@@ -109,14 +118,21 @@ func (e *wakeExecutor) Stop() {
 	}
 	e.startWG.Wait()
 	e.loop.Stop()
+	e.mu.Lock()
+	e.timerWG.Wait()
+	e.mu.Unlock()
 }
 
 func (e *wakeExecutor) Idle() bool {
 	e.mu.Lock()
 	starting := e.starting
-	pending := e.registrationPending && !e.stopped
+	stopped := e.stopped
+	pending := e.registrationPending && !stopped
 	e.mu.Unlock()
 	if starting || pending {
+		return false
+	}
+	if !stopped && e.m.wakeState().hasDuePending(e.clk.Now()) {
 		return false
 	}
 	return e.loop.Idle()
@@ -160,12 +176,16 @@ func (e *wakeExecutor) run(ctx context.Context) error {
 		}
 		return err
 	}
-	if len(signals) == 0 || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return nil
 	}
-	if e.deliverSignals != nil {
+	if len(signals) > 0 && e.deliverSignals != nil {
 		e.deliverSignals(ctx, signals)
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	e.processDuePending(ctx)
 	return nil
 }
 
