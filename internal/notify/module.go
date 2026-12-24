@@ -179,5 +179,9 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		logger:    logger,
 	}
 	m.background = []background{newRetention(m), newProcessor(m, newHandler(m))}
+	if m.peers != nil {
+		m.wake = newWakeExecutor(m)
+		m.background = append(m.background, m.wake)
+	}
 	return m, nil
 }

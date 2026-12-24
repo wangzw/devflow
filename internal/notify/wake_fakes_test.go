@@ -1,0 +1,206 @@
+package notify
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/peers"
+	"github.com/wangzw/devflow/internal/session"
+)
+
+const fakePeersDefaultTopic = "devflow-0123456789abcdef"
+
+type fakePeersMessage struct {
+	Address string
+	Text    string
+	SentAt  time.Time
+	Err     error
+}
+
+type fakePeers struct {
+	clk clock.Clock
+
+	mu            sync.Mutex
+	topic         string
+	registered    bool
+	callbacks     []func()
+	members       []string
+	membersErr    error
+	sendErr       error
+	failSend      map[string]error
+	listed        []time.Time
+	sent          []fakePeersMessage
+	attempts      []fakePeersMessage
+	membersCalls  int
+	sendCalls     int
+	topicCalls    int
+	registeredReq int
+}
+
+var _ peers.Service = (*fakePeers)(nil)
+
+func newFakePeers(clk clock.Clock) *fakePeers {
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return &fakePeers{clk: clk, topic: fakePeersDefaultTopic}
+}
+
+func (p *fakePeers) SetTopic(topic string) {
+	p.mu.Lock()
+	p.topic = topic
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) SetRegistered(ok bool) {
+	p.mu.Lock()
+	if !ok {
+		p.registered = false
+		p.mu.Unlock()
+		return
+	}
+	callbacks := slices.Clone(p.callbacks)
+	p.mu.Unlock()
+	for _, callback := range callbacks {
+		if callback != nil {
+			callback()
+		}
+	}
+	p.mu.Lock()
+	p.registered = true
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) SetMembers(addresses ...string) {
+	p.mu.Lock()
+	p.members = slices.Clone(addresses)
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) SetMembersErr(err error) {
+	p.mu.Lock()
+	p.membersErr = err
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) SetSendErr(err error) {
+	p.mu.Lock()
+	p.sendErr = err
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) FailSend(address string, err error) {
+	p.mu.Lock()
+	if p.failSend == nil {
+		p.failSend = make(map[string]error)
+	}
+	if err == nil {
+		delete(p.failSend, address)
+	} else {
+		p.failSend[address] = err
+	}
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) Topic() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.topicCalls++
+	return p.topic
+}
+
+func (p *fakePeers) Registered() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.registeredReq++
+	return p.registered
+}
+
+func (p *fakePeers) OnRegistered(f func()) {
+	if f == nil {
+		return
+	}
+	p.mu.Lock()
+	p.callbacks = append(p.callbacks, f)
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) Members(ctx context.Context) ([]string, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.membersCalls++
+	p.listed = append(p.listed, p.clk.Now())
+	if p.membersErr != nil {
+		return nil, p.membersErr
+	}
+	return slices.Clone(p.members), nil
+}
+
+func (p *fakePeers) Send(ctx context.Context, address, text string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sendCalls++
+	err := p.sendErr
+	if mapped, ok := p.failSend[address]; ok {
+		err = mapped
+	}
+	message := fakePeersMessage{Address: address, Text: text, SentAt: p.clk.Now(), Err: err}
+	p.attempts = append(p.attempts, message)
+	if err == nil {
+		p.sent = append(p.sent, message)
+	}
+	return err
+}
+
+func (p *fakePeers) Sent() []fakePeersMessage {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sent)
+}
+
+func (p *fakePeers) SendAttempts() []fakePeersMessage {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.attempts)
+}
+
+func (p *fakePeers) Listed() []time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.listed)
+}
+
+func (p *fakePeers) MembersCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.membersCalls
+}
+
+func (p *fakePeers) SendCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sendCalls
+}
+
+func (p *fakePeers) OnRegisteredCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.callbacks)
+}
+
+func cloneWakeSignals(signals map[session.SessionID]int64) map[session.SessionID]int64 {
+	out := make(map[session.SessionID]int64, len(signals))
+	for id, number := range signals {
+		out[id] = number
+	}
+	return out
+}

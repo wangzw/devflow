@@ -33,6 +33,7 @@ type module struct {
 	ledger     ledger.Service
 	peers      peers.Service
 	train      train.ManagerService
+	wake       *wakeExecutor
 	background []background
 	logger     *slog.Logger
 
