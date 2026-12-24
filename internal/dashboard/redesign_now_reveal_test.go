@@ -11,6 +11,7 @@ import (
 // row or the Later group show the current data, also while refresh is
 // paused, when that data changed after their block was last built.
 func TestRedesignNowRevealedRows(t *testing.T) {
+	t.Parallel()
 	ctx := openRedesignKernelTestPage(t)
 	evaluateRedesignNowKernelChecks(t, ctx, `
   const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
@@ -96,8 +97,10 @@ func TestRedesignNowRevealedRows(t *testing.T) {
 }
 
 // TestRedesignNowPagerKeyboardFocus checks that activating a Now pager's Show
-// more from the keyboard moves focus to the first row it reveals, in view.
+// more from the keyboard moves focus to the first row it reveals, in view: to
+// the row's first control, or to the row itself when it has none.
 func TestRedesignNowPagerKeyboardFocus(t *testing.T) {
+	t.Parallel()
 	ctx := openRedesignKernelTestPage(t,
 		installPersistentConsoleErrorCapture(),
 		redesignAddInitScript(redesignCSPCaptureSource),
@@ -119,10 +122,6 @@ func TestRedesignNowPagerKeyboardFocus(t *testing.T) {
       owner: null, waits: [], units: [], all_units: [], total_units: 0, landed_units: 0,
     });
   }
-  const sessions = [];
-  for (let index = 1; index <= 8; index += 1) {
-    sessions.push(mkSession("engineer-" + index, { last_recorded: at(60 * index) }));
-  }
   const segments = [];
   for (let id = 1; id <= 8; id += 1) {
     segments.push({
@@ -133,7 +132,7 @@ func TestRedesignNowPagerKeyboardFocus(t *testing.T) {
   }
   const h = makeHarness({
     responder: baseResponder({
-      raw: baseRaw({ projects: ["example/app"], sessions, active: { tasks, units } }),
+      raw: baseRaw({ projects: ["example/app"], active: { tasks, units } }),
       fleetBody: fleetBody([fleetTarget("main", 8, 0)]),
       train: () => jsonResponse(200, trainBody("main", segments)),
     }),
@@ -144,7 +143,6 @@ func TestRedesignNowPagerKeyboardFocus(t *testing.T) {
   await h.flush();
   check(document.querySelector("#flight .pager-more") !== null, "flight pager present");
   check(document.querySelector("#tasks .pager-more") !== null, "tasks pager present");
-  check(document.querySelector("#sessions .pager-more") !== null, "sessions pager present");
   check(document.querySelector("#trains ol.train-queue .pager-more") !== null, "queue pager present");
   globalThis.__pagerFocus = { h, controller };
 `)
@@ -200,10 +198,6 @@ func TestRedesignNowPagerKeyboardFocus(t *testing.T) {
 	focus("#tasks .pager-more")
 	press(" ")
 	expectFocus("#tasks article.task", 6, ".row-toggle", "Space on Tasks Show more focuses the toggle of task 7")
-
-	focus("#sessions .pager-more")
-	press("\r")
-	expectFocus("#sessions article.session", 6, "summary", "Enter on Sessions Show more focuses the summary of session 7")
 
 	focus("#trains ol.train-queue .pager-more")
 	press("\r")

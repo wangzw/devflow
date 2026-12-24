@@ -934,6 +934,61 @@ func TestSharedBrowserStopsAfterLastTest(t *testing.T) {
 	}
 }
 
+// TestKeptBrowserServesLaterTests checks that while the shared process is kept open it outlives its last context and serves a later New, and that closing it stops the process and removes its user data directory.
+func TestKeptBrowserServesLaterTests(t *testing.T) {
+	closeKept := keepOpen()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = closeKept()
+		}
+	}()
+	firstTB := newRecordingTB(t)
+	secondTB := newRecordingTB(t)
+	defer firstTB.runCleanups()
+	defer secondTB.runCleanups()
+
+	first := New(firstTB)
+	pid := browserProcess(t, first).Pid
+	dir := currentSharedUserDataDir(t)
+	firstTB.runCleanups()
+	if !processAlive(pid) {
+		t.Fatalf("kept browser process %d exited after its last context ended", pid)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("kept browser user data directory is unavailable after its last context ended: %v", err)
+	}
+
+	second := New(secondTB)
+	if got := browserProcess(t, second).Pid; got != pid {
+		t.Errorf("later New uses browser process %d, want the kept process %d", got, pid)
+	}
+	if got := evaluate[int](t, second, "3+3"); got != 6 {
+		t.Errorf("kept browser computed 3+3 = %d", got)
+	}
+	secondTB.runCleanups()
+	if !processAlive(pid) {
+		t.Fatalf("kept browser process %d exited after the later context ended", pid)
+	}
+
+	closed = true
+	if err := closeKept(); err != nil {
+		t.Fatalf("closing the kept browser: %v", err)
+	}
+	if processAlive(pid) {
+		t.Errorf("kept browser process %d is still running after it was closed", pid)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("kept user data directory %q still exists after it was closed: %v", dir, err)
+	}
+	sharedBrowser.mu.Lock()
+	current, keep := sharedBrowser.current, sharedBrowser.keep
+	sharedBrowser.mu.Unlock()
+	if current != nil || keep {
+		t.Errorf("after closing, shared browser recorded %t and kept %t, want neither", current != nil, keep)
+	}
+}
+
 // TestBrowserShutdownHelperProcess blocks until killed when started by TestSharedBrowserShutdownKillsLeftovers.
 func TestBrowserShutdownHelperProcess(t *testing.T) {
 	if os.Getenv("DEVFLOW_TEST_BROWSER_HELPER") != "1" {

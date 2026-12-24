@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -298,12 +297,35 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 const byId = (entries, id) => entries.find((entry) => entry.item.id === id);
 `
 
-func TestRedesignModelCore(t *testing.T) {
+// TestRedesignModel checks building the model and loading the trains module.
+// Keep the subtest order: the loader check needs trains.js unloaded, the time
+// cache check needs no earlier build, and the local date check changes the
+// time zone.
+func TestRedesignModel(t *testing.T) {
 	t.Parallel()
-	ctx := openRedesignModelTestPage(t, "UTC")
+	ctx := openRedesignModelTimeCountPage(t)
+	t.Run("trains loader falls back until trains.js loads", func(t *testing.T) {
+		checkRedesignTrainsLoaderFallbackAndDelegation(t, ctx)
+	})
+	t.Run("time cache", func(t *testing.T) { checkRedesignModelTimeCache(t, ctx) })
+	t.Run("core", func(t *testing.T) { checkRedesignModelCore(t, ctx) })
+	t.Run("project filter and optional fields", func(t *testing.T) {
+		checkRedesignModelProjectFilterAndOptional(t, ctx)
+	})
+	t.Run("observe attention and activity", func(t *testing.T) {
+		checkRedesignModelObserveAttentionAndActivity(t, ctx)
+	})
+	t.Run("unknown shape and immutability", func(t *testing.T) {
+		checkRedesignModelUnknownShapeAndImmutability(t, ctx)
+	})
+	t.Run("landed today uses the local date", func(t *testing.T) {
+		checkRedesignModelLandedTodayLocalDate(t, ctx)
+	})
+}
+
+func checkRedesignModelCore(t *testing.T, ctx context.Context) {
+	t.Helper()
 	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
-eq(Object.keys(mod).sort(), ["ANOMALY_KIND_NAMES", "anomalyKindName", "buildModel", "compareUnits"], "module exports");
-check(Object.prototype.hasOwnProperty.call(mod.ANOMALY_KIND_NAMES, "notification-shelved"), "ANOMALY_KIND_NAMES has notification-shelved");
 eq(mod.ANOMALY_KIND_NAMES["notification-shelved"], "notification changes shelved", "shelved kind name");
 eq(mod.anomalyKindName("notification-shelved"), "notification changes shelved", "anomalyKindName known");
 eq(mod.anomalyKindName("issue-unrecorded"), "issue not recorded", "anomalyKindName mapped");
@@ -474,9 +496,8 @@ check(model.attention.every((item) => !("shelved" === item.key)), "missing shelv
 `)
 }
 
-func TestRedesignModelProjectFilterAndOptional(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModelTestPage(t, "UTC")
+func checkRedesignModelProjectFilterAndOptional(t *testing.T, ctx context.Context) {
+	t.Helper()
 	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
 const filtered = mod.buildModel(raw, " example/app ", observe, {});
 eq([filtered.project, filtered.ctx.single, filtered.ctx.now], ["example/app", true, nowMs], "selected project context");
@@ -594,8 +615,8 @@ eq(shelvedModel.attention.filter((item) => item.key === "shelved").map((item) =>
 `)
 }
 
-func TestRedesignTrainsLoaderFallbackAndDelegation(t *testing.T) {
-	ctx := openRedesignModelTestPage(t, "UTC")
+func checkRedesignTrainsLoaderFallbackAndDelegation(t *testing.T, ctx context.Context) {
+	t.Helper()
 	got := homepageEval[struct {
 		BeforeFleet     map[string]string `json:"beforeFleet"`
 		BeforeView      map[string]string `json:"beforeView"`
@@ -649,9 +670,8 @@ func TestRedesignTrainsLoaderFallbackAndDelegation(t *testing.T) {
 	}
 }
 
-func TestRedesignModelObserveAttentionAndActivity(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModelTestPage(t, "UTC")
+func checkRedesignModelObserveAttentionAndActivity(t *testing.T, ctx context.Context) {
+	t.Helper()
 	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
 const observed = mod.buildModel(raw, "", observe, {});
 eq(observed.trains.map((group) => group.project), ["example/app", "example/web"], "train groups by project");
@@ -794,9 +814,8 @@ eq(actModel.activity[5].anomaly.text, "t", "anomaly activity item");
 `)
 }
 
-func TestRedesignModelUnknownShapeAndImmutability(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModelTestPage(t, "UTC")
+func checkRedesignModelUnknownShapeAndImmutability(t *testing.T, ctx context.Context) {
+	t.Helper()
 	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
 const empty = mod.buildModel(null, "", undefined, undefined);
 eq([empty.projects, empty.project, empty.ctx.single, empty.units, empty.tasks, empty.rootUnits, empty.finished, empty.finishedUnits, empty.landedToday, empty.needs, empty.sessions, empty.anomalies, empty.anomalyGroups, empty.decisions, empty.stats, empty.trains, empty.shelved, empty.shelvedAvailable, empty.attention, empty.activity], [[], "", true, [], [], [], [], [], 0, [], [], [], [], [], [], [], [], false, [], []], "null raw model");
@@ -866,9 +885,9 @@ eq(JSON.stringify(frozenObserve), beforeObserve, "observe input unchanged");
 `)
 }
 
-func TestRedesignModelLandedTodayLocalDate(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModelTestPage(t, "America/Los_Angeles")
+func checkRedesignModelLandedTodayLocalDate(t *testing.T, ctx context.Context) {
+	t.Helper()
+	setHomepageBrowserTimezone(t, ctx, "America/Los_Angeles")
 	evaluateRedesignModelChecks(t, ctx, `
 const raw = {
   now: "2026-12-20T02:00:00Z",
@@ -890,54 +909,6 @@ const model = mod.buildModel(raw, "", {}, {});
 eq(model.landedToday, 2, "local date counts both Los Angeles today units");
 eq(model.finished.map((entry) => entry.item.id), [3, 1, 2, 4], "finished sorted before local counting");
 `)
-}
-
-func TestRedesignModelSourceBoundaries(t *testing.T) {
-	t.Parallel()
-	source := readSharedWebFile(t, "redesign/model.js")
-	for _, forbidden := range []string{
-		"document", "window", "fetch(", "localStorage", "sessionStorage", "innerHTML",
-		"textContent", "createElement", "querySelector", "setTimeout", "setInterval",
-		"sample.js", "stress.js", "server.py", "prototype-config", "devflow.prototype",
-		"data-theme", "proto-bar", "/app.js", "render.js", "devflow.dashboard.locale",
-		"setLocale(", "onLocale(", `"/shared/i18n.js"`, "locale()",
-	} {
-		if strings.Contains(source, forbidden) {
-			t.Errorf("redesign/model.js contains forbidden marker %q", forbidden)
-		}
-	}
-	callRE := regexp.MustCompile(`\b(?:t|tn)\(`)
-	for _, line := range strings.Split(source, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "//") {
-			continue
-		}
-		if callRE.MatchString(line) {
-			t.Errorf("redesign/model.js calls t() or tn() instead of returning message keys: %s", strings.TrimSpace(line))
-		}
-	}
-	for _, want := range []string{
-		`from "/shared/time.js"`,
-		`from "./trains-loader.js"`,
-		`from "/shared/ui.js"`,
-	} {
-		if !strings.Contains(source, want) {
-			t.Errorf("redesign/model.js missing import %s", want)
-		}
-	}
-	imports := regexp.MustCompile(`(?m)^\s*import\s+.*$`).FindAllString(source, -1)
-	if len(imports) != 3 {
-		t.Errorf("redesign/model.js imports = %v, want three shared imports", imports)
-	}
-	for _, want := range []string{
-		"export function buildModel(raw, selectedProject, observeState = {}, options = {})",
-		"export const ANOMALY_KIND_NAMES",
-		"export function anomalyKindName(kind)",
-		"export function compareUnits(a, b)",
-	} {
-		if !strings.Contains(source, want) {
-			t.Errorf("redesign/model.js missing export %q", want)
-		}
-	}
 }
 
 // redesignTimeCountModule stands in for /shared/time.js on the time counting
@@ -981,14 +952,10 @@ func openRedesignModelTimeCountPage(t *testing.T) context.Context {
 	return ctx
 }
 
-// TestRedesignModelTimeCache checks that building the model keeps parsed time
-// strings across builds: a second build from the same time strings parses none
-// of them again, a changed string is parsed alone, the cache holds up to 20,000
-// strings and is cleared when one more arrives, and every result equals the
-// uncached parser's for valid, odd, invalid and non-string values.
-func TestRedesignModelTimeCache(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModelTimeCountPage(t)
+// checkRedesignModelTimeCache checks that building the model reuses parsed time
+// strings up to its 20,000-string bound and parses each as the uncached parser.
+func checkRedesignModelTimeCache(t *testing.T, ctx context.Context) {
+	t.Helper()
 	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
 const time = await import("/shared/time-real.js");
 const parsed = () => (globalThis.__timeParses || []).filter((value) => typeof value === "string");

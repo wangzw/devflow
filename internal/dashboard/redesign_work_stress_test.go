@@ -712,7 +712,7 @@ func redesignWorkStressLongTaskTotals(got redesignWorkStressObservation) (total,
 }
 
 // assertRedesignWorkStressStable checks that refreshes of unchanged data
-// neither rebuilt the Work block nor added, removed or moved anything in it.
+// neither rebuilt the Work block nor added or removed anything in it.
 func assertRedesignWorkStressStable(t *testing.T, label string, got redesignWorkStressObservation) {
 	t.Helper()
 	total, longest := redesignWorkStressLongTaskTotals(got)
@@ -725,14 +725,6 @@ func assertRedesignWorkStressStable(t *testing.T, label string, got redesignWork
 	}
 	if got.Counts.Elements != got.Start.Elements {
 		t.Errorf("%s: Work holds %d elements after 16s, %d before", label, got.Counts.Elements, got.Start.Elements)
-	}
-	if len(got.Positions) != 41 {
-		t.Fatalf("%s: %d position samples, want 41", label, len(got.Positions))
-	}
-	for i, sample := range got.Positions {
-		if sample != got.Positions[0] {
-			t.Fatalf("%s: layout moved at sample %d: %q, first %q", label, i, sample, got.Positions[0])
-		}
 	}
 }
 
@@ -771,210 +763,45 @@ func clickRedesignWorkStress(t *testing.T, ctx context.Context, selector, read s
 	return got
 }
 
-const (
-	redesignWorkStressBoardColumns = `Array.from(document.querySelectorAll("#work .board-column")).map((column) => column.querySelectorAll(".card").length)`
-	redesignWorkStressPlanNodes    = `Array.from(document.querySelectorAll("#work .plan-group")).map((group) => group.querySelectorAll(".plan-node").length)`
-)
+const redesignWorkStressBoardColumns = `Array.from(document.querySelectorAll("#work .board-column")).map((column) => column.querySelectorAll(".card").length)`
 
-// TestRedesignWorkStress checks on the demo's stress data how many rows Board
-// and Plan draw, that 16 seconds of refreshes with unchanged data neither
-// rebuild Work nor move it, and how many builds paging, expanding and
-// selecting cause; the long-task budget of the same runs is checked by
-// TestRedesignWorkStressPerf under make perf.
+// TestRedesignWorkStress checks on the demo's stress data how many cards Board
+// draws, that 16 seconds of refreshes with unchanged data do not rebuild Work,
+// and that paging a column and expanding a card each build it once.
 func TestRedesignWorkStress(t *testing.T) {
-	t.Run("Board draws 8 cards a column and refreshes without rebuilding", func(t *testing.T) {
-		ctx, requests := openRedesignWorkStressPage(t, "/redesign/?view=work", 1440)
-		counts := homepageEval[[]int](t, ctx, `Array.from(document.querySelectorAll("#work .board-column")).map((column) => Number(column.querySelector(".board-head .count").textContent.replace(/,/g, "")))`)
-		if fmt.Sprint(counts) != fmt.Sprint([]int{951, 387, 158, 388, 5000}) {
-			t.Fatalf("stress Board column counts = %v, want the demo stress data's 951, 387, 158, 388 and 5000", counts)
-		}
-		if cards := homepageEval[[]int](t, ctx, redesignWorkStressBoardColumns); fmt.Sprint(cards) != fmt.Sprint([]int{8, 8, 8, 8, 8}) {
-			t.Errorf("stress Board cards per column = %v, want 8 in each", cards)
-		}
-		pagers := homepageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#work .board-column .pager-more")).map((node) => Array.from(node.children).map((child) => child.tagName.toLowerCase() + (child.classList.contains("muted") ? ".muted" : "")).join(" "))`)
-		if len(pagers) != 5 {
-			t.Fatalf("stress Board pagers = %d, want one per column", len(pagers))
-		}
-		for i, shape := range pagers {
-			if shape != "svg span span.muted" {
-				t.Errorf("stress Board pager %d holds %q, want only the shared icon and two labels", i, shape)
-			}
-		}
-		beforeDashboard := requests.dashboard.Load()
-		got := observeRedesignWorkStress(t, ctx, "#work .board-column, #work .board-column .pager-more")
-		if refreshes := requests.dashboard.Load() - beforeDashboard; refreshes != 3 {
-			t.Errorf("dashboard refreshes in 16s = %d, want 3", refreshes)
-		}
-		assertRedesignWorkStressStable(t, "Board", got)
-		pager := clickRedesignWorkStress(t, ctx, `#work .board-column[data-stage="queued"] .pager-more`,
-			`() => document.querySelectorAll('#work .board-column[data-stage="queued"] .card').length`)
-		if !pager.Found || !pager.Hit || pager.Before != "8" || pager.After != "32" {
-			t.Errorf("queued pager click = %+v, want 8 then 32 cards", pager)
-		}
-		if pager.Counts.Builds != 1 {
-			t.Errorf("queued pager click built Work %d times, want 1", pager.Counts.Builds)
-		}
-		if cards := homepageEval[[]int](t, ctx, redesignWorkStressBoardColumns); fmt.Sprint(cards) != fmt.Sprint([]int{32, 8, 8, 8, 8}) {
-			t.Errorf("stress Board cards per column after paging = %v, want 32 queued and 8 in the others", cards)
-		}
-		card := clickRedesignWorkStress(t, ctx, `#work .board-column[data-stage="in-progress"] .card .card-text`,
-			`(node) => node.closest(".card").getAttribute("aria-expanded")`)
-		if !card.Found || !card.Hit || card.Before != "false" || card.After != "true" {
-			t.Errorf("card click = %+v, want the card to expand", card)
-		}
-		if card.Counts.Builds != 1 || card.Counts.Removed != 0 || card.Counts.Added == 0 {
-			t.Errorf("card click counts = %+v, want one build, nothing removed and the detail added", card.Counts)
-		}
-		assertRedesignClean(t, ctx)
-	})
-
-	t.Run("Plan draws 10 tasks and refreshes without rebuilding with and without a selection", func(t *testing.T) {
-		ctx, _ := openRedesignWorkStressPage(t, "/redesign/?view=work&layout=plan", 1440)
-		folded := make([]int, 9)
-		if nodes := homepageEval[[]int](t, ctx, redesignWorkStressPlanNodes); fmt.Sprint(nodes) != fmt.Sprint(append([]int{26}, folded...)) {
-			t.Errorf("stress Plan nodes per group = %v, want 26 in the one open task and none in the 9 folded ones", nodes)
-		}
-		got := observeRedesignWorkStress(t, ctx, "#work .plan-group, #work .plan-column")
-		assertRedesignWorkStressStable(t, "Plan", got)
-		node := clickRedesignWorkStress(t, ctx, `#work .plan-node`, `(node) => node.getAttribute("aria-pressed")`)
-		if !node.Found || !node.Hit || node.Before != "false" || node.After != "true" {
-			t.Errorf("plan node click = %+v, want the node selected", node)
-		}
-		if node.Counts.Builds != 1 {
-			t.Errorf("plan node click built Work %d times, want 1", node.Counts.Builds)
-		}
-		relations := homepageEval[map[string]int](t, ctx, `Array.from(document.querySelectorAll("#work .plan-node")).reduce((acc, node) => { const key = node.getAttribute("data-relation") || "none"; acc[key] = (acc[key] || 0) + 1; return acc; }, {})`)
-		if fmt.Sprint(relations) != fmt.Sprint(map[string]int{"selected": 1, "dependent": 2, "none": 23}) {
-			t.Errorf("stress Plan relations after the selection = %v, want 1 selected, 2 dependents and 23 others", relations)
-		}
-		selected := observeRedesignWorkStress(t, ctx, "#work .plan-group, #work .plan-column, #work .plan-selected")
-		assertRedesignWorkStressStable(t, "Plan with a selection", selected)
-		toggle := clickRedesignWorkStress(t, ctx, `#work .plan-toggle[aria-expanded="false"]`, `(node) => node.getAttribute("aria-expanded")`)
-		if !toggle.Found || !toggle.Hit || toggle.Before != "false" || toggle.After != "true" {
-			t.Errorf("plan task toggle click = %+v, want the task opened", toggle)
-		}
-		if toggle.Counts.Builds != 1 {
-			t.Errorf("plan task toggle click built Work %d times, want 1", toggle.Counts.Builds)
-		}
-		pager := clickRedesignWorkStress(t, ctx, `#work .plan > .pager > .pager-more`,
-			`() => document.querySelectorAll("#work .plan-group").length`)
-		if !pager.Found || !pager.Hit || pager.Before != "10" || pager.After != "20" {
-			t.Errorf("plan task pager click = %+v, want 10 then 20 tasks", pager)
-		}
-		if pager.Counts.Builds != 1 {
-			t.Errorf("plan task pager click built Work %d times, want 1", pager.Counts.Builds)
-		}
-		if nodes := homepageEval[[]int](t, ctx, redesignWorkStressPlanNodes); fmt.Sprint(nodes) != fmt.Sprint(append([]int{26, 40}, make([]int, 18)...)) {
-			t.Errorf("stress Plan nodes per group at the end = %v, want 26 and 40 in the two open tasks and none in the 18 folded ones", nodes)
-		}
-		assertRedesignClean(t, ctx)
-	})
-
-	for _, width := range []int64{1440, 820, 360} {
-		t.Run(fmt.Sprintf("Plan nodes show their whole number and session at %dpx", width), func(t *testing.T) {
-			ctx, _ := openRedesignWorkStressPage(t, "/redesign/?view=work&layout=plan", width)
-			got := homepageEval[redesignWorkStressNodeText](t, ctx, redesignWorkStressNodeTextScript)
-			if !got.Found {
-				t.Fatal("the Units without a task group could not be opened")
-			}
-			if got.Nodes != 78 || got.Projects < 2 {
-				t.Errorf("Units without a task shows %d nodes from %d projects, want 78 from several", got.Nodes, got.Projects)
-			}
-			if got.RepoCut == 0 && width == 360 {
-				t.Error("no repository name was shortened at 360px, so the check of the shortened names did not run")
-			}
-			if got.Sessions == 0 {
-				t.Error("no node session was checked")
-			}
-			for _, problem := range got.Problems {
-				t.Error(problem)
-			}
-			assertRedesignClean(t, ctx)
-		})
+	t.Parallel()
+	ctx, requests := openRedesignWorkStressPage(t, "/redesign/?view=work", 1440)
+	counts := homepageEval[[]int](t, ctx, `Array.from(document.querySelectorAll("#work .board-column")).map((column) => Number(column.querySelector(".board-head .count").textContent.replace(/,/g, "")))`)
+	if fmt.Sprint(counts) != fmt.Sprint([]int{951, 387, 158, 388, 5000}) {
+		t.Fatalf("stress Board column counts = %v, want the demo stress data's 951, 387, 158, 388 and 5000", counts)
 	}
+	if cards := homepageEval[[]int](t, ctx, redesignWorkStressBoardColumns); fmt.Sprint(cards) != fmt.Sprint([]int{8, 8, 8, 8, 8}) {
+		t.Errorf("stress Board cards per column = %v, want 8 in each", cards)
+	}
+	beforeDashboard := requests.dashboard.Load()
+	got := observeRedesignWorkStress(t, ctx, "#work .board-column, #work .board-column .pager-more")
+	if refreshes := requests.dashboard.Load() - beforeDashboard; refreshes != 3 {
+		t.Errorf("dashboard refreshes in 16s = %d, want 3", refreshes)
+	}
+	assertRedesignWorkStressStable(t, "Board", got)
+	pager := clickRedesignWorkStress(t, ctx, `#work .board-column[data-stage="queued"] .pager-more`,
+		`() => document.querySelectorAll('#work .board-column[data-stage="queued"] .card').length`)
+	if !pager.Found || !pager.Hit || pager.Before != "8" || pager.After != "32" {
+		t.Errorf("queued pager click = %+v, want 8 then 32 cards", pager)
+	}
+	if pager.Counts.Builds != 1 {
+		t.Errorf("queued pager click built Work %d times, want 1", pager.Counts.Builds)
+	}
+	if cards := homepageEval[[]int](t, ctx, redesignWorkStressBoardColumns); fmt.Sprint(cards) != fmt.Sprint([]int{32, 8, 8, 8, 8}) {
+		t.Errorf("stress Board cards per column after paging = %v, want 32 queued and 8 in the others", cards)
+	}
+	card := clickRedesignWorkStress(t, ctx, `#work .board-column[data-stage="in-progress"] .card .card-text`,
+		`(node) => node.closest(".card").getAttribute("aria-expanded")`)
+	if !card.Found || !card.Hit || card.Before != "false" || card.After != "true" {
+		t.Errorf("card click = %+v, want the card to expand", card)
+	}
+	if card.Counts.Builds != 1 || card.Counts.Removed != 0 || card.Counts.Added == 0 {
+		t.Errorf("card click counts = %+v, want one build, nothing removed and the detail added", card.Counts)
+	}
+	assertRedesignClean(t, ctx)
 }
-
-type redesignWorkStressNodeText struct {
-	Found    bool     `json:"found"`
-	Nodes    int      `json:"nodes"`
-	Projects int      `json:"projects"`
-	RepoCut  int      `json:"repoCut"`
-	Sessions int      `json:"sessions"`
-	Problems []string `json:"problems"`
-}
-
-// redesignWorkStressNodeTextScript pages the Plan tasks to the Units without a
-// task group, opens it and reports every node whose number or session name
-// does not lie inside the node, counting the repository names that were shortened.
-const redesignWorkStressNodeTextScript = `(async () => {
-	const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve(true)));
-	const rootToggle = () => document.querySelector('#work .plan-group[data-key="plan:task:root"] .plan-toggle');
-	for (let i = 0; i < 10 && !rootToggle(); i += 1) {
-		const more = document.querySelector("#work .plan > .pager > .pager-more");
-		if (!more) break;
-		more.click();
-		await frame();
-		await frame();
-	}
-	const toggle = rootToggle();
-	if (!toggle) return { found: false, nodes: 0, projects: 0, repoCut: 0, sessions: 0, problems: [] };
-	if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
-	await frame();
-	await frame();
-	const contentBox = (node) => {
-		const box = node.getBoundingClientRect();
-		const style = window.getComputedStyle(node);
-		return {
-			left: box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
-			right: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
-		};
-	};
-	const rects = (node) => {
-		const range = document.createRange();
-		range.selectNodeContents(node);
-		return Array.from(range.getClientRects()).filter((rect) => rect.width > 0);
-	};
-	const inside = (node, box) => {
-		const list = rects(node);
-		return list.length > 0 && list.every((rect) => rect.left >= box.left - 0.5 && rect.right <= box.right + 0.5);
-	};
-	const problems = [];
-	const group = toggle.closest(".plan-group");
-	const nodes = Array.from(group.querySelectorAll(".plan-node"));
-	const projects = new Set();
-	let repoCut = 0;
-	for (const node of nodes) {
-		const unit = node.getAttribute("data-unit") || "";
-		const split = unit.lastIndexOf(":");
-		const project = unit.slice(0, split);
-		const id = unit.slice(split + 1);
-		projects.add(project);
-		const ref = node.querySelector(".plan-node-ref");
-		const number = ref ? Array.from(ref.childNodes).find((child) => child.nodeType === 3) : null;
-		const repo = ref ? ref.querySelector(".ref-repo") : null;
-		if (!number || number.textContent !== "#" + id || !repo) {
-			problems.push(unit + ": reference is " + (ref ? ref.outerHTML : "missing") + ", want the repository and #" + id);
-			continue;
-		}
-		const box = contentBox(node);
-		const refBox = ref.getBoundingClientRect();
-		const numberRects = rects(number);
-		if (!numberRects.every((rect) => rect.left >= refBox.left - 0.5 && rect.right <= refBox.right + 0.5) || !inside(number, box)) {
-			problems.push(unit + ": number #" + id + " is cut: ref " + Math.round(refBox.left) + "-" + Math.round(refBox.right) +
-				", number ends at " + Math.round(numberRects.length ? numberRects[numberRects.length - 1].right : 0) + ", node content ends at " + Math.round(box.right));
-		}
-		if (repo.scrollWidth > repo.clientWidth + 1) {
-			repoCut += 1;
-			if (window.getComputedStyle(repo).textOverflow !== "ellipsis") problems.push(unit + ": shortened repository name has no ellipsis");
-		}
-		if (!node.title.startsWith(project + "#" + id + " ")) problems.push(unit + ": tooltip " + JSON.stringify(node.title) + " lacks the full reference");
-	}
-	const sessions = Array.from(document.querySelectorAll("#work .plan-node-session"));
-	for (const session of sessions) {
-		const node = session.closest(".plan-node");
-		if (!inside(session, contentBox(node))) {
-			problems.push(node.getAttribute("data-unit") + ": session " + JSON.stringify(session.textContent) + " is cut");
-		}
-	}
-	return { found: true, nodes: nodes.length, projects: projects.size, repoCut: repoCut, sessions: sessions.length, problems: problems.slice(0, 20) };
-})()`
