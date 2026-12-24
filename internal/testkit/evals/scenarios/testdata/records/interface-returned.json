@@ -299,6 +299,10 @@
             {
               "name": "plan-files",
               "value": 1
+            },
+            {
+              "name": "plan-review-lines",
+              "value": 0
             }
           ],
           "reason": "Performed the step required by the scenario."
@@ -859,6 +863,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 2,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 2
               },
               "note": "",
@@ -921,6 +926,12 @@
               "at": "2020-01-01T00:00:49Z",
               "event_id": 14,
               "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:49Z",
+              "event_id": 14,
+              "name": "plan-review-lines",
               "value": 0
             }
           ],

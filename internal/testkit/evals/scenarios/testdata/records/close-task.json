@@ -585,6 +585,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -834,6 +835,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 8,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:07Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -938,6 +945,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -1066,6 +1074,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 14,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:13Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1158,6 +1172,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -1404,6 +1419,12 @@
               "at": "2020-01-01T00:00:16Z",
               "event_id": 18,
               "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 18,
+              "name": "plan-review-lines",
               "value": 0
             },
             {

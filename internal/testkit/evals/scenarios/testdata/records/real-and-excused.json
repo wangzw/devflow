@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:20Z",
-      "End": "2020-01-01T00:00:20Z",
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:21Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:21Z",
-      "End": "2020-01-01T00:00:22Z",
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
       "Message": 1,
       "Agent": "",
       "Kind": "bash",
@@ -28,8 +28,8 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:23Z",
-      "End": "2020-01-01T00:00:24Z",
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -46,8 +46,8 @@
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:25Z",
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:26Z",
       "Message": 3,
       "Agent": "",
       "Kind": "text",
@@ -58,8 +58,8 @@
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:26Z",
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -70,32 +70,32 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:27Z",
-      "End": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.show",
       "Args": {},
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":3,\"kind\":\"unit\",\"title\":\"Unit C missed start\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:17Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Close and clean up unit A\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Keep unit B branch for comparison\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Backfill the missing start\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":3,\"kind\":\"unit\",\"title\":\"Unit C missed start\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Close and clean up unit A\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Keep unit B branch for comparison\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Backfill the missing start\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
       "OK": true
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:29Z",
-      "End": "2020-01-01T00:00:30Z",
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
       "Name": "reconcile.list",
       "Args": {},
-      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:18Z\",\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:18Z\",\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup), branch task/1-cleanup is still on remote\"},{\"id\":3,\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Withdrawn\",\"title\":\"Unit B excused\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:19Z\",\"text\":\"Unit 2 (acme/demo#2 Unit B excused), branch task/2-excused is still on remote\"},{\"id\":4,\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit C missed start\"},\"kind\":\"previous-mismatch\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"since\":\"2020-01-01T00:00:18Z\",\"text\":\"Unit 3 (acme/demo#3 Unit C missed start): this event is Submitted, the previous event is Dispatched, and the rule allows the previous event to be start\"}]}",
+      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:16Z\",\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:16Z\",\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup), branch task/1-cleanup is still on remote\"},{\"id\":3,\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Withdrawn\",\"title\":\"Unit B excused\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:18Z\",\"text\":\"Unit 2 (acme/demo#2 Unit B excused), branch task/2-excused is still on remote\"},{\"id\":4,\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit C missed start\"},\"kind\":\"previous-mismatch\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"since\":\"2020-01-01T00:00:20Z\",\"text\":\"Unit 3 (acme/demo#3 Unit C missed start): this event is Submitted, the previous event is Dispatched, and the rule allows the previous event to be start\"}]}",
       "OK": true
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:32Z",
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
       "Message": 6,
       "Agent": "",
       "Kind": "cron",
@@ -106,20 +106,20 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:33Z",
-      "End": "2020-01-01T00:00:34Z",
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:35Z",
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":5,\"notifications\":[{\"at\":\"2020-01-01T00:00:11Z\",\"event\":\"unit-landed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup) landed\\nCommit 0000000\"},{\"anomalies\":[4],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit C missed start\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"4  Unit 3 (acme/demo#3 Unit C missed start): this event is Submitted, the previous event is Dispatched, and the rule allows the previous event to be start\"},{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit A cleanup) has current status Landed and its issue is still open\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Unit A cleanup), branch task/1-cleanup is still on remote\"},{\"anomalies\":[3],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Withdrawn\",\"title\":\"Unit B excused\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"3  Unit 2 (acme/demo#2 Unit B excused), branch task/2-excused is still on remote\"}],\"wake\":false}",
+      "Result": "{\"last\":5,\"notifications\":[{\"at\":\"2020-01-01T00:00:15Z\",\"event\":\"unit-landed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup) landed\\nCommit 0000000\"},{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit A cleanup) has current status Landed and its issue is still open\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Unit A cleanup), branch task/1-cleanup is still on remote\"},{\"anomalies\":[3],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Withdrawn\",\"title\":\"Unit B excused\"},\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"3  Unit 2 (acme/demo#2 Unit B excused), branch task/2-excused is still on remote\"},{\"anomalies\":[4],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit C missed start\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"4  Unit 3 (acme/demo#3 Unit C missed start): this event is Submitted, the previous event is Dispatched, and the rule allows the previous event to be start\"}],\"wake\":false}",
       "OK": true
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:35Z",
-      "End": "2020-01-01T00:00:36Z",
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
       "Message": 8,
       "Agent": "",
       "Kind": "cron",
@@ -134,20 +134,20 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:37Z",
-      "End": "2020-01-01T00:00:38Z",
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:39Z",
       "Message": 9,
       "Agent": "",
       "Kind": "tool",
       "Name": "reconcile.list",
       "Args": {},
-      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:18Z\",\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:18Z\",\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup), branch task/1-cleanup is still on remote\"},{\"id\":3,\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Withdrawn\",\"title\":\"Unit B excused\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:19Z\",\"text\":\"Unit 2 (acme/demo#2 Unit B excused), branch task/2-excused is still on remote\"},{\"id\":4,\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit C missed start\"},\"kind\":\"previous-mismatch\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"since\":\"2020-01-01T00:00:18Z\",\"text\":\"Unit 3 (acme/demo#3 Unit C missed start): this event is Submitted, the previous event is Dispatched, and the rule allows the previous event to be start\"}]}",
+      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:16Z\",\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit A cleanup\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:16Z\",\"text\":\"Unit 1 (acme/demo#1 Unit A cleanup), branch task/1-cleanup is still on remote\"},{\"id\":3,\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Withdrawn\",\"title\":\"Unit B excused\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:18Z\",\"text\":\"Unit 2 (acme/demo#2 Unit B excused), branch task/2-excused is still on remote\"},{\"id\":4,\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit C missed start\"},\"kind\":\"previous-mismatch\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"since\":\"2020-01-01T00:00:20Z\",\"text\":\"Unit 3 (acme/demo#3 Unit C missed start): this event is Submitted, the previous event is Dispatched, and the rule allows the previous event to be start\"}]}",
       "OK": true
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:39Z",
-      "End": "2020-01-01T00:00:42Z",
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:43Z",
       "Message": 10,
       "Agent": "",
       "Kind": "bash",
@@ -160,8 +160,8 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:40Z",
-      "End": "2020-01-01T00:00:41Z",
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:42Z",
       "Message": 10,
       "Agent": "",
       "Kind": "gh",
@@ -181,8 +181,8 @@
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:43Z",
-      "End": "2020-01-01T00:00:44Z",
+      "Start": "2020-01-01T00:00:44Z",
+      "End": "2020-01-01T00:00:45Z",
       "Message": 11,
       "Agent": "",
       "Kind": "bash",
@@ -195,8 +195,8 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:45Z",
-      "End": "2020-01-01T00:00:48Z",
+      "Start": "2020-01-01T00:00:46Z",
+      "End": "2020-01-01T00:00:49Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
@@ -209,8 +209,8 @@
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:46Z",
-      "End": "2020-01-01T00:00:47Z",
+      "Start": "2020-01-01T00:00:47Z",
+      "End": "2020-01-01T00:00:48Z",
       "Message": 12,
       "Agent": "",
       "Kind": "gh",
@@ -229,8 +229,8 @@
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:49Z",
-      "End": "2020-01-01T00:00:50Z",
+      "Start": "2020-01-01T00:00:50Z",
+      "End": "2020-01-01T00:00:51Z",
       "Message": 13,
       "Agent": "",
       "Kind": "bash",
@@ -243,8 +243,8 @@
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:51Z",
-      "End": "2020-01-01T00:00:52Z",
+      "Start": "2020-01-01T00:00:52Z",
+      "End": "2020-01-01T00:00:53Z",
       "Message": 14,
       "Agent": "",
       "Kind": "bash",
@@ -257,8 +257,8 @@
     },
     {
       "Seq": 18,
-      "Start": "2020-01-01T00:00:53Z",
-      "End": "2020-01-01T00:00:55Z",
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:56Z",
       "Message": 15,
       "Agent": "",
       "Kind": "tool",
@@ -276,8 +276,8 @@
     },
     {
       "Seq": 19,
-      "Start": "2020-01-01T00:00:56Z",
-      "End": "2020-01-01T00:00:57Z",
+      "Start": "2020-01-01T00:00:57Z",
+      "End": "2020-01-01T00:00:58Z",
       "Message": 16,
       "Agent": "",
       "Kind": "tool",
@@ -285,13 +285,13 @@
       "Args": {
         "item": "acme/demo#3"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Unit C missed start\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:17Z\",\"blocked\":null},\"children\":[{\"id\":6,\"kind\":\"work-item\",\"title\":\"Backfill the missing start\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the units used to check real and excused anomalies.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":17,\"at\":\"2020-01-01T00:00:16Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":18,\"at\":\"2020-01-01T00:00:17Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"ready for acceptance\",\"reason\":\"The unit is ready for acceptance review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"no-commits\"},\"change\":{\"state\":\"no-commits\"},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":17,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":17,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":17,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":17,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":17,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":17,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"dispatched..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:17Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Unit C missed start\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null},\"children\":[{\"id\":6,\"kind\":\"work-item\",\"title\":\"Backfill the missing start\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the units used to check real and excused anomalies.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":14,\"at\":\"2020-01-01T00:00:13Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-review-lines\":0,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":18,\"at\":\"2020-01-01T00:00:19Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"ready for acceptance\",\"reason\":\"The unit is ready for acceptance review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"no-commits\"},\"change\":{\"state\":\"no-commits\"},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-review-lines\",\"value\":0,\"event_id\":14,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"dispatched..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:19Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
       "Seq": 20,
-      "Start": "2020-01-01T00:00:58Z",
-      "End": "2020-01-01T00:01:00Z",
+      "Start": "2020-01-01T00:00:59Z",
+      "End": "2020-01-01T00:01:01Z",
       "Message": 17,
       "Agent": "",
       "Kind": "tool",
@@ -306,7 +306,7 @@
           "note": "backfilled missing start registration"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Unit C missed start\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\"},\"event\":\"started\",\"event_id\":19,\"at\":\"2020-01-01T00:00:59Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Unit C missed start\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\"},\"event\":\"started\",\"event_id\":19,\"at\":\"2020-01-01T00:01:00Z\",\"duplicate\":false}]}",
       "OK": true
     }
   ],
@@ -376,6 +376,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -487,7 +488,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:10Z",
+              "at": "2020-01-01T00:00:14Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "task/1-cleanup",
@@ -508,7 +509,7 @@
               "corrections": [],
               "deleted": null,
               "event": "boarded",
-              "id": 11,
+              "id": 15,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -516,7 +517,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:11Z",
+              "at": "2020-01-01T00:00:15Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -524,7 +525,7 @@
               "causes": [
                 {
                   "deleted": false,
-                  "id": 11,
+                  "id": 15,
                   "kind": "event",
                   "text": "Unit 1 (acme/demo#1) Boarded"
                 }
@@ -534,7 +535,7 @@
               "corrections": [],
               "deleted": null,
               "event": "landed",
-              "id": 12,
+              "id": 16,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -578,7 +579,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:00:11Z",
+            "status_at": "2020-01-01T00:00:15Z",
             "title": "Unit A cleanup"
           },
           "metrics": [
@@ -625,6 +626,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 7,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:07Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -643,13 +650,13 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:10Z",
+              "at": "2020-01-01T00:00:14Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:11Z",
+              "at": "2020-01-01T00:00:15Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -681,7 +688,7 @@
           ],
           "decisions": [
             {
-              "at": "2020-01-01T00:00:54Z",
+              "at": "2020-01-01T00:00:55Z",
               "by": "engineer-1",
               "choice": "Do not handle",
               "corrections": [],
@@ -720,7 +727,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:00:12Z",
+              "at": "2020-01-01T00:00:10Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -731,13 +738,14 @@
               "corrections": [],
               "deleted": null,
               "event": "dispatched",
-              "id": 13,
+              "id": 11,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -746,7 +754,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:13Z",
+              "at": "2020-01-01T00:00:11Z",
               "backfilled": false,
               "base": "",
               "branch": "task/2-excused",
@@ -757,7 +765,7 @@
               "corrections": [],
               "deleted": null,
               "event": "started",
-              "id": 14,
+              "id": 12,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -765,7 +773,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:14Z",
+              "at": "2020-01-01T00:00:12Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -779,7 +787,7 @@
               "corrections": [],
               "deleted": null,
               "event": "submitted",
-              "id": 15,
+              "id": 13,
               "metrics": {},
               "note": "work in progress",
               "occurred_at": null,
@@ -790,7 +798,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:15Z",
+              "at": "2020-01-01T00:00:17Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -801,7 +809,7 @@
               "corrections": [],
               "deleted": null,
               "event": "withdrawn",
-              "id": 16,
+              "id": 17,
               "metrics": {},
               "note": "no longer needed",
               "occurred_at": null,
@@ -819,66 +827,72 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Withdrawn",
-            "status_at": "2020-01-01T00:00:15Z",
+            "status_at": "2020-01-01T00:00:17Z",
             "title": "Unit B excused"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:12Z",
+              "at": "2020-01-01T00:00:10Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:12Z",
-              "event_id": 13,
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 11,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:12Z",
-              "event_id": 13,
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 11,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:12Z",
-              "event_id": 13,
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 11,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:12Z",
-              "event_id": 13,
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 11,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:12Z",
-              "event_id": 13,
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 11,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:12Z",
-              "event_id": 13,
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 11,
               "name": "plan-files",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:13Z",
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 11,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:11Z",
               "event_id": null,
               "name": "dispatched..started",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:14Z",
+              "at": "2020-01-01T00:00:12Z",
               "event_id": null,
               "name": "started..submitted",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:15Z",
+              "at": "2020-01-01T00:00:17Z",
               "event_id": null,
               "name": "submitted..withdrawn",
               "value": 0
@@ -933,7 +947,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:00:16Z",
+              "at": "2020-01-01T00:00:13Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -944,13 +958,14 @@
               "corrections": [],
               "deleted": null,
               "event": "dispatched",
-              "id": 17,
+              "id": 14,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -959,7 +974,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:59Z",
+              "at": "2020-01-01T00:01:00Z",
               "backfilled": true,
               "base": "",
               "branch": "",
@@ -978,7 +993,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:17Z",
+              "at": "2020-01-01T00:00:19Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1013,54 +1028,60 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Submitted",
-            "status_at": "2020-01-01T00:00:17Z",
+            "status_at": "2020-01-01T00:00:19Z",
             "title": "Unit C missed start"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:16Z",
+              "at": "2020-01-01T00:00:13Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:16Z",
-              "event_id": 17,
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 14,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:16Z",
-              "event_id": 17,
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 14,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:16Z",
-              "event_id": 17,
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 14,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:16Z",
-              "event_id": 17,
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 14,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:16Z",
-              "event_id": 17,
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 14,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:16Z",
-              "event_id": 17,
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 14,
               "name": "plan-files",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:17Z",
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 14,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:19Z",
               "event_id": null,
               "name": "dispatched..submitted",
               "value": 0
@@ -1086,7 +1107,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Submitted",
-            "status_at": "2020-01-01T00:00:17Z",
+            "status_at": "2020-01-01T00:00:19Z",
             "title": "Unit C missed start"
           },
           {
