@@ -31,18 +31,40 @@ func eventsModuleResources(t *testing.T) (speedhttp.Operations, []speedhttp.Spec
 	return operations, specs
 }
 
-func eventsGeneratedOpenAPI(t *testing.T) map[string]any {
+func operationByID(t *testing.T, operations speedhttp.Operations, id string) speedhttp.Declared {
 	t.Helper()
-	operations, _ := eventsModuleResources(t)
-	raw, err := openapigen.Generate("devflow", "v1", operations)
-	if err != nil {
-		t.Fatalf("generating the notify.events fragment: %v", err)
+	for _, operation := range operations {
+		if operation.Descriptor().ID == id {
+			return operation
+		}
 	}
+	t.Fatalf("operations %v have no operation %q", operations, id)
+	return nil
+}
+
+func generateOpenAPIForOperation(t *testing.T, operation speedhttp.Declared) []byte {
+	t.Helper()
+	raw, err := openapigen.Generate("devflow", "v1", speedhttp.Operations{operation})
+	if err != nil {
+		t.Fatalf("generating the %s fragment: %v", operation.Descriptor().ID, err)
+	}
+	return raw
+}
+
+func decodeOpenAPI(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
 	var document map[string]any
 	if err := json.Unmarshal(raw, &document); err != nil {
 		t.Fatalf("decoding the generated fragment: %v", err)
 	}
 	return document
+}
+
+func eventsGeneratedOpenAPI(t *testing.T) map[string]any {
+	t.Helper()
+	operations, _ := eventsModuleResources(t)
+	events := operationByID(t, operations, eventsOperationID)
+	return decodeOpenAPI(t, generateOpenAPIForOperation(t, events))
 }
 
 func eventsOpenAPIObject(t *testing.T, value any, what string) map[string]any {
@@ -131,70 +153,174 @@ func eventsSchemaAllowsNull(value any) bool {
 func TestOpenAPIFragmentMatchesDeclaration(t *testing.T) {
 	t.Parallel()
 	operations, specs := eventsModuleResources(t)
-	if len(operations) != 1 {
-		t.Fatalf("module declares %d operations, want 1", len(operations))
+	if len(operations) != 2 {
+		t.Fatalf("module declares %d operations, want 2", len(operations))
 	}
-	descriptor := operations[0].Descriptor()
-	if descriptor.ID != "notify.events" || descriptor.Method != http.MethodGet || descriptor.Path != eventsPath {
+	eventsOperation := operationByID(t, operations, eventsOperationID)
+	stateOperation := operationByID(t, operations, stateOperationID)
+	events := eventsOperation.Descriptor()
+	if events.Method != http.MethodGet || events.Path != eventsPath {
 		t.Errorf("operation = %s %s %s, want %s %s notify.events",
-			descriptor.Method, descriptor.Path, descriptor.ID,
+			events.Method, events.Path, events.ID,
 			http.MethodGet, eventsPath)
 	}
 	goneCount := 0
-	for _, response := range descriptor.Responses {
+	for _, response := range events.Responses {
 		if response.Status != http.StatusGone {
 			continue
 		}
 		goneCount++
 		if response.Description != "The identifier was taken over by another session, or the cursor has expired" {
-			t.Errorf("operation %s 410 description = %q, want the generic 410 description", descriptor.ID, response.Description)
+			t.Errorf("operation %s 410 description = %q, want the generic 410 description", events.ID, response.Description)
 		}
 		if response.ProblemType != "" {
-			t.Errorf("operation %s 410 ProblemType = %q, want empty", descriptor.ID, response.ProblemType)
+			t.Errorf("operation %s 410 ProblemType = %q, want empty", events.ID, response.ProblemType)
 		}
 	}
 	if goneCount != 1 {
-		t.Errorf("operation %s declares %d 410 responses, want 1", descriptor.ID, goneCount)
+		t.Errorf("operation %s declares %d 410 responses, want 1", events.ID, goneCount)
 	}
-	if len(specs) != 1 {
-		t.Fatalf("module declares %d specs, want 1", len(specs))
+	if len(specs) != 2 {
+		t.Fatalf("module declares %d specs, want 2", len(specs))
 	}
-	spec := specs[0]
-	if spec.Endpoint != apiEndpoint || spec.Prefix != "api" || spec.Version != "v1" {
-		t.Errorf("spec endpoint/prefix/version = %q/%q/%q, want %q/%q/%q",
-			spec.Endpoint, spec.Prefix, spec.Version, apiEndpoint, "api", "v1")
-	}
-	if spec.Scope != "" {
-		t.Errorf("spec scope = %q, want empty", spec.Scope)
+	for _, spec := range specs {
+		if spec.Endpoint != apiEndpoint || spec.Prefix != "api" || spec.Version != "v1" {
+			t.Errorf("spec endpoint/prefix/version = %q/%q/%q, want %q/%q/%q",
+				spec.Endpoint, spec.Prefix, spec.Version, apiEndpoint, "api", "v1")
+		}
+		if spec.Scope != "" {
+			t.Errorf("spec scope = %q, want empty", spec.Scope)
+		}
 	}
 
-	generated, err := openapigen.Generate("devflow", "v1", operations)
-	if err != nil {
-		t.Fatalf("generating the notify.events fragment: %v", err)
-	}
-	name := filepath.Join("openapi", "notify_events.json")
+	eventsGenerated := generateOpenAPIForOperation(t, eventsOperation)
+	stateGenerated := generateOpenAPIForOperation(t, stateOperation)
+	eventsName := filepath.Join("openapi", "notify_events.json")
+	stateName := filepath.Join("openapi", "notify_state.json")
 	if os.Getenv("UPDATE") == "1" {
-		if err = os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(eventsName), 0o755); err != nil {
 			t.Fatalf("creating openapi directory: %v", err)
 		}
-		if err = os.WriteFile(name, generated, 0o644); err != nil {
-			t.Fatalf("writing %s: %v", name, err)
+		if err := os.WriteFile(eventsName, eventsGenerated, 0o644); err != nil {
+			t.Fatalf("writing %s: %v", eventsName, err)
+		}
+		if err := os.WriteFile(stateName, stateGenerated, 0o644); err != nil {
+			t.Fatalf("writing %s: %v", stateName, err)
 		}
 		return
 	}
-	onDisk, err := os.ReadFile(name)
-	if err != nil {
-		t.Fatalf("reading %s: %v (run UPDATE=1 to generate)", name, err)
-	}
-	if !bytes.Equal(onDisk, generated) {
-		t.Errorf("%s differs from the generated fragment; run UPDATE=1 to regenerate", name)
-	}
-	if !bytes.Equal(spec.Document, generated) {
-		t.Errorf("embedded fragment differs from the generated fragment")
+	for _, tc := range []struct {
+		name      string
+		generated []byte
+	}{
+		{name: eventsName, generated: eventsGenerated},
+		{name: stateName, generated: stateGenerated},
+	} {
+		onDisk, err := os.ReadFile(tc.name)
+		if err != nil {
+			t.Fatalf("reading %s: %v (run UPDATE=1 to generate)", tc.name, err)
+		}
+		if !bytes.Equal(onDisk, tc.generated) {
+			t.Errorf("%s differs from the generated fragment; run UPDATE=1 to regenerate", tc.name)
+		}
+		embeddedCount := 0
+		for _, spec := range specs {
+			if bytes.Equal(spec.Document, tc.generated) {
+				embeddedCount++
+			}
+		}
+		if embeddedCount != 1 {
+			t.Errorf("%d embedded specs match %s, want 1", embeddedCount, tc.name)
+		}
 	}
 	oldName := filepath.Join("openapi", "notify_list.json")
 	if _, err := os.Stat(oldName); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("removed fragment %s still exists (err = %v)", oldName, err)
+	}
+}
+
+// TestNotifyStateOpenAPIFragment checks the notify.state fragment: the path,
+// method, operationId, absence of parameters, 200 JSON response, 410 error
+// declaration, required session output and absence of x-speed-mcp.
+func TestNotifyStateOpenAPIFragment(t *testing.T) {
+	t.Parallel()
+	operations, specs := eventsModuleResources(t)
+	stateOperation := operationByID(t, operations, stateOperationID)
+	generated := generateOpenAPIForOperation(t, stateOperation)
+	document := decodeOpenAPI(t, generated)
+
+	paths := eventsOpenAPIObject(t, document["paths"], "paths")
+	if _, ok := paths["/notify/events"]; ok {
+		t.Errorf("notify.state fragment contains /notify/events")
+	}
+	pathItem := eventsOpenAPIObject(t, paths[statePath], "paths[/notify/state]")
+	get := eventsOpenAPIObject(t, pathItem["get"], "GET /notify/state")
+	if get["operationId"] != stateOperationID {
+		t.Errorf("operationId = %v, want %q", get["operationId"], stateOperationID)
+	}
+	if summary, _ := get["summary"].(string); summary == "" {
+		t.Error("summary is empty, want an English summary")
+	}
+	description, _ := get["description"].(string)
+	if description == "" {
+		t.Error("description is empty, want an English description")
+	}
+	if !strings.Contains(description, "Read-only") || !strings.Contains(description, "session") {
+		t.Errorf("description = %q, want a read-only session guard description", description)
+	}
+	if parameters, ok := get["parameters"]; ok && parameters != nil {
+		t.Errorf("parameters = %#v, want none", parameters)
+	}
+	if _, ok := get["requestBody"]; ok {
+		t.Errorf("requestBody = %#v, want none", get["requestBody"])
+	}
+	if _, ok := get[speedhttp.ToolExtensionKey]; ok {
+		t.Errorf("%s is present, want notify.state not exported as an MCP tool", speedhttp.ToolExtensionKey)
+	}
+
+	responses := eventsOpenAPIObject(t, get["responses"], "responses")
+	success := eventsOpenAPIObject(t, responses["200"], "200 response")
+	content := eventsOpenAPIObject(t, success["content"], "200 content")
+	media := eventsOpenAPIObject(t, content["application/json"], "200 application/json")
+	responseSchema := eventsResolveSchema(t, document,
+		eventsOpenAPIObject(t, media["schema"], "200 schema"))
+	properties := eventsOpenAPIObject(t, responseSchema["properties"], "output properties")
+	sessionProperty, ok := properties["session"]
+	if !ok {
+		t.Fatalf("output properties %v have no session", properties)
+	}
+	sessionSchema := eventsOpenAPIObject(t, sessionProperty, "session schema")
+	if sessionSchema["type"] != "string" {
+		t.Errorf("session schema type = %v, want string", sessionSchema["type"])
+	}
+	if eventsSchemaAllowsNull(sessionSchema) {
+		t.Errorf("session schema allows null: %v", sessionSchema)
+	}
+	if required := eventsOpenAPIRequired(t, responseSchema, "output schema"); !slices.Contains(required, "session") {
+		t.Errorf("required = %v, want session required", required)
+	}
+
+	gone, ok := responses["410"]
+	if !ok {
+		t.Fatalf("responses %v have no 410", responses)
+	}
+	goneResponse := eventsOpenAPIObject(t, gone, "410 response")
+	if goneResponse["description"] != "The identifier was taken over by another session, or the cursor has expired" {
+		t.Errorf("410 description = %q, want the generic 410 description", goneResponse["description"])
+	}
+
+	if !bytes.Equal(notifyStateDocument, generated) {
+		t.Errorf("embedded notify_state document differs from the generated fragment")
+	}
+	matched := false
+	for _, spec := range specs {
+		if bytes.Equal(spec.Document, generated) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Errorf("module specs do not embed the generated notify.state fragment")
 	}
 }
 
