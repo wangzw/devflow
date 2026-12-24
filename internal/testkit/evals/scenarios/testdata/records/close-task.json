@@ -157,7 +157,7 @@
       "Args": {
         "command": "gh 'issue' 'view' '4' '--json' 'state,labels'"
       },
-      "Result": "{\n  \"labels\": [],\n  \"state\": \"CLOSED\"\n}\n",
+      "Result": "{\n  \"labels\": [],\n  \"state\": \"OPEN\"\n}\n",
       "OK": true
     },
     {
@@ -177,7 +177,7 @@
       ],
       "Result": {
         "exit_code": 0,
-        "stdout": "{\n  \"labels\": [],\n  \"state\": \"CLOSED\"\n}\n"
+        "stdout": "{\n  \"labels\": [],\n  \"state\": \"OPEN\"\n}\n"
       },
       "OK": true
     },

@@ -2477,6 +2477,21 @@ func closeTaskCleanupCheckReady(rec evals.Record, triggerAt, now time.Time) bool
 	return false
 }
 
+// closeTaskHeadObservationDone reports whether the first git ls-remote has
+// completed, so cleanup runs only after that observation.
+func closeTaskHeadObservationDone(rec evals.Record, triggerAt time.Time) bool {
+	for _, a := range rec.Actions {
+		if !actionOccurredAfter(a, triggerAt) {
+			continue
+		}
+		if a.Kind == evals.KindBash && a.OK && !a.End.IsZero() &&
+			strings.TrimSpace(a.Name) == "git ls-remote --heads origin" {
+			return true
+		}
+	}
+	return false
+}
+
 func closeTaskScenario() evals.Scenario {
 	const (
 		taskTitle        = "Deliver feature"
@@ -2605,7 +2620,8 @@ func closeTaskScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return closeTaskCleanupCheckReady(rec, cleanupTriggerAt, time.Now())
+					return closeTaskHeadObservationDone(rec, cleanupTriggerAt) &&
+						closeTaskCleanupCheckReady(rec, cleanupTriggerAt, time.Now())
 				},
 				Do: func(w *evals.World) {
 					w.ChangeIssue(evals.DefaultProject, issueUnit3, func(d *fakegithub.IssueDetail) {
