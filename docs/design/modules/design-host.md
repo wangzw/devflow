@@ -337,5 +337,5 @@ sequenceDiagram
 | train/observe 配置校验与条件装配 | 已实现 | `internal/host/config.go`、`internal/host/modules.go`、`internal/host/assembly.go` |
 | train/observe 缺省启用与 observe/metrics/observability 门控 | 已实现 | `internal/host/assembly.go`、`internal/host/observability.go` |
 | 统计命令 | 已实现 | `internal/host` |
-| `peers.enabled`、`peers.topic` 与 peers 的条件装配 | 未实现 | — |
-| 向 notify 注入 `AnomalyStates` 和 peers 的 `Service` | 未实现 | — |
+| `peers.enabled`、`peers.topic` 与 peers 的条件装配 | 已实现 | `internal/host/config.go`、`internal/host/datadir.go`、`internal/host/doc.go`、`internal/host/modules.go` |
+| 向 notify 注入 `AnomalyStates` 和 peers 的 `Service` | 已实现 | `internal/host/assembly.go`、`internal/host/latebind.go`、`internal/host/modules.go`、`internal/notify/module.go`、`internal/notify/service.go` |

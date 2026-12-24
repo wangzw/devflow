@@ -473,7 +473,7 @@ speed 没有、不够用或者行为不对的地方，devflow 不自己补一套
 
 | 模块 | 状态 |
 |---|---|
-| [host](modules/design-host.md) | 部分实现 |
+| [host](modules/design-host.md) | 已实现 |
 | [dashboard](modules/design-dashboard.md) | 部分实现 |
 | [stats](modules/design-stats.md) | 已实现 |
 | [observe](modules/design-observe.md) | 部分实现（#420、#468 的 #469 至 #471；缺省装配，显式 `observe.enabled: false` 关闭，OpenAPI fragment 延后 phase 4） |
