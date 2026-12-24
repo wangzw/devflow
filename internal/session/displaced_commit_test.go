@@ -246,7 +246,7 @@ func TestSessionDisplacedCommitRenamePaths(t *testing.T) {
 		if !ok || view2.ch != ch2 || view2.holders != 1 || !view2.closed {
 			t.Fatalf("k2 entry after rename = %+v (found %v)", view2, ok)
 		}
-		if _, ok := displacedViewOf(f.svc, "k1"); ok {
+		if _, exists := displacedViewOf(f.svc, "k1"); exists {
 			t.Fatal("closed k1 entry was not reclaimed")
 		}
 		assertChannelClosed(t, ch1)
