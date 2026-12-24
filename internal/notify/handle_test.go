@@ -33,15 +33,18 @@ type handleFixture struct {
 func newHandleFixture(t *testing.T) *handleFixture {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	db := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	db := assembly.DB
 	f := &handleFixture{db: db, clock: clk, ext: &fakeExternal{}, led: &fakeLedger{}}
 	f.mod = &module{
-		clock:     clk,
-		retention: time.Hour,
-		db:        db,
-		external:  f.ext,
-		ledger:    f.led,
-		session:   &fakeSession{},
+		clock:            clk,
+		retention:        time.Hour,
+		db:               db,
+		external:         f.ext,
+		ledger:           f.led,
+		session:          &fakeSession{},
+		changelogLog:     assembly.Log,
+		changelogStarter: assembly.Starter,
 	}
 	f.h = newHandler(f.mod)
 	return f

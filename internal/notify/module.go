@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/vislake/speed/pkg/changelog"
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
@@ -28,6 +29,8 @@ import (
 const ModuleName = "notify"
 
 const apiEndpoint = "api"
+
+const streamNotifications = "notify.notifications"
 
 // Options configures the notify module.
 type Options struct {
@@ -56,6 +59,8 @@ func Module(o Options) core.Module {
 			{Token: (*external.Service)(nil)},
 			{Token: (*session.Service)(nil)},
 			{Token: (*ledger.Service)(nil)},
+			{Token: (*changelog.Log)(nil)},
+			{Token: (*changelog.Starter)(nil)},
 			{Token: (*peers.Service)(nil), Optional: true},
 			{Token: (*train.ManagerService)(nil), Optional: true},
 			{Token: (*log.Logger)(nil), Optional: true},
@@ -67,6 +72,7 @@ func Module(o Options) core.Module {
 		Resources: []any{
 			db.Migrations{FS: migrationFS()},
 			speedhttp.Operations{notifyEventsOperation, notifyStateOperation},
+			changelog.Stream{Name: streamNotifications, Retention: o.Retention},
 			speedhttp.Spec{
 				Endpoint: apiEndpoint,
 				Prefix:   "api",
@@ -152,6 +158,14 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	if err != nil {
 		return nil, err
 	}
+	changeLog, err := core.Resolve[changelog.Log](reg)
+	if err != nil {
+		return nil, err
+	}
+	starter, err := core.Resolve[changelog.Starter](reg)
+	if err != nil {
+		return nil, err
+	}
 	peerService, err := core.Resolve[peers.Service](reg)
 	if err != nil {
 		if !errors.Is(err, core.ErrMissingProvider) {
@@ -174,15 +188,17 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		logger = slog.Default()
 	}
 	m := &module{
-		clock:     o.Clock,
-		retention: o.Retention,
-		db:        database.DB(),
-		external:  ext,
-		session:   sess,
-		ledger:    led,
-		peers:     peerService,
-		train:     trainService,
-		logger:    logger,
+		clock:            o.Clock,
+		retention:        o.Retention,
+		db:               database.DB(),
+		external:         ext,
+		session:          sess,
+		ledger:           led,
+		changelogLog:     changeLog,
+		changelogStarter: starter,
+		peers:            peerService,
+		train:            trainService,
+		logger:           logger,
 	}
 	m.background = []background{newRetention(m), newProcessor(m, newHandler(m))}
 	if m.peers != nil {

@@ -16,6 +16,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/vislake/speed/pkg/changelog"
+	changelogdb "github.com/vislake/speed/pkg/changelog/db"
 	"github.com/vislake/speed/pkg/config"
 	cfgjson "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
@@ -980,6 +982,7 @@ func TestModuleRetentionWiring(t *testing.T) {
 	reg.Register(cfgjson.Module())
 	reg.Register(sqlite.Module())
 	reg.Register(speedhttp.Module())
+	reg.Register(changelogdb.Module())
 	reg.Register(testDefaultsModule(t, dsn))
 	reg.Register(seeding)
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
@@ -995,7 +998,7 @@ func TestModuleRetentionWiring(t *testing.T) {
 	err = reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageStart,
 		Participants: []string{
-			sqlite.ModuleName, speedhttp.ModuleName, ModuleName, "test-seed",
+			sqlite.ModuleName, speedhttp.ModuleName, changelogdb.ModuleName, ModuleName, "test-seed",
 			"test-session", "test-ledger",
 		},
 		Action: func(_ context.Context, reg *core.Registry) error {
@@ -1134,6 +1137,7 @@ func TestModuleLifecycle(t *testing.T) {
 	reg.Register(cfgjson.Module())
 	reg.Register(sqlite.Module())
 	reg.Register(speedhttp.Module())
+	reg.Register(changelogdb.Module())
 	reg.Register(testDefaultsModule(t, dsn))
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), ext))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), sess))
@@ -1154,7 +1158,7 @@ func TestModuleLifecycle(t *testing.T) {
 	err = reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageStart,
 		Participants: []string{
-			sqlite.ModuleName, speedhttp.ModuleName, ModuleName,
+			sqlite.ModuleName, speedhttp.ModuleName, changelogdb.ModuleName, ModuleName,
 			"test-external", "test-session", "test-ledger",
 		},
 		Action: func(_ context.Context, reg *core.Registry) error {
@@ -1360,7 +1364,8 @@ func TestModuleNamedLogger(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	provider := &testLogProvider{logger: logger}
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	handle := dbtest.Open(t, Module(Options{}))
+	assembly := openNotifyDB(t, Options{})
+	handle := assembly.DB
 
 	reg := core.New()
 	reg.Register(config.Module())
@@ -1372,6 +1377,7 @@ func TestModuleNamedLogger(t *testing.T) {
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), &fakeExternal{}))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
+	registerChangelogProviders(reg, assembly)
 	reg.Register(Module(Options{Clock: clk, Retention: time.Hour}))
 
 	reader, err := config.Load(t.Context(), reg, nil)
@@ -1386,6 +1392,7 @@ func TestModuleNamedLogger(t *testing.T) {
 		Participants: []string{
 			ModuleName, speedhttp.ModuleName, "test-log", "test-db",
 			"test-external", "test-session", "test-ledger",
+			"test-changelog",
 		},
 		Action: func(_ context.Context, reg *core.Registry) error {
 			service, resolveErr := core.Resolve[Service](reg)
@@ -1584,13 +1591,16 @@ type fakeNotifyTrainManager struct {
 	train.ManagerService
 }
 
-func notifyOptionalRegistry(t *testing.T, peerServices []*fakeNotifyPeersService, trainManagers []*fakeNotifyTrainManager) *core.Registry {
+func notifyOptionalRegistry(t *testing.T, assembly *notifyAssembly, peerServices []*fakeNotifyPeersService, trainManagers []*fakeNotifyTrainManager) *core.Registry {
 	t.Helper()
 	reg := core.New()
 	reg.Register(testProviderModule("test-db", (*db.Database)(nil), &fakeDatabase{}))
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), &fakeExternal{}))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
+	if assembly != nil {
+		registerChangelogProviders(reg, assembly)
+	}
 	reg.Supply(&fakeDatabase{}, "test-db")
 	reg.Supply(&fakeExternal{}, "test-external")
 	reg.Supply(&fakeSession{}, "test-session")
@@ -1679,7 +1689,7 @@ func TestWakeRegistrationModulePeersDisabled(t *testing.T) {
 // resolution errors.
 func TestNotifyModuleOptionalPeersAndTrain(t *testing.T) {
 	t.Parallel()
-	mod := Module(Options{})
+	mod := Module(Options{Retention: 7 * time.Minute})
 	for _, token := range []any{(*peers.Service)(nil), (*train.ManagerService)(nil)} {
 		want := core.Requirement{Token: token, Optional: true}
 		count := 0
@@ -1695,11 +1705,39 @@ func TestNotifyModuleOptionalPeersAndTrain(t *testing.T) {
 			t.Errorf("module declares %T %d times, want once", token, count)
 		}
 	}
+	for _, token := range []any{(*changelog.Log)(nil), (*changelog.Starter)(nil)} {
+		want := core.Requirement{Token: token}
+		count := 0
+		for _, req := range mod.Requires {
+			if req.Token == token {
+				count++
+				if req != want {
+					t.Errorf("requirement %T = %+v, want %+v", token, req, want)
+				}
+			}
+		}
+		if count != 1 {
+			t.Errorf("module declares %T %d times, want once", token, count)
+		}
+	}
+	streamCount := 0
+	for _, resource := range mod.Resources {
+		if stream, ok := resource.(changelog.Stream); ok {
+			streamCount++
+			if stream.Name != streamNotifications || stream.Retention != 7*time.Minute {
+				t.Errorf("stream resource = %+v, want %q with retention 7m", stream, streamNotifications)
+			}
+		}
+	}
+	if streamCount != 1 {
+		t.Errorf("module declares %d changelog streams, want 1", streamCount)
+	}
 
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	assembly := openNotifyDB(t, Options{})
 	newModuleFrom := func(t *testing.T, peerServices []*fakeNotifyPeersService, trainManagers []*fakeNotifyTrainManager) (*module, error) {
 		t.Helper()
-		reg := notifyOptionalRegistry(t, peerServices, trainManagers)
+		reg := notifyOptionalRegistry(t, assembly, peerServices, trainManagers)
 		instance, err := Module(Options{Clock: clk}).New(context.Background(), reg)
 		if err != nil {
 			return nil, err
@@ -1723,6 +1761,12 @@ func TestNotifyModuleOptionalPeersAndTrain(t *testing.T) {
 		}
 		if m.train != trainSvc {
 			t.Errorf("module.train = %#v, want the injected train manager", m.train)
+		}
+		if m.changelogLog != assembly.Log {
+			t.Errorf("module.changelogLog = %#v, want the real changelog log", m.changelogLog)
+		}
+		if m.changelogStarter != assembly.Starter {
+			t.Errorf("module.changelogStarter = %#v, want the real changelog starter", m.changelogStarter)
 		}
 	})
 
@@ -1784,6 +1828,34 @@ func TestNotifyModuleOptionalPeersAndTrain(t *testing.T) {
 		)
 		if !errors.Is(err, core.ErrAmbiguousProvider) {
 			t.Errorf("New error = %v, want ErrAmbiguousProvider", err)
+		}
+	})
+
+	t.Run("missing changelog capabilities", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			token any
+			value any
+		}{
+			{name: "both missing"},
+			{name: "log missing", token: (*changelog.Starter)(nil), value: assembly.Starter},
+			{name: "starter missing", token: (*changelog.Log)(nil), value: assembly.Log},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reg := notifyOptionalRegistry(t, nil, nil, nil)
+				if tc.token != nil {
+					reg.Register(core.Module{
+						Name:     "test-changelog-only",
+						Provides: []core.Provision{{Token: tc.token}},
+					})
+					reg.Supply(tc.value, "test-changelog-only")
+				}
+				_, err := Module(Options{Clock: clk}).New(context.Background(), reg)
+				if !errors.Is(err, core.ErrMissingProvider) {
+					t.Errorf("New error = %v, want ErrMissingProvider", err)
+				}
+			})
 		}
 	})
 }

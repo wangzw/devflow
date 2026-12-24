@@ -135,39 +135,42 @@ func waitProcessorFor(t *testing.T, what string, cond func() bool) {
 }
 
 type processorEnv struct {
-	t     *testing.T
-	base  time.Time
-	clock *testclock.Clock
-	db    *gorm.DB
-	ext   *fakeExternal
-	led   *fakeLedger
+	t        *testing.T
+	base     time.Time
+	clock    *testclock.Clock
+	db       *gorm.DB
+	ext      *fakeExternal
+	led      *fakeLedger
+	assembly *notifyAssembly
 }
 
 func newProcessorEnv(t *testing.T, extra ...core.Module) *processorEnv {
 	t.Helper()
 	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	clk := testclock.New(base)
-	modules := append([]core.Module{Module(Options{})}, extra...)
-	db := dbtest.Open(t, modules...)
+	assembly := openNotifyDB(t, Options{}, extra...)
 	return &processorEnv{
-		t:     t,
-		base:  base,
-		clock: clk,
-		db:    db,
-		ext:   &fakeExternal{},
-		led:   &fakeLedger{},
+		t:        t,
+		base:     base,
+		clock:    clk,
+		db:       assembly.DB,
+		ext:      &fakeExternal{},
+		led:      &fakeLedger{},
+		assembly: assembly,
 	}
 }
 
 func (e *processorEnv) newModule(clk clock.Clock) *module {
 	return &module{
-		clock:     clk,
-		retention: time.Hour,
-		db:        e.db,
-		external:  e.ext,
-		session:   &fakeSession{},
-		ledger:    e.led,
-		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		clock:            clk,
+		retention:        time.Hour,
+		db:               e.db,
+		external:         e.ext,
+		session:          &fakeSession{},
+		ledger:           e.led,
+		changelogLog:     e.assembly.Log,
+		changelogStarter: e.assembly.Starter,
+		logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 }
 
@@ -2670,16 +2673,9 @@ func storedNotificationData(t *testing.T, raw string) storedData {
 	return data
 }
 
-func observePublished(t *testing.T, fn func()) {
-	t.Helper()
-	original := publishedHook
-	publishedHook = fn
-	t.Cleanup(func() { publishedHook = original })
-}
-
 // TestProcessorRetryMarksDelayedAndPublishes checks a successful retry stores
-// delayed metadata on every notification it produces, and calls Published only
-// after the transaction commits, once for the retry.
+// delayed metadata and stream entries for every notification it produces in
+// the committed transaction.
 func TestProcessorRetryMarksDelayedAndPublishes(t *testing.T) {
 	e := newProcessorEnv(t)
 	base := e.base
@@ -2711,38 +2707,17 @@ func TestProcessorRetryMarksDelayedAndPublishes(t *testing.T) {
 		LastFailedAt:  base.Add(-time.Hour),
 	})
 
-	var hookCalls int
-	var hookedNotices, hookedDelayed, hookedShelved int
-	var hookErr error
-	observePublished(t, func() {
-		hookCalls++
-		if err := e.db.Raw("SELECT count(*) FROM notifications").Scan(&hookedNotices).Error; err != nil {
-			hookErr = err
-			return
-		}
-		if err := e.db.Raw(`SELECT count(*) FROM notifications WHERE data LIKE '%"delayed":true%'`).Scan(&hookedDelayed).Error; err != nil {
-			hookErr = err
-			return
-		}
-		if err := e.db.Raw("SELECT count(*) FROM notify_shelved").Scan(&hookedShelved).Error; err != nil {
-			hookErr = err
-		}
-	})
-
 	m := e.newModule(e.clock)
 	p := newProcessor(m, newHandler(m))
 	if err := p.runShelvedRetries(t.Context()); err != nil {
 		t.Fatalf("runShelvedRetries: %v", err)
 	}
-	if hookCalls != 1 {
-		t.Fatalf("Published calls = %d, want 1", hookCalls)
+	requireStreamLatest(t, e.assembly.Log, e.db, 2)
+	if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 2 {
+		t.Fatalf("stream entries = %+v, want 2", entries)
 	}
-	if hookErr != nil {
-		t.Fatalf("Published observed database error: %v", hookErr)
-	}
-	if hookedNotices != 2 || hookedDelayed != 2 || hookedShelved != 0 {
-		t.Fatalf("Published observed notices=%d delayed=%d shelved=%d, want 2, 2, 0 after commit",
-			hookedNotices, hookedDelayed, hookedShelved)
+	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
+		t.Fatalf("shelved rows after retry = %+v, want none", rows)
 	}
 	notices := processorRetryNotices(t, e.db)
 	if len(notices) != 2 {
@@ -3005,14 +2980,13 @@ func TestProcessorRetryWriteFaultRollsBack(t *testing.T) {
 	m.logger = slog.New(slog.NewTextHandler(logs, nil))
 	p := newProcessor(m, newHandler(m))
 	source := p.sources[streamLedger]
-	var hookCalls int
-	observePublished(t, func() { hookCalls++ })
 	dbtest.FailEachWrite(t, e.db, fault, func() error {
 		return p.retryApplyShelved(t.Context(), row, source)
 	})
 	requireNoShelvedOrRestoredLogs(t, logs.String())
-	if hookCalls != 1 {
-		t.Fatalf("Published calls across write faults = %d, want 1 (only final commit)", hookCalls)
+	requireStreamLatest(t, e.assembly.Log, e.db, 2)
+	if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 2 {
+		t.Fatalf("stream entries after write faults = %+v, want 2", entries)
 	}
 	notices := processorRetryNotices(t, e.db)
 	if len(notices) != 2 {
@@ -3075,13 +3049,12 @@ func TestProcessorRetryRollbackDoesNotPublish(t *testing.T) {
 	logs := &lockedBuffer{}
 	m.logger = slog.New(slog.NewTextHandler(logs, nil))
 	p := newProcessor(m, &delayedThenFailHandler{m: m, err: errors.New("handler failed")})
-	var hookCalls int
-	observePublished(t, func() { hookCalls++ })
 	if err := p.retryShelvedRow(t.Context(), row); err != nil {
 		t.Fatalf("retryShelvedRow: %v", err)
 	}
-	if hookCalls != 0 {
-		t.Fatalf("Published calls on rolled-back retry = %d, want 0", hookCalls)
+	requireStreamLatest(t, e.assembly.Log, e.db, 0)
+	if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 0 {
+		t.Fatalf("stream entries after rolled-back retry = %+v, want none", entries)
 	}
 	if notices := processorRetryNotices(t, e.db); len(notices) != 0 {
 		t.Fatalf("notifications after rolled-back retry = %+v, want none", notices)
@@ -3094,7 +3067,7 @@ func TestProcessorRetryRollbackDoesNotPublish(t *testing.T) {
 }
 
 // TestProcessorRetryWithoutNotificationsDoesNotPublish checks a successful
-// retry that saves no notification does not call Published.
+// retry that saves no notification appends nothing to the stream.
 func TestProcessorRetryWithoutNotificationsDoesNotPublish(t *testing.T) {
 	e := newProcessorEnv(t)
 	base := e.base
@@ -3113,14 +3086,10 @@ func TestProcessorRetryWithoutNotificationsDoesNotPublish(t *testing.T) {
 	})
 	m := e.newModule(e.clock)
 	p := newProcessor(m, newHandler(m))
-	var hookCalls int
-	observePublished(t, func() { hookCalls++ })
 	if err := p.runShelvedRetries(t.Context()); err != nil {
 		t.Fatalf("runShelvedRetries: %v", err)
 	}
-	if hookCalls != 0 {
-		t.Fatalf("Published calls without notifications = %d, want 0", hookCalls)
-	}
+	requireStreamLatest(t, e.assembly.Log, e.db, 0)
 	if rows := processorShelvedRows(t, e.db); len(rows) != 0 {
 		t.Fatalf("shelved rows after retry = %+v, want none", rows)
 	}
@@ -3262,8 +3231,8 @@ func TestProcessorClearOtherFailureResetsFailure(t *testing.T) {
 }
 
 // TestProcessorPublishesAfterCommittedNotification checks a normal change that
-// saves notifications calls Published once after the transaction commits and
-// the hook sees the saved rows.
+// saves notifications appends stream entries and rows in the committed
+// transaction.
 func TestProcessorPublishesAfterCommittedNotification(t *testing.T) {
 	e := newProcessorEnv(t)
 	base := e.base
@@ -3284,20 +3253,6 @@ func TestProcessorPublishesAfterCommittedNotification(t *testing.T) {
 		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
 	})
 
-	var hookCalls int
-	var hookedNotices, hookedRecipients int
-	var hookErr error
-	observePublished(t, func() {
-		hookCalls++
-		if err := e.db.Raw("SELECT count(*) FROM notifications").Scan(&hookedNotices).Error; err != nil {
-			hookErr = err
-			return
-		}
-		if err := e.db.Raw("SELECT count(*) FROM notification_recipients").Scan(&hookedRecipients).Error; err != nil {
-			hookErr = err
-		}
-	})
-
 	m := e.newModule(e.clock)
 	p := newProcessor(m, newHandler(m))
 	m.background = []background{p}
@@ -3306,21 +3261,22 @@ func TestProcessorPublishesAfterCommittedNotification(t *testing.T) {
 	waitProcessorFor(t, "change processed and idle", func() bool {
 		return len(processorNotices(t, e.db)) == 2 && m.Idle()
 	})
-	if hookCalls != 1 {
-		t.Fatalf("Published calls = %d, want 1", hookCalls)
+	requireStreamLatest(t, e.assembly.Log, e.db, 2)
+	if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 2 {
+		t.Fatalf("stream entries = %+v, want 2", entries)
 	}
-	if hookErr != nil {
-		t.Fatalf("Published observed database error: %v", hookErr)
+	var recipients int64
+	if err := e.db.Raw("SELECT count(*) FROM notification_recipients").Scan(&recipients).Error; err != nil {
+		t.Fatalf("count notification_recipients: %v", err)
 	}
-	if hookedNotices != 2 || hookedRecipients != 2 {
-		t.Fatalf("Published observed notices=%d recipients=%d, want 2, 2 after commit",
-			hookedNotices, hookedRecipients)
+	if recipients != 2 {
+		t.Fatalf("notification_recipients rows = %d, want 2", recipients)
 	}
 	e.requirePosition(t, streamLedger, 7)
 }
 
 // TestProcessorPublishesSkipsNoNotificationAndZeroRecipients checks changes
-// that save nothing do not call Published.
+// that save nothing append nothing to the stream.
 func TestProcessorPublishesSkipsNoNotificationAndZeroRecipients(t *testing.T) {
 	t.Run("no notification", func(t *testing.T) {
 		e := newProcessorEnv(t)
@@ -3329,8 +3285,6 @@ func TestProcessorPublishesSkipsNoNotificationAndZeroRecipients(t *testing.T) {
 			Seq: 1, At: base, Kind: ledger.ChangeItemUpdated,
 			Data: handleData(t, ledger.ItemUpdatedData{Fields: []string{"title"}}),
 		})
-		var hookCalls int
-		observePublished(t, func() { hookCalls++ })
 		m := e.newModule(e.clock)
 		p := newProcessor(m, newHandler(m))
 		m.background = []background{p}
@@ -3339,8 +3293,9 @@ func TestProcessorPublishesSkipsNoNotificationAndZeroRecipients(t *testing.T) {
 		waitProcessorFor(t, "change processed and idle", func() bool {
 			return e.positions(t)[streamLedger] == 1 && m.Idle()
 		})
-		if hookCalls != 0 {
-			t.Fatalf("Published calls without notification = %d, want 0", hookCalls)
+		requireStreamLatest(t, e.assembly.Log, e.db, 0)
+		if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 0 {
+			t.Fatalf("stream entries without notification = %+v, want none", entries)
 		}
 		if notices := processorNotices(t, e.db); len(notices) != 0 {
 			t.Fatalf("notifications = %+v, want none", notices)
@@ -3365,8 +3320,6 @@ func TestProcessorPublishesSkipsNoNotificationAndZeroRecipients(t *testing.T) {
 			Seq: 1, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: eventAt,
 			Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
 		})
-		var hookCalls int
-		observePublished(t, func() { hookCalls++ })
 		m := e.newModule(e.clock)
 		p := newProcessor(m, newHandler(m))
 		m.background = []background{p}
@@ -3375,8 +3328,9 @@ func TestProcessorPublishesSkipsNoNotificationAndZeroRecipients(t *testing.T) {
 		waitProcessorFor(t, "zero-recipient change processed and idle", func() bool {
 			return e.positions(t)[streamLedger] == 1 && m.Idle()
 		})
-		if hookCalls != 0 {
-			t.Fatalf("Published calls for zero recipients = %d, want 0", hookCalls)
+		requireStreamLatest(t, e.assembly.Log, e.db, 0)
+		if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 0 {
+			t.Fatalf("stream entries for zero recipients = %+v, want none", entries)
 		}
 		if notices := processorNotices(t, e.db); len(notices) != 0 {
 			t.Fatalf("notifications = %+v, want none", notices)
@@ -3385,14 +3339,12 @@ func TestProcessorPublishesSkipsNoNotificationAndZeroRecipients(t *testing.T) {
 }
 
 // TestProcessorPublishesSkipsRolledBackTransaction checks a transaction that
-// saves a notification and then fails rolls back without calling Published.
+// saves a notification and then fails rolls back its stream entry and rows.
 func TestProcessorPublishesSkipsRolledBackTransaction(t *testing.T) {
 	e := newProcessorEnv(t)
 	base := e.base
 	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
 	e.led.putChange(change)
-	var hookCalls int
-	observePublished(t, func() { hookCalls++ })
 	m := e.newModule(e.clock)
 	p := newProcessor(m, &publishThenFailHandler{m: m, err: errors.New("boom")})
 	next := nextChange{
@@ -3403,8 +3355,9 @@ func TestProcessorPublishesSkipsRolledBackTransaction(t *testing.T) {
 	if err := p.apply(t.Context(), next); err == nil {
 		t.Fatal("apply succeeded, want failure")
 	}
-	if hookCalls != 0 {
-		t.Fatalf("Published calls on rolled-back transaction = %d, want 0", hookCalls)
+	requireStreamLatest(t, e.assembly.Log, e.db, 0)
+	if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 0 {
+		t.Fatalf("stream entries on rolled-back transaction = %+v, want none", entries)
 	}
 	if notices := processorNotices(t, e.db); len(notices) != 0 {
 		t.Fatalf("notifications = %+v, want none", notices)

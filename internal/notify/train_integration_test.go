@@ -16,7 +16,6 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
 	"github.com/wangzw/devflow/internal/session"
-	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 	"github.com/wangzw/devflow/internal/train"
 )
@@ -28,30 +27,32 @@ const (
 )
 
 type trainIntegrationEnv struct {
-	t     *testing.T
-	base  time.Time
-	clock *testclock.Clock
-	db    *gorm.DB
-	ext   *fakeExternal
-	led   *fakeLedger
-	sess  *fakeSession
-	fm    *fakeTrainManager
+	t        *testing.T
+	base     time.Time
+	clock    *testclock.Clock
+	db       *gorm.DB
+	ext      *fakeExternal
+	led      *fakeLedger
+	sess     *fakeSession
+	fm       *fakeTrainManager
+	assembly *notifyAssembly
 }
 
 func newTrainIntegrationEnv(t *testing.T) *trainIntegrationEnv {
 	t.Helper()
 	base := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
 	clock := testclock.New(base)
-	db := dbtest.Open(t, Module(Options{}))
+	assembly := openNotifyDB(t, Options{})
 	env := &trainIntegrationEnv{
-		t:     t,
-		base:  base,
-		clock: clock,
-		db:    db,
-		ext:   &fakeExternal{},
-		led:   &fakeLedger{},
-		sess:  &fakeSession{},
-		fm:    &fakeTrainManager{},
+		t:        t,
+		base:     base,
+		clock:    clock,
+		db:       assembly.DB,
+		ext:      &fakeExternal{},
+		led:      &fakeLedger{},
+		sess:     &fakeSession{},
+		fm:       &fakeTrainManager{},
+		assembly: assembly,
 	}
 	env.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	env.led.putItem(trainHandleUnit(12, 41, "First unit", 30, 40))
@@ -82,6 +83,7 @@ func (e *trainIntegrationEnv) newModule(withTrain bool) *module {
 	register("test-external", (*external.Service)(nil), e.ext)
 	register("test-session", (*session.Service)(nil), e.sess)
 	register("test-ledger", (*ledger.Service)(nil), e.led)
+	registerChangelogProviders(reg, e.assembly)
 	if withTrain {
 		register("test-train", (*train.ManagerService)(nil), e.fm)
 	}

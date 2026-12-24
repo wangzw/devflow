@@ -98,31 +98,12 @@ func TestTrainShelvedRetryResolvesEventAndDelayedMetadata(t *testing.T) {
 
 		m := e.newTrainModule(fm)
 		p := newProcessor(m, newHandler(m))
-		var hookCalls, hookedNotices, hookedDelayed, hookedShelved int
-		var hookErr error
-		observePublished(t, func() {
-			hookCalls++
-			if err := e.db.Raw("SELECT count(*) FROM notifications").Scan(&hookedNotices).Error; err != nil {
-				hookErr = err
-				return
-			}
-			if err := e.db.Raw(`SELECT count(*) FROM notifications WHERE data LIKE '%"delayed":true%'`).Scan(&hookedDelayed).Error; err != nil {
-				hookErr = err
-				return
-			}
-			if err := e.db.Raw("SELECT count(*) FROM notify_shelved").Scan(&hookedShelved).Error; err != nil {
-				hookErr = err
-			}
-		})
 		if err := p.runShelvedRetries(t.Context()); err != nil {
 			t.Fatalf("runShelvedRetries: %v", err)
 		}
-		if hookCalls != 1 || hookErr != nil {
-			t.Fatalf("Published calls = %d, observed error = %v, want 1 and nil", hookCalls, hookErr)
-		}
-		if hookedNotices != 1 || hookedDelayed != 1 || hookedShelved != 0 {
-			t.Fatalf("Published observed notices=%d delayed=%d shelved=%d, want 1, 1, 0 after commit",
-				hookedNotices, hookedDelayed, hookedShelved)
+		requireStreamLatest(t, e.assembly.Log, e.db, 1)
+		if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 1 || entries[0].Kind != recipients.EventSegmentFailed {
+			t.Fatalf("stream entries = %+v, want one segment-failed entry", entries)
 		}
 		queries := fm.eventsQueries()
 		if len(queries) != 1 || queries[0].after != 70 || queries[0].limit != 1 {
@@ -549,7 +530,7 @@ func trainRetryNoticeRows(t *testing.T, db *gorm.DB) []trainRetryNoticeRow {
 	return rows
 }
 
-// TestTrainShelvedRetryRollsBackOnWriteFaults checks train retry write faults roll back and only the final commit publishes notifications.
+// TestTrainShelvedRetryRollsBackOnWriteFaults checks train retry write faults roll back and only the final commit appends the stream entry and saves notifications.
 func TestTrainShelvedRetryRollsBackOnWriteFaults(t *testing.T) {
 	fault := dbtest.NewWriteFault()
 	e := newProcessorEnv(t, core.Module{
@@ -578,13 +559,12 @@ func TestTrainShelvedRetryRollsBackOnWriteFaults(t *testing.T) {
 	m := e.newTrainModule(fm)
 	p := newProcessor(m, newHandler(m))
 	source := p.sources[streamTrain]
-	var hookCalls int
-	observePublished(t, func() { hookCalls++ })
 	dbtest.FailEachWrite(t, e.db, fault, func() error {
 		return p.retryApplyShelved(t.Context(), row, source)
 	})
-	if hookCalls != 1 {
-		t.Fatalf("Published calls across write faults = %d, want 1", hookCalls)
+	requireStreamLatest(t, e.assembly.Log, e.db, 1)
+	if entries := streamEntries(t, e.assembly.Log, e.db); len(entries) != 1 {
+		t.Fatalf("stream entries after write faults = %+v, want 1", entries)
 	}
 	notices := trainRetryNoticeRows(t, e.db)
 	if len(notices) != 1 {

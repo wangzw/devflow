@@ -111,6 +111,13 @@ func insertStoredNotice(tx *gorm.DB, notice storedNotice) (int64, error) {
 	return number, nil
 }
 
+func insertStoredNoticeWithNumber(tx *gorm.DB, notice storedNotice) error {
+	return tx.Exec(
+		`INSERT INTO notifications (number, project_id, item_id, event, at, text, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		notice.Number, int64(notice.ProjectID), int64(notice.ItemID), notice.Event, notice.At, notice.Text, notice.Data, notice.CreatedAt,
+	).Error
+}
+
 func insertNotificationRecipients(tx *gorm.DB, number int64, recipients []session.SessionID) error {
 	for _, id := range recipients {
 		if err := tx.Exec(

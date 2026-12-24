@@ -166,12 +166,17 @@ func TestRetentionPublishNumberContinuesAfterDeletingAll(t *testing.T) {
 			t.Fatalf("Publish %d: %v", i+1, err)
 		}
 	}
+	requireStreamLatest(t, f.assembly.Log, f.db, 3)
 	f.clock.Advance(2 * time.Hour)
 	if err := f.svc.deleteExpired(t.Context()); err != nil {
 		t.Fatalf("deleteExpired: %v", err)
 	}
 	if got := notificationNumbers(t, f.db); len(got) != 0 {
 		t.Fatalf("notification numbers after deleting all = %v, want none", got)
+	}
+	requireStreamLatest(t, f.assembly.Log, f.db, 3)
+	if got := len(streamEntries(t, f.assembly.Log, f.db)); got != 3 {
+		t.Fatalf("stream entries after deleting all = %d, want 3", got)
 	}
 	number, err := f.publish(t, Notice{
 		Event:      recipients.EventDependencyMet,
@@ -183,6 +188,10 @@ func TestRetentionPublishNumberContinuesAfterDeletingAll(t *testing.T) {
 	}
 	if number != 4 {
 		t.Fatalf("notification number after deleting all = %d, want 4", number)
+	}
+	requireStreamLatest(t, f.assembly.Log, f.db, 4)
+	if entries := streamEntries(t, f.assembly.Log, f.db); len(entries) != 4 || entries[3].Position != 4 {
+		t.Fatalf("stream entries after deleting all and publishing = %+v, want 4 entries ending at 4", entries)
 	}
 }
 
@@ -210,6 +219,10 @@ func TestRetentionPublishNumberContinuesAfterDeletingNewest(t *testing.T) {
 	if got := notificationNumbers(t, f.db); !slices.Equal(got, []int64{1}) {
 		t.Fatalf("notification numbers after deleting newest = %v, want [1]", got)
 	}
+	requireStreamLatest(t, f.assembly.Log, f.db, 3)
+	if got := len(streamEntries(t, f.assembly.Log, f.db)); got != 3 {
+		t.Fatalf("stream entries after deleting newest = %d, want 3", got)
+	}
 	number, err := f.publish(t, Notice{
 		Event:      recipients.EventDependencyMet,
 		Text:       "delete then save",
@@ -220,6 +233,10 @@ func TestRetentionPublishNumberContinuesAfterDeletingNewest(t *testing.T) {
 	}
 	if number != 4 {
 		t.Fatalf("notification number after deleting newest = %d, want 4", number)
+	}
+	requireStreamLatest(t, f.assembly.Log, f.db, 4)
+	if entries := streamEntries(t, f.assembly.Log, f.db); len(entries) != 4 || entries[3].Position != 4 {
+		t.Fatalf("stream entries after deleting newest and publishing = %+v, want 4 entries ending at 4", entries)
 	}
 }
 

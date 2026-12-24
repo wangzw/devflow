@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vislake/speed/pkg/changelog"
 	"github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
@@ -25,17 +26,19 @@ type background interface {
 }
 
 type module struct {
-	clock      clock.Clock
-	retention  time.Duration
-	db         *gorm.DB
-	external   external.Service
-	session    session.Service
-	ledger     ledger.Service
-	peers      peers.Service
-	train      train.ManagerService
-	wake       *wakeExecutor
-	background []background
-	logger     *slog.Logger
+	clock            clock.Clock
+	retention        time.Duration
+	db               *gorm.DB
+	external         external.Service
+	session          session.Service
+	ledger           ledger.Service
+	changelogLog     changelog.Log
+	changelogStarter changelog.Starter
+	peers            peers.Service
+	train            train.ManagerService
+	wake             *wakeExecutor
+	background       []background
+	logger           *slog.Logger
 
 	anomalyMu   sync.RWMutex
 	anomalyImpl AnomalyStates

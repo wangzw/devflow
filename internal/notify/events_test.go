@@ -30,39 +30,43 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
 	"github.com/wangzw/devflow/internal/session"
-	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
 type eventsToolFixture struct {
-	db      *gorm.DB
-	clock   *testclock.Clock
-	session *fakeSession
-	mod     *module
-	peer    *fakePeers
-	logs    *bytes.Buffer
+	db       *gorm.DB
+	clock    *testclock.Clock
+	session  *fakeSession
+	mod      *module
+	peer     *fakePeers
+	logs     *bytes.Buffer
+	assembly *notifyAssembly
 }
 
 func newEventsToolFixture(t *testing.T) *eventsToolFixture {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
-	handle := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	handle := assembly.DB
 	sess := &fakeSession{}
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return &eventsToolFixture{
-		db:      handle,
-		clock:   clk,
-		session: sess,
-		logs:    logs,
+		db:       handle,
+		clock:    clk,
+		session:  sess,
+		logs:     logs,
+		assembly: assembly,
 		mod: &module{
-			clock:     clk,
-			retention: time.Hour,
-			db:        handle,
-			external:  &fakeExternal{},
-			session:   sess,
-			ledger:    &fakeLedger{},
-			logger:    logger,
+			clock:            clk,
+			retention:        time.Hour,
+			db:               handle,
+			external:         &fakeExternal{},
+			session:          sess,
+			ledger:           &fakeLedger{},
+			changelogLog:     assembly.Log,
+			changelogStarter: assembly.Starter,
+			logger:           logger,
 		},
 	}
 }
@@ -1247,11 +1251,12 @@ func eventsToolConfigModule(t *testing.T) core.Module {
 func withEventsToolHTTPAssembly(
 	t *testing.T,
 	clk *testclock.Clock,
-	handle *gorm.DB,
+	assembly *notifyAssembly,
 	sess *fakeSession,
 	action func(context.Context, speedhttp.Dispatcher),
 ) {
 	t.Helper()
+	handle := assembly.DB
 	reg := core.New()
 	reg.Register(config.Module())
 	reg.Register(cfgjson.Module())
@@ -1261,6 +1266,7 @@ func withEventsToolHTTPAssembly(
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), &fakeExternal{}))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), sess))
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
+	registerChangelogProviders(reg, assembly)
 	reg.Register(eventsToolConfigModule(t))
 	reg.Register(Module(Options{Clock: clk, Retention: time.Hour}))
 
@@ -1275,6 +1281,7 @@ func withEventsToolHTTPAssembly(
 		Participants: []string{
 			ModuleName, speedhttp.ModuleName, mcp.ModuleName,
 			"test-db", "test-external", "test-session", "test-ledger",
+			"test-changelog",
 			"events-tool-config",
 		},
 		Action: func(ctx context.Context, reg *core.Registry) error {
@@ -1396,7 +1403,7 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 		Recipients: []session.SessionID{7, 8},
 	})
 
-	withEventsToolHTTPAssembly(t, f.clock, f.db, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
+	withEventsToolHTTPAssembly(t, f.clock, f.assembly, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
 		listResponse := eventsToolMCPRPC(t, dispatcher, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -1642,7 +1649,7 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 	f := newEventsToolFixture(t)
 	f.setCaller(7, "engineer-1")
 
-	withEventsToolHTTPAssembly(t, f.clock, f.db, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
+	withEventsToolHTTPAssembly(t, f.clock, f.assembly, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
 		for _, path := range []string{
 			"/api/v1/notify/events?after=bad",
 			"/api/v1/notify/events?woken=bad",
@@ -1755,7 +1762,7 @@ func TestEventsHTTPHandlerErrors(t *testing.T) {
 		f := newEventsToolFixture(t)
 		f.setCaller(7, "engineer-1")
 		f.seed(t, eventsToolSeed{Recipients: []session.SessionID{7, 8}})
-		withEventsToolHTTPAssembly(t, f.clock, f.db, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
+		withEventsToolHTTPAssembly(t, f.clock, f.assembly, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
 			status, body := eventsToolDispatch(t, dispatcher, http.MethodGet, "/api/v1/notify/events?after=0", nil, nil)
 			if status != http.StatusInternalServerError {
 				t.Fatalf("GET with missing recipient name answered %d, want 500; body %s", status, body)
@@ -1784,7 +1791,7 @@ func TestEventsHTTPHandlerErrors(t *testing.T) {
 		f := newEventsToolFixture(t)
 		f.setCaller(7, "engineer-1")
 		f.session.setRequireErr(apperr.New(apperr.NotRegistered, "session is not registered"))
-		withEventsToolHTTPAssembly(t, f.clock, f.db, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
+		withEventsToolHTTPAssembly(t, f.clock, f.assembly, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
 			status, body := eventsToolDispatch(t, dispatcher, http.MethodGet, "/api/v1/notify/events", nil, nil)
 			if status != http.StatusUnauthorized {
 				t.Fatalf("GET with not-registered session answered %d, want 401; body %s", status, body)

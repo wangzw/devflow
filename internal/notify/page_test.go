@@ -35,18 +35,21 @@ type pageFixture struct {
 func newPageFixture(t *testing.T) *pageFixture {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
-	handle := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	handle := assembly.DB
 	sess := &fakeSession{}
 	sess.setNames(nil)
 	led := &fakeLedger{}
 	ext := &fakeExternal{}
 	svc := &module{
-		clock:     clk,
-		retention: time.Hour,
-		db:        handle,
-		external:  ext,
-		session:   sess,
-		ledger:    led,
+		clock:            clk,
+		retention:        time.Hour,
+		db:               handle,
+		external:         ext,
+		session:          sess,
+		ledger:           led,
+		changelogLog:     assembly.Log,
+		changelogStarter: assembly.Starter,
 	}
 	return &pageFixture{
 		db:       handle,

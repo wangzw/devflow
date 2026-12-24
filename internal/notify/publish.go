@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
+	"github.com/vislake/speed/pkg/changelog"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/ledger"
@@ -68,70 +70,32 @@ func (m *module) publishWithMetadata(tx *gorm.DB, n Notice, meta storedMetadata)
 		Data:      data,
 		CreatedAt: now,
 	}
-	number, err := insertStoredNotice(tx, notice)
+	internalIDs := make([]int64, len(recipientIDs))
+	for i, id := range recipientIDs {
+		internalIDs[i] = int64(id)
+	}
+	slices.Sort(internalIDs)
+	recordData, err := json.Marshal(struct {
+		Recipients []int64 `json:"recipients"`
+	}{Recipients: internalIDs})
 	if err != nil {
+		return 0, err
+	}
+	number, err := m.changelogLog.Append(tx, streamNotifications, changelog.Record{
+		Kind: n.Event,
+		Data: recordData,
+	})
+	if err != nil {
+		return 0, err
+	}
+	notice.Number = number
+	if err := insertStoredNoticeWithNumber(tx, notice); err != nil {
 		return 0, err
 	}
 	if err := insertNotificationRecipients(tx, number, recipientIDs); err != nil {
 		return 0, err
 	}
-	if meta.Delayed {
-		m.publishAfterCommit(tx)
-	}
 	return number, nil
-}
-
-// commitNotifier calls notify once after the underlying transaction commits.
-// It wraps the transaction's connection pool so the signal runs only after
-// SQLite has made the notifications visible, never on rollback or failed
-// commit.
-type commitNotifier struct {
-	gorm.ConnPool
-	committer gorm.TxCommitter
-	notify    func()
-	pending   bool
-}
-
-func (c *commitNotifier) Commit() error {
-	if err := c.committer.Commit(); err != nil {
-		return err
-	}
-	if c.pending {
-		c.pending = false
-		c.notify()
-	}
-	return nil
-}
-
-func (c *commitNotifier) Rollback() error {
-	return c.committer.Rollback()
-}
-
-func (c *commitNotifier) IsWriteTransaction() bool {
-	if tx, ok := c.ConnPool.(interface{ IsWriteTransaction() bool }); ok {
-		return tx.IsWriteTransaction()
-	}
-	return false
-}
-
-func (m *module) publishAfterCommit(tx *gorm.DB) {
-	if tx == nil || tx.Statement == nil {
-		return
-	}
-	if notifier, ok := tx.Statement.ConnPool.(*commitNotifier); ok {
-		notifier.pending = true
-		return
-	}
-	committer, ok := tx.Statement.ConnPool.(gorm.TxCommitter)
-	if !ok {
-		return
-	}
-	tx.Statement.ConnPool = &commitNotifier{
-		ConnPool:  tx.Statement.ConnPool,
-		committer: committer,
-		notify:    m.Published,
-		pending:   true,
-	}
 }
 
 func validateStoredMetadata(meta storedMetadata) error {

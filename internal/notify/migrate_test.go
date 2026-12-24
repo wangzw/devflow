@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	changelogdb "github.com/vislake/speed/pkg/changelog/db"
 	"github.com/vislake/speed/pkg/config"
 	cfgjson "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
@@ -358,6 +359,7 @@ func TestNotifyMigrateRunsAfterExternalMigrationsInDrive(t *testing.T) {
 	reg.Register(cfgjson.Module())
 	reg.Register(sqlite.Module())
 	reg.Register(speedhttp.Module())
+	reg.Register(changelogdb.Module())
 	reg.Register(testDefaultsModule(t, dsn))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
@@ -373,7 +375,7 @@ func TestNotifyMigrateRunsAfterExternalMigrationsInDrive(t *testing.T) {
 	err = reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageMigrate,
 		Participants: []string{
-			sqlite.ModuleName, speedhttp.ModuleName, external.ModuleName, ModuleName,
+			sqlite.ModuleName, speedhttp.ModuleName, changelogdb.ModuleName, external.ModuleName, ModuleName,
 			"test-session", "test-ledger",
 		},
 		Action: func(_ context.Context, r *core.Registry) error {

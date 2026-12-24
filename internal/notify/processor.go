@@ -240,24 +240,10 @@ func (p *processor) apply(ctx context.Context, next nextChange) error {
 		p.warnTrainGapOnce(next)
 	}
 	return dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
-		before, err := maxNumber(tx)
-		if err != nil {
+		if err := p.handleChange(tx, next); err != nil {
 			return err
 		}
-		if err = p.handleChange(tx, next); err != nil {
-			return err
-		}
-		after, err := maxNumber(tx)
-		if err != nil {
-			return err
-		}
-		if err := writePosition(tx, next.key.stream, next.key.seq); err != nil {
-			return err
-		}
-		if after > before {
-			p.m.publishAfterCommit(tx)
-		}
-		return nil
+		return writePosition(tx, next.key.stream, next.key.seq)
 	})
 }
 

@@ -27,22 +27,25 @@ type publishFixture struct {
 	ledger   *fakeLedger
 	external *fakeExternal
 	svc      *module
+	assembly *notifyAssembly
 }
 
 func newPublishFixture(t *testing.T, extra ...core.Module) *publishFixture {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
-	modules := append([]core.Module{Module(Options{Clock: clk, Retention: time.Hour})}, extra...)
-	handle := dbtest.Open(t, modules...)
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour}, extra...)
+	handle := assembly.DB
 	led := &fakeLedger{}
 	ext := &fakeExternal{}
-	f := &publishFixture{db: handle, clock: clk, ledger: led, external: ext}
+	f := &publishFixture{db: handle, clock: clk, ledger: led, external: ext, assembly: assembly}
 	f.svc = &module{
-		clock:    clk,
-		db:       handle,
-		ledger:   led,
-		external: ext,
-		session:  &fakeSession{},
+		clock:            clk,
+		db:               handle,
+		ledger:           led,
+		external:         ext,
+		session:          &fakeSession{},
+		changelogLog:     assembly.Log,
+		changelogStarter: assembly.Starter,
 	}
 	return f
 }

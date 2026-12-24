@@ -87,7 +87,8 @@ func (e *wakeTestEnv) scannedMax() int64 {
 
 func newWakeModule(t *testing.T, clk *testclock.Clock, peerService peers.Service) (*module, *gorm.DB) {
 	t.Helper()
-	db := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	db := assembly.DB
 	reg := core.New()
 	database := &fakeDatabase{handle: db}
 	ext := &fakeExternal{}
@@ -97,6 +98,7 @@ func newWakeModule(t *testing.T, clk *testclock.Clock, peerService peers.Service
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), ext))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), sess))
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), led))
+	registerChangelogProviders(reg, assembly)
 	reg.Supply(database, "test-db")
 	reg.Supply(ext, "test-external")
 	reg.Supply(sess, "test-session")

@@ -1622,13 +1622,14 @@ func TestIssueCommentMarkRollbackFaultInjection(t *testing.T) {
 	t.Parallel()
 	fault := dbtest.NewWriteFault()
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	db := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}), core.Module{
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour}, core.Module{
 		Name:      "notify-issue-comment-fault",
 		Resources: []any{fault.Plugin()},
 	})
+	db := assembly.DB
 	ext := &fakeExternal{}
 	led := &fakeLedger{}
-	mod := &module{clock: clk, retention: time.Hour, db: db, external: ext, ledger: led, session: &fakeSession{}}
+	mod := &module{clock: clk, retention: time.Hour, db: db, external: ext, ledger: led, session: &fakeSession{}, changelogLog: assembly.Log, changelogStarter: assembly.Starter}
 	h := newHandler(mod)
 	ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	item := ledger.Item{
@@ -1663,13 +1664,14 @@ func TestIssueCommentsBeforeRollbackFaultInjection(t *testing.T) {
 	t.Parallel()
 	fault := dbtest.NewWriteFault()
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	db := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}), core.Module{
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour}, core.Module{
 		Name:      "notify-summary-fault",
 		Resources: []any{fault.Plugin()},
 	})
+	db := assembly.DB
 	ext := &fakeExternal{}
 	led := &fakeLedger{}
-	mod := &module{clock: clk, retention: time.Hour, db: db, external: ext, ledger: led, session: &fakeSession{}}
+	mod := &module{clock: clk, retention: time.Hour, db: db, external: ext, ledger: led, session: &fakeSession{}, changelogLog: assembly.Log, changelogStarter: assembly.Starter}
 	h := newHandler(mod)
 	ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	item := ledger.Item{
@@ -2323,7 +2325,8 @@ func TestIssueCommentScenarioUpgradePreUpgradeComments(t *testing.T) {
 	}
 	closeOld()
 
-	db, _ := openNotifyMigrationsAt(t, path, Module(Options{}))
+	assembly := openNotifyDBAt(t, path, Options{Retention: time.Hour})
+	db := assembly.DB
 	if got, want := readIssueMarks(t, db), []migrateMark{{ProjectID: 0, Issue: 0, Seq: 3}}; !slices.Equal(got, want) {
 		t.Fatalf("notify_issue_marks after 0003 = %+v, want %+v", got, want)
 	}
@@ -2339,6 +2342,7 @@ func TestIssueCommentScenarioUpgradePreUpgradeComments(t *testing.T) {
 	mod := &module{
 		clock: clk, retention: time.Hour, db: db,
 		external: ext, ledger: led, session: &fakeSession{},
+		changelogLog: assembly.Log, changelogStarter: assembly.Starter,
 	}
 	if err := Module(Options{}).Migrate(t.Context(), nil, mod); err != nil {
 		t.Fatalf("Migrate: %v", err)
