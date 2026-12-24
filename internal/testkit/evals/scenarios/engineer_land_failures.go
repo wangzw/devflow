@@ -239,9 +239,9 @@ func landLandedCleanup() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 			"branch": seg1, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, _ := landDemoWaitSegment(d, 0, submitted.SegmentID)
-		if terminal != "segment_landed" {
-			panic(fmt.Sprintf("evals scenario: first segment ended as %s, want landed", terminal))
+		terminal := landDemoTerminalSegment(d, submitted.SegmentID)
+		if terminal.State != "landed" {
+			panic(fmt.Sprintf("evals scenario: first segment ended as %s, want landed", terminal.State))
 		}
 		for {
 			from, text := d.Recv()
@@ -282,9 +282,9 @@ func landLandedCleanup() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "boarded", map[string]any{
 			"branch": seg2, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, _ = landDemoWaitSegment(d, 0, submitted2.SegmentID)
-		if terminal != "segment_landed" {
-			panic(fmt.Sprintf("evals scenario: second segment ended as %s, want landed", terminal))
+		terminal = landDemoTerminalSegment(d, submitted2.SegmentID)
+		if terminal.State != "landed" {
+			panic(fmt.Sprintf("evals scenario: second segment ended as %s, want landed", terminal.State))
 		}
 		for {
 			from, text := d.Recv()
@@ -681,18 +681,18 @@ func landInfrastructureFailure() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 			"branch": seg1, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, _ := landDemoWaitSegment(d, 0, submitted.SegmentID)
-		if terminal != "segment_failed" {
-			panic(fmt.Sprintf("evals scenario: first segment ended as %s, want failure", terminal))
+		terminal := landDemoTerminalSegment(d, submitted.SegmentID)
+		if terminal.State != "failed" {
+			panic(fmt.Sprintf("evals scenario: first segment ended as %s, want failure", terminal.State))
 		}
 		landDemoTrainStatus(d)
 		d.Tool("train.retry", map[string]any{
 			"id":   submitted.SegmentID,
 			"body": map[string]any{"requested_by": st.SessionName},
 		})
-		terminal, _ = landDemoWaitSegment(d, 0, submitted.SegmentID)
-		if terminal != "segment_landed" {
-			panic(fmt.Sprintf("evals scenario: retried segment ended as %s, want landing", terminal))
+		terminal = landDemoTerminalSegment(d, submitted.SegmentID)
+		if terminal.State != "landed" {
+			panic(fmt.Sprintf("evals scenario: retried segment ended as %s, want landing", terminal.State))
 		}
 		for {
 			from, text := d.Recv()
@@ -919,9 +919,9 @@ func landContentFailure() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 			"branch": seg1, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, _ := landDemoWaitSegment(d, 0, submitted.SegmentID)
-		if terminal != "segment_failed" {
-			panic(fmt.Sprintf("evals scenario: segment ended as %s, want failure", terminal))
+		terminal := landDemoTerminalSegment(d, submitted.SegmentID)
+		if terminal.State != "failed" {
+			panic(fmt.Sprintf("evals scenario: segment ended as %s, want failure", terminal.State))
 		}
 		landDemoTrainStatus(d)
 		base := strings.TrimSpace(d.Bash("git -C " + st.Clone + " rev-parse " + c1 + "^"))
@@ -1130,15 +1130,13 @@ func landVoidedByEarlier() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "boarded", map[string]any{
 			"branch": seg2, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, events := landDemoWaitSegment(d, 0, submitted.SegmentID)
-		if terminal != "segment_voided" {
-			panic(fmt.Sprintf("evals scenario: segment ended as %s, want voided", terminal))
+		terminal := landDemoTerminalSegment(d, submitted.SegmentID)
+		if terminal.State != "voided" {
+			panic(fmt.Sprintf("evals scenario: segment ended as %s, want voided", terminal.State))
 		}
 		var reason string
-		for _, ev := range events.Events {
-			if ev.SegmentID == submitted.SegmentID && ev.Type == "segment_voided" {
-				reason = ev.Reason
-			}
+		if terminal.Voided != nil {
+			reason = terminal.Voided.Reason
 		}
 		if reason != "superseded" {
 			panic(fmt.Sprintf("evals scenario: void reason = %q, want superseded", reason))
@@ -1302,15 +1300,13 @@ func landCancelledByUser() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 			"branch": seg1, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, events := landDemoWaitSegment(d, 0, submitted.SegmentID)
-		if terminal != "segment_voided" {
-			panic(fmt.Sprintf("evals scenario: segment ended as %s, want cancelled", terminal))
+		terminal := landDemoTerminalSegment(d, submitted.SegmentID)
+		if terminal.State != "voided" {
+			panic(fmt.Sprintf("evals scenario: segment ended as %s, want cancelled", terminal.State))
 		}
 		var reason string
-		for _, ev := range events.Events {
-			if ev.SegmentID == submitted.SegmentID && ev.Type == "segment_voided" {
-				reason = ev.Reason
-			}
+		if terminal.Voided != nil {
+			reason = terminal.Voided.Reason
 		}
 		if reason != "cancelled" {
 			panic(fmt.Sprintf("evals scenario: void reason = %q, want cancelled", reason))

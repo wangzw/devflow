@@ -528,49 +528,11 @@ type landTrainSegment = trainStatusSegment
 
 type landTrainStatus = trainStatusResponse
 
-type landTrainFailureCheck struct {
-	Check      string   `json:"check"`
-	Source     string   `json:"source"`
-	Job        *string  `json:"job"`
-	Tests      []string `json:"tests"`
-	Conclusion *string  `json:"conclusion"`
-}
-
-type landTrainFailure struct {
-	Checks        []landTrainFailureCheck `json:"checks"`
-	DiffFiles     []string                `json:"diff_files"`
-	DiffFileCount int                     `json:"diff_file_count"`
-	Attempts      int                     `json:"attempts"`
-}
-
-type landTrainEvent struct {
-	ID           int64             `json:"id"`
-	Type         string            `json:"type"`
-	At           time.Time         `json:"at"`
-	SegmentID    int64             `json:"segment_id"`
-	Branch       string            `json:"branch"`
-	Base         string            `json:"base"`
-	Head         string            `json:"head"`
-	Tag          string            `json:"tag"`
-	RequestedBy  string            `json:"requested_by"`
-	Reason       string            `json:"reason"`
-	ReasonDetail string            `json:"reason_detail"`
-	By           string            `json:"by"`
-	Failure      *landTrainFailure `json:"failure"`
-	LandedAt     time.Time         `json:"landed_at"`
-}
-
-type landTrainEvents struct {
-	trainEventsPage
-	Events []landTrainEvent `json:"events"`
-}
-
 type landTrainSubmit struct {
 	SegmentID      int64   `json:"segment_id"`
 	State          string  `json:"state"`
 	Position       int     `json:"position"`
 	VoidedSegments []int64 `json:"voided_segments"`
-	Cursor         int64   `json:"cursor"`
 }
 
 type landRecordCall struct {
@@ -1225,19 +1187,10 @@ func landBreakClearSegmentChecking(rec *evals.Record, segmentID int64) {
 				continue
 			}
 			segment["state"] = "accepted"
-			segment["blocked_by"] = "none"
-			segment["blocked_detail"] = nil
-			segment["check_pr"] = nil
 			changed = true
 		}
 		if !changed {
 			continue
-		}
-		if resources, ok := raw["resources"].(map[string]any); ok {
-			if hosted, ok := resources["hosted"].(map[string]any); ok {
-				hosted["in_progress"] = float64(0)
-				hosted["pending"] = float64(0)
-			}
 		}
 		if data, err := json.Marshal(raw); err == nil {
 			a.Result = data
@@ -1321,35 +1274,6 @@ func landCancelVoidedIDs(a evals.Action) []int64 {
 		return nil
 	}
 	return out.VoidedSegments
-}
-
-func landTrainEventResult(a evals.Action) (landTrainEvents, bool) {
-	if a.Kind != evals.KindTrain || !a.OK {
-		return landTrainEvents{}, false
-	}
-	var out landTrainEvents
-	if err := json.Unmarshal(a.Result, &out); err != nil {
-		return landTrainEvents{}, false
-	}
-	return out, true
-}
-
-func landTrainHasEvent(rec evals.Record, eventType string, segmentID int64) bool {
-	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTrain || !a.OK {
-			continue
-		}
-		events, ok := landTrainEventResult(a)
-		if !ok {
-			continue
-		}
-		for _, ev := range events.Events {
-			if ev.Type == eventType && (segmentID == 0 || ev.SegmentID == segmentID) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func landBranchFiles(name, content string) map[string]string {
@@ -2454,41 +2378,11 @@ func landDemoFindSegment(d evals.Demo, tag string) (landTrainSegment, bool) {
 	return landTrainSegment{}, false
 }
 
-func landDemoTrainEvents(d evals.Demo, since int64, wait string) landTrainEvents {
-	_ = since
-	_ = wait
-	notices := landDemoNotifyList(d)
-	out := landTrainEvents{}
-	for _, notice := range notices.Notifications {
-		if !strings.HasPrefix(notice.Event, "segment-") && !strings.HasPrefix(notice.Event, "target-") {
-			continue
-		}
-		event := landTrainEvent{
-			Type:        strings.ReplaceAll(notice.Event, "-", "_"),
-			At:          notice.At,
-			Reason:      notice.Text,
-			RequestedBy: "",
-		}
-		if notice.Train != nil && notice.Train.SegmentID != nil {
-			event.SegmentID = *notice.Train.SegmentID
-		}
-		out.Events = append(out.Events, event)
-	}
-	if notices.Last != nil {
-		out.NextCursor = *notices.Last
-	}
-	if notices.More != nil {
-		out.HasMore = *notices.More
-	}
-	return out
+func landDemoTerminalSegment(d evals.Demo, segmentID int64) trainSegmentResponse {
+	return landDemoTerminalSegmentWith(demoTrainToolCall(d), defaultTrainWaitOptions(), segmentID)
 }
 
-func landDemoWaitSegment(d evals.Demo, cursor, segmentID int64) (string, landTrainEvents) {
-	_ = cursor
-	return landDemoWaitSegmentWith(demoTrainToolCall(d), defaultTrainWaitOptions(), segmentID)
-}
-
-func landDemoWaitSegmentWith(call trainToolCall, opts trainWaitOptions, segmentID int64) (string, landTrainEvents) {
+func landDemoTerminalSegmentWith(call trainToolCall, opts trainWaitOptions, segmentID int64) trainSegmentResponse {
 	seg, err := waitTrainSegmentFor(call, opts, landProject, segmentID,
 		fmt.Sprintf("segment %d to reach a terminal state", segmentID),
 		func(seg trainSegmentResponse) bool {
@@ -2499,27 +2393,9 @@ func landDemoWaitSegmentWith(call trainToolCall, opts trainWaitOptions, segmentI
 			return false
 		})
 	if err != nil {
-		panic(fmt.Sprintf("evals scenario: segment %d did not reach a terminal event: %v", segmentID, err))
+		panic(fmt.Sprintf("evals scenario: segment %d did not reach a terminal state: %v", segmentID, err))
 	}
-	eventType := "segment_" + seg.State
-	event := landTrainEvent{
-		Type:      eventType,
-		SegmentID: seg.SegmentID,
-		Branch:    seg.Branch,
-		Base:      seg.Base,
-		Head:      seg.Head,
-		Tag:       seg.Tag,
-	}
-	if seg.Voided != nil {
-		event.Reason = seg.Voided.Reason
-		event.ReasonDetail = seg.Voided.ReasonDetail
-		event.At = seg.Voided.At
-	}
-	if seg.LandedAt != nil {
-		event.LandedAt = *seg.LandedAt
-		event.At = *seg.LandedAt
-	}
-	return eventType, landTrainEvents{Events: []landTrainEvent{event}}
+	return seg
 }
 
 func landDemoBuildAndSubmit(d evals.Demo, clone, ownBase, ownHead, segmentBranch, tag, sessionName string) landTrainSubmit {
