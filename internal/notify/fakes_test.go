@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 type changeQuery struct {
@@ -932,4 +933,176 @@ func (f *fakeLedger) Subscribe() <-chan struct{} {
 	f.nextSub++
 	f.subscribers[f.nextSub] = ch
 	return ch
+}
+
+type trainEventsQuery struct {
+	after  int64
+	limit  int
+	handle *gorm.DB
+}
+
+type fakeTrainManager struct {
+	train.ManagerService
+
+	mu sync.Mutex
+
+	startCalls   int
+	stopCalls    int
+	resolveCalls int
+
+	events      []train.SourceEvent
+	eventsErr   error
+	eventsCalls []trainEventsQuery
+
+	boundsOldest int64
+	boundsLatest int64
+	boundsErr    error
+	boundsCalls  []*gorm.DB
+
+	subscribeCalls int
+	subscribers    map[int]chan struct{}
+	nextSub        int
+}
+
+func (f *fakeTrainManager) putEvent(event train.SourceEvent) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, event)
+}
+
+func (f *fakeTrainManager) setBounds(oldest, latest int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.boundsOldest = oldest
+	f.boundsLatest = latest
+}
+
+func (f *fakeTrainManager) setBoundsErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.boundsErr = err
+}
+
+func (f *fakeTrainManager) setEventsErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.eventsErr = err
+}
+
+func (f *fakeTrainManager) eventsQueries() []trainEventsQuery {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]trainEventsQuery(nil), f.eventsCalls...)
+}
+
+func (f *fakeTrainManager) boundsSnapshot() []*gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*gorm.DB(nil), f.boundsCalls...)
+}
+
+func (f *fakeTrainManager) subscribeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.subscribeCalls
+}
+
+func (f *fakeTrainManager) startCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.startCalls
+}
+
+func (f *fakeTrainManager) stopCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stopCalls
+}
+
+func (f *fakeTrainManager) resolveCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.resolveCalls
+}
+
+func (f *fakeTrainManager) Start(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startCalls++
+	return nil
+}
+
+func (f *fakeTrainManager) Stop(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopCalls++
+	return nil
+}
+
+func (f *fakeTrainManager) Resolve(context.Context, string) (*train.Service, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resolveCalls++
+	return nil, nil
+}
+
+func (f *fakeTrainManager) SourceEvents(handle *gorm.DB, after int64, limit int) ([]train.SourceEvent, error) {
+	f.mu.Lock()
+	f.eventsCalls = append(f.eventsCalls, trainEventsQuery{after: after, limit: limit, handle: handle})
+	err := f.eventsErr
+	events := append([]train.SourceEvent(nil), f.events...)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(events, func(i, j int) bool { return events[i].ID < events[j].ID })
+	out := make([]train.SourceEvent, 0, limit)
+	for _, event := range events {
+		if event.ID <= after {
+			continue
+		}
+		out = append(out, event)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeTrainManager) SourceBounds(handle *gorm.DB) (oldest, latest int64, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.boundsCalls = append(f.boundsCalls, handle)
+	if f.boundsErr != nil {
+		return 0, 0, f.boundsErr
+	}
+	return f.boundsOldest, f.boundsLatest, nil
+}
+
+func (f *fakeTrainManager) Subscribe() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.subscribers == nil {
+		f.subscribers = make(map[int]chan struct{})
+	}
+	ch := make(chan struct{}, 1)
+	f.nextSub++
+	f.subscribeCalls++
+	f.subscribers[f.nextSub] = ch
+	return ch
+}
+
+func (f *fakeTrainManager) signal() {
+	f.mu.Lock()
+	subscribers := make([]chan struct{}, 0, len(f.subscribers))
+	for _, ch := range f.subscribers {
+		subscribers = append(subscribers, ch)
+	}
+	f.mu.Unlock()
+	for _, ch := range subscribers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }

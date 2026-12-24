@@ -61,6 +61,35 @@ func (m *module) migrate(ctx context.Context) error {
 	})
 }
 
+// migratePositions writes the initial train position at the latest train event
+// when no train position exists yet. It is a no-op when train is disabled or a
+// train position row is already present.
+func (m *module) migratePositions(ctx context.Context) error {
+	source := newTrainSource(m.train)
+	if !source.enabled() {
+		return nil
+	}
+	return dbtx.Write(ctx, m.db, func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Raw(
+			`SELECT count(*) FROM notify_positions WHERE stream = ?`, streamTrain,
+		).Scan(&count).Error; err != nil {
+			return fmt.Errorf("notify: read train position: %w", err)
+		}
+		if count > 0 {
+			return nil
+		}
+		_, latest, err := source.bounds(tx)
+		if err != nil {
+			return fmt.Errorf("notify: read train source bounds: %w", err)
+		}
+		if err := writePosition(tx, streamTrain, latest); err != nil {
+			return fmt.Errorf("notify: write initial train position: %w", err)
+		}
+		return nil
+	})
+}
+
 func readIssueMark(tx *gorm.DB, projectID int64, issue int) (int64, bool, error) {
 	var seq int64
 	err := tx.Raw(
