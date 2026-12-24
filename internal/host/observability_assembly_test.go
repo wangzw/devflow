@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/observe"
+	"github.com/wangzw/devflow/internal/peers"
 )
 
 var allObservabilityModuleNames = []string{
@@ -104,6 +106,18 @@ func observabilityAssemblyStart(t *testing.T, cfg Config, modules func(Config) [
 	// cleanup runs first and any exporter output lands in the discard pipe.
 	redirectObservabilityStdout(t)
 	inst := startTestStart(t, context.Background(), startTestOptions(dir, cfg, modules))
+	if _, present := inst.registry.Lookup(peers.ModuleName); present {
+		t.Errorf("peers module registered while fixture keeps peers disabled")
+	}
+	if inst.registry.Participating(peers.ModuleName) {
+		t.Errorf("peers module participating while fixture keeps peers disabled")
+	}
+	if service, err := core.Resolve[peers.Service](inst.registry); !errors.Is(err, core.ErrMissingProvider) {
+		t.Errorf("Resolve peers.Service = %v, %v; want ErrMissingProvider", service, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "peers.topic")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("fixture created peers.topic while peers disabled: %v", err)
+	}
 	return inst, dir
 }
 

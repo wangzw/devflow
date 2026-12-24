@@ -14,6 +14,7 @@ import (
 // true when the section is omitted, empty, null or has a null enabled value,
 // preserves explicit YAML booleans and accepts the dotted key form.
 func TestConfigPeersDefaultsAndExplicit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	cases := []struct {
 		name string
 		body string
@@ -58,6 +59,7 @@ func TestConfigPeersZeroValue(t *testing.T) {
 // independent of train.enabled and observe.enabled while the existing
 // observe-requires-train validation stays in effect.
 func TestConfigPeersCombinationsWithTrainAndObserve(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	cases := []struct {
 		name    string
 		body    string
@@ -126,6 +128,7 @@ func TestConfigPeersCombinationsWithTrainAndObserve(t *testing.T) {
 // TestConfigPeersValidationErrors checks that wrong types, unknown keys and
 // section mapping errors reject the configuration with the key and value.
 func TestConfigPeersValidationErrors(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	cases := []struct {
 		name   string
 		body   string
@@ -192,6 +195,7 @@ func TestConfigPeersValidationErrors(t *testing.T) {
 // TestConfigPeersDoesNotWriteDataDir checks that LoadConfig neither creates the
 // configured data directory nor the peers.topic file.
 func TestConfigPeersDoesNotWriteDataDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	base := t.TempDir()
 	dir := filepath.Join(base, "config")
 	rules := configTestRules(t, dir)

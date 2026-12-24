@@ -130,7 +130,7 @@ graph TD
 
 `peers` 在最下层，是仓库里唯一导入 peers SDK 的包，不依赖任何业务模块；`peers.enabled` 缺省为 `true`，显式 `false` 时不装配。`session` 从它取得专用话题的名字，`notify` 经它列出专用话题、向会话发送唤醒消息。`notify` 在 train 启用时读取 `train` 的事件和提交合并段的会话，`train` 不依赖 `notify` 和 `ledger`。`notify` 另外向下调用 `ledger` 找合并段所属的单元和未结束单元的 assignee，调用 `session` 列出全部会话记录、读会话保存的 peers 地址，调用 `external` 数出一个 issue 上两个处理位置之间已经处理过的评论。`reconcile` 经 `Shelved` 读取 `notify` 搁置的变化，`dashboard` 经 `ReadStates` 和 `Shelved` 读取会话最近一次查询的时间、唤醒状态和认不出项目的搁置的变化。`notify` 要知道异常是否还开着，但它在 `reconcile` 之下：它声明接口 `AnomalyStates`，由 `reconcile` 实现，`notify` 不导入 `reconcile`；`notify` 先于 `reconcile` 构造，`host` 在两个模块都构造完、启动之前把实现交给 `notify`，见 [host](modules/design-host.md#对业务模块的约定)。
 
-`host` 按依赖把 `peers` 在启用时最先启动，`telemetry` 排在 `ledger` 之后，`stats` 排在 `reconcile` 之后，`observe` 排在 `stats` 之后、`dashboard` 之前，`train` 在启用时排在 `session` 之后、`ledger` 之前；这只是启动的次序，不是调用。
+`host` 按依赖由 speed 的 Kahn 排序启动业务模块，启用全部模块时实际顺序为 `external`、`peers`、`session`、`ledger`、`telemetry`、`train`、`notify`、`observe`、`reconcile`、`dashboard`、`stats`，停止顺序相反；`external` 在 `peers` 之前启动，`peers` 在 `session` 和 `notify` 之前启动；这只是启动的次序，不是调用。
 
 上层需要下层的数据时直接调用；下层发生的变化由上层自己来取，下层不调用上层。
 

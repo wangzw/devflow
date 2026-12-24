@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vislake/speed/pkg/core"
+	speedhttp "github.com/vislake/speed/pkg/http"
 	speedwebui "github.com/vislake/speed/pkg/webui"
 
 	"github.com/wangzw/devflow/internal/clock"
@@ -555,9 +556,11 @@ func businessLifecycleEvents(events []string, stage string, observeEnabled bool)
 }
 
 // TestDefaultModulesStartAndStopOrder checks the order speed drives the real
-// production modules through Start and Stop, derived from their Requires.
-// Observe requires the train manager service, so it starts after train and
-// stops before train without changing the baseline order when disabled.
+// production modules through Start and Stop, derived from their Requires and
+// speed's Kahn ordering: external starts before peers, peers before session and
+// notify, and Stop runs in reverse. Observe requires the train manager service,
+// so it starts after train and stops before train without changing the baseline
+// order when disabled.
 func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 	original := defaultModuleConstructors
 	fakeCtors := original
@@ -717,6 +720,38 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + external.ModuleName,
 			},
 		},
+		{
+			name:           "all enabled",
+			peers:          true,
+			train:          true,
+			observeEnabled: true,
+			wantStart: []string{
+				"start " + external.ModuleName,
+				"start " + peers.ModuleName,
+				"start " + session.ModuleName,
+				"start " + ledger.ModuleName,
+				"start " + telemetry.ModuleName,
+				"start " + train.ModuleName,
+				"start " + notify.ModuleName,
+				"start " + observe.ModuleName,
+				"start " + reconcile.ModuleName,
+				"start " + dashboard.ModuleName,
+				"start " + stats.ModuleName,
+			},
+			wantStop: []string{
+				"stop " + stats.ModuleName,
+				"stop " + dashboard.ModuleName,
+				"stop " + reconcile.ModuleName,
+				"stop " + observe.ModuleName,
+				"stop " + notify.ModuleName,
+				"stop " + train.ModuleName,
+				"stop " + telemetry.ModuleName,
+				"stop " + ledger.ModuleName,
+				"stop " + session.ModuleName,
+				"stop " + peers.ModuleName,
+				"stop " + external.ModuleName,
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -872,9 +907,30 @@ func hasRequirement(module core.Module, token any, optional bool) int {
 	return count
 }
 
+type moduleSurfaceResources struct {
+	operations []speedhttp.OperationDescriptor
+	specs      []speedhttp.Spec
+}
+
+func surfaceResourcesOf(module core.Module) moduleSurfaceResources {
+	var out moduleSurfaceResources
+	for _, resource := range module.Resources {
+		switch resource := resource.(type) {
+		case speedhttp.Operations:
+			for _, declared := range resource {
+				out.operations = append(out.operations, declared.Descriptor())
+			}
+		case speedhttp.Spec:
+			out.specs = append(out.specs, resource)
+		}
+	}
+	return out
+}
+
 // TestDefaultModulesPeersDescriptor checks that peers is the first enabled
 // module with its frozen descriptor, that enabling it changes no other module
-// list, and that session and notify declare optional peers/train requirements.
+// list or their HTTP/MCP/OpenAPI resource lists, and that session and notify
+// declare optional peers/train requirements.
 func TestDefaultModulesPeersDescriptor(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC))
 	cfg := Config{DataDir: filepath.Join(t.TempDir(), "data")}
@@ -923,6 +979,23 @@ func TestDefaultModulesPeersDescriptor(t *testing.T) {
 	}
 	if got := hasRequirement(notifyModule, any((*train.ManagerService)(nil)), true); got != 1 {
 		t.Errorf("notify declares optional train.ManagerService %d times, want once", got)
+	}
+
+	baselineSurfaces := make(map[string]moduleSurfaceResources, len(disabled))
+	for _, module := range disabled {
+		baselineSurfaces[module.Name] = surfaceResourcesOf(module)
+	}
+	for _, module := range modules {
+		if module.Name == peers.ModuleName {
+			continue
+		}
+		want, ok := baselineSurfaces[module.Name]
+		if !ok {
+			t.Fatalf("module %s has no baseline surface", module.Name)
+		}
+		if got := surfaceResourcesOf(module); !reflect.DeepEqual(got, want) {
+			t.Errorf("module %s HTTP/MCP/OpenAPI resources changed with peers enabled: got %+v, want %+v", module.Name, got, want)
+		}
 	}
 }
 

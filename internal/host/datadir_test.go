@@ -298,6 +298,7 @@ func TestDataDirPeersTopicUntouched(t *testing.T) {
 	}{
 		{name: "valid file", mode: 0o644, content: "devflow-0123456789abcdef\n"},
 		{name: "corrupt file", mode: 0o666, content: "not-a-topic\n"},
+		{name: "unwritable file", mode: 0o400, content: "devflow-0123456789abcdef\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
