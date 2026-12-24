@@ -3,6 +3,7 @@ package notices
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -318,7 +319,8 @@ func TestNoticeEvents(t *testing.T) {
 
 // TestNoticeDeliveryFields checks the optional notification fields on the wire:
 // normal notifications omit delivery-only fields, shelving retries strictly
-// decode delayed as true, and issue-comments-before decodes exactly.
+// decode delayed as true, issue-comments-before decodes exactly, and anomaly
+// notifications project closed_anomalies from the bound reconcile state.
 func TestNoticeDeliveryFields(t *testing.T) {
 	h, architect, commit := setupNotificationHarness(t, testkit.WithConfig(func(c *host.Config) {
 		c.External.PollInterval = 5 * time.Minute
@@ -452,6 +454,128 @@ func TestNoticeDeliveryFields(t *testing.T) {
 			if value, ok := raw[0][key]; ok {
 				t.Fatalf("summary notification has optional field %q = %s; body %s", key, value, r.Body)
 			}
+		}
+	})
+
+	t.Run("anomaly notification projects closed_anomalies", func(t *testing.T) {
+		const recipient = "engineer-delivery-anomalies"
+		engineer := h.Session(project, recipient)
+		var projectID, recipientID int64
+		if err := h.DB().Raw(`SELECT id FROM projects WHERE name = ?`, project).Scan(&projectID).Error; err != nil || projectID == 0 {
+			t.Fatalf("reading project ID = %d, err %v", projectID, err)
+		}
+		if err := h.DB().Raw(`SELECT id FROM sessions WHERE name = ?`, recipient).Scan(&recipientID).Error; err != nil || recipientID == 0 {
+			t.Fatalf("reading recipient session ID = %d, err %v", recipientID, err)
+		}
+		now := h.Clock().Now().UTC()
+		insertAnomaly := func(key string) int64 {
+			var id int64
+			if err := h.DB().Raw(
+				`INSERT INTO anomalies (project_id, kind, "key", since, "text", tell, basis, raised_at, notified_at)
+				 VALUES (?, 'issue-unrecorded', ?, ?, ?, '["owner"]', '{"basis":"","tips":[]}', ?, ?) RETURNING id`,
+				projectID, key, now, "issue remains open in notification delivery test", now, now,
+			).Scan(&id).Error; err != nil || id == 0 {
+				t.Fatalf("inserting anomaly %q = %d, err %v", key, id, err)
+			}
+			return id
+		}
+		clearedID := insertAnomaly("delivery-fields/cleared")
+		dismissedID := insertAnomaly("delivery-fields/dismissed")
+		wantAnomalies := []int64{dismissedID, clearedID}
+		data, err := json.Marshal(map[string]any{
+			"project":   project,
+			"anomalies": wantAnomalies,
+		})
+		if err != nil {
+			t.Fatalf("encoding stored anomaly notification data: %v", err)
+		}
+		var number int64
+		if err := h.DB().Raw(
+			`INSERT INTO notifications (project_id, item_id, event, at, text, data, created_at)
+			 VALUES (?, 0, 'anomaly', ?, ?, ?, ?) RETURNING number`,
+			projectID, now, "issue remains open in notification delivery test", string(data), now,
+		).Scan(&number).Error; err != nil || number == 0 {
+			t.Fatalf("inserting anomaly notification number = %d, err %v", number, err)
+		}
+		if err := h.DB().Exec(
+			`INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)`,
+			recipientID, number,
+		).Error; err != nil {
+			t.Fatalf("inserting anomaly notification recipient: %v", err)
+		}
+
+		r, body, page := notifyRaw(t, engineer, nil)
+		requireNoticeBody(t, body)
+		if len(page.Notifications) != 1 {
+			t.Fatalf("notifications = %d, want 1: %+v; body %s", len(page.Notifications), page.Notifications, r.Body)
+		}
+		open := page.Notifications[0]
+		if open.Number != number || open.Event != "anomaly" || open.Project == nil || *open.Project != project ||
+			open.Item != nil || open.Text != "issue remains open in notification delivery test" ||
+			!slices.Equal(open.Recipients, []string{recipient}) || !slices.Equal(open.Anomalies, wantAnomalies) {
+			t.Fatalf("open anomaly notification = %+v, want number %d event anomaly project %q item nil recipients [%s] anomalies %v; body %s",
+				open, number, project, recipient, wantAnomalies, r.Body)
+		}
+		if open.ClosedAnomalies != nil || open.Delayed || open.Train != nil {
+			t.Fatalf("open anomaly optional fields = closed_anomalies=%v delayed=%v train=%+v, want omitted",
+				open.ClosedAnomalies, open.Delayed, open.Train)
+		}
+		raw := rawNotificationObjects(t, body)
+		if len(raw) != 1 {
+			t.Fatalf("notifications raw objects = %d, want 1: %s", len(raw), r.Body)
+		}
+		for _, key := range []string{"closed_anomalies", "delayed", "train"} {
+			if value, ok := raw[0][key]; ok {
+				t.Fatalf("open anomaly notification has optional field %q = %s; body %s", key, value, r.Body)
+			}
+		}
+
+		if err := h.DB().Exec(`UPDATE anomalies SET cleared_at = ? WHERE id = ?`, now.Add(time.Second).UTC(), clearedID).Error; err != nil {
+			t.Fatalf("clearing anomaly %d: %v", clearedID, err)
+		}
+		after := number - 1
+		r, body, page = notifyRaw(t, engineer, &after)
+		requireNoticeBody(t, body)
+		if len(page.Notifications) != 1 {
+			t.Fatalf("notifications after clearing = %d, want 1: %+v; body %s", len(page.Notifications), page.Notifications, r.Body)
+		}
+		oneClosed := page.Notifications[0]
+		requireSameNotification(t, oneClosed, open)
+		if !slices.Equal(oneClosed.ClosedAnomalies, []int64{clearedID}) {
+			t.Fatalf("closed_anomalies after clearing = %v, want [%d]; body %s", oneClosed.ClosedAnomalies, clearedID, r.Body)
+		}
+		raw = rawNotificationObjects(t, body)
+		var rawClosed []int64
+		if err := json.Unmarshal(raw[0]["closed_anomalies"], &rawClosed); err != nil || !slices.Equal(rawClosed, []int64{clearedID}) {
+			t.Fatalf("raw closed_anomalies after clearing = %s, want [%d]; body %s", raw[0]["closed_anomalies"], clearedID, r.Body)
+		}
+
+		r = callOK(t, architect, "reconcile.dismiss", map[string]any{
+			"ids":    []int64{dismissedID},
+			"reason": "known behavior for closed_anomalies projection",
+		})
+		var dismissed struct {
+			Dismissed []int64 `json:"dismissed"`
+			Gone      []int64 `json:"gone"`
+		}
+		decodeStrict(t, r.Body, &dismissed)
+		if !slices.Equal(dismissed.Dismissed, []int64{dismissedID}) || len(dismissed.Gone) != 0 {
+			t.Fatalf("reconcile.dismiss = %+v, want anomaly %d dismissed", dismissed, dismissedID)
+		}
+		r, body, page = notifyRaw(t, engineer, &after)
+		requireNoticeBody(t, body)
+		if len(page.Notifications) != 1 {
+			t.Fatalf("notifications after dismissal = %d, want 1: %+v; body %s", len(page.Notifications), page.Notifications, r.Body)
+		}
+		bothClosed := page.Notifications[0]
+		requireSameNotification(t, bothClosed, open)
+		if !slices.Equal(bothClosed.ClosedAnomalies, wantAnomalies) {
+			t.Fatalf("closed_anomalies after dismissal = %v, want %v; body %s", bothClosed.ClosedAnomalies, wantAnomalies, r.Body)
+		}
+		raw = rawNotificationObjects(t, body)
+		rawClosed = nil
+		if err := json.Unmarshal(raw[0]["closed_anomalies"], &rawClosed); err != nil || !slices.Equal(rawClosed, wantAnomalies) {
+			t.Fatalf("raw closed_anomalies after dismissal = %s, want %v; body %s", raw[0]["closed_anomalies"], wantAnomalies, r.Body)
 		}
 	})
 }
