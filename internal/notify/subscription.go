@@ -20,8 +20,9 @@ import (
 
 // openSubscription is one opened event subscription. Its fields stay fixed
 // after registration, except closed which is set under the session state lock
-// before the subscription leaves the table, written and displacedClosed which
-// are maintained under the same lock, and closeDone which Close closes once.
+// before the subscription leaves the table, written, displacedClosed and
+// beforeWriteTx which are accessed under the same lock, and closeDone which
+// Close closes once.
 type openSubscription struct {
 	id              session.SessionID
 	key             string
@@ -31,6 +32,10 @@ type openSubscription struct {
 	displacedClosed bool
 	closeDone       chan struct{}
 	written         map[int64]writtenEntry
+	// beforeWriteTx is a package-internal test seam called after recording
+	// written entries and before opening the delivery write transaction. It is
+	// nil in production.
+	beforeWriteTx func()
 }
 
 // sessionSubscriptionState holds the subscriptions of one session. Its mutex
@@ -200,8 +205,14 @@ func (m *module) openEventSubscription(ctx context.Context, _ events.Caller, _ j
 		}
 	}
 	recheck := recheckSubscriptionChannel(sub.displaced)
+	written := m.writtenSubscription(st, sub)
 	match := func(ctx context.Context, e changelog.Entry) (eventsource.Item, bool, error) {
 		return m.matchEntry(ctx, sub.id, sub.key, sub.displaced, sub.closed.Load, e)
 	}
-	return eventsource.Subscription{Match: match, Recheck: recheck, Close: closeFn}, nil
+	return eventsource.Subscription{
+		Match:   match,
+		Recheck: recheck,
+		Written: written,
+		Close:   closeFn,
+	}, nil
 }
