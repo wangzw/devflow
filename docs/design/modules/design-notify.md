@@ -946,9 +946,9 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 |---|---|---|
 | 处理账的变化和外部变化，得出名单 | 已实现 | `internal/notify/processor.go`、`internal/notify/recipients` |
 | 保存通知和名单 | 已实现 | `internal/notify/publish.go` |
-| 通知编号取流 `notify.notifications` 的位置，升级时接续 | 未实现 | — |
+| 通知编号取流 `notify.notifications` 的位置，升级时接续 | 已实现 | `internal/notify/module.go`、`internal/notify/publish.go`、`internal/notify/stored.go`、`internal/notify/migrate.go`、`internal/notify/processor.go`、`internal/notify/shelve.go`、`internal/notify/wake.go` |
 | 通知表的保留期 | 已实现 | `internal/notify/retention.go` |
-| 流 `notify.notifications` 的保留期 | 未实现 | — |
+| 流 `notify.notifications` 的保留期 | 已实现 | `internal/notify/module.go` |
 | 升级的迁移：重建 `notify_positions`，`notify_reads`、`notify_shelved` 和 `notify_issue_marks`，Migrate 阶段补建每个 issue 的评论位置 | 已实现 | `internal/notify/migrate.go`、`internal/notify/module.go`、`internal/notify/migrations/sqlite/0002_notify_positions_shelved.sql`、`0003_notify_issue_marks.sql`、`0004_notify_reads.sql` |
 | 建立 `notify_reads` 的迁移之后新增的迁移：`notify_reads` 加列 `acked`、`offered` 并写入升级的记号，`notification_recipients` 加列 `delivered_at`，Migrate 阶段补建每个会话的 `notify_reads` 行 | 未实现 | — |
 | train 事件作为第三个来源和 train 通知 | 已实现 | `internal/notify/processor.go`、`internal/notify/handle_train.go`、`internal/notify/train_source.go`、`internal/notify/recipients/train.go`、`internal/notify/recipients/train_text.go` |
