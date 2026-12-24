@@ -128,33 +128,6 @@ func trainTestPayloadFor(eventType string) any {
 	}
 }
 
-func trainTestPayloadName(eventType string) string {
-	switch eventType {
-	case "segment_failed":
-		return "SegmentFailedPayload"
-	case "segment_voided":
-		return "SegmentVoidedPayload"
-	case "segment_blocked":
-		return "SegmentBlockedPayload"
-	case "target_breakage_opened":
-		return "TargetBreakageOpenedPayload"
-	case "target_breakage_closed":
-		return "TargetBreakageClosedPayload"
-	case "target_paused":
-		return "TargetPausedPayload"
-	case "target_resumed":
-		return "TargetResumedPayload"
-	case "target_changed_externally":
-		return "TargetChangedExternallyPayload"
-	case "target_missing":
-		return "TargetMissingPayload"
-	case "target_capacity_available":
-		return "TargetCapacityAvailablePayload"
-	default:
-		panic("unknown train test event type " + eventType)
-	}
-}
-
 // TestFromTrainMapping checks the ten event mappings, the six process and landing events, and unknown types.
 func TestFromTrainMapping(t *testing.T) {
 	t.Parallel()
