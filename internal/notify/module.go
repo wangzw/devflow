@@ -18,7 +18,9 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -54,6 +56,8 @@ func Module(o Options) core.Module {
 			{Token: (*external.Service)(nil)},
 			{Token: (*session.Service)(nil)},
 			{Token: (*ledger.Service)(nil)},
+			{Token: (*peers.Service)(nil), Optional: true},
+			{Token: (*train.ManagerService)(nil), Optional: true},
 			{Token: (*log.Logger)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
@@ -139,6 +143,20 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	if err != nil {
 		return nil, err
 	}
+	peerService, err := core.Resolve[peers.Service](reg)
+	if err != nil {
+		if !errors.Is(err, core.ErrMissingProvider) {
+			return nil, err
+		}
+		peerService = nil
+	}
+	trainService, err := core.Resolve[train.ManagerService](reg)
+	if err != nil {
+		if !errors.Is(err, core.ErrMissingProvider) {
+			return nil, err
+		}
+		trainService = nil
+	}
 	logger, err := log.NamedFor(reg, ModuleName)
 	if err != nil {
 		if !errors.Is(err, core.ErrMissingProvider) {
@@ -153,6 +171,8 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		external:  ext,
 		session:   sess,
 		ledger:    led,
+		peers:     peerService,
+		train:     trainService,
 		logger:    logger,
 	}
 	m.background = []background{newRetention(m), newProcessor(m, newHandler(m))}

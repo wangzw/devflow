@@ -12,6 +12,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/observe"
+	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/stats"
@@ -20,6 +21,7 @@ import (
 )
 
 type moduleConstructors struct {
+	peers     func(peers.Options) core.Module
 	external  func(external.Options) core.Module
 	session   func(session.Options) core.Module
 	train     func(train.ModuleOptions) core.Module
@@ -34,6 +36,7 @@ type moduleConstructors struct {
 }
 
 var defaultModuleConstructors = moduleConstructors{
+	peers:     peers.Module,
 	external:  external.Module,
 	session:   session.Module,
 	train:     train.Module,
@@ -47,29 +50,40 @@ var defaultModuleConstructors = moduleConstructors{
 	webui:     webui.New,
 }
 
-// DefaultModules returns the production modules. The business modules follow
-// the dependency order external, session, ledger, notify, reconcile, telemetry,
-// stats and dashboard; speed derives the actual startup and stop order from
-// each module's Requires. When train.enabled is true (the loaded-config
-// default), the train module is assembled between session and ledger and
-// serves all registered projects, with its startup GitHub bootstrap running
-// asynchronously so module start does not wait on GitHub. When train.enabled is
-// false, the train constructor is not called and the list is the pre-train
-// baseline order; a database that already records shipped train migrations
-// keeps that schema dormant for migration checks and fingerprinting without
-// the train runtime module. When observe.enabled is true (the loaded-config
-// default and requiring train.enabled), the observe module is assembled
-// between stats and dashboard; when it is false, the observe constructor is
-// not called, no
+// DefaultModules returns the production modules. The assembly order is peers
+// (when enabled), external, session, train (when enabled), ledger, notify,
+// reconcile, telemetry, stats, observe (when enabled), dashboard and webui;
+// speed derives the actual startup and stop order from each module's Requires.
+// When train.enabled is true (the loaded-config default), the train module is
+// assembled between session and ledger and serves all registered projects,
+// with its startup GitHub bootstrap running asynchronously so module start
+// does not wait on GitHub. When train.enabled is false, the train constructor
+// is not called and the list is the pre-train baseline order; a database that
+// already records shipped train migrations keeps that schema dormant for
+// migration checks and fingerprinting without the train runtime module. When
+// observe.enabled is true (the loaded-config default and requiring
+// train.enabled), the observe module is assembled between stats and
+// dashboard; when it is false, the observe constructor is not called, no
 // observe or metrics surface is registered and the baseline module list,
-// startup order and stop order are unchanged. A zero Config leaves both
-// switches false; only LoadConfig applies the production defaults.
+// startup order and stop order are unchanged. When peers.enabled is true (the
+// loaded-config default), the peers module is assembled first with the data
+// directory and clock; when it is false, the peers constructor is not called
+// and an existing peers.topic file is left untouched. A zero Config leaves
+// peers, train and observe false; only LoadConfig applies the production
+// defaults.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }
 
 func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []core.Module {
-	modules := []core.Module{
+	var modules []core.Module
+	if c.Peers.Enabled {
+		modules = append(modules, ctors.peers(peers.Options{
+			DataDir: c.DataDir,
+			Clock:   clk,
+		}))
+	}
+	modules = append(modules,
 		ctors.external(external.Options{
 			Clock:        clk,
 			PollInterval: c.External.PollInterval,
@@ -78,7 +92,7 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 		ctors.session(session.Options{
 			Clock: clk,
 		}),
-	}
+	)
 	if c.TrainEnabled {
 		modules = append(modules, ctors.train(train.ModuleOptions{
 			Clock:     clk,
