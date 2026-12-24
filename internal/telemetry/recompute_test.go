@@ -982,6 +982,7 @@ const (
 	recomputeProfileEventsPerRun   = 250
 	recomputeProfileLinkID         = ledger.LinkID(7)
 	recomputeProfileEventBatchSize = 500
+	recomputeAffectedLatencyLimit  = 150 * time.Millisecond
 )
 
 type recomputeProfileRun struct {
@@ -1216,8 +1217,11 @@ func TestRecomputeAffectedRequestsProfile(t *testing.T) {
 			}
 
 			details := explainLoadAffectedRequests(t, handle, capture.sql)
-			requireNoTableScan(t, details)
-			requirePlanDetail(t, details, "SEARCH e USING INDEX idx_telemetry_events_name_id")
+			rootIndex := "idx_telemetry_agents_agent_id"
+			if tc.kind == ledger.LinkWorkflow {
+				rootIndex = "idx_telemetry_agents_workflow_run_id"
+			}
+			requireAffectedRequestPlan(t, details, rootIndex)
 
 			want := data.expectedAffectedIDs(tc.kind, tc.ref, tc.linkID, tc.cursor)
 			if len(rows) != len(want) {
@@ -1227,6 +1231,9 @@ func TestRecomputeAffectedRequestsProfile(t *testing.T) {
 				if row.ID != want[i] {
 					t.Fatalf("row %d id = %d, want %d", i, row.ID, want[i])
 				}
+			}
+			if elapsed > recomputeAffectedLatencyLimit {
+				t.Fatalf("%s elapsed = %v, want <= %v", tc.name, elapsed, recomputeAffectedLatencyLimit)
 			}
 			t.Logf("%s: cursor=%d rows=%d elapsed=%v\nplan:\n%s",
 				tc.name, tc.cursor, len(rows), elapsed, strings.Join(details, "\n"))
@@ -1310,6 +1317,24 @@ func requireNoTableScan(t *testing.T, details []string) {
 	}
 }
 
+func requireAffectedRequestPlan(t *testing.T, details []string, rootIndexes ...string) {
+	t.Helper()
+	requireNoTableScan(t, details)
+	requireNoPlanDetail(t, details, "idx_telemetry_events_name_id")
+	for _, want := range []string{
+		"idx_telemetry_agents_run_parent",
+		"idx_telemetry_events_name_agent_id_id",
+		"idx_telemetry_events_name_workflow_run_id_id",
+		"idx_telemetry_events_run_agent_name_id",
+		"idx_telemetry_events_name_attributed_link_id_id",
+	} {
+		requirePlanDetail(t, details, want)
+	}
+	for _, want := range rootIndexes {
+		requirePlanDetail(t, details, want)
+	}
+}
+
 func requirePlanDetail(t *testing.T, details []string, want string) {
 	t.Helper()
 	for _, detail := range details {
@@ -1318,6 +1343,135 @@ func requirePlanDetail(t *testing.T, details []string, want string) {
 		}
 	}
 	t.Fatalf("query plan missing %q:\n%s", want, strings.Join(details, "\n"))
+}
+
+func requireNoPlanDetail(t *testing.T, details []string, forbidden string) {
+	t.Helper()
+	for _, detail := range details {
+		if strings.Contains(detail, forbidden) {
+			t.Fatalf("query plan unexpectedly uses %q:\n%s", forbidden, strings.Join(details, "\n"))
+		}
+	}
+}
+
+// TestRecomputeAffectedRequestsDeduplicatesBranches checks an event matched by several branches is returned once in id order and respects the cursor.
+func TestRecomputeAffectedRequestsDeduplicatesBranches(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	at := normalizeTime(base.Add(-time.Minute))
+	runID := seedBackfillRun(t, handle, 1, at)
+	if err := handle.Exec(
+		`INSERT INTO telemetry_agents (run_id, agent_id, parent_agent_id, workflow_run_id) VALUES (?, ?, ?, ?), (?, ?, ?, ?)`,
+		runID, "agent-root", "", "wf-root",
+		runID, "agent-child", "agent-root", "",
+	).Error; err != nil {
+		t.Fatalf("seed agents: %v", err)
+	}
+
+	type seededRequest struct {
+		name          string
+		agentID       string
+		workflowRunID string
+		attributed    string
+		linkID        int64
+	}
+	requests := []seededRequest{
+		{name: "api_request", agentID: "agent-root", workflowRunID: "wf-root", attributed: link, linkID: 7},
+		{name: "api_request", agentID: "agent-child", workflowRunID: "wf-root"},
+		{name: "api_request", agentID: "agent-other", attributed: link, linkID: 7},
+		{name: "api_request", agentID: "agent-other", workflowRunID: "wf-other", attributed: link, linkID: 8},
+		{name: "user_prompt", agentID: "agent-root", workflowRunID: "wf-root", attributed: link, linkID: 7},
+		{name: "api_request", agentID: "agent-other", workflowRunID: "wf-root", attributed: overhead},
+	}
+	ids := make([]int64, len(requests))
+	for i, request := range requests {
+		if err := handle.Raw(
+			`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs, agent_id, workflow_run_id, attributed, link_id)
+			 VALUES (?, 1, ?, ?, ?, ?, '{"input_tokens":10}', ?, ?, ?, ?) RETURNING id`,
+			runID, request.name, int64(i+1), at, at, request.agentID, request.workflowRunID, request.attributed, request.linkID,
+		).Scan(&ids[i]).Error; err != nil {
+			t.Fatalf("seed request %d: %v", i, err)
+		}
+	}
+
+	loadIDs := func(kind, ref string, linkID ledger.LinkID, cursor int64) []int64 {
+		t.Helper()
+		active := &activeLedgerUpdate{
+			update:   ledgerUpdate{key: linkKey{kind: kind, ref: ref}, linkID: linkID},
+			cursorID: cursor,
+		}
+		rows, err := loadAffectedRequests(handle, active)
+		if err != nil {
+			t.Fatalf("loadAffectedRequests: %v", err)
+		}
+		got := make([]int64, len(rows))
+		for i, row := range rows {
+			got[i] = row.ID
+		}
+		return got
+	}
+
+	cases := []struct {
+		name   string
+		kind   string
+		ref    string
+		linkID ledger.LinkID
+		cursor int64
+		want   []int64
+	}{
+		{name: "agent root", kind: ledger.LinkAgent, ref: "agent-root", linkID: 7, want: []int64{ids[0], ids[1], ids[2]}},
+		{name: "workflow root", kind: ledger.LinkWorkflow, ref: "wf-root", linkID: 7, want: []int64{ids[0], ids[1], ids[2], ids[5]}},
+		{name: "agent cursor", kind: ledger.LinkAgent, ref: "agent-root", linkID: 7, cursor: ids[1], want: []int64{ids[2]}},
+		{name: "workflow cursor", kind: ledger.LinkWorkflow, ref: "wf-root", linkID: 7, cursor: ids[1], want: []int64{ids[2], ids[5]}},
+	}
+	for _, tc := range cases {
+		if got := loadIDs(tc.kind, tc.ref, tc.linkID, tc.cursor); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s IDs = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestRecomputeAffectedRequestsLimitsAndAdvancesCursor checks the query caps a page at recomputeBatchSize+1 distinct ids and resumes after the last one.
+func TestRecomputeAffectedRequestsLimitsAndAdvancesCursor(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	const total = recomputeBatchSize + 2
+	seedBulkRequests(t, handle, 1, total, base.Add(-time.Minute), "agent-bulk", Tokens{Input: 10}, link, recomputeProfileLinkID)
+
+	var dbIDs []int64
+	if err := handle.Raw(`SELECT id FROM telemetry_events WHERE name = 'api_request' ORDER BY id`).Scan(&dbIDs).Error; err != nil {
+		t.Fatalf("load seeded event ids: %v", err)
+	}
+	if len(dbIDs) != total {
+		t.Fatalf("seeded event ids = %d, want %d", len(dbIDs), total)
+	}
+
+	active := &activeLedgerUpdate{
+		update: ledgerUpdate{key: linkKey{kind: ledger.LinkAgent, ref: "agent-bulk"}, linkID: recomputeProfileLinkID},
+	}
+	rows, err := loadAffectedRequests(handle, active)
+	if err != nil {
+		t.Fatalf("loadAffectedRequests: %v", err)
+	}
+	if len(rows) != recomputeBatchSize+1 {
+		t.Fatalf("rows = %d, want %d", len(rows), recomputeBatchSize+1)
+	}
+	for i, row := range rows {
+		if row.ID != dbIDs[i] {
+			t.Fatalf("row %d id = %d, want %d", i, row.ID, dbIDs[i])
+		}
+	}
+
+	active.cursorID = rows[len(rows)-1].ID
+	rest, err := loadAffectedRequests(handle, active)
+	if err != nil {
+		t.Fatalf("loadAffectedRequests after cursor: %v", err)
+	}
+	if len(rest) != 1 || rest[0].ID != dbIDs[len(dbIDs)-1] {
+		t.Fatalf("rows after cursor = %+v, want one row with id %d", rest, dbIDs[len(dbIDs)-1])
+	}
 }
 
 // TestRecomputeQueryPlanUsesIndexes checks both root queries use the recompute indexes on mixed data and logs their elapsed time.
@@ -1341,8 +1495,6 @@ func TestRecomputeQueryPlanUsesIndexes(t *testing.T) {
 			expected: agentExpected,
 			requiredIndex: []string{
 				"idx_telemetry_agents_agent_id",
-				"idx_telemetry_agents_run_parent",
-				"idx_telemetry_events_name_id",
 			},
 		},
 		{
@@ -1352,8 +1504,6 @@ func TestRecomputeQueryPlanUsesIndexes(t *testing.T) {
 			expected: workflowExpected,
 			requiredIndex: []string{
 				"idx_telemetry_agents_workflow_run_id",
-				"idx_telemetry_agents_run_parent",
-				"idx_telemetry_events_name_id",
 			},
 		},
 	}
@@ -1373,10 +1523,7 @@ func TestRecomputeQueryPlanUsesIndexes(t *testing.T) {
 				t.Fatalf("loadAffectedRequests: %v", err)
 			}
 			details := explainLoadAffectedRequests(t, handle, capture.sql)
-			requireNoTableScan(t, details)
-			for _, want := range tc.requiredIndex {
-				requirePlanDetail(t, details, want)
-			}
+			requireAffectedRequestPlan(t, details, tc.requiredIndex...)
 			t.Logf("%s loadAffectedRequests returned %d rows in %v; plan:\n%s",
 				tc.name, len(rows), elapsed, strings.Join(details, "\n"))
 
