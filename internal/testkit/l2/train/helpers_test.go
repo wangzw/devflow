@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	trainsvc "github.com/wangzw/devflow/internal/train"
@@ -69,6 +71,10 @@ func startTrainL2HarnessAt(t *testing.T, projects []string, clockStart *time.Tim
 		testkit.WithTrainConfig(func(c *trainsvc.Config) {
 			c.PollInterval = trainL2PollInterval
 		}),
+		testkit.WithConfig(func(c *host.Config) {
+			c.Observe.Enabled = true
+			c.Observe.Metrics = false
+		}),
 	}
 	h := testkit.NewHarness(t, append(base, opts...)...)
 	if clockStart != nil {
@@ -117,14 +123,6 @@ func (f *trainL2Fixture) AddProject(name, target string) *trainL2Project {
 		return existing
 	}
 	f.H.EnableWrites(name)
-	return f.addProject(name, target)
-}
-
-func (f *trainL2Fixture) AddReadOnlyProject(name, target string) *trainL2Project {
-	f.t.Helper()
-	if existing, ok := f.projects[name]; ok {
-		return existing
-	}
 	return f.addProject(name, target)
 }
 
@@ -185,13 +183,13 @@ func trainL2ProjectPath(path, project string) string {
 }
 
 type trainL2HTTP struct {
-	t              *testing.T
+	t              testing.TB
 	baseURL        string
 	defaultProject string
 	client         *http.Client
 }
 
-func newTrainL2HTTP(t *testing.T, h *testkit.Harness, project string) *trainL2HTTP {
+func newTrainL2HTTP(t testing.TB, h *testkit.Harness, project string) *trainL2HTTP {
 	t.Helper()
 	return &trainL2HTTP{
 		t:              t,
@@ -691,6 +689,306 @@ func (f *trainL2Fixture) Segment(project string, id int64) trainsvc.SegmentRespo
 	return trainL2DecodeJSON[trainsvc.SegmentResponse](f.t, response.Body, "train.segment")
 }
 
+func l2TrainGetSegmentForProject(t testing.TB, h *testkit.Harness, project string, id int64) trainsvc.SegmentResponse {
+	t.Helper()
+	client := newTrainL2HTTP(t, h, project)
+	response := client.Get(fmt.Sprintf("/api/v1/trains/segments/%d", id))
+	response.RequireOK(t)
+	return trainL2DecodeJSON[trainsvc.SegmentResponse](t, response.Body, "train.segment")
+}
+
+func l2TrainGetSegment(t testing.TB, h *testkit.Harness, id int64) trainsvc.SegmentResponse {
+	t.Helper()
+	return l2TrainGetSegmentForProject(t, h, l2TrainProject, id)
+}
+
+func l2TrainGetStatusForProject(t testing.TB, h *testkit.Harness, project, target string) trainsvc.StatusResponse {
+	t.Helper()
+	client := newTrainL2HTTP(t, h, project)
+	response := client.Get(trainL2TargetPath(target, "/status"))
+	response.RequireOK(t)
+	return trainL2DecodeJSON[trainsvc.StatusResponse](t, response.Body, "train.status")
+}
+
+type l2TrainObserver struct {
+	Session *testkit.FakeSession
+	UnitID  int64
+}
+
+type l2TrainObserverKey struct {
+	h       *testkit.Harness
+	project string
+}
+
+var l2TrainObservers sync.Map
+
+// l2TrainObserverFor returns one session per harness and project that owns a
+// ledger unit, so target notifications reach it, and can submit segments when
+// a test needs segment notifications to reach the same session.
+func l2TrainObserverFor(t testing.TB, h *testkit.Harness, project string) *l2TrainObserver {
+	t.Helper()
+	key := l2TrainObserverKey{h: h, project: project}
+	if value, ok := l2TrainObservers.Load(key); ok {
+		return value.(*l2TrainObserver)
+	}
+	name := "train-l2-observer-" + strings.NewReplacer("/", "-", ":", "-", " ", "-").Replace(project)
+	session := h.Session(project, name)
+	t.Cleanup(session.Exit)
+	result := session.Call("ledger.create", map[string]any{
+		"items": []map[string]any{{"kind": "unit", "title": "train l2 observer " + project}},
+	})
+	trainL2ResultOK(t, result, "ledger.create observer unit")
+	var decoded struct {
+		Items []struct {
+			ID int64 `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(result.Body, &decoded); err != nil || len(decoded.Items) != 1 || decoded.Items[0].ID <= 0 {
+		t.Fatalf("train l2: decoding observer ledger.create response %s: %v", result.Body, err)
+	}
+	observer := &l2TrainObserver{Session: session, UnitID: decoded.Items[0].ID}
+	actual, loaded := l2TrainObservers.LoadOrStore(key, observer)
+	if loaded {
+		return actual.(*l2TrainObserver)
+	}
+	return observer
+}
+
+func l2TrainNotificationMatches(notice testkit.Notification, event, project, target string, segmentID *int64) bool {
+	if notice.Event != event || notice.Project != project {
+		return false
+	}
+	if notice.Train == nil || notice.Train.Target != target || notice.Train.EventID <= 0 {
+		return false
+	}
+	if segmentID == nil {
+		return notice.Train.SegmentID == nil
+	}
+	return notice.Train.SegmentID != nil && *notice.Train.SegmentID == *segmentID
+}
+
+func l2TrainFindInNotificationPages(observer *l2TrainObserver, first testkit.NotificationList, queryAfter int64, match func(testkit.Notification) bool) (testkit.Notification, bool) {
+	list := first
+	after := queryAfter
+	for {
+		for _, notice := range list.Notifications {
+			if match(notice) {
+				return notice, true
+			}
+		}
+		if !list.More || list.Last <= 0 || list.Last == after {
+			return testkit.Notification{}, false
+		}
+		after = list.Last
+		list = observer.Session.Notifications(after)
+	}
+}
+
+func l2TrainDrainNotifications(observer *l2TrainObserver, match func(testkit.Notification) bool) (testkit.Notification, bool, int64) {
+	var highest int64
+	after := int64(0)
+	for {
+		list := observer.Session.Notifications(after)
+		for _, notice := range list.Notifications {
+			if notice.Number > highest {
+				highest = notice.Number
+			}
+			if match(notice) {
+				return notice, true, highest
+			}
+		}
+		if !list.More || list.Last <= after {
+			return testkit.Notification{}, false, highest
+		}
+		after = list.Last
+	}
+}
+
+// l2TrainWaitNotification waits through notify.events for a notification of
+// event in project and target, matching segmentID only when it is non-nil.
+func l2TrainWaitNotification(t testing.TB, h *testkit.Harness, observer *l2TrainObserver, event, project, target string, segmentID *int64) testkit.Notification {
+	t.Helper()
+	what := fmt.Sprintf("%s notification for %s", event, target)
+	if segmentID != nil {
+		what += fmt.Sprintf(" segment %d", *segmentID)
+	}
+	match := func(notice testkit.Notification) bool {
+		return l2TrainNotificationMatches(notice, event, project, target, segmentID)
+	}
+	notice, found, highest := l2TrainDrainNotifications(observer, match)
+	if found {
+		return notice
+	}
+	var foundNotice testkit.Notification
+	h.WaitNotify(what, observer.Session, highest, func(list testkit.NotificationList) bool {
+		next, ok := l2TrainFindInNotificationPages(observer, list, highest, match)
+		if ok {
+			foundNotice = next
+		}
+		return ok
+	})
+	return foundNotice
+}
+
+func l2TrainNotificationsFor(observer *l2TrainObserver, event, project, target string, segmentID *int64) []testkit.Notification {
+	var matches []testkit.Notification
+	after := int64(0)
+	for {
+		list := observer.Session.Notifications(after)
+		for _, notice := range list.Notifications {
+			if l2TrainNotificationMatches(notice, event, project, target, segmentID) {
+				matches = append(matches, notice)
+			}
+		}
+		if !list.More || list.Last <= after {
+			return matches
+		}
+		after = list.Last
+	}
+}
+
+type l2TrainObserveChange struct {
+	Cursor    int64          `json:"cursor"`
+	Schema    string         `json:"schema"`
+	Type      string         `json:"type"`
+	At        time.Time      `json:"at"`
+	Target    string         `json:"target"`
+	SegmentID *int64         `json:"segment_id"`
+	Known     bool           `json:"known"`
+	Payload   map[string]any `json:"payload"`
+}
+
+func (c l2TrainObserveChange) event(t testing.TB) trainsvc.Event {
+	t.Helper()
+	fields := make(map[string]any, len(c.Payload)+5)
+	for key, value := range c.Payload {
+		fields[key] = value
+	}
+	fields["id"] = c.Cursor
+	fields["type"] = c.Type
+	fields["at"] = c.At
+	fields["target"] = c.Target
+	if c.SegmentID != nil {
+		fields["segment_id"] = *c.SegmentID
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("train l2: encoding observe change %d: %v", c.Cursor, err)
+	}
+	var event trainsvc.Event
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatalf("train l2: decoding observe change %d as train event: %v", c.Cursor, err)
+	}
+	return event
+}
+
+type l2TrainObserveChangePage struct {
+	Schema     string                 `json:"schema"`
+	Cursor     int64                  `json:"cursor"`
+	NextCursor int64                  `json:"next_cursor"`
+	HasMore    bool                   `json:"has_more"`
+	Events     []l2TrainObserveChange `json:"events"`
+}
+
+func l2TrainObserveTrainView(t testing.TB, h *testkit.Harness, project, target string) int64 {
+	t.Helper()
+	client := newTrainL2HTTP(t, h, project)
+	response := client.Get("/api/v1/observe/trains/" + l2TrainEncodedTarget(target))
+	response.RequireOK(t)
+	var view struct {
+		Schema string `json:"schema"`
+		Target string `json:"target"`
+		Cursor int64  `json:"cursor"`
+	}
+	response.Decode(t, &view)
+	if view.Schema != "devflow.observe.train/v1" || view.Target != target {
+		t.Fatalf("train l2: observe.train schema=%q target=%q, want devflow.observe.train/v1 %q",
+			view.Schema, view.Target, target)
+	}
+	return view.Cursor
+}
+
+func l2TrainObserveCursor(t testing.TB, h *testkit.Harness, target string) int64 {
+	t.Helper()
+	return l2TrainObserveTrainView(t, h, l2TrainProject, target)
+}
+
+func l2TrainObserveChangesRaw(t testing.TB, h *testkit.Harness, project, target string, cursor int64) *trainL2Response {
+	t.Helper()
+	client := newTrainL2HTTP(t, h, project)
+	response, err := client.Do(http.MethodGet, "/api/v1/observe/trains/"+l2TrainEncodedTarget(target)+"/changes", nil,
+		trainL2WithQuery("cursor", strconv.FormatInt(cursor, 10)), trainL2WithQuery("wait", "0"))
+	if err != nil {
+		t.Fatalf("train l2: observe.changes %s/%s: %v", project, target, err)
+		return nil
+	}
+	return response
+}
+
+func l2TrainDecodeChangePage(t testing.TB, response *trainL2Response) l2TrainObserveChangePage {
+	t.Helper()
+	var page l2TrainObserveChangePage
+	response.Decode(t, &page)
+	if page.Schema != "devflow.observe.changes/v1" {
+		t.Fatalf("train l2: observe.changes schema = %q, want devflow.observe.changes/v1; body=%s",
+			page.Schema, response.Text())
+	}
+	return page
+}
+
+func l2TrainObserveChangesPage(t testing.TB, h *testkit.Harness, project, target string, cursor int64) l2TrainObserveChangePage {
+	t.Helper()
+	response := l2TrainObserveChangesRaw(t, h, project, target, cursor)
+	response.RequireOK(t)
+	return l2TrainDecodeChangePage(t, response)
+}
+
+func l2TrainObserveEvents(t testing.TB, h *testkit.Harness, project, target string) []trainsvc.Event {
+	t.Helper()
+	events := make([]trainsvc.Event, 0)
+	cursor := int64(0)
+	for {
+		page := l2TrainObserveChangesPage(t, h, project, target, cursor)
+		for _, change := range page.Events {
+			events = append(events, change.event(t))
+		}
+		if !page.HasMore {
+			return events
+		}
+		if page.NextCursor <= cursor && len(page.Events) == 0 {
+			t.Fatalf("train l2: observe.changes cursor %d did not advance for %s/%s", cursor, project, target)
+		}
+		cursor = page.NextCursor
+	}
+}
+
+func l2TrainTargetEvents(t testing.TB, h *testkit.Harness, target string) []trainsvc.Event {
+	t.Helper()
+	return l2TrainObserveEvents(t, h, l2TrainProject, target)
+}
+
+func l2TrainFilterEvents(events []trainsvc.Event, eventType string, match func(trainsvc.Event) bool) []trainsvc.Event {
+	matches := make([]trainsvc.Event, 0)
+	for _, event := range events {
+		if event.Type != eventType {
+			continue
+		}
+		if match == nil || match(event) {
+			matches = append(matches, event)
+		}
+	}
+	return matches
+}
+
+func l2TrainRequireEvent(t testing.TB, events []trainsvc.Event, eventType string, match func(trainsvc.Event) bool) trainsvc.Event {
+	t.Helper()
+	matches := l2TrainFilterEvents(events, eventType, match)
+	if len(matches) == 0 {
+		t.Fatalf("train l2: observe.changes lacks %s event: %+v", eventType, events)
+	}
+	return matches[0]
+}
+
 func (f *trainL2Fixture) Submit(project string, body any) *trainL2Response {
 	f.t.Helper()
 	return f.HTTPFor(project).Post("/api/v1/trains/submit", body)
@@ -746,11 +1044,6 @@ func (r trainL2LogRecord) IntField(name string) (int64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func (r trainL2LogRecord) BoolField(name string) bool {
-	value, _ := r.Fields[name].(bool)
-	return value
 }
 
 func trainL2ServiceLogPath(h *testkit.Harness) string {
@@ -1009,9 +1302,9 @@ func TestHelperHTTPClientProjectScopeAndIsolation(t *testing.T) {
 		t.Errorf("train l2: project path config status = %d, want 200; body %s", response.Status, response.Text())
 	}
 
-	events := f.Events(f.A.Name, f.A.Target, url.Values{"since": {"0"}, "limit": {"1000"}})
-	if events.Events == nil {
-		t.Errorf("train l2: events page = %+v, want events slice", events)
+	events := l2TrainObserveEvents(t, f.H, f.A.Name, f.A.Target)
+	if events == nil || len(events) == 0 {
+		t.Errorf("train l2: observe.changes events = %+v, want non-empty events slice", events)
 	}
 }
 
@@ -1156,9 +1449,9 @@ func TestHelperIntegrationFlowsMapping(t *testing.T) {
 		t.Errorf("train l2: idempotent submit = %+v, want segment %d accepted_at %v", replay, submit.SegmentID, submit.AcceptedAt)
 	}
 
-	events := f.Events(f.Project, f.Target, url.Values{"since": {"0"}, "limit": {"1000"}})
-	if len(events.Events) == 0 || events.Events[0].Type != "segment_accepted" || events.Events[0].SegmentID != submit.SegmentID {
-		t.Fatalf("train l2: events after submit = %+v, want segment_accepted for %d", events.Events, submit.SegmentID)
+	events := l2TrainObserveEvents(t, f.H, f.Project, f.Target)
+	if len(events) == 0 || events[0].Type != "segment_accepted" || events[0].SegmentID != submit.SegmentID {
+		t.Fatalf("train l2: events after submit = %+v, want segment_accepted for %d", events, submit.SegmentID)
 	}
 
 	f.SyncTarget(f.Project, f.Target)
@@ -1174,30 +1467,30 @@ func TestHelperIntegrationFlowsMapping(t *testing.T) {
 	if document := pauseResponse.JSON(t); document["state"] != "paused" || document["reason"] != "maintenance" {
 		t.Errorf("train l2: pause response = %v, want paused maintenance", document)
 	}
-	pausedEvents := f.Events(f.Project, f.Target, url.Values{"since": {"0"}, "limit": {"1000"}})
+	pausedEvents := l2TrainObserveEvents(t, f.H, f.Project, f.Target)
 	foundPaused := false
-	for _, event := range pausedEvents.Events {
+	for _, event := range pausedEvents {
 		if event.Type == "target_paused" && event.Target == f.Target && event.Reason == "maintenance" {
 			foundPaused = true
 		}
 	}
 	if !foundPaused {
-		t.Errorf("train l2: events after pause = %+v, want target_paused maintenance", pausedEvents.Events)
+		t.Errorf("train l2: events after pause = %+v, want target_paused maintenance", pausedEvents)
 	}
 
 	f.H.Clock().Advance(time.Minute)
 	resumeResponse := f.HTTPFor(f.Project).Post(trainL2TargetPath(f.Target, "/resume"),
 		map[string]any{"requested_by": "ops"})
 	resumeResponse.RequireOK(t)
-	resumedEvents := f.Events(f.Project, f.Target, url.Values{"since": {"0"}, "limit": {"1000"}})
+	resumedEvents := l2TrainObserveEvents(t, f.H, f.Project, f.Target)
 	foundResumed := false
-	for _, event := range resumedEvents.Events {
+	for _, event := range resumedEvents {
 		if event.Type == "target_resumed" && event.Target == f.Target {
 			foundResumed = true
 		}
 	}
 	if !foundResumed {
-		t.Errorf("train l2: events after resume = %+v, want target_resumed", resumedEvents.Events)
+		t.Errorf("train l2: events after resume = %+v, want target_resumed", resumedEvents)
 	}
 
 	cancelResponse := f.HTTPFor(f.Project).Post(fmt.Sprintf("/api/v1/trains/segments/%d/cancel", submit.SegmentID),
@@ -1226,6 +1519,109 @@ func TestHelperIntegrationFlowsMapping(t *testing.T) {
 	if integDocument["target"] != "integ/release-1" || integDocument["target_head"] != integHead {
 		t.Errorf("train l2: tilde status = target %v target_head %v, want integ/release-1 %q",
 			integDocument["target"], integDocument["target_head"], integHead)
+	}
+}
+
+func TestHelperNotificationAndObserveChangeHelpers(t *testing.T) {
+	f := startTrainFixture(t, testkit.WithConfig(func(c *host.Config) {
+		c.Observe.Enabled = true
+		c.Observe.Metrics = false
+		c.Observe.PageSize = 1
+	}))
+	base := f.PrepareTarget(f.Project, f.Target)
+	observer := l2TrainObserverFor(t, f.H, f.Project)
+	if observer.Session == nil || observer.UnitID <= 0 {
+		t.Fatalf("train l2: observer = %+v, want session and unit", observer)
+	}
+	if again := l2TrainObserverFor(t, f.H, f.Project); again != observer {
+		t.Fatalf("train l2: observer lookup returned %p, want %p", again, observer)
+	}
+
+	startCursor := l2TrainObserveTrainView(t, f.H, f.Project, f.Target)
+	initial := l2TrainObserveChangesPage(t, f.H, f.Project, f.Target, startCursor)
+	if initial.Cursor != startCursor || initial.NextCursor != startCursor || initial.HasMore || len(initial.Events) != 0 {
+		t.Fatalf("train l2: initial observe.changes at %d = %+v, want empty", startCursor, initial)
+	}
+
+	const branch = "train/main/helper-notify"
+	head, segmentBase := f.CreateSegmentBranch(f.Project, f.Target, branch, map[string]string{"helper-notify.txt": "notify\n"})
+	if segmentBase != base {
+		t.Fatalf("train l2: segment base = %q, want %q", segmentBase, base)
+	}
+	submitResponse := f.HTTPFor(f.Project).Post("/api/v1/trains/submit", map[string]any{
+		"target":       f.Target,
+		"branch":       branch,
+		"head":         head,
+		"base":         base,
+		"tag":          "helper-notify",
+		"requested_by": "tester",
+	}, trainL2WithSessionKey(observer.Session.Key()))
+	submitResponse.RequireOK(t)
+	submit := trainL2DecodeJSON[trainsvc.SubmitResponse](t, submitResponse.Body, "train.submit")
+	if submit.SegmentID <= 0 {
+		t.Fatalf("train l2: submit = %+v, want positive segment id", submit)
+	}
+	f.H.WaitTrainIdle()
+
+	cancelResponse := f.HTTPFor(f.Project).Post(fmt.Sprintf("/api/v1/trains/segments/%d/cancel", submit.SegmentID),
+		map[string]any{"reason": "helper cancel", "requested_by": "ops"})
+	cancelResponse.RequireOK(t)
+	f.H.WaitTrainIdle()
+	voidedNotice := l2TrainWaitNotification(t, f.H, observer, "segment-voided", f.Project, f.Target, &submit.SegmentID)
+	if voidedNotice.Train == nil || voidedNotice.Train.Target != f.Target ||
+		voidedNotice.Train.SegmentID == nil || *voidedNotice.Train.SegmentID != submit.SegmentID ||
+		voidedNotice.Train.EventID <= 0 {
+		t.Fatalf("train l2: segment-voided notification = %+v, want target %q segment %d", voidedNotice, f.Target, submit.SegmentID)
+	}
+	if notices := l2TrainNotificationsFor(observer, "segment-voided", f.Project, f.Target, &submit.SegmentID); len(notices) != 1 {
+		t.Fatalf("train l2: segment-voided notifications = %+v, want 1", notices)
+	}
+
+	pauseResponse := f.HTTPFor(f.Project).Post(trainL2TargetPath(f.Target, "/pause"),
+		map[string]any{"reason": "helper pause", "requested_by": "ops"})
+	pauseResponse.RequireOK(t)
+	pausedNotice := l2TrainWaitNotification(t, f.H, observer, "target-paused", f.Project, f.Target, nil)
+	if pausedNotice.Train == nil || pausedNotice.Train.Target != f.Target ||
+		pausedNotice.Train.SegmentID != nil || pausedNotice.Train.EventID <= 0 {
+		t.Fatalf("train l2: target-paused notification = %+v, want target %q without segment", pausedNotice, f.Target)
+	}
+	if notices := l2TrainNotificationsFor(observer, "target-paused", f.Project, f.Target, &submit.SegmentID); len(notices) != 0 {
+		t.Fatalf("train l2: target-paused notifications for segment %d = %+v, want none", submit.SegmentID, notices)
+	}
+
+	segment := l2TrainGetSegmentForProject(t, f.H, f.Project, submit.SegmentID)
+	if segment.SegmentID != submit.SegmentID || segment.Target != f.Target || segment.State != "voided" {
+		t.Errorf("train l2: train.segment = %+v, want segment %d on %q voided", segment, submit.SegmentID, f.Target)
+	}
+	status := l2TrainGetStatusForProject(t, f.H, f.Project, f.Target)
+	if status.Target != f.Target || !status.Paused.Paused || status.Paused.Reason != "helper pause" {
+		t.Errorf("train l2: train.status = %+v, want %q paused helper pause", status, f.Target)
+	}
+
+	firstPage := l2TrainObserveChangesPage(t, f.H, f.Project, f.Target, startCursor)
+	if firstPage.Cursor != startCursor || len(firstPage.Events) != 1 || !firstPage.HasMore || firstPage.NextCursor <= startCursor {
+		t.Fatalf("train l2: first observe.changes page at %d = %+v, want one event with more", startCursor, firstPage)
+	}
+	secondPage := l2TrainObserveChangesPage(t, f.H, f.Project, f.Target, firstPage.NextCursor)
+	if secondPage.Cursor != firstPage.NextCursor || len(secondPage.Events) != 1 || secondPage.NextCursor <= firstPage.NextCursor {
+		t.Fatalf("train l2: second observe.changes page at %d = %+v, want one event advancing cursor", firstPage.NextCursor, secondPage)
+	}
+
+	allEvents := l2TrainObserveEvents(t, f.H, f.Project, f.Target)
+	voided := l2TrainRequireEvent(t, allEvents, "segment_voided", func(event trainsvc.Event) bool {
+		return event.SegmentID == submit.SegmentID && event.Target == f.Target
+	})
+	if voided.ID != voidedNotice.Train.EventID || voided.Reason != "cancelled" || voided.By != "ops" {
+		t.Errorf("train l2: decoded segment_voided = %+v, want event id %d cancelled by ops", voided, voidedNotice.Train.EventID)
+	}
+	paused := l2TrainRequireEvent(t, allEvents, "target_paused", func(event trainsvc.Event) bool {
+		return event.Target == f.Target
+	})
+	if paused.ID != pausedNotice.Train.EventID || paused.Reason != "helper pause" || paused.RequestedBy != "ops" {
+		t.Errorf("train l2: decoded target_paused = %+v, want event id %d helper pause by ops", paused, pausedNotice.Train.EventID)
+	}
+	if filtered := l2TrainFilterEvents(allEvents, "segment_voided", nil); len(filtered) != 1 {
+		t.Errorf("train l2: segment_voided events = %+v, want 1", filtered)
 	}
 }
 
