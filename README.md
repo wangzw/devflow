@@ -13,10 +13,10 @@ The same service also includes a peers wake module, the merge train and a read-o
 
 ## Installation
 
-Get the program, skill and checksums for the same version from [Releases](https://github.com/wangzw/devflow/releases). `platform` is one of `linux-amd64`, `linux-arm64`, `darwin-amd64`, `darwin-arm64`: check the system with `uname -sm`; `Linux` with `x86_64` is `linux-amd64`, `Linux` with `aarch64` is `linux-arm64`, `Darwin` with `x86_64` is `darwin-amd64`, and `Darwin` with `arm64` is `darwin-arm64`. The example below uses version 0.2.0 on Linux amd64:
+Get the program, skill and checksums for the same version from [Releases](https://github.com/wangzw/devflow/releases). `platform` is one of `linux-amd64`, `linux-arm64`, `darwin-amd64`, `darwin-arm64`: check the system with `uname -sm`; `Linux` with `x86_64` is `linux-amd64`, `Linux` with `aarch64` is `linux-arm64`, `Darwin` with `x86_64` is `darwin-amd64`, and `Darwin` with `arm64` is `darwin-arm64`. The example below uses version 0.3.0 on Linux amd64:
 
 ```sh
-version=0.2.0
+version=0.3.0
 platform=linux-amd64
 dir=$(mktemp -d /tmp/devflow-install.XXXXXX)
 gh release download "v$version" --repo wangzw/devflow --dir "$dir" \
