@@ -90,7 +90,7 @@
 合并列车的事件必须只经 `observe.changes` 对外按位置回读；train 不得对外提供事件订阅、事件流或事件读取工具，会话从[通知](prd-notice.md)得知合并段的结果和目标分支的变化。
 
 - **验收**：MCP 的 `tools/list` 里没有读取合并列车事件的工具，服务不声明合并列车的 MCP 事件类型，HTTP 上没有读取或流式推送合并列车事件的 train 路由；`observe.changes` 仍按位置返回保留期内的事件，取用和断开都不改变合并段、检查与落地状态；observe 端点不导出 MCP 工具，事件 schema key 为 `devflow.observe.event/v`，Task 3 的 `/openapi.json` 不包含 observe 路径。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-observability-009

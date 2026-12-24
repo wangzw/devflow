@@ -125,7 +125,7 @@
 合并段检查失败或作废时，系统必须通知上车登记了这个合并段的单元的 owner 和 assignee，以及提交这个合并段的会话。
 
 - **验收**：engineer-1 提交单元 12 的合并段并登记上车，合并段检查失败，architect-a 和 engineer-1 各收到一条通知，engineer-1 只收到一条；合并段之后因超时作废，两个会话再各收到一条。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-notice-015
@@ -253,7 +253,7 @@ issue 被关闭或重开，系统不得作为通知发出。
 合并段检查失败或作废而找不到上车登记了它的单元时，系统必须只通知提交这个合并段的会话；也没有提交它的会话时，不得通知任何会话。
 
 - **验收**：engineer-1 提交合并段之后还没有登记上车，合并段检查失败，只有 engineer-1 收到通知；用 HTTP 直接提交、没有会话的合并段检查失败，没有会话收到通知。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-notice-032
@@ -261,7 +261,7 @@ issue 被关闭或重开，系统不得作为通知发出。
 目标分支出现或消除断枝、暂停或恢复、在合并列车之外被改动或者消失时，系统必须通知本项目所有条目的 owner 和本项目未结束单元的 assignee，每个会话只收到一次。
 
 - **验收**：项目的条目分属 architect-a 和 architect-b，engineer-1 负责一个未结束的单元，engineer-2 负责的单元都已结束；用户经 HTTP 暂停目标分支，architect-a、architect-b 和 engineer-1 各收到一条，engineer-2 没有收到；architect-b 恢复目标分支，architect-a 和 engineer-1 各收到一条，architect-b 自己没有收到。目标分支出现断枝、断枝消除和目标分支消失时，architect-a、architect-b 和 engineer-1 各收到一条，engineer-2 没有收到。目标分支被外部改动、使两个合并段作废时，这几个会话收到目标分支被改动的通知，两个合并段的接收者另外各收到作废的通知。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-notice-033
@@ -269,7 +269,7 @@ issue 被关闭或重开，系统不得作为通知发出。
 合并列车接收合并段、请求重试、开始和结束一次检查、合并段检查通过以及合并段落地，系统都不得作为合并列车的通知发出；单元的落地按 REQ-notice-003 通知。
 
 - **验收**：一个合并段被接收、检查一次失败、重试之后通过并落地，接收者只收到一条检查失败的通知和一条单元落地的通知。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-notice-034
@@ -277,7 +277,7 @@ issue 被关闭或重开，系统不得作为通知发出。
 合并列车的通知必须写明目标分支、合并列车的事件编号，针对合并段的还要写明合并段编号；通知里不得带失败证据。
 
 - **验收**：合并段 31 检查失败，通知写明目标分支 `main`、事件编号和合并段 31，不含失败的日志和测试；会话用合并段编号查询，读到失败证据。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-notice-039
@@ -357,8 +357,8 @@ issue 被关闭或重开，系统不得作为通知发出。
 因反复失败而被[搁置](../../glossary.md)的事，系统必须定期并在每次服务启动时再处理一次，处理成功之后照常通知它的接收者。合并列车关闭期间，系统不得再处理来自合并列车的搁置的事，合并列车重新启用之后必须照常再处理。
 
 - **验收**：单元 12 落地这件事持续处理失败、搁置之后，去掉故障并重启服务，engineer-1 收到单元 12 落地的通知。合并段 31 检查失败这件事被搁置之后，关闭合并列车并去掉故障、重启服务，没有会话收到这条通知，它仍是搁置的；重新启用合并列车并重启服务之后，engineer-1 收到这条通知。
-- **状态**：未实现
-- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingTransitionsAndFaults`、`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyIssueCommentsBeforeShelving`、`internal/host/l3/upgrade_external_shelving_test.go` `TestRestartNotificationShelvingProjectZeroAndTrainDisabled`、`internal/notify/processor_test.go` `TestModuleShelvingStartupHourlyIdleAndStop`；这些测试覆盖反复失败后搁置、去掉故障后定期或启动重试成功，以及用预置来源为 `train` 的项目范围搁置行验证合并列车关闭期间不重试和 7 天到期丢弃；重新启用合并列车后重试 `train` 来源的搁置行及自然 train 事件路径尚未实现，由 N3 收口
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingTransitionsAndFaults`、`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyIssueCommentsBeforeShelving`、`internal/host/l3/upgrade_external_shelving_test.go` `TestRestartNotificationShelvingProjectZeroAndTrainDisabled`、`internal/notify/processor_test.go` `TestModuleShelvingStartupHourlyIdleAndStop`、`internal/notify/train_retry_test.go` `TestTrainDisabledShelvedSkipsAndExpires`、`TestTrainDisabledReenableRetriesShelved`、`internal/notify/train_integration_test.go` `TestTrainNotificationIntegration`；这些测试覆盖反复失败后搁置、去掉故障后定期或启动重试成功，用预置来源为 `train` 的项目范围搁置行验证合并列车关闭期间不重试和 7 天到期丢弃，以及重新启用合并列车后重试 `train` 来源的搁置行和自然 train 事件路径；真实 devflow/train 验收尚未执行
 
 ### REQ-notice-051
 
@@ -389,7 +389,7 @@ issue 被关闭或重开，系统不得作为通知发出。
 检查通过的合并段落地时被目标分支的保护规则拒绝，系统必须通知上车登记了这个合并段的单元的 owner 和 assignee，以及提交这个合并段的会话，写明拒绝的原因；找不到上车登记的单元时只通知提交它的会话。同一个合并段拒绝的原因不变时，系统不得重复通知，拒绝的原因指阻塞原因的取值，不含 GitHub 的消息；原因变了，必须再通知一次。
 
 - **验收**：engineer-1 提交单元 12 的合并段并登记上车，合并段检查通过，落地时目标分支的保护规则要求的检查没有通过，architect-a 和 engineer-1 各收到一条通知，写明被保护规则拒绝和合并段编号；之后几次落地仍因同一原因被拒绝，没有新的通知，GitHub 给出的消息与上一次不同，也没有新的通知。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-notice-055
@@ -397,7 +397,7 @@ issue 被关闭或重开，系统不得作为通知发出。
 目标分支上未结束的合并段数从不小于合并列车的容量降到小于容量，而目标分支没有失效时，系统必须通知本项目所有条目的 owner 和本项目未结束单元的 assignee，引起这一变化的会话在其中的也要通知，每个会话只收到一次，写明未结束的合并段数和容量。
 
 - **验收**：目标分支的容量是 4，车上有 4 个未结束的合并段，engineer-1 再提交被拒绝；其中一个落地之后，architect-a 和 engineer-1 各收到一条通知，写明 3 个和容量 4；之后又有一个落地，没有新的通知。另一次，车上有 4 个未结束的合并段，engineer-1 有一个提交因为列车已满被拒绝，它取消了自己的另一个合并段，未结束的合并段降到容量以下，engineer-1 自己也收到这条通知。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-notice-056
@@ -405,8 +405,8 @@ issue 被关闭或重开，系统不得作为通知发出。
 系统不得接收发给服务的 peers 消息，也不得按这些消息的内容做任何事。
 
 - **验收**：向服务在 peers 上的地址发一条消息，服务不读取、不回复，账和通知都不变。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：未实现（真实 Broker 验收尚未执行）
 
 ### REQ-notice-058
 
