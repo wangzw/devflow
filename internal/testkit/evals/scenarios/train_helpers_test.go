@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
 func trainHelperMarshal(t *testing.T, value any) json.RawMessage {
@@ -1221,6 +1222,418 @@ func TestTrainHelperWaitNotifyErrorsAndTimeout(t *testing.T) {
 		opts = trainWaitOptionsForWorld(&evals.World{})
 		if opts.Progress == nil {
 			t.Fatal("world wait options have nil Progress")
+		}
+	})
+}
+
+func retryAction(seq int, id int64, ok bool) evals.Action {
+	args, err := json.Marshal(map[string]any{
+		"id":   id,
+		"body": map[string]any{"requested_by": "engineer-1"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return evals.Action{
+		Seq:  seq,
+		Kind: evals.KindTrain,
+		Name: "train.retry",
+		Args: args,
+		OK:   ok,
+	}
+}
+
+func TestTrainControllerRetryBeforeStatusPoll(t *testing.T) {
+	t.Run("checking without retry signal does not consume outcome", func(t *testing.T) {
+		seg := &trainSegScript{
+			id:      7,
+			branch:  "train/seg",
+			applied: true,
+			outcome: trainOutcome{Kind: trainFail},
+		}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{7: seg},
+			queue:    []trainOutcome{{Kind: trainLand}},
+		}
+		c.observeStateLocked(seg, "checking")
+		if seg.hasRetry || len(c.queue) != 1 || seg.sawFail || seg.retryAccepted {
+			t.Fatalf("checking without retry signal scheduled retry: hasRetry=%v queue=%d sawFail=%v retryAccepted=%v", seg.hasRetry, len(c.queue), seg.sawFail, seg.retryAccepted)
+		}
+	})
+
+	t.Run("explicit retry schedules from checking", func(t *testing.T) {
+		seg := &trainSegScript{
+			id:      7,
+			branch:  "train/seg",
+			applied: true,
+			outcome: trainOutcome{Kind: trainFail},
+		}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{7: seg},
+			queue:    []trainOutcome{{Kind: trainLand}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(1, 7, true)})
+		if !seg.retryAccepted || seg.retryAcceptedSeq != 1 {
+			t.Fatalf("retry action was not accepted: accepted=%v seq=%d", seg.retryAccepted, seg.retryAcceptedSeq)
+		}
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainLand || len(c.queue) != 0 || seg.sawFail || seg.retryAccepted || seg.retryAcceptedSeq != -1 {
+			t.Fatalf("accepted retry did not schedule outcome: hasRetry=%v retry=%+v queue=%d sawFail=%v retryAccepted=%v seq=%d", seg.hasRetry, seg.retry, len(c.queue), seg.sawFail, seg.retryAccepted, seg.retryAcceptedSeq)
+		}
+		if seg.retryGeneration != 1 || seg.retryActionPending {
+			t.Fatalf("accepted retry generation = %d pendingAction=%v, want 1/false", seg.retryGeneration, seg.retryActionPending)
+		}
+	})
+
+	t.Run("observed failed state schedules retry when checking resumes", func(t *testing.T) {
+		seg := &trainSegScript{
+			id:      7,
+			branch:  "train/seg",
+			applied: true,
+		}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{7: seg},
+			queue:    []trainOutcome{{Kind: trainLand}},
+		}
+		c.observeStateLocked(seg, "checking")
+		if seg.hasRetry || len(c.queue) != 1 {
+			t.Fatalf("initial checking consumed outcome: hasRetry=%v queue=%d", seg.hasRetry, len(c.queue))
+		}
+		c.observeStateLocked(seg, "failed")
+		if !seg.sawFail || seg.hasRetry || len(c.queue) != 1 {
+			t.Fatalf("failed state recorded wrongly: sawFail=%v hasRetry=%v queue=%d", seg.sawFail, seg.hasRetry, len(c.queue))
+		}
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainLand || len(c.queue) != 0 || seg.sawFail {
+			t.Fatalf("checking after observed failure did not schedule retry: hasRetry=%v retry=%+v queue=%d sawFail=%v", seg.hasRetry, seg.retry, len(c.queue), seg.sawFail)
+		}
+		if !seg.retryActionPending {
+			t.Fatal("retry scheduled from observed failure did not expect the late retry action")
+		}
+	})
+
+	t.Run("repeated retry after retried failure", func(t *testing.T) {
+		seg := &trainSegScript{
+			id:      8,
+			branch:  "train/seg2",
+			applied: true,
+			outcome: trainOutcome{Kind: trainFail},
+		}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{8: seg},
+			queue:    []trainOutcome{{Kind: trainFail}, {Kind: trainLand}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(1, 8, true)})
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainFail || len(c.queue) != 1 {
+			t.Fatalf("first retry was not scheduled: hasRetry=%v retry=%+v queue=%d", seg.hasRetry, seg.retry, len(c.queue))
+		}
+		seg.retryOK = true
+		// The retried attempt failed in the service: wait for the failed
+		// transition, then accept the explicit second train.retry action.
+		c.observeStateLocked(seg, "failed")
+		if seg.hasRetry || seg.retryOK || seg.retryRun || !seg.sawFail || seg.retryAccepted || seg.retryAcceptedSeq != -1 {
+			t.Fatalf("failed after retried failure did not clear attempt: hasRetry=%v retryOK=%v retryRun=%v sawFail=%v retryAccepted=%v seq=%d", seg.hasRetry, seg.retryOK, seg.retryRun, seg.sawFail, seg.retryAccepted, seg.retryAcceptedSeq)
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(2, 8, true)})
+		if !seg.retryAccepted || seg.retryAcceptedSeq != 2 {
+			t.Fatalf("second retry action was not accepted: retryAccepted=%v seq=%d", seg.retryAccepted, seg.retryAcceptedSeq)
+		}
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainLand || len(c.queue) != 0 || seg.sawFail || seg.retryAccepted {
+			t.Fatalf("second accepted retry was not scheduled: hasRetry=%v retry=%+v queue=%d sawFail=%v retryAccepted=%v", seg.hasRetry, seg.retry, len(c.queue), seg.sawFail, seg.retryAccepted)
+		}
+		if seg.retryGeneration != 2 {
+			t.Fatalf("retry generation = %d, want 2", seg.retryGeneration)
+		}
+	})
+}
+
+func TestTrainControllerObserveRetryActions(t *testing.T) {
+	t.Run("non-OK action does not set pending or accepted", func(t *testing.T) {
+		seg := &trainSegScript{id: 7, branch: "train/seg", applied: true}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{7: seg},
+			queue:    []trainOutcome{{Kind: trainLand}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{
+			retryAction(1, 7, false),
+			retryAction(2, 9, false),
+		})
+		if seg.retryAccepted || len(c.pendingRetries) != 0 {
+			t.Fatalf("non-OK retry action set acceptance: accepted=%v pending=%v", seg.retryAccepted, c.pendingRetries)
+		}
+		c.observeStateLocked(seg, "checking")
+		if seg.hasRetry || len(c.queue) != 1 {
+			t.Fatalf("non-OK retry action scheduled outcome: hasRetry=%v queue=%d", seg.hasRetry, len(c.queue))
+		}
+	})
+
+	t.Run("same Seq schedules only once", func(t *testing.T) {
+		seg := &trainSegScript{id: 7, branch: "train/seg", applied: true}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{7: seg},
+			queue:    []trainOutcome{{Kind: trainLand}, {Kind: trainFail}},
+		}
+		action := retryAction(5, 7, true)
+		c.observeRetryActionsLocked([]evals.Action{action, action})
+		if !seg.retryAccepted || seg.retryAcceptedSeq != 5 {
+			t.Fatalf("action Seq 5 was not accepted once: accepted=%v seq=%d", seg.retryAccepted, seg.retryAcceptedSeq)
+		}
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainLand || len(c.queue) != 1 || seg.retryGeneration != 1 {
+			t.Fatalf("first schedule wrong: hasRetry=%v retry=%+v queue=%d gen=%d", seg.hasRetry, seg.retry, len(c.queue), seg.retryGeneration)
+		}
+		// Let a later failed transition clear the attempt, then replay the same
+		// Seq: seenRetryAction must prevent a second schedule.
+		seg.retryOK = true
+		c.observeStateLocked(seg, "failed")
+		seg.sawFail = false
+		c.observeRetryActionsLocked([]evals.Action{action})
+		if seg.retryAccepted {
+			t.Fatal("duplicate Seq set retryAccepted again")
+		}
+		c.observeStateLocked(seg, "checking")
+		if seg.hasRetry || len(c.queue) != 1 || seg.retryGeneration != 1 || len(c.seenRetryAction) != 1 {
+			t.Fatalf("duplicate Seq scheduled another round: hasRetry=%v queue=%d gen=%d seen=%v", seg.hasRetry, len(c.queue), seg.retryGeneration, c.seenRetryAction)
+		}
+	})
+
+	t.Run("late action after observed failure schedule does not trigger another round", func(t *testing.T) {
+		seg := &trainSegScript{id: 7, branch: "train/seg", applied: true}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{7: seg},
+			queue:    []trainOutcome{{Kind: trainFail}, {Kind: trainLand}},
+		}
+		c.observeStateLocked(seg, "failed")
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainFail || len(c.queue) != 1 || !seg.retryActionPending {
+			t.Fatalf("observed failure schedule wrong: hasRetry=%v retry=%+v queue=%d pending=%v", seg.hasRetry, seg.retry, len(c.queue), seg.retryActionPending)
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(11, 7, true)})
+		if seg.retryAccepted || seg.retryActionPending {
+			t.Fatalf("late action was recorded as new acceptance: accepted=%v pending=%v", seg.retryAccepted, seg.retryActionPending)
+		}
+		// The retried attempt applied a failure; checking seen before the
+		// service writes failed must not consume the next queued outcome.
+		seg.retryOK = true
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainFail || !seg.retryOK || len(c.queue) != 1 || seg.retryGeneration != 1 {
+			t.Fatalf("checking after retried failure changed state: hasRetry=%v retry=%+v retryOK=%v queue=%d gen=%d", seg.hasRetry, seg.retry, seg.retryOK, len(c.queue), seg.retryGeneration)
+		}
+	})
+
+	t.Run("active retried failure ignores late action and checking", func(t *testing.T) {
+		seg := &trainSegScript{
+			id:               8,
+			branch:           "train/seg2",
+			applied:          true,
+			hasRetry:         true,
+			retry:            trainOutcome{Kind: trainFail},
+			retryOK:          true,
+			retryRun:         true,
+			retryGeneration:  1,
+			retryAcceptedSeq: -1,
+		}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{8: seg},
+			queue:    []trainOutcome{{Kind: trainLand}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(21, 8, true)})
+		if seg.retryAccepted {
+			t.Fatal("action set retryAccepted while a retry was active")
+		}
+		c.observeStateLocked(seg, "checking")
+		if len(c.queue) != 1 || !seg.hasRetry || seg.retry.Kind != trainFail || !seg.retryOK || seg.retryGeneration != 1 {
+			t.Fatalf("checking consumed outcome for active retry: queue=%d hasRetry=%v retry=%+v retryOK=%v gen=%d", len(c.queue), seg.hasRetry, seg.retry, seg.retryOK, seg.retryGeneration)
+		}
+	})
+
+	t.Run("pending retry action before adopt applies to adopted segment", func(t *testing.T) {
+		c := &trainController{
+			pendingSeeds:   map[string]*trainSegScript{},
+			pendingRetries: map[int64]int{},
+			segments:       map[int64]*trainSegScript{},
+			queue:          []trainOutcome{{Kind: trainFail}, {Kind: trainLand}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(3, 42, true)})
+		if c.pendingRetries[42] != 3 {
+			t.Fatalf("pendingRetries = %v, want 42 -> 3", c.pendingRetries)
+		}
+		c.handleEventLocked(trainEvent{Type: "segment_accepted", SegmentID: 42, Branch: "train/seg", Base: "base", Head: "head"})
+		seg := c.segments[42]
+		if seg == nil || !seg.retryAccepted || seg.retryAcceptedSeq != 3 {
+			t.Fatalf("adopt did not consume pending retry: seg=%+v", seg)
+		}
+		if _, ok := c.pendingRetries[42]; ok {
+			t.Fatalf("pendingRetries still has 42: %v", c.pendingRetries)
+		}
+		if seg.outcome.Kind != trainFail || len(c.queue) != 1 {
+			t.Fatalf("adopt did not consume initial outcome: queue=%d outcome=%+v", len(c.queue), seg.outcome)
+		}
+		seg.applied = true
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainLand || len(c.queue) != 0 || seg.retryActionPending {
+			t.Fatalf("pending retry did not schedule after adopt: hasRetry=%v retry=%+v queue=%d pending=%v", seg.hasRetry, seg.retry, len(c.queue), seg.retryActionPending)
+		}
+	})
+
+	t.Run("seeded segment retry acceptance is ignored", func(t *testing.T) {
+		seg := &trainSegScript{id: 9, branch: "train/seeded", seeded: true, applied: true, retryAcceptedSeq: -1}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{9: seg},
+			queue:    []trainOutcome{{Kind: trainLand}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(4, 9, true)})
+		c.recordRetryActionLocked(9, 5)
+		c.observeStateLocked(seg, "checking")
+		if seg.retryAccepted || seg.hasRetry || len(c.queue) != 1 {
+			t.Fatalf("seeded segment retry changed state: accepted=%v hasRetry=%v queue=%d", seg.retryAccepted, seg.hasRetry, len(c.queue))
+		}
+	})
+
+	t.Run("failed transition clears stale retry acceptance", func(t *testing.T) {
+		seg := &trainSegScript{
+			id:               8,
+			branch:           "train/seg2",
+			applied:          true,
+			hasRetry:         true,
+			retry:            trainOutcome{Kind: trainFail},
+			retryOK:          true,
+			retryRun:         true,
+			retryAccepted:    true,
+			retryAcceptedSeq: 5,
+			retryGeneration:  1,
+		}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{8: seg},
+			queue:    []trainOutcome{{Kind: trainLand}},
+		}
+		c.observeStateLocked(seg, "failed")
+		if seg.hasRetry || seg.retryOK || seg.retryRun || seg.retryAccepted || seg.retryAcceptedSeq != -1 {
+			t.Fatalf("failed transition kept retry state: hasRetry=%v retryOK=%v retryRun=%v accepted=%v seq=%d", seg.hasRetry, seg.retryOK, seg.retryRun, seg.retryAccepted, seg.retryAcceptedSeq)
+		}
+		if !seg.sawFail || len(c.queue) != 1 {
+			t.Fatalf("failed transition wrong: sawFail=%v queue=%d", seg.sawFail, len(c.queue))
+		}
+	})
+}
+
+func TestTrainControllerRetryAttemptBinding(t *testing.T) {
+	t.Run("seed and closed segments ignore authorization", func(t *testing.T) {
+		prep := &trainSegScript{branch: "train/seed", base: "base", head: "head", seeded: true, retryAcceptedSeq: -1}
+		c := &trainController{
+			pendingSeeds:   map[string]*trainSegScript{"train/seed\x00head": prep},
+			pendingRetries: map[int64]int{},
+			segments:       map[int64]*trainSegScript{},
+			queue:          []trainOutcome{{Kind: trainFail}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(4, 77, true)})
+		c.handleEventLocked(trainEvent{Type: "segment_accepted", SegmentID: 77, Branch: "train/seed", Base: "base", Head: "head"})
+		seed := c.segments[77]
+		if seed == nil || !seed.seeded || !seed.applied || seed.id != 77 {
+			t.Fatalf("seed adoption wrong: %+v", seed)
+		}
+		if seed.retryAccepted || len(c.pendingRetries) != 0 || len(c.pendingSeeds) != 0 {
+			t.Fatalf("seed adoption kept retry state: accepted=%v retries=%v seeds=%v", seed.retryAccepted, c.pendingRetries, c.pendingSeeds)
+		}
+		c.recordRetryActionLocked(77, 5)
+		c.observeRetryActionsLocked([]evals.Action{retryAction(6, 77, true)})
+		if seed.retryAccepted {
+			t.Fatal("seed segment accepted retry after adoption")
+		}
+
+		closed := &trainSegScript{id: 78, branch: "train/closed", closed: true, applied: true, retryAcceptedSeq: -1}
+		c2 := &trainController{
+			segments: map[int64]*trainSegScript{78: closed},
+			queue:    []trainOutcome{{Kind: trainLand}},
+		}
+		c2.observeRetryActionsLocked([]evals.Action{retryAction(7, 78, true)})
+		c2.recordRetryActionLocked(78, 8)
+		c2.observeStateLocked(closed, "checking")
+		if closed.retryAccepted || closed.hasRetry || len(c2.queue) != 1 {
+			t.Fatalf("closed segment accepted retry: accepted=%v hasRetry=%v queue=%d", closed.retryAccepted, closed.hasRetry, len(c2.queue))
+		}
+	})
+
+	t.Run("pending authorization applies before and after adopt", func(t *testing.T) {
+		c := &trainController{
+			pendingSeeds:   map[string]*trainSegScript{},
+			pendingRetries: map[int64]int{},
+			segments:       map[int64]*trainSegScript{},
+			queue:          []trainOutcome{{Kind: trainFail}, {Kind: trainLand}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(8, 55, true)})
+		if c.pendingRetries[55] != 8 {
+			t.Fatalf("pendingRetries = %v, want 55 -> 8", c.pendingRetries)
+		}
+		c.handleEventLocked(trainEvent{Type: "segment_accepted", SegmentID: 55, Branch: "train/before", Base: "base", Head: "head"})
+		before := c.segments[55]
+		if before == nil || !before.retryAccepted || before.retryAcceptedSeq != 8 || before.outcome.Kind != trainFail || len(c.queue) != 1 {
+			t.Fatalf("authorization before adopt wrong: seg=%+v queue=%d", before, len(c.queue))
+		}
+
+		c2 := &trainController{segments: map[int64]*trainSegScript{56: {id: 56, branch: "train/after", applied: true, retryAcceptedSeq: -1}}}
+		c2.observeRetryActionsLocked([]evals.Action{retryAction(9, 56, true)})
+		after := c2.segments[56]
+		if !after.retryAccepted || after.retryAcceptedSeq != 9 {
+			t.Fatalf("authorization after adopt wrong: accepted=%v seq=%d", after.retryAccepted, after.retryAcceptedSeq)
+		}
+	})
+
+	t.Run("retry in progress refuses new authorization", func(t *testing.T) {
+		seg := &trainSegScript{id: 7, branch: "train/seg", applied: true, retryAcceptedSeq: -1}
+		c := &trainController{
+			segments: map[int64]*trainSegScript{7: seg},
+			queue:    []trainOutcome{{Kind: trainLand}, {Kind: trainFail}},
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(10, 7, true)})
+		if !seg.retryAccepted || seg.retryAcceptedSeq != 10 {
+			t.Fatalf("first authorization wrong: accepted=%v seq=%d", seg.retryAccepted, seg.retryAcceptedSeq)
+		}
+		c.recordRetryActionLocked(7, 11)
+		if seg.retryAcceptedSeq != 10 {
+			t.Fatalf("second authorization overwrote seq: %d", seg.retryAcceptedSeq)
+		}
+		c.observeStateLocked(seg, "checking")
+		if !seg.hasRetry || seg.retry.Kind != trainLand || len(c.queue) != 1 || seg.retryAcceptedSeq != -1 {
+			t.Fatalf("scheduled retry wrong: hasRetry=%v retry=%+v queue=%d seq=%d", seg.hasRetry, seg.retry, len(c.queue), seg.retryAcceptedSeq)
+		}
+		c.observeRetryActionsLocked([]evals.Action{retryAction(12, 7, true)})
+		if seg.retryAccepted || len(c.queue) != 1 {
+			t.Fatalf("authorization accepted while retry in progress: accepted=%v queue=%d", seg.retryAccepted, len(c.queue))
+		}
+	})
+
+	t.Run("attempt change clears accepted authorization", func(t *testing.T) {
+		gh := fakegithub.New(t, time.Now)
+		gh.SetRepo("acme/demo", fakegithub.Repo{})
+		c := &trainController{
+			project: "acme/demo",
+			github:  gh,
+			runs:    map[int64]fakegithub.WorkflowRun{},
+		}
+		seg := &trainSegScript{
+			id:               9,
+			branch:           "train/seg",
+			head:             "abc123",
+			retryAccepted:    true,
+			retryAcceptedSeq: 4,
+		}
+		c.applyLocked(seg, trainOutcome{Kind: trainFail}, 2)
+		if seg.retryAccepted || seg.retryAcceptedSeq != -1 {
+			t.Fatalf("applyLocked retry kept retry acceptance: accepted=%v seq=%d", seg.retryAccepted, seg.retryAcceptedSeq)
+		}
+		initial := &trainSegScript{
+			id:               11,
+			branch:           "train/initial",
+			head:             "ghi789",
+			retryAccepted:    true,
+			retryAcceptedSeq: 6,
+		}
+		c.applyLocked(initial, trainOutcome{Kind: trainFail}, 1)
+		if !initial.retryAccepted || initial.retryAcceptedSeq != 6 {
+			t.Fatalf("initial applyLocked dropped pending retry acceptance: accepted=%v seq=%d", initial.retryAccepted, initial.retryAcceptedSeq)
 		}
 	})
 }

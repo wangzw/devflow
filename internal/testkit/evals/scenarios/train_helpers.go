@@ -111,7 +111,14 @@ type trainSegScript struct {
 	retryDue time.Time
 	retryOK  bool
 	retryRun bool
-	created  time.Time
+
+	sawFail            bool
+	retryAccepted      bool
+	retryAcceptedSeq   int
+	retryActionPending bool
+	retryGeneration    int
+
+	created time.Time
 
 	allocated bool
 	suiteID   int64
@@ -127,17 +134,19 @@ type trainController struct {
 	session *testkit.FakeSession
 	github  *fakegithub.Server
 
-	mu           sync.Mutex
-	started      bool
-	queue        []trainOutcome
-	pendingSeeds map[string]*trainSegScript
-	segments     map[int64]*trainSegScript
-	runs         map[int64]fakegithub.WorkflowRun
-	cursor       int64
-	nextCheckID  int64
-	nextSuiteID  int64
-	nextRunID    int64
-	nextJobID    int64
+	mu              sync.Mutex
+	started         bool
+	queue           []trainOutcome
+	pendingSeeds    map[string]*trainSegScript
+	pendingRetries  map[int64]int
+	seenRetryAction map[int]bool
+	segments        map[int64]*trainSegScript
+	runs            map[int64]fakegithub.WorkflowRun
+	cursor          int64
+	nextCheckID     int64
+	nextSuiteID     int64
+	nextRunID       int64
+	nextJobID       int64
 }
 
 var landTrainControllers sync.Map
@@ -151,18 +160,20 @@ func landTrainController(w *evals.World) *trainController {
 		return ctrl
 	}
 	c := &trainController{
-		w:            w,
-		project:      evals.DefaultProject,
-		target:       "main",
-		session:      w.FakeSession("script-train-controller"),
-		github:       w.GitHub(),
-		pendingSeeds: map[string]*trainSegScript{},
-		segments:     map[int64]*trainSegScript{},
-		runs:         map[int64]fakegithub.WorkflowRun{},
-		nextCheckID:  1000,
-		nextSuiteID:  2000,
-		nextRunID:    5000,
-		nextJobID:    6000,
+		w:               w,
+		project:         evals.DefaultProject,
+		target:          "main",
+		session:         w.FakeSession("script-train-controller"),
+		github:          w.GitHub(),
+		pendingSeeds:    map[string]*trainSegScript{},
+		pendingRetries:  map[int64]int{},
+		seenRetryAction: map[int]bool{},
+		segments:        map[int64]*trainSegScript{},
+		runs:            map[int64]fakegithub.WorkflowRun{},
+		nextCheckID:     1000,
+		nextSuiteID:     2000,
+		nextRunID:       5000,
+		nextJobID:       6000,
 	}
 	actual, loaded := landTrainControllers.LoadOrStore(w, c)
 	if loaded {
@@ -312,7 +323,12 @@ func (c *trainController) loop() {
 			continue
 		}
 		errors = 0
+		var actions []evals.Action
+		if c.w != nil {
+			actions = c.w.TestedActions()
+		}
 		c.mu.Lock()
+		c.observeRetryActionsLocked(actions)
 		if page.NextCursor > c.cursor {
 			c.cursor = page.NextCursor
 		}
@@ -327,6 +343,139 @@ func (c *trainController) loop() {
 	}
 }
 
+// observeRetryActionsLocked turns accepted train.retry calls recorded from the
+// tested session into retry authorization for their segments. Each action Seq
+// is processed once, failed calls are ignored, and the target segment id is
+// parsed from the action arguments.
+func (c *trainController) observeRetryActionsLocked(actions []evals.Action) {
+	for _, action := range actions {
+		if action.Kind != evals.KindTrain || action.Name != "train.retry" || !action.OK {
+			continue
+		}
+		if c.seenRetryAction[action.Seq] {
+			continue
+		}
+		if c.seenRetryAction == nil {
+			c.seenRetryAction = map[int]bool{}
+		}
+		c.seenRetryAction[action.Seq] = true
+		if id := landTrainActionID(action); id != 0 {
+			c.recordRetryActionLocked(id, action.Seq)
+		}
+	}
+}
+
+// recordRetryActionLocked binds an accepted retry action to one attempt of the
+// segment. Seeded and closed segments ignore retries. A retry already
+// scheduled from an observed failure consumes the late action instead of
+// authorizing another attempt, and an in-progress or already authorized retry
+// is not authorized again.
+func (c *trainController) recordRetryActionLocked(id int64, seq int) {
+	if id <= 0 {
+		return
+	}
+	seg := c.segments[id]
+	if seg == nil {
+		if c.pendingRetries == nil {
+			c.pendingRetries = map[int64]int{}
+		}
+		c.pendingRetries[id] = seq
+		return
+	}
+	if seg.seeded || seg.closed {
+		return
+	}
+	if seg.retryActionPending {
+		seg.retryActionPending = false
+		return
+	}
+	if seg.hasRetry || seg.retryAccepted {
+		return
+	}
+	seg.retryAccepted = true
+	seg.retryAcceptedSeq = seq
+}
+
+func (c *trainController) consumePendingRetryLocked(seg *trainSegScript) {
+	if seg == nil || seg.id == 0 {
+		return
+	}
+	seq, ok := c.pendingRetries[seg.id]
+	if !ok {
+		return
+	}
+	delete(c.pendingRetries, seg.id)
+	if seg.seeded || seg.closed {
+		return
+	}
+	seg.retryAccepted = true
+	seg.retryAcceptedSeq = seq
+}
+
+func (c *trainController) clearRetryAttemptLocked(seg *trainSegScript) {
+	seg.hasRetry = false
+	seg.retryOK = false
+	seg.retryRun = false
+	seg.retryAccepted = false
+	seg.retryAcceptedSeq = -1
+	seg.retryActionPending = false
+}
+
+func (c *trainController) nextOutcomeLocked() trainOutcome {
+	outcome := trainOutcome{Kind: trainLand}
+	if len(c.queue) > 0 {
+		outcome = c.queue[0]
+		c.queue = c.queue[1:]
+	}
+	if outcome.Kind == "" {
+		outcome.Kind = trainLand
+	}
+	return outcome
+}
+
+func (c *trainController) scheduleRetryLocked(seg *trainSegScript) {
+	outcome := c.nextOutcomeLocked()
+	seg.retryGeneration++
+	seg.hasRetry = true
+	seg.retry = outcome
+	seg.retryDue = time.Now().Add(trainOutcomeDelay(outcome))
+	seg.retryOK = false
+	seg.retryRun = true
+	seg.retryAccepted = false
+	seg.retryAcceptedSeq = -1
+	seg.retryActionPending = false
+}
+
+// observeStateLocked applies a segment state observed from train.status to
+// the scripted retry state machine. A failed state records the failure and
+// clears a completed retry attempt; checking starts the next scripted retry
+// only after an observed failure or an accepted train.retry action.
+func (c *trainController) observeStateLocked(seg *trainSegScript, state string) {
+	if seg.seeded || seg.closed {
+		return
+	}
+	switch state {
+	case "failed":
+		seg.sawFail = true
+		if seg.hasRetry && seg.retryOK {
+			c.clearRetryAttemptLocked(seg)
+		}
+	case "checking":
+		if !seg.applied || (!seg.sawFail && !seg.retryAccepted) {
+			return
+		}
+		if seg.hasRetry {
+			return
+		}
+		accepted := seg.retryAccepted
+		c.scheduleRetryLocked(seg)
+		seg.retryActionPending = !accepted
+		seg.sawFail = false
+		seg.retryAccepted = false
+		seg.retryAcceptedSeq = -1
+	}
+}
+
 func (c *trainController) handleEventLocked(event trainEvent) {
 	switch event.Type {
 	case "segment_accepted":
@@ -337,55 +486,62 @@ func (c *trainController) handleEventLocked(event trainEvent) {
 			seg.base = event.Base
 			seg.seeded = true
 			seg.applied = true
+			seg.retryAcceptedSeq = -1
 			c.segments[event.SegmentID] = &seg
 			delete(c.pendingSeeds, key)
+			c.consumePendingRetryLocked(&seg)
 			return
 		}
-		outcome := trainOutcome{Kind: trainLand}
-		if len(c.queue) > 0 {
-			outcome = c.queue[0]
-			c.queue = c.queue[1:]
+		outcome := c.nextOutcomeLocked()
+		seg := &trainSegScript{
+			id:               event.SegmentID,
+			branch:           event.Branch,
+			base:             event.Base,
+			head:             event.Head,
+			attempt:          1,
+			hasOut:           true,
+			outcome:          outcome,
+			due:              time.Now().Add(trainOutcomeDelay(outcome)),
+			retryAcceptedSeq: -1,
 		}
-		if outcome.Kind == "" {
-			outcome.Kind = trainLand
-		}
-		c.segments[event.SegmentID] = &trainSegScript{
-			id:      event.SegmentID,
-			branch:  event.Branch,
-			base:    event.Base,
-			head:    event.Head,
-			attempt: 1,
-			hasOut:  true,
-			outcome: outcome,
-			due:     time.Now().Add(trainOutcomeDelay(outcome)),
-		}
+		c.segments[event.SegmentID] = seg
+		c.consumePendingRetryLocked(seg)
 	case "segment_retry_requested":
 		seg := c.segments[event.SegmentID]
 		if seg == nil || seg.seeded || seg.closed {
 			return
 		}
-		outcome := trainOutcome{Kind: trainLand}
-		if len(c.queue) > 0 {
-			outcome = c.queue[0]
-			c.queue = c.queue[1:]
+		if seg.hasRetry && !seg.retryOK {
+			return
 		}
-		if outcome.Kind == "" {
-			outcome.Kind = trainLand
-		}
+		outcome := c.nextOutcomeLocked()
+		accepted := seg.retryAccepted
+		seg.retryGeneration++
 		seg.hasRetry = true
 		seg.retry = outcome
 		seg.retryDue = time.Now().Add(trainOutcomeDelay(outcome))
 		seg.retryOK = false
 		seg.retryRun = false
+		seg.sawFail = false
+		seg.retryAccepted = false
+		seg.retryAcceptedSeq = -1
+		seg.retryActionPending = !accepted
 	case "run_started":
 		if event.Trigger == "retry" {
 			if seg := c.segments[event.SegmentID]; seg != nil {
 				seg.retryRun = true
 			}
 		}
+	case "segment_failed":
+		if seg := c.segments[event.SegmentID]; seg != nil {
+			c.observeStateLocked(seg, "failed")
+		}
 	case "segment_voided", "segment_landed":
 		if seg := c.segments[event.SegmentID]; seg != nil {
 			seg.closed = true
+			seg.retryAccepted = false
+			seg.retryAcceptedSeq = -1
+			seg.retryActionPending = false
 		}
 	}
 }
@@ -443,6 +599,10 @@ func (c *trainController) ensureAllocLocked(seg *trainSegScript) {
 }
 
 func (c *trainController) applyLocked(seg *trainSegScript, outcome trainOutcome, attempt int) {
+	if attempt > 1 {
+		seg.retryAccepted = false
+		seg.retryAcceptedSeq = -1
+	}
 	c.ensureAllocLocked(seg)
 	now := time.Now().UTC()
 	completed := outcome.Kind == trainLand || outcome.Kind == trainFail
@@ -637,12 +797,13 @@ func (c *trainController) seed(seed trainSeed) int64 {
 	c.mu.Lock()
 	c.startLocked()
 	seg := &trainSegScript{
-		branch:  seed.Branch,
-		base:    seed.Base,
-		head:    seed.Head,
-		seeded:  true,
-		attempt: 1,
-		applied: true,
+		branch:           seed.Branch,
+		base:             seed.Base,
+		head:             seed.Head,
+		seeded:           true,
+		attempt:          1,
+		applied:          true,
+		retryAcceptedSeq: -1,
 	}
 	if state != "accepted" {
 		c.applyLocked(seg, outcome, 1)
