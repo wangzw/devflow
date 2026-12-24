@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	speedlog "github.com/vislake/speed/pkg/log"
+	"github.com/vislake/speed/pkg/mcp"
 
 	"github.com/wangzw/devflow/internal/apperr"
 )
@@ -68,6 +69,10 @@ func (s *service) middleware(logger *slog.Logger) speedhttp.Middleware {
 			key := sessionKeyFromHeader(c.GetHeader(sessionHeader))
 			ctx, call := withCall(c.Request.Context(), key)
 			c.Request = c.Request.WithContext(ctx)
+			if _, ok := mcp.GuardCheckOf(c.Request.Context()); ok {
+				c.Next()
+				return
+			}
 			entry, _ := speedhttp.EntryOf(ctx)
 			if !entry.Derived {
 				c.Next()
