@@ -8,7 +8,7 @@ import (
 
 var (
 	_ notify.AnomalyStates = (*service)(nil)
-	_ notify.AnomalyStates = (Service)(nil)
+	_ notify.AnomalyStates = Service(nil)
 )
 
 func (s *service) Closed(tx *gorm.DB, ids []int64) ([]int64, error) {

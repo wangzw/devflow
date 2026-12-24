@@ -144,17 +144,17 @@ func TestClosedUsesCallerTransaction(t *testing.T) {
 			return err
 		}
 		createdID = int64(row.ID)
-		var err error
-		beforeClear, err = s.Closed(tx, []int64{createdID})
-		if err != nil {
-			return err
+		var closedErr error
+		beforeClear, closedErr = s.Closed(tx, []int64{createdID})
+		if closedErr != nil {
+			return closedErr
 		}
 		if err := tx.Model(&anomalyRow{}).Where("id = ?", createdID).Update("cleared_at", now).Error; err != nil {
 			return err
 		}
-		afterClear, err = s.Closed(tx, []int64{createdID})
-		if err != nil {
-			return err
+		afterClear, closedErr = s.Closed(tx, []int64{createdID})
+		if closedErr != nil {
+			return closedErr
 		}
 		return rollback
 	})
