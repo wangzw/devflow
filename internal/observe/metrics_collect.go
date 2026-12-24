@@ -41,6 +41,8 @@ const (
 	metricsNameGitHubRequest     = "devflow_github_request_duration_seconds"
 	metricsNameTickDuration      = "devflow_tick_duration_seconds"
 
+	metricsNameNotificationDelivery = "devflow_notification_delivery_seconds"
+
 	metricsReportHistogramLimit    = "1000"
 	metricsCollectFailedLogMessage = "observe.metrics_collect_failed"
 )
@@ -777,7 +779,8 @@ func metricsValidateProcessHistogram(def metrics.MetricDefinition, labels map[st
 
 func metricsIsProcessHistogram(name string) bool {
 	switch name {
-	case metricsNameOperationDuration, metricsNameEventsWait, metricsNameGitHubRequest, metricsNameTickDuration:
+	case metricsNameOperationDuration, metricsNameEventsWait, metricsNameGitHubRequest,
+		metricsNameTickDuration, metricsNameNotificationDelivery:
 		return true
 	default:
 		return false
