@@ -382,12 +382,12 @@ func TestObserveReportMetricsProcessHistograms(t *testing.T) {
 	f := startObserveMetricsFixture(t, nil)
 	f.Get(f.A.Name, observeL2ReportPath).RequireOK(t)
 
-	baseline := f.H.Clock().Waiters()
+	baseline := observeL2ClockWaiters(f.H.Clock(), 2*time.Second)
 	results := observeL2AsyncGet(f.HTTP, f.A.Name, observeL2ChangesTargetPath(observeL2TargetMain),
 		observeL2WithQuery("cursor", "0"),
 		observeL2WithQuery("wait", "2"),
 		observeL2WithAccept(observeL2AcceptMediaType))
-	observeL2WaitForClockWaiter(t, f.H, baseline)
+	observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 	select {
 	case result := <-results:
 		t.Fatalf("observe l2: changes long poll returned before clock advance: resp=%+v err=%v", result.Resp, result.Err)

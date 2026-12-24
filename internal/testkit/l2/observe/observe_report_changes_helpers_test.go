@@ -192,18 +192,47 @@ func observeL2AwaitResult(t testing.TB, results <-chan observeL2AsyncResult, wha
 	}
 }
 
-func observeL2WaitForClockWaiter(t testing.TB, h *testkit.Harness, baseline int) {
+type observeL2ClockWaiterBaseline struct {
+	wait       time.Duration
+	deadline   time.Time
+	byDuration int
+	byDeadline int
+}
+
+func observeL2ClockWaiters(clock *testkit.ManualClock, wait time.Duration) observeL2ClockWaiterBaseline {
+	deadline := clock.Now().Add(wait)
+	return observeL2ClockWaiterBaseline{
+		wait:       wait,
+		deadline:   deadline,
+		byDuration: clock.WaitersFor(wait),
+		byDeadline: clock.WaitersAt(deadline),
+	}
+}
+
+func (b observeL2ClockWaiterBaseline) ready(clock *testkit.ManualClock) bool {
+	return clock.WaitersFor(b.wait) > b.byDuration &&
+		clock.WaitersAt(b.deadline) > b.byDeadline
+}
+
+func observeL2WaitForClockWaiter(t testing.TB, clock *testkit.ManualClock, baseline observeL2ClockWaiterBaseline) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	timeout := time.NewTimer(10 * time.Second)
+	defer timeout.Stop()
 	for {
-		if h.Clock().Waiters() > baseline {
+		changed := clock.Changed()
+		if baseline.ready(clock) {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("observe l2: timed out waiting for a clock waiter to appear (baseline %d, now %d)",
-				baseline, h.Clock().Waiters())
+		select {
+		case <-changed:
+		case <-timeout.C:
+			t.Fatalf(
+				"observe l2: timed out waiting for clock waiter for %s at %s (baseline by duration %d, by deadline %d; now by duration %d, by deadline %d)",
+				baseline.wait, baseline.deadline.Format(time.RFC3339Nano),
+				baseline.byDuration, baseline.byDeadline,
+				clock.WaitersFor(baseline.wait), clock.WaitersAt(baseline.deadline),
+			)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 

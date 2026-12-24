@@ -389,9 +389,9 @@ func TestObserveIsolationCancellationAndTimeouts(t *testing.T) {
 	}
 
 	cancelCtx, cancel := context.WithCancel(context.Background())
-	baseline := f.H.Clock().Waiters()
+	baseline := observeL2ClockWaiters(f.H.Clock(), 30*time.Second)
 	results := observeL2AsyncGet(f.HTTP, f.A.Name, targetPath, longPoll(cancelCtx, 0, "30")...)
-	observeL2WaitForClockWaiter(t, f.H, baseline)
+	observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 	cancel()
 	result := observeL2AwaitResult(t, results, "canceled long poll")
 	if result.Resp != nil || result.Err == nil || !errors.Is(result.Err, context.Canceled) {
@@ -413,9 +413,9 @@ func TestObserveIsolationCancellationAndTimeouts(t *testing.T) {
 
 	timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancelTimeout()
-	baseline = f.H.Clock().Waiters()
+	baseline = observeL2ClockWaiters(f.H.Clock(), 30*time.Second)
 	results = observeL2AsyncGet(f.HTTP, f.A.Name, targetPath, longPoll(timeoutCtx, 0, "30")...)
-	observeL2WaitForClockWaiter(t, f.H, baseline)
+	observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 	timeoutStarted := time.Now()
 	result = observeL2AwaitResult(t, results, "timed out long poll")
 	if result.Resp != nil || result.Err == nil || !errors.Is(result.Err, context.DeadlineExceeded) {
@@ -440,10 +440,10 @@ func TestObserveIsolationCancellationAndTimeouts(t *testing.T) {
 		Body:     `{"message":"Bad credentials"}`,
 		Times:    1,
 	})
-	baseline = f.H.Clock().Waiters()
+	baseline = observeL2ClockWaiters(f.H.Clock(), 30*time.Second)
 	results = observeL2AsyncGet(f.HTTP, f.A.Name, targetPath,
 		longPoll(context.Background(), 0, "30")...)
-	observeL2WaitForClockWaiter(t, f.H, baseline)
+	observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 	f.H.Clock().Advance(10 * time.Second)
 	select {
 	case early := <-results:
@@ -468,10 +468,10 @@ func TestObserveIsolationCancellationAndTimeouts(t *testing.T) {
 	f.H.WaitTrainIdle()
 	newLatest := page.NextCursor
 
-	baseline = f.H.Clock().Waiters()
+	baseline = observeL2ClockWaiters(f.H.Clock(), 30*time.Second)
 	results = observeL2AsyncGet(f.HTTP, f.A.Name, targetPath,
 		longPoll(context.Background(), newLatest, "30")...)
-	observeL2WaitForClockWaiter(t, f.H, baseline)
+	observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 	f.H.Clock().Advance(29 * time.Second)
 	select {
 	case early := <-results:

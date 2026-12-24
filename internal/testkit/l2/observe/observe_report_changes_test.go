@@ -801,12 +801,12 @@ func TestObserveChangesContract(t *testing.T) {
 	})
 
 	t.Run("long_poll_timeout_empty_page", func(t *testing.T) {
-		baseline := f.H.Clock().Waiters()
+		baseline := observeL2ClockWaiters(f.H.Clock(), 2*time.Second)
 		results := observeL2AsyncGet(f.HTTP, f.A.Name, targetPath,
 			cursorQuery(latest),
 			observeL2WithQuery("wait", "2"),
 			observeL2WithAccept(observeL2AcceptMediaType))
-		observeL2WaitForClockWaiter(t, f.H, baseline)
+		observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 		select {
 		case result := <-results:
 			t.Fatalf("observe l2: long poll returned before timer elapsed: resp=%+v err=%v", result.Resp, result.Err)
@@ -828,12 +828,12 @@ func TestObserveChangesContract(t *testing.T) {
 	})
 
 	t.Run("long_poll_wakeup_and_cancel", func(t *testing.T) {
-		baseline := f.H.Clock().Waiters()
+		baseline := observeL2ClockWaiters(f.H.Clock(), 5*time.Second)
 		results := observeL2AsyncGet(f.HTTP, f.A.Name, targetPath,
 			cursorQuery(latest),
 			observeL2WithQuery("wait", "5"),
 			observeL2WithAccept(observeL2AcceptMediaType))
-		observeL2WaitForClockWaiter(t, f.H, baseline)
+		observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 		pause := f.Post(f.A.Name, observeL2TrainTargetAPIPath(observeL2TargetMain, "/pause"),
 			map[string]any{"reason": "hold changes", "requested_by": "observe-l2"},
 			observeL2WithContentType("application/json"))
@@ -864,7 +864,7 @@ func TestObserveChangesContract(t *testing.T) {
 		}
 		observeL2RequireChangeCursorHeader(t, result.Resp, page)
 
-		baseline = f.H.Clock().Waiters()
+		baseline = observeL2ClockWaiters(f.H.Clock(), 5*time.Second)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		cancelResults := observeL2AsyncGet(f.HTTP, f.A.Name, targetPath,
@@ -872,7 +872,7 @@ func TestObserveChangesContract(t *testing.T) {
 			observeL2WithQuery("wait", "5"),
 			observeL2WithAccept(observeL2AcceptMediaType),
 			observeL2WithContext(ctx))
-		observeL2WaitForClockWaiter(t, f.H, baseline)
+		observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 		cancel()
 		canceled := observeL2AwaitResult(t, cancelResults, "canceled long poll")
 		if canceled.Err == nil {
