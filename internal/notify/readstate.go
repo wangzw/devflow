@@ -56,8 +56,8 @@ func readNotifyReads(tx *gorm.DB) (map[session.SessionID]time.Time, error) {
 	return reads, nil
 }
 
-// wakeOf computes the wake state of s from its saved read state. It is a
-// placeholder until wake tracking lands and always reports WakeNone.
-func (m *module) wakeOf(_ session.Session, _ *time.Time) Wake {
-	return WakeNone
+// wakeOf computes the current wake state of s from its saved address and the
+// in-memory peers and wake confirmation state.
+func (m *module) wakeOf(s session.Session, _ *time.Time) Wake {
+	return m.wakeStatus(s.ID, s.PeersAddress)
 }
