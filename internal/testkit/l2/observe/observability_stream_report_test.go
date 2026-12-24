@@ -11,6 +11,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
 // TestObservabilityEventsIncrementalPagination drives real train events and
@@ -220,12 +221,12 @@ func TestObservabilityEventsLongPoll(t *testing.T) {
 	})
 
 	targetPath := observeL2ChangesTargetPath(observeL2TargetMain)
-	baseline := f.H.Clock().Waiters()
+	baseline := observeL2ClockWaiters(f.H.Clock(), 30*time.Second)
 	results := observeL2AsyncGet(f.HTTP, f.A.Name, targetPath,
 		observeL2WithQuery("cursor", strconv.FormatInt(latest, 10)),
 		observeL2WithQuery("wait", "30"),
 		observeL2WithAccept(observeL2AcceptMediaType))
-	observeL2WaitForClockWaiter(t, f.H, baseline)
+	observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 	select {
 	case result := <-results:
 		t.Fatalf("observe l2: long poll returned before any event or clock advance: %+v %v", result.Resp, result.Err)
@@ -269,12 +270,12 @@ func TestObservabilityEventsLongPoll(t *testing.T) {
 	}
 	newLatest := page.NextCursor
 
-	baseline = f.H.Clock().Waiters()
+	baseline = observeL2ClockWaiters(f.H.Clock(), 30*time.Second)
 	results = observeL2AsyncGet(f.HTTP, f.A.Name, targetPath,
 		observeL2WithQuery("cursor", strconv.FormatInt(newLatest, 10)),
 		observeL2WithQuery("wait", "30"),
 		observeL2WithAccept(observeL2AcceptMediaType))
-	observeL2WaitForClockWaiter(t, f.H, baseline)
+	observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
 	select {
 	case early := <-results:
 		t.Fatalf("observe l2: empty long poll returned immediately: %+v %v", early.Resp, early.Err)
@@ -304,6 +305,68 @@ func TestObservabilityEventsLongPoll(t *testing.T) {
 	if advanced := f.H.Clock().Now().UTC().Sub(before); advanced != 30*time.Second {
 		t.Errorf("observe l2: timeout completed after advancing %s, want exactly 30s", advanced)
 	}
+}
+
+// TestObservabilityEventsLongPollWaitsForOwnTimer covers the race where an
+// unrelated fake-clock waiter registers after baseline before the long-poll
+// handler registers its own 30-second timer.
+func TestObservabilityEventsLongPollWaitsForOwnTimer(t *testing.T) {
+	t.Run("ignores unrelated waiter after baseline", func(t *testing.T) {
+		start := time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)
+		clk := testclock.New(start)
+		baseline := observeL2ClockWaiters(clk, 30*time.Second)
+		clk.After(20 * time.Second)
+		if baseline.ready(clk) {
+			t.Fatal("unrelated 20s waiter satisfied the 30s long-poll baseline")
+		}
+
+		shifted := testclock.New(start)
+		shiftedBaseline := observeL2ClockWaiters(shifted, 30*time.Second)
+		shifted.Advance(5 * time.Second)
+		shifted.After(30 * time.Second)
+		if shiftedBaseline.ready(shifted) {
+			t.Fatal("30s waiter at a different deadline satisfied the baseline")
+		}
+
+		clk.After(30 * time.Second)
+		if !baseline.ready(clk) {
+			t.Fatal("30s long-poll waiter did not satisfy the baseline")
+		}
+	})
+
+	t.Run("empty long poll advances only after its own timer", func(t *testing.T) {
+		f := startObserveL2Fixture(t)
+		view, _ := observabilityTrainView(t, f, f.A.Name, observeL2TargetMain)
+		latest := observeViewsInt(t, view, "cursor")
+		targetPath := observeL2ChangesTargetPath(observeL2TargetMain)
+		baseline := observeL2ClockWaiters(f.H.Clock(), 30*time.Second)
+		_ = f.H.Clock().After(20 * time.Second)
+		results := observeL2AsyncGet(f.HTTP, f.A.Name, targetPath,
+			observeL2WithQuery("cursor", strconv.FormatInt(latest, 10)),
+			observeL2WithQuery("wait", "30"),
+			observeL2WithAccept(observeL2AcceptMediaType))
+		observeL2WaitForClockWaiter(t, f.H.Clock(), baseline)
+		if got := f.H.Clock().WaitersFor(30 * time.Second); got <= baseline.byDuration {
+			t.Fatalf("observe l2: long poll 30s waiters = %d, want more than baseline %d", got, baseline.byDuration)
+		}
+		f.H.Clock().Advance(29 * time.Second)
+		select {
+		case early := <-results:
+			t.Fatalf("observe l2: empty long poll returned before 30s: %+v %v", early.Resp, early.Err)
+		default:
+		}
+		f.H.Clock().Advance(time.Second)
+		result := observeL2AwaitResult(t, results, "long poll 30 second timeout")
+		if result.Err != nil {
+			t.Fatalf("observe l2: long poll timeout request: %v", result.Err)
+		}
+		requireObserveSuccessHeaders(t, result.Resp, observeL2ChangesSchema)
+		page := observeL2DecodeChangePage(t, result.Resp)
+		observeL2RequireChangeCursorHeader(t, result.Resp, page)
+		if page.Cursor != latest || page.NextCursor != latest || page.HasMore || len(page.Events) != 0 {
+			t.Errorf("observe l2: timeout page = %+v, want empty page at %d", page, latest)
+		}
+	})
 }
 
 // TestObservabilityEventsPageBudget generates large failure events through
