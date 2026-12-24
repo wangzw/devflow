@@ -965,6 +965,21 @@ func seedShelvedChanges(t *testing.T, h *testkit.Harness, rows ...notify.Shelved
 	}
 }
 
+// setShelvedFirstFailedAt moves a shelved row's first failure time to exercise
+// expiry without stepping the manual clock through every retry hour.
+func setShelvedFirstFailedAt(t *testing.T, h *testkit.Harness, source string, seq int64, at time.Time) {
+	t.Helper()
+	err := dbtx.Write(t.Context(), h.DB(), func(tx *gorm.DB) error {
+		return tx.Exec(
+			`UPDATE notify_shelved SET first_failed_at = ? WHERE stream = ? AND seq = ?`,
+			at, source, seq,
+		).Error
+	})
+	if err != nil {
+		t.Fatalf("updating first_failed_at for %s/%d: %v", source, seq, err)
+	}
+}
+
 // readServiceLogRecords parses the JSON lines currently written to the
 // service log.
 func readServiceLogRecords(t *testing.T, h *testkit.Harness) []map[string]any {

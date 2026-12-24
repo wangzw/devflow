@@ -124,7 +124,9 @@ func TestNotifyShelvingDelayedAndAnomaly(t *testing.T) {
 	if len(anomaly.Recipients) != 1 || anomaly.Recipients[0] != "architect-a" {
 		t.Fatalf("anomaly recipients = %v, want [architect-a]", anomaly.Recipients)
 	}
-	assertTextContains(t, testkit.Notification{Number: 0, Event: anomaly.Kind, Text: anomaly.Text}, project, "2", "ledger")
+	assertTextContains(t, testkit.Notification{Number: 0, Event: anomaly.Kind, Text: anomaly.Text},
+		fmt.Sprintf("%s: 2 shelved notification changes from ledger", project),
+		"latest error: "+errBlockedWrite.Error())
 
 	architectBefore := scene.Received(t, h, architect, 0)
 	if len(architectBefore) != 1 {
@@ -393,6 +395,137 @@ func TestNotifyShelvingTransitionsAndFaults(t *testing.T) {
 		h.Restart(testkit.WithPlugins())
 		if got := scene.Received(t, h, engineer, notice.Number); len(got) != 0 {
 			t.Fatalf("engineer received %s after restart, want none", describeNotifications(got))
+		}
+	})
+
+	t.Run("partial retry success keeps anomaly until remaining row drops", func(t *testing.T) {
+		notifyBlocker := newNotificationEventBlocker(recipients.EventUnitLanded)
+		remainingBlocker := &writeBlocker{match: func(query string, args []any) bool {
+			if writtenSQLTable(query) != "notifications" {
+				return false
+			}
+			for _, arg := range args {
+				if text, ok := arg.(string); ok && strings.Contains(text, "Partial retry remaining") {
+					return true
+				}
+			}
+			return false
+		}}
+		h := shelvingHarness(t, 5*time.Minute,
+			testkit.WithPlugins(notifyBlocker.Plugin(), remainingBlocker.Plugin()))
+		architect, engineer := newSessions(t, h)
+		taskID, _ := scene.Task(t, h, project, architect, "Partial retry task")
+		_ = boardedUnit(t, h, architect, engineer, taskID, "Partial retry keeper")
+		firstUnit := boardedUnit(t, h, architect, engineer, taskID, "Partial retry first")
+		h.Settle()
+
+		notifyBlocker.Arm()
+		firstUnit.To(ledger.EventLanded)
+		if !notifyBlocker.Fired() {
+			t.Fatalf("unit-landed blocker did not fire for the first unit")
+		}
+		h.Elapse(15 * time.Minute)
+		rows := readShelvedChanges(t, h)
+		if len(rows) != 1 {
+			t.Fatalf("shelved rows after first unit = %+v, want one row", rows)
+		}
+		firstRow := rows[0]
+
+		remainingUnit := boardedUnit(t, h, architect, engineer, taskID, "Partial retry remaining")
+		notifyBlocker.Arm()
+		remainingUnit.To(ledger.EventLanded)
+		if !notifyBlocker.Fired() {
+			t.Fatalf("unit-landed blocker did not fire for the remaining unit")
+		}
+		h.Elapse(15 * time.Minute)
+		h.Elapse(5 * time.Minute)
+		rows = readShelvedChanges(t, h)
+		if len(rows) != 2 {
+			t.Fatalf("shelved rows after second unit = %+v, want two rows", rows)
+		}
+		if rows[0].Source != "ledger" || rows[1].Source != "ledger" || rows[0].Seq != firstRow.Seq || rows[1].Seq <= rows[0].Seq {
+			t.Fatalf("shelved rows = %+v, want two ordered ledger rows after %d", rows, firstRow.Seq)
+		}
+		remainingRow := rows[1]
+
+		anomalies := scene.Anomalies(t, architect, project)
+		if len(anomalies) != 1 || anomalies[0].Kind != "notification-shelved" {
+			t.Fatalf("anomalies before partial retry = %+v, want one notification-shelved", anomalies)
+		}
+		anomaly := anomalies[0]
+		architectBefore := scene.Received(t, h, architect, 0)
+		if len(architectBefore) != 1 || architectBefore[0].Event != recipients.EventAnomaly {
+			t.Fatalf("architect received %s before partial retry, want one anomaly notice", describeNotifications(architectBefore))
+		}
+		anomalyNotice := architectBefore[0]
+		if got := scene.Received(t, h, engineer, 0); len(got) != 0 {
+			t.Fatalf("engineer received %s before partial retry, want none", describeNotifications(got))
+		}
+
+		notifyBlocker.Disarm()
+		remainingBlocker.Arm()
+		h.Elapse(time.Hour)
+		rows = readShelvedChanges(t, h)
+		if len(rows) != 1 || rows[0].Source != remainingRow.Source || rows[0].Seq != remainingRow.Seq {
+			t.Fatalf("shelved rows after partial retry = %+v, want remaining row %s/%d", rows, remainingRow.Source, remainingRow.Seq)
+		}
+		if rows[0].Attempts <= remainingRow.Attempts || !strings.Contains(rows[0].LastError, errBlockedWrite.Error()) {
+			t.Fatalf("remaining row after partial retry = %+v, want attempts greater than %d and last error containing %q",
+				rows[0], remainingRow.Attempts, errBlockedWrite.Error())
+		}
+		if !remainingBlocker.Fired() {
+			t.Fatalf("remaining notification blocker did not fire during partial retry")
+		}
+		received := scene.Received(t, h, engineer, 0)
+		if len(received) != 1 || received[0].Event != recipients.EventUnitLanded || received[0].Item == nil || fmt.Sprint(received[0].Item.ID) != firstUnit.ID {
+			t.Fatalf("engineer received %s after partial retry, want only delayed unit-landed for item %s", describeNotifications(received), firstUnit.ID)
+		}
+		assertRecipients(t, received[0], "engineer-1")
+		assertDelayed(t, received[0], true)
+		if got := scene.Received(t, h, architect, anomalyNotice.Number); len(got) != 0 {
+			t.Fatalf("architect received %s after partial retry, want no new anomaly notice", describeNotifications(got))
+		}
+		stillAnomalies := scene.Anomalies(t, architect, project)
+		if len(stillAnomalies) != 1 || stillAnomalies[0].ID != anomaly.ID || stillAnomalies[0].Kind != "notification-shelved" {
+			t.Fatalf("anomalies after partial retry = %+v, want retained anomaly %d", stillAnomalies, anomaly.ID)
+		}
+
+		triggersBeforeDrop := remainingBlocker.TriggerCount()
+		setShelvedFirstFailedAt(t, h, remainingRow.Source, remainingRow.Seq, h.Clock().Now().Add(-8*24*time.Hour))
+		h.Elapse(time.Hour)
+		if rows := readShelvedChanges(t, h); len(rows) != 0 {
+			t.Fatalf("shelved rows after remaining row expiry = %+v, want none", rows)
+		}
+		if got := remainingBlocker.TriggerCount(); got != triggersBeforeDrop+1 {
+			t.Fatalf("remaining blocker triggers after expiry retry = %d, want %d", got, triggersBeforeDrop+1)
+		}
+		if got := scene.Anomalies(t, architect, project); len(got) != 0 {
+			t.Fatalf("anomalies after remaining row expiry = %+v, want none", got)
+		}
+		architectAll := scene.Received(t, h, architect, 0)
+		if len(architectAll) != 1 || architectAll[0].Event != recipients.EventAnomaly {
+			t.Fatalf("architect received %s after remaining row expiry, want only the anomaly notice", describeNotifications(architectAll))
+		}
+		engineerAll := scene.Received(t, h, engineer, 0)
+		if len(engineerAll) != 1 || engineerAll[0].Event != recipients.EventUnitLanded || engineerAll[0].Item == nil || fmt.Sprint(engineerAll[0].Item.ID) != firstUnit.ID {
+			t.Fatalf("engineer received %s after remaining row expiry, want only the first delayed unit-landed notice", describeNotifications(engineerAll))
+		}
+		drops := 0
+		for _, record := range readServiceLogRecords(t, h) {
+			if record["msg"] != "notify: dropped shelved change after 7 days" {
+				continue
+			}
+			drops++
+			if fmt.Sprint(record["stream"]) != remainingRow.Source || fmt.Sprint(record["seq"]) != fmt.Sprint(remainingRow.Seq) ||
+				fmt.Sprint(record["project"]) != fmt.Sprint(remainingRow.Project) {
+				t.Errorf("drop log = %v, want remaining row %s/%d project %d", record, remainingRow.Source, remainingRow.Seq, remainingRow.Project)
+			}
+			if errText, _ := record["error"].(string); !strings.Contains(errText, errBlockedWrite.Error()) {
+				t.Errorf("drop log error = %v, want it to contain %q", record["error"], errBlockedWrite.Error())
+			}
+		}
+		if drops != 1 {
+			t.Fatalf("drop log records = %d, want 1", drops)
 		}
 	})
 

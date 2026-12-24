@@ -345,7 +345,7 @@ func TestNotifyIssueCommentsBeforeShelving(t *testing.T) {
 		}
 	})
 
-	t.Run("shelved comment is excluded and retried by registration state", func(t *testing.T) {
+	t.Run("shelved comment is excluded and retried once registered", func(t *testing.T) {
 		blocker := newNotificationEventBlocker(recipients.EventIssueComment)
 		h := startHarnessUpTo(t, notify.ModuleName, testkit.WithPlugins(blocker.Plugin()))
 		architect, engineer := newSessions(t, h)
