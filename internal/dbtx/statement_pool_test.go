@@ -304,10 +304,10 @@ func TestReadSchemaTrackerConnector(t *testing.T) {
 	if _, ok := any(tracker).(interface{ IsWriteTransaction() bool }); ok {
 		t.Error("readSchemaTracker implements IsWriteTransaction, want no write-transaction marker")
 	}
-	if err := tracker.Commit(); err != nil {
+	if err = tracker.Commit(); err != nil {
 		t.Errorf("Commit error = %v, want nil", err)
 	}
-	if err := tracker.Rollback(); err != nil {
+	if err = tracker.Rollback(); err != nil {
 		t.Errorf("Rollback error = %v, want nil", err)
 	}
 	if inner.commits != 1 || inner.rollbacks != 1 {
