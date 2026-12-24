@@ -38,6 +38,10 @@ type fakePeers struct {
 	sendCalls     int
 	topicCalls    int
 	registeredReq int
+	listCtxs      []context.Context
+	sendCtxs      []context.Context
+	membersHook   func()
+	sendHook      func()
 }
 
 var _ peers.Service = (*fakePeers)(nil)
@@ -133,8 +137,15 @@ func (p *fakePeers) Members(ctx context.Context) ([]string, error) {
 		return nil, ctx.Err()
 	}
 	p.mu.Lock()
+	hook := p.membersHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.membersCalls++
+	p.listCtxs = append(p.listCtxs, ctx)
 	p.listed = append(p.listed, p.clk.Now())
 	if p.membersErr != nil {
 		return nil, p.membersErr
@@ -147,8 +158,15 @@ func (p *fakePeers) Send(ctx context.Context, address, text string) error {
 		return ctx.Err()
 	}
 	p.mu.Lock()
+	hook := p.sendHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.sendCalls++
+	p.sendCtxs = append(p.sendCtxs, ctx)
 	err := p.sendErr
 	if mapped, ok := p.failSend[address]; ok {
 		err = mapped
@@ -195,6 +213,30 @@ func (p *fakePeers) OnRegisteredCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.callbacks)
+}
+
+func (p *fakePeers) MembersContexts() []context.Context {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.listCtxs)
+}
+
+func (p *fakePeers) SendContexts() []context.Context {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sendCtxs)
+}
+
+func (p *fakePeers) setMembersHook(hook func()) {
+	p.mu.Lock()
+	p.membersHook = hook
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) setSendHook(hook func()) {
+	p.mu.Lock()
+	p.sendHook = hook
+	p.mu.Unlock()
 }
 
 func cloneWakeSignals(signals map[session.SessionID]int64) map[session.SessionID]int64 {
