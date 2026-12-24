@@ -479,6 +479,8 @@ Dashboard 的每个夹具里，每个会话都有 `unread`、`oldest_unread_at` 
 
 Dashboard 页面的测试按断言的种类分开放：必需检查里只放确定的量，例如每轮刷新和每次操作的渲染次数、模型重建次数、画出的节点数和大数据量下各列表的行数，用来防止退化；按挂钟时间判断的门槛，例如压测数据下一段时间里长任务的合计和单个上限，单次展开、翻页或切换语言的长任务上限，只放在 `make perf` 和手动触发的 `perf` workflow 里，不进必需检查。Dashboard 各视图在压测数据下的这些门槛写在 `internal/dashboard` 里带 `perf` 构建标签的测试文件中，由 `make perf` 运行；必需检查不运行它们，只由 `check-go-static` 的 `go vet -tags perf ./internal/dashboard` 编译，免得它们过时。
 
+回放页面在浏览器里的非功能需求（REQ-replay-031 至 REQ-replay-034）分两处测试，测试用的数据由测试按需求里写的压测数据规模生成。画完的用时和画完之后单个任务的用时，与接口的性能测试一样，由 `make perf` 和手动触发的 `perf` workflow 测量，与需求里的数比较，不在必需检查里：实际耗时的断言放在必需检查里会时而通过、时而失败，给合并列车留下隐患。`perf` workflow 运行在需求写明的 CI 规格的机器上，`make perf` 测的是运行它的那台机器。必需检查里的页面测试和 L2 页面测试在同样的规模下做确定性的断言，防止退化，断言的是画出来的行数不超过各自的上限、页面高度不变、事件的时刻只解析一次（数解析的次数），以及一次操作引起的渲染次数：展开、再展开一页、筛选和切换语言各引起 1 次渲染，拖动播放头和播放时不重画各行，只更新播放头和行首的文字。
+
 查询的测量由 `make perf` 运行，不在必需检查里；GitHub 上用手动触发的 `perf` workflow。造账的代码在必需检查里用小的规模、不带竞态检测运行，`Measure` 的自测带竞态运行，免得它们过时。`make perf` 的测试超时是 45 分钟，`perf` workflow 的 job 超时是 60 分钟；同一性能包里为后续测量的完整造账共用这个上限。造账结束时记录装配全部模块后第一次 `Settle` 的用时，也就是首次核对整本账的用时。
 
 必需检查按慢速 runner 估算，最慢的 L3 分片预期约 7.6 分钟，L2 的 `internal/testkit/l2/train` 包预期约 7.3 分钟，距 10 分钟上限至少约 2.4 分钟余量；这是 WI1 量到并发合并段排队之后选定的 Option 3 布局。L3 和 dashboard 的分片、整个 L2 train 包、其余 L2 包以及 `go-test-services` 都用 Go 的 `-timeout 8m` 和 job 的 `timeout-minutes: 10`；`go-test-ledger` 用 Go 的 `-timeout 5m` 和 job 的 `timeout-minutes: 7`，预期约 260 至 288 秒。`internal/train` 包的 `go-test-train` 按慢速 runner 预期作业耗时约 5.0 至 5.3 分钟（观察到的包耗时 160 至 252 秒，加上 51 至 67 秒作业开销），保守上界不超过 6 分钟，用 Go 的 `-timeout 6m` 和 job 的 `timeout-minutes: 8`。`go-test-scenarios` 在慢速 runner 上观察到的作业耗时超过 7 分钟（单个包耗时最大约 6 分钟，加上编译和设置开销），保守上界不超过约 8 分钟，用 Go 的 `-timeout 8m` 和 job 的 `timeout-minutes: 10`。L3 的分片 job 先用 `go build -race -tags l3test` 构建 `cmd/devflow`，经 `DEVFLOW_L3_TEST_BINARY` 复用，不在各分片的测试超时里重复构建。单次 CI 的总上界不变：最慢子作业约 7.6 分钟加 `check`，平台排队前低于 10 分钟；必需检查的 job 超时不超过 10 分钟，不为迁就超过 10 分钟的 CI 放宽超时；显式设置了 Go 超时的目标（`-timeout 8m`、`-timeout 6m` 或 `-timeout 5m`）都让 Go 的超时短于所在 job 的超时，让卡住的包先由 Go 输出堆栈。
@@ -507,7 +509,7 @@ Dashboard 页面的测试按断言的种类分开放：必需检查里只放确�
 
 ### 覆盖映射
 
-下面的表是 devflow 需求的完整行为覆盖映射，每条需求恰好出现一次，写在主要覆盖它的测试上。测试按 L0/L1/L2/L3、评测、脚本测试和验收分层，列出真实的测试文件与测试名。检查、落地、观测、队列、target 和合并列车运行需求指向现有的 L1/L2/L3 测试、模块测试、Task 3 的 3.4 至 3.6、3.10 测试和 #420/#469 至 #471 的 observe/metrics 包测试；Dashboard 的数据接口测试保留，四视图页面、Trains 面板、语言和分页规则指向 #753–#758 的计划测试，计划文件名以实际落地为准；尚未实现的评测场景在表后的实现状态中明确标出。
+下面的表是 devflow 需求的完整行为覆盖映射，每条需求恰好出现一次，写在主要覆盖它的测试上。测试按 L0/L1/L2/L3、评测、脚本测试和验收分层，列出真实的测试文件与测试名。检查、落地、观测、队列、target 和合并列车运行需求指向现有的 L1/L2/L3 测试、模块测试、Task 3 的 3.4 至 3.6、3.10 测试和 #420/#469 至 #471 的 observe/metrics 包测试；Dashboard 的数据接口测试保留，四视图页面、Trains 面板、语言和分页规则指向 #753 到 #758 的计划测试，计划文件名以实际落地为准；回放的数据接口和遥测明细接口的测试保留，回放现行页面的页面测试保留到 #838 替换页面为止，回放页面改过的需求另由 #838 的计划测试核对，回放页面新增的功能需求和压测规模下的需求指向 #838 的计划测试，计划文件名以 #838 实际落地为准；尚未实现的评测场景在表后的实现状态中明确标出。
 
 | 测试 | 层 | 需求 |
 |---|---|---|
@@ -583,8 +585,11 @@ Dashboard 页面的测试按断言的种类分开放：必需检查里只放确�
 | Work Plan 视图、依赖步数和选择高亮（计划 `internal/dashboard/redesign_work_test.go`、`internal/testkit/l2/dashboard/redesign_work_test.go`，由 #755 落地） | L2 | REQ-dashboard-058 |
 | 界面语言切换、消息键和按语言格式化（计划 `internal/dashboard/redesign_i18n_test.go`、`internal/testkit/l2/dashboard/redesign_i18n_test.go`，由 #753 建立基础、各视图补充，#758 最终核对） | L2 | REQ-dashboard-059 |
 | 大数据量下各列表分页上限、排序与无分页规则（计划 `internal/dashboard/redesign_limits_test.go`、`internal/testkit/l2/dashboard/redesign_limits_test.go`，由 #753 共享分页组件、#754–#757 各视图补充，#758 最终核对） | L2 | REQ-dashboard-060 |
-| 回放的数据 | L2 | REQ-replay-002、REQ-replay-003、REQ-replay-009、REQ-replay-012、REQ-replay-013、REQ-replay-014、REQ-replay-016、REQ-replay-017、REQ-replay-018、REQ-replay-021 |
-| 回放的页面 | L2 | REQ-replay-001、REQ-replay-004、REQ-replay-005、REQ-replay-006、REQ-replay-007、REQ-replay-008、REQ-replay-010、REQ-replay-011、REQ-replay-015、REQ-replay-019、REQ-replay-020 |
+| 回放的数据（数据接口和遥测明细接口的测试保留，包括异常带着提出时的接收者和说明原因时记入账的决策 `dismiss_decision`、遥测明细接口只返回模型请求和工具调用且不含内容） | L2 | REQ-replay-002、REQ-replay-003、REQ-replay-009、REQ-replay-012、REQ-replay-013、REQ-replay-014、REQ-replay-021 |
+| 回放的页面（现行页面的页面测试保留到 #838 替换页面为止；播放器布局的回放页面的共用时间轴、单元行和 `No work phase in this range`、在时间线上定位、上一件和下一件按筛选跳并停下播放、经过的条数、忙闲按第 95 百分位分档、经过里异常的提出和消失按同一秒和同一组接收者合成、只有每日汇总的日子在 `Telemetry` 标签页显示的当天汇总、遥测明细的汇总、按工具名统计的次数、分批取和第一次读取失败时的重试、本机时区的时间段和只有一个项目时直接选中、页头，计划 `internal/dashboard/replay_shell_test.go`、`internal/dashboard/replay_app_test.go`、`internal/dashboard/replay_controls_test.go`、`internal/dashboard/replay_timeline_test.go`、`internal/dashboard/replay_model_test.go`、`internal/dashboard/replay_log_test.go`、`internal/dashboard/replay_player_test.go`、`internal/dashboard/replay_flow_test.go`、`internal/testkit/l2/dashboard/replay_page_test.go`，由 #838 落地） | L2 | REQ-replay-001、REQ-replay-004、REQ-replay-005、REQ-replay-006、REQ-replay-007、REQ-replay-008、REQ-replay-010、REQ-replay-011、REQ-replay-015、REQ-replay-016、REQ-replay-017、REQ-replay-018、REQ-replay-019、REQ-replay-020 |
+| 播放器布局的回放页面新增的行为：会话行的条数和排列、单元行与 `No work phase in this range` 的分页、按 issue 或标题的筛选和 `At the playhead`、标记的密度、丢弃的遥测合成一句、语言切换、决策的更正记录、经过的四个种类开关、遥测明细的 `Failures only`、右侧面板的 `Log` 和 `Telemetry` 标签页（计划 `internal/dashboard/replay_timeline_test.go`、`internal/dashboard/replay_model_test.go`、`internal/dashboard/replay_log_test.go`、`internal/dashboard/replay_app_test.go`、`internal/dashboard/replay_controls_test.go`、`internal/dashboard/replay_flow_test.go`、`internal/testkit/l2/dashboard/replay_page_test.go`，由 #838 落地） | L2 | REQ-replay-022、REQ-replay-023、REQ-replay-024、REQ-replay-025、REQ-replay-026、REQ-replay-027、REQ-replay-028、REQ-replay-029、REQ-replay-030、REQ-replay-035、REQ-replay-036、REQ-replay-037、REQ-replay-038 |
+| 播放器布局的回放页面在压测规模下的确定性断言：测试按压测数据的规模生成数据，断言画出来的行数不超过各自的上限、页面高度不变、事件的时刻只解析一次，以及一次操作引起的渲染次数（计划 `internal/dashboard/replay_player_test.go`、`internal/dashboard/replay_model_test.go`、`internal/dashboard/replay_log_test.go`，在必需检查里运行，由 #838 落地） | L2 | REQ-replay-031、REQ-replay-034 |
+| 播放器布局的回放页面在压测规模下的用时：画完的用时和画完之后单个任务的用时（计划 `internal/dashboard/replay_perf_test.go`，带 `perf` 构建标签，由 `make perf` 和手动触发的 `perf` workflow 运行，不在必需检查里，由 #838 落地） | L2 | REQ-replay-032、REQ-replay-033 |
 | 统计的数据 | L2 | REQ-stats-001、REQ-stats-002、REQ-stats-003、REQ-stats-004、REQ-stats-005、REQ-stats-006、REQ-stats-007、REQ-stats-008、REQ-stats-009、REQ-stats-010、REQ-stats-013 |
 | 单例、配置与监听 | L3 | REQ-operations-001、REQ-operations-013、REQ-operations-014、REQ-operations-030、REQ-operations-031 |
 | 没有 Broker 时的运行与重连，以及 `peers.topic` 内容不合格式或者丢失时换一个新话题（服务登记成功之后要求已经上报过地址的会话重新上报由 L1 的用例检查，真实 Broker 的部分另在验收层确认） | L3 | REQ-operations-032、REQ-operations-034、REQ-operations-036、REQ-notice-047 |
@@ -676,6 +681,7 @@ Dashboard 页面的测试按断言的种类分开放：必需检查里只放确�
 - 收到没有建模的请求时，`FakeGitHub` 先记录，由它登记的清理函数在测试结束时报告，因为处理请求的协程不能直接结束测试。
 - 测试失败时，`Harness` 输出最后的账、通知、异常和 `FakeGitHub` 的请求记录。
 - 时而通过、时而失败的测试按失败处理，不用重试掩盖。
+- 回放页面的页面测试要求控制台没有报错和警告，报错和警告指页面代码自己打印的，以及未捕获的异常。接口按设计返回 400、404 或 5xx 时，浏览器为这些预期失败的请求自己记下的网络日志不在其内：检查只排除这些请求的网络日志，其余的报错和警告仍使测试失败。
 
 ## 并发与事务边界
 
@@ -694,7 +700,8 @@ Dashboard 页面的测试按断言的种类分开放：必需检查里只放确�
 | 评测 | 已实现 | `internal/testkit/evals`、`internal/testkit/evals/scenarios` |
 | 验收 | 部分实现 | `tools/acceptance/records/2026-12-20.md`（跳过长时间等待和外部故障类检查，部分旅程和检查项未验证；清单中批准后上车的人工验收项尚未执行） |
 | 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
-| 回放的测试 | 已实现 | `internal/dashboard`、`internal/testkit/l2/dashboard`、`internal/testkit/scenarios/replayreads` |
+| 回放的测试（数据接口、遥测明细接口和现行页面；现行页面的页面测试保留到 #838 替换页面为止） | 已实现 | `internal/dashboard`、`internal/testkit/l2/dashboard`、`internal/testkit/scenarios/replayreads` |
+| 播放器布局的回放页面的测试，含压测规模下的确定性断言和用时测量（#838） | 未实现 | 计划 `internal/dashboard/replay_shell_test.go`、`internal/dashboard/replay_app_test.go`、`internal/dashboard/replay_controls_test.go`、`internal/dashboard/replay_timeline_test.go`、`internal/dashboard/replay_model_test.go`、`internal/dashboard/replay_log_test.go`、`internal/dashboard/replay_player_test.go`、`internal/dashboard/replay_flow_test.go`、`internal/testkit/l2/dashboard/replay_page_test.go`，以及 `make perf` 运行的 `internal/dashboard/replay_perf_test.go` |
 | Needs you 与 Agent anomalies 分区（旧首页，保留至 #758 切换前） | 已实现 | `internal/dashboard/homepage_anomalies_test.go`、`internal/dashboard/render_test.go`、`internal/dashboard/homepage_needs_tasks_test.go`、`internal/dashboard/homepage_shell_test.go`、`internal/dashboard/homepage_integration_test.go`、`internal/dashboard/webfs_test.go`、`internal/dashboard/app_test.go`、`internal/testkit/l2/dashboard/page_test.go`、`internal/testkit/l2/dashboard/waits_test.go`、`internal/testkit/l2/dashboard/telemetry_test.go` |
 | 默认折叠区块与单元卡片摘要的测试（旧首页，保留至 #758 切换前） | 已实现 | `internal/dashboard/homepage_needs_tasks_test.go`、`internal/dashboard/homepage_anomalies_test.go`、`internal/dashboard/homepage_units_test.go`、`internal/dashboard/homepage_lower_test.go`、`internal/dashboard/homepage_integration_test.go`、`internal/dashboard/homepage_shell_test.go`、`internal/dashboard/app_test.go`、`internal/dashboard/render_test.go`、`internal/dashboard/render_decisions_test.go`、`internal/dashboard/webfs_test.go`、`internal/testkit/l2/dashboard/page_test.go` |
 | Units 看板优先级、列折叠、Top blockers 与任务行 blocked 计数的测试（旧首页，保留至 #758 切换前） | 已实现 | `internal/dashboard/homepage_units_test.go`、`internal/dashboard/homepage_needs_tasks_test.go`、`internal/dashboard/homepage_shell_test.go`、`internal/dashboard/homepage_integration_test.go`、`internal/dashboard/app_test.go`、`internal/dashboard/render_test.go`、`internal/testkit/l2/dashboard/page_test.go` |
