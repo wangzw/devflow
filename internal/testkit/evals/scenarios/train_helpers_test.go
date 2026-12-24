@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/evals"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
@@ -1793,6 +1795,160 @@ func TestTrainControllerManualTick(t *testing.T) {
 				seg.retryAccepted, seg.retryAcceptedSeq, c.pendingRetries, len(c.queue))
 		}
 	})
+
+	t.Run("loop started before manual mode never polls or mutates", func(t *testing.T) {
+		seg := &trainSegScript{
+			id: 7, branch: "train/seg", head: "abc", attempt: 1,
+			hasOut: true, outcome: trainOutcome{Kind: trainLand},
+			due: time.Now().Add(-time.Second),
+		}
+		c := trainManualController(t, map[int64]*trainSegScript{7: seg}, nil)
+		c.cursor = 3
+		stop := make(chan struct{})
+		c.loopStop = stop
+		entered := make(chan struct{})
+		polled := make(chan struct{}, 1)
+		c.loopWait = func(stopCh <-chan struct{}) bool {
+			close(entered)
+			<-stopCh
+			return true
+		}
+		c.loopPoll = func() testkit.Result {
+			polled <- struct{}{}
+			return testkit.Result{Status: 200, Body: []byte(`{"events":[],"next_cursor":99,"has_more":false}`)}
+		}
+		done := make(chan struct{})
+		go func() {
+			c.loop(stop)
+			close(done)
+		}()
+		<-entered
+		c.setManual()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("loop did not exit after manual mode was requested")
+		}
+		select {
+		case <-polled:
+			t.Fatal("loop polled train.events after manual mode was requested")
+		default:
+		}
+		c.mu.Lock()
+		cursor := c.cursor
+		c.mu.Unlock()
+		if cursor != 3 || seg.applied {
+			t.Fatalf("loop mutated state after manual mode: cursor=%d want 3 applied=%v", cursor, seg.applied)
+		}
+	})
+
+	t.Run("concurrent manual ticks are serialized", func(t *testing.T) {
+		runTrainHelperScenario(t, func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			c := landTrainController(w)
+			c.setManual()
+			status := trainHelperStatus()
+			status["segments"] = []any{}
+			raw := trainHelperMarshal(t, status)
+			var (
+				guard               sync.Mutex
+				syncActive, syncMax int
+				callActive, callMax int
+				track               = func(active *int, max *int) {
+					*active++
+					if *active > *max {
+						*max = *active
+					}
+				}
+				untrack = func(active *int) { *active-- }
+			)
+			c.syncRound = func(string, string) {
+				guard.Lock()
+				track(&syncActive, &syncMax)
+				guard.Unlock()
+				time.Sleep(15 * time.Millisecond)
+				guard.Lock()
+				untrack(&syncActive)
+				guard.Unlock()
+			}
+			c.toolCaller = func(string, map[string]any) (json.RawMessage, error) {
+				guard.Lock()
+				track(&callActive, &callMax)
+				guard.Unlock()
+				time.Sleep(15 * time.Millisecond)
+				guard.Lock()
+				untrack(&callActive)
+				guard.Unlock()
+				return raw, nil
+			}
+			c.mu.Lock()
+			start := c.manualNow
+			c.mu.Unlock()
+			release := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-release
+				c.manualTick(w)
+			}()
+			go func() {
+				defer wg.Done()
+				<-release
+				c.manualProgress()
+			}()
+			close(release)
+			wg.Wait()
+			guard.Lock()
+			gotSyncMax, gotCallMax := syncMax, callMax
+			guard.Unlock()
+			if gotSyncMax != 1 {
+				t.Fatalf("max concurrent SyncTrain rounds = %d, want 1", gotSyncMax)
+			}
+			if gotCallMax != 1 {
+				t.Fatalf("max concurrent tool calls = %d, want 1", gotCallMax)
+			}
+			c.mu.Lock()
+			now := c.manualNow
+			c.mu.Unlock()
+			if want := start.Add(2 * trainManualTickStep); !now.Equal(want) {
+				t.Fatalf("virtual clock after concurrent ticks = %s, want %s", now, want)
+			}
+		})
+	})
+
+	t.Run("manual landSeed waits through manual state", func(t *testing.T) {
+		runTrainHelperScenario(t, func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			landRegister(w, "script-train-controller", "engineer-1")
+			c := landTrainController(w)
+			c.setManual()
+			segmentCalls := 0
+			callSession := fakeSessionTrainToolCall(c.session)
+			c.toolCaller = func(tool string, args map[string]any) (json.RawMessage, error) {
+				if tool == "train.segment" {
+					segmentCalls++
+				}
+				return callSession(tool, args)
+			}
+			base := w.Repo(evals.DefaultProject).RemoteHeads()["main"]
+			head := landCreateBranch(w, "train/main/manual-seed", "main", map[string]string{"manual-seed.txt": "manual seed\n"})
+			segID := landSeed(w, trainSeed{
+				Target:      "main",
+				Branch:      "train/main/manual-seed",
+				Base:        base,
+				Head:        head,
+				RequestedBy: w.Name("engineer-1"),
+				State:       "checking",
+			})
+			if segID <= 0 {
+				t.Fatalf("landSeed segment id = %d, want positive", segID)
+			}
+			if segmentCalls == 0 {
+				t.Fatal("manual landSeed did not poll train.segment through waitState")
+			}
+		})
+	})
 }
 
 func TestTrainControllerSyncWait(t *testing.T) {
@@ -1861,10 +2017,10 @@ func TestTrainControllerManualGate(t *testing.T) {
 	t.Run("not opted in preserves generic handlers", func(t *testing.T) {
 		c := trainManualController(t, nil, nil)
 		var custom, notify int
-		gate := c.manualGate(map[string]func(*evals.World){
+		gate := c.manualGate(NewToolGate(map[string]func(*evals.World){
 			"notify.events": func(*evals.World) { notify++ },
 			"custom.tool":   func(*evals.World) { custom++ },
-		})
+		}))
 		gate(&evals.World{}, "tool:notify.events")
 		gate(&evals.World{}, "tool:custom.tool")
 		gate(&evals.World{}, "tool:unlisted")
@@ -1881,10 +2037,10 @@ func TestTrainControllerManualGate(t *testing.T) {
 		c.setManual()
 		start := c.manualNow
 		var custom int
-		gate := c.manualGate(map[string]func(*evals.World){
+		gate := c.manualGate(NewToolGate(map[string]func(*evals.World){
 			"train.status": func(*evals.World) { custom++ },
 			"custom.tool":  func(*evals.World) { custom++ },
-		})
+		}))
 		gate(&evals.World{}, "tool:train.status")
 		gate(&evals.World{}, "tool:notify.events")
 		gate(&evals.World{}, "tool:ledger.show")
@@ -1906,20 +2062,18 @@ func TestTrainControllerManualGate(t *testing.T) {
 		runTrainHelperScenario(t, func(w *evals.World) {
 			w.Project(evals.DefaultProject)
 			c := landTrainController(w)
-			oldRefresh := trainGateRefreshReconcile
-			oldBarrier := trainGateNotifyBarrier
-			defer func() {
-				trainGateRefreshReconcile = oldRefresh
-				trainGateNotifyBarrier = oldBarrier
-			}()
 			var (
-				steps           []string
-				manualAtExtra   time.Time
-				extraHasVirtual bool
+				steps             []string
+				manualAtExtra     time.Time
+				extraHasVirtual   bool
+				barrierProgressFn func()
 			)
-			trainGateRefreshReconcile = func(*evals.World) { steps = append(steps, "refresh") }
-			trainGateNotifyBarrier = func(*evals.World) { steps = append(steps, "barrier") }
-			extra := map[string]func(*evals.World){
+			c.gateRefresh = func(*evals.World) { steps = append(steps, "refresh") }
+			c.gateBarrier = func(_ *evals.World, progress func()) {
+				barrierProgressFn = progress
+				steps = append(steps, "barrier")
+			}
+			extra := NewToolGate(map[string]func(*evals.World){
 				"notify.events": func(*evals.World) {
 					c.mu.Lock()
 					manualAtExtra = c.manualNow
@@ -1929,7 +2083,7 @@ func TestTrainControllerManualGate(t *testing.T) {
 				},
 				"ledger.show": func(*evals.World) { steps = append(steps, "extra-ledger") },
 				"custom.tool": func(*evals.World) { steps = append(steps, "custom") },
-			}
+			})
 			gate := enableTrainGate(w, extra)
 
 			gate(w, "tool:notify.events")
@@ -1954,6 +2108,9 @@ func TestTrainControllerManualGate(t *testing.T) {
 			}
 			if !extraHasVirtual || !manualAtExtra.Equal(start.Add(trainManualTickStep)) {
 				t.Fatalf("manual tick at extra handler = %s, want %s", manualAtExtra, start.Add(trainManualTickStep))
+			}
+			if barrierProgressFn == nil {
+				t.Fatal("notify barrier hook received a nil progress function")
 			}
 
 			steps = nil
@@ -1991,6 +2148,41 @@ func TestTrainControllerManualGate(t *testing.T) {
 			gate(w, "tool:unlisted")
 			if len(steps) != 0 {
 				t.Fatalf("unlisted tool steps = %v, want none", steps)
+			}
+		})
+	})
+
+	t.Run("notify barrier receives manual progress", func(t *testing.T) {
+		runTrainHelperScenario(t, func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			c := landTrainController(w)
+			c.setManual()
+			c.gateRefresh = func(*evals.World) {}
+			var (
+				barrierCalled bool
+				before        time.Time
+				after         time.Time
+			)
+			c.gateBarrier = func(_ *evals.World, progress func()) {
+				barrierCalled = true
+				if progress == nil {
+					t.Fatal("notify barrier received a nil progress function")
+				}
+				c.mu.Lock()
+				before = c.manualNow
+				c.mu.Unlock()
+				progress()
+				c.mu.Lock()
+				after = c.manualNow
+				c.mu.Unlock()
+			}
+			gate := enableTrainGate(w)
+			gate(w, "tool:notify.events")
+			if !barrierCalled {
+				t.Fatal("notify barrier hook was not called")
+			}
+			if !after.Equal(before.Add(trainManualTickStep)) {
+				t.Fatalf("barrier progress moved virtual clock from %s to %s, want %s", before, after, before.Add(trainManualTickStep))
 			}
 		})
 	})
@@ -2232,8 +2424,8 @@ func assertTrainWaitPanic(t *testing.T, what string, fn func(), want ...string) 
 			t.Fatalf("%s: did not panic", what)
 		}
 		message := fmt.Sprint(recovered)
-		if !strings.Contains(message, "evals scenario:") {
-			t.Fatalf("%s: panic %q missing evals scenario prefix", what, message)
+		if strings.Count(message, "evals scenario:") != 1 {
+			t.Fatalf("%s: panic %q must contain one evals scenario prefix", what, message)
 		}
 		for _, part := range want {
 			if !strings.Contains(message, part) {

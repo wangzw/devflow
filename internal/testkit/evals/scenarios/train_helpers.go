@@ -24,11 +24,6 @@ const (
 	trainManualTickStep = time.Second
 )
 
-var (
-	trainGateRefreshReconcile = func(w *evals.World) { w.RefreshReconcile() }
-	trainGateNotifyBarrier    = func(w *evals.World) { w.ProgressNotifyBarrier() }
-)
-
 var landTrainRequiredChecks = []string{"check", "checks", "lint", "setup-ci", "test"}
 
 type trainOutcomeKind string
@@ -142,6 +137,7 @@ type trainController struct {
 	github  *fakegithub.Server
 
 	mu              sync.Mutex
+	tickMu          sync.Mutex
 	started         bool
 	manual          bool
 	manualNow       time.Time
@@ -149,6 +145,12 @@ type trainController struct {
 	waitTimeout     time.Duration
 	waitPoll        time.Duration
 	toolCaller      trainToolCall
+	loopStop        chan struct{}
+	loopWait        func(stop <-chan struct{}) bool
+	loopPoll        func() testkit.Result
+	syncRound       func(project, target string)
+	gateRefresh     func(*evals.World)
+	gateBarrier     func(*evals.World, func())
 	queue           []trainOutcome
 	pendingSeeds    map[string]*trainSegScript
 	pendingRetries  map[int64]int
@@ -296,25 +298,51 @@ func (c *trainController) startLocked() {
 		return
 	}
 	c.started = true
-	go c.loop()
+	stop := make(chan struct{})
+	c.loopStop = stop
+	go c.loop(stop)
 }
 
-func (c *trainController) loop() {
+func (c *trainController) waitLoop(stop <-chan struct{}) bool {
+	if c.loopWait != nil {
+		return c.loopWait(stop)
+	}
+	timer := time.NewTimer(landTrainHelperPoll)
+	defer timer.Stop()
+	select {
+	case <-stop:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (c *trainController) loop(stop <-chan struct{}) {
 	errors := 0
 	for {
-		c.mu.Lock()
-		manual := c.manual
-		c.mu.Unlock()
-		if manual {
+		if c.isManual() {
 			return
 		}
-		time.Sleep(landTrainHelperPoll)
-		result := c.session.CallRaw("train.events", map[string]any{
-			"project": c.project,
-			"target":  c.target,
-			"since":   strconv.FormatInt(c.cursor, 10),
-			"wait":    "0",
-		})
+		if !c.waitLoop(stop) {
+			return
+		}
+		if c.isManual() {
+			return
+		}
+		var result testkit.Result
+		if c.loopPoll != nil {
+			result = c.loopPoll()
+		} else {
+			result = c.session.CallRaw("train.events", map[string]any{
+				"project": c.project,
+				"target":  c.target,
+				"since":   strconv.FormatInt(c.cursor, 10),
+				"wait":    "0",
+			})
+		}
+		if c.isManual() {
+			return
+		}
 		if result.Err != nil || result.Status == 0 {
 			errors++
 			if errors > landTrainHelperMaxErrors {
@@ -347,6 +375,10 @@ func (c *trainController) loop() {
 			actions = c.w.TestedActions()
 		}
 		c.mu.Lock()
+		if c.manual {
+			c.mu.Unlock()
+			return
+		}
 		c.observeRetryActionsLocked(actions)
 		if page.NextCursor > c.cursor {
 			c.cursor = page.NextCursor
@@ -899,13 +931,19 @@ func (c *trainController) setManual() {
 		return
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.manual {
+		c.mu.Unlock()
 		return
 	}
 	c.manual = true
 	c.manualNow = time.Now().UTC()
 	c.manualStep = trainManualTickStep
+	stop := c.loopStop
+	c.loopStop = nil
+	c.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 }
 
 func (c *trainController) isManual() bool {
@@ -934,6 +972,8 @@ func (c *trainController) manualTick(w *evals.World) {
 	if c == nil {
 		return
 	}
+	c.tickMu.Lock()
+	defer c.tickMu.Unlock()
 	if w == nil {
 		w = c.w
 	}
@@ -995,6 +1035,10 @@ func (c *trainController) syncWait(w *evals.World) {
 	if target == "" {
 		target = "main"
 	}
+	if c.syncRound != nil {
+		c.syncRound(project, target)
+		return
+	}
 	w.SyncTrain(project, target)
 }
 
@@ -1035,17 +1079,14 @@ func (c *trainController) toolCall() trainToolCall {
 }
 
 func (c *trainController) fetchStatus() (trainStatusResponse, bool) {
-	if c == nil || c.session == nil {
+	if c == nil {
 		return trainStatusResponse{}, false
 	}
-	result := c.session.CallRaw("train.status", map[string]any{
-		"project": c.project,
-		"target":  c.target,
-	})
-	if result.Err != nil || result.Status != 200 {
+	raw, err := callTrainStatus(c.toolCall(), c.project, c.target)
+	if err != nil {
 		return trainStatusResponse{}, false
 	}
-	status, err := decodeTrainStatusResponse(result.Body)
+	status, err := decodeTrainStatusResponse(raw)
 	if err != nil {
 		return trainStatusResponse{}, false
 	}
@@ -1152,10 +1193,19 @@ func (c *trainController) observeClosedSegmentLocked(id int64, seg *trainSegScri
 	}
 }
 
-func (c *trainController) waitState(segmentID int64, state string) {
-	if err := c.waitStateFor(c.toolCall(), c.waitOptions(), segmentID, state); err != nil {
-		panic(fmt.Sprintf("evals scenario: %v", err))
+func panicTrainWait(err error) {
+	if err == nil {
+		return
 	}
+	message := err.Error()
+	if !strings.HasPrefix(message, "evals scenario:") {
+		message = "evals scenario: " + message
+	}
+	panic(message)
+}
+
+func (c *trainController) waitState(segmentID int64, state string) {
+	panicTrainWait(c.waitStateFor(c.toolCall(), c.waitOptions(), segmentID, state))
 }
 
 func (c *trainController) waitStateFor(call trainToolCall, opts trainWaitOptions, segmentID int64, state string) error {
@@ -1164,9 +1214,7 @@ func (c *trainController) waitStateFor(call trainToolCall, opts trainWaitOptions
 }
 
 func (c *trainController) waitStatusObservedAfterAccepted(segmentID int64) {
-	if err := c.waitStatusObservedAfterAcceptedFor(c.toolCall(), c.waitOptions(), segmentID); err != nil {
-		panic(fmt.Sprintf("evals scenario: %v", err))
-	}
+	panicTrainWait(c.waitStatusObservedAfterAcceptedFor(c.toolCall(), c.waitOptions(), segmentID))
 }
 
 func (c *trainController) waitStatusObservedAfterAcceptedFor(call trainToolCall, opts trainWaitOptions, segmentID int64) error {
@@ -1180,9 +1228,7 @@ func (c *trainController) waitStatusObservedAfterAcceptedFor(call trainToolCall,
 }
 
 func (c *trainController) waitCheckingStable(segmentID int64) {
-	if err := c.waitCheckingStableFor(c.toolCall(), c.waitOptions(), segmentID); err != nil {
-		panic(fmt.Sprintf("evals scenario: %v", err))
-	}
+	panicTrainWait(c.waitCheckingStableFor(c.toolCall(), c.waitOptions(), segmentID))
 }
 
 func (c *trainController) waitCheckingStableFor(call trainToolCall, opts trainWaitOptions, segmentID int64) error {
@@ -1250,7 +1296,23 @@ func (c *trainController) gateRefreshReconcile(w *evals.World) {
 	if !c.manualGateActive(w) {
 		return
 	}
-	trainGateRefreshReconcile(w)
+	if c.gateRefresh != nil {
+		c.gateRefresh(w)
+		return
+	}
+	w.RefreshReconcile()
+}
+
+func (c *trainController) gateNotifyBarrier(w *evals.World) {
+	if !c.manualGateActive(w) {
+		return
+	}
+	progress := c.manualProgress
+	if c.gateBarrier != nil {
+		c.gateBarrier(w, progress)
+		return
+	}
+	w.ProgressNotifyBarrierWithProgress(progress)
 }
 
 func (c *trainController) gateNotifyEvents(w *evals.World) {
@@ -1258,44 +1320,36 @@ func (c *trainController) gateNotifyEvents(w *evals.World) {
 		return
 	}
 	c.manualTick(w)
-	trainGateRefreshReconcile(w)
-	trainGateNotifyBarrier(w)
+	c.gateRefreshReconcile(w)
+	c.gateNotifyBarrier(w)
 }
 
 // manualGate returns a GateFunc that dispatches the train controller's
-// manual-mode tool hooks and any scenario handlers passed in extra. Scenario
-// handlers for tools also handled by the train controller run after the train
-// hook, so both take effect.
-func (c *trainController) manualGate(extra ...map[string]func(*evals.World)) evals.GateFunc {
+// manual-mode tool hooks and then every extra gate in order. Scenario gates
+// for tools also handled by the train controller run after the train hook, so
+// both take effect.
+func (c *trainController) manualGate(extra ...evals.GateFunc) evals.GateFunc {
 	handlers := map[string]func(*evals.World){}
 	if c != nil {
 		for tool, handler := range c.gateHandlers() {
 			handlers[tool] = handler
 		}
 	}
-	for _, group := range extra {
-		for tool, handler := range group {
-			if strings.TrimSpace(tool) == "" || handler == nil {
-				continue
-			}
-			existing := handlers[tool]
-			if existing == nil {
-				handlers[tool] = handler
-				continue
-			}
-			trainHandler, scenarioHandler := existing, handler
-			handlers[tool] = func(w *evals.World) {
-				trainHandler(w)
-				scenarioHandler(w)
+	trainGate := NewToolGate(handlers)
+	extras := append([]evals.GateFunc(nil), extra...)
+	return func(w *evals.World, request string) {
+		trainGate(w, request)
+		for _, gate := range extras {
+			if gate != nil {
+				gate(w, request)
 			}
 		}
 	}
-	return NewToolGate(handlers)
 }
 
 // enableTrainGate opts w into the deterministic gate with the train controller's
-// manual-mode hooks composed with extra scenario handlers.
-func enableTrainGate(w *evals.World, extra ...map[string]func(*evals.World)) evals.GateFunc {
+// manual-mode hooks composed with extra scenario gates.
+func enableTrainGate(w *evals.World, extra ...evals.GateFunc) evals.GateFunc {
 	if w == nil {
 		return func(*evals.World, string) {}
 	}

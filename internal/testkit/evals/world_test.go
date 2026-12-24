@@ -1945,6 +1945,44 @@ func TestWorldNotificationHelpers(t *testing.T) {
 	}
 }
 
+// TestWorldProgressNotifyBarrierWithProgress checks that the notify barrier
+// runs a progress callback while waiting and succeeds once progress makes the
+// condition true.
+func TestWorldProgressNotifyBarrierWithProgress(t *testing.T) {
+	w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+	w.Project(DefaultProject)
+	db := w.h.DB()
+	var projectID int64
+	if err := db.Raw("SELECT id FROM projects WHERE name = ?", DefaultProject).Scan(&projectID).Error; err != nil {
+		t.Fatalf("reading project id: %v", err)
+	}
+	insert := func(event, text string) {
+		t.Helper()
+		now := time.Now().UTC()
+		if err := db.Exec(
+			`INSERT INTO notifications (project_id, item_id, event, at, text, data, created_at) VALUES (?, 0, ?, ?, ?, '{}', ?)`,
+			projectID, event, now, text, now,
+		).Error; err != nil {
+			t.Fatalf("inserting notification: %v", err)
+		}
+	}
+	insert("unit-landed", "Unit 1 landed")
+	w.EnableNotifyBarrier(2)
+	progressCalls := 0
+	w.ProgressNotifyBarrierWithProgress(func() {
+		progressCalls++
+		if progressCalls == 1 {
+			insert("unit-landed", "Unit 2 landed")
+		}
+	})
+	if progressCalls != 1 {
+		t.Fatalf("progress callback calls = %d, want 1", progressCalls)
+	}
+	if got := w.NotificationCount("", ""); got != 2 {
+		t.Fatalf("notifications after progress barrier = %d, want 2", got)
+	}
+}
+
 func worldTrainPollInterval(t *testing.T, w *World) string {
 	t.Helper()
 	s := w.FakeSession("evals-train-config")
@@ -1998,6 +2036,31 @@ func TestWorldTrainTickerPaused(t *testing.T) {
 		w.PauseTrainTicker()
 		if got, want := worldTrainPollInterval(t, w), worldPausedPollInterval.String(); got != want {
 			t.Fatalf("train poll interval after opt-in = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("WorldIsolation", func(t *testing.T) {
+		w1 := newWorld(t, Scenario{Name: "world-train-ticker", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		t.Run("SecondWorld", func(t *testing.T) {
+			w2 := newWorld(t, Scenario{Name: "world-train-ticker", Role: RoleEngineer}, RunConfig{Suffix: "k7f3"})
+			w2.PauseTrainTicker()
+			if !w2.TrainTickerPaused() {
+				t.Fatal("second World TrainTickerPaused = false")
+			}
+			if w1.TrainTickerPaused() {
+				t.Fatal("pausing the second World paused the first World")
+			}
+			w2.Project(DefaultProject)
+			if got, want := worldTrainPollInterval(t, w2), worldPausedPollInterval.String(); got != want {
+				t.Fatalf("second World train poll interval = %q, want %q", got, want)
+			}
+		})
+		if w1.TrainTickerPaused() {
+			t.Fatal("first World TrainTickerPaused = true after second World cleanup")
+		}
+		w1.Project(DefaultProject)
+		if got, want := worldTrainPollInterval(t, w1), evalTrainPollInterval.String(); got != want {
+			t.Fatalf("first World train poll interval = %q, want %q", got, want)
 		}
 	})
 
@@ -2141,4 +2204,95 @@ func TestWorldWaitTrainHostedSettled(t *testing.T) {
 			t.Fatal("trainHostedSnapshotOf succeeded without hosted resources")
 		}
 	})
+
+	t.Run("NotFoundIgnored", func(t *testing.T) {
+		w := worldRunningWithoutService(t)
+		calls := 0
+		err := w.waitTrainHostedSettledStatus(DefaultProject, time.Second, func(context.Context) (train.StatusResponse, error) {
+			calls++
+			return train.StatusResponse{}, apperr.New(apperr.NotFound, "target not found")
+		})
+		if err != nil {
+			t.Fatalf("waitTrainHostedSettledStatus(not found) = %v, want nil", err)
+		}
+		if calls != 1 {
+			t.Fatalf("not found status calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("ErrorPropagates", func(t *testing.T) {
+		w := worldRunningWithoutService(t)
+		boom := errors.New("train status unavailable")
+		err := w.waitTrainHostedSettledStatus(DefaultProject, time.Second, func(context.Context) (train.StatusResponse, error) {
+			return train.StatusResponse{}, boom
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("waitTrainHostedSettledStatus error = %v, want wrapped %v", err, boom)
+		}
+		if !strings.Contains(err.Error(), DefaultProject) {
+			t.Fatalf("waitTrainHostedSettledStatus error %q missing project %q", err, DefaultProject)
+		}
+	})
+
+	t.Run("TimeoutWhileSnapshotChanges", func(t *testing.T) {
+		w := worldRunningWithoutService(t)
+		const timeout = 50 * time.Millisecond
+		start := time.Now()
+		var (
+			calls     int
+			deadlines []time.Time
+		)
+		err := w.waitTrainHostedSettledStatus(DefaultProject, timeout, func(ctx context.Context) (train.StatusResponse, error) {
+			if deadline, ok := ctx.Deadline(); ok {
+				deadlines = append(deadlines, deadline)
+			} else {
+				t.Errorf("hosted status call %d has no context deadline", calls+1)
+			}
+			calls++
+			select {
+			case <-ctx.Done():
+				return train.StatusResponse{}, ctx.Err()
+			case <-time.After(8 * time.Millisecond):
+			}
+			maxJobs, available := 4, 1
+			inProgress := calls % 2
+			return train.StatusResponse{
+				Target: "main",
+				Resources: map[string]train.ResourceStatus{"hosted": {
+					MaxConcurrentJobs: &maxJobs,
+					InProgress:        &inProgress,
+					Available:         &available,
+				}},
+			}, nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "timed out after") {
+			t.Fatalf("waitTrainHostedSettledStatus(timed out) = %v, want timeout error", err)
+		}
+		if calls < 2 {
+			t.Fatalf("hosted status calls = %d, want at least 2 for changing snapshots", calls)
+		}
+		if len(deadlines) != calls {
+			t.Fatalf("recorded %d deadlines for %d calls", len(deadlines), calls)
+		}
+		if len(deadlines) > 0 {
+			first := deadlines[0]
+			for i, deadline := range deadlines {
+				if deadline.After(first.Add(5 * time.Millisecond)) {
+					t.Fatalf("call %d deadline %s extended past first deadline %s", i+1, deadline, first)
+				}
+			}
+		}
+		if elapsed := time.Since(start); elapsed > 5*timeout {
+			t.Fatalf("timeout wait took %s, want bounded near %s", elapsed, timeout)
+		}
+	})
+}
+
+func worldRunningWithoutService(t *testing.T) *World {
+	t.Helper()
+	w := &World{t: t, h: &testkit.Harness{}}
+	w.mu.Lock()
+	w.running = true
+	w.mu.Unlock()
+	return w
 }

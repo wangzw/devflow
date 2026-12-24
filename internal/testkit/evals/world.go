@@ -21,6 +21,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
@@ -590,6 +591,33 @@ func (w *World) waitTrainHostedSettled() error {
 }
 
 func (w *World) waitTrainHostedSettledProject(manager train.ManagerService, project string, timeout time.Duration) error {
+	return w.waitTrainHostedSettledStatus(project, timeout, func(ctx context.Context) (train.StatusResponse, error) {
+		svc, err := manager.Resolve(ctx, project)
+		if err != nil {
+			return train.StatusResponse{}, err
+		}
+		return svc.Status(ctx, train.StatusRequest{})
+	})
+}
+
+func trainHostedWaitSafeError(err error) bool {
+	code, ok := apperr.CodeOf(err)
+	if !ok {
+		return false
+	}
+	switch code {
+	case apperr.NotFound, apperr.UnknownProject, apperr.NotRegistered, apperr.NoSessionKey, apperr.TakenOver:
+		return true
+	default:
+		return false
+	}
+}
+
+func trainHostedTimeoutError(project string, timeout time.Duration) error {
+	return fmt.Errorf("evals: timed out after %s waiting for hosted resources of %s to settle", timeout, project)
+}
+
+func (w *World) waitTrainHostedSettledStatus(project string, timeout time.Duration, read func(context.Context) (train.StatusResponse, error)) error {
 	deadline := time.Now().Add(timeout)
 	var (
 		previous trainHostedSnapshot
@@ -599,16 +627,22 @@ func (w *World) waitTrainHostedSettledProject(manager train.ManagerService, proj
 		if !w.ServiceRunning() {
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		svc, err := manager.Resolve(ctx, project)
-		if err != nil {
-			cancel()
-			return nil
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return trainHostedTimeoutError(project, timeout)
 		}
-		status, err := svc.Status(ctx, train.StatusRequest{})
+		ctx, cancel := context.WithTimeout(context.Background(), remaining)
+		status, err := read(ctx)
+		ctxErr := ctx.Err()
 		cancel()
 		if err != nil {
-			return nil
+			if trainHostedWaitSafeError(err) {
+				return nil
+			}
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctxErr, context.DeadlineExceeded) {
+				return trainHostedTimeoutError(project, timeout)
+			}
+			return fmt.Errorf("evals: reading hosted resources of %s: %w", project, err)
 		}
 		snapshot, ok := trainHostedSnapshotOf(status)
 		if !ok {
@@ -620,7 +654,7 @@ func (w *World) waitTrainHostedSettledProject(manager train.ManagerService, proj
 		previous = snapshot
 		havePrev = true
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("evals: timed out after %s waiting for hosted resources of %s to settle", timeout, project)
+			return trainHostedTimeoutError(project, timeout)
 		}
 		w.SyncTrain(project, status.Target)
 	}
@@ -744,6 +778,12 @@ func (w *World) EnableNotifyBarrier(minPerCall ...int) {
 // ProgressNotifyBarrier applies the notify.events gate barrier configured by
 // EnableNotifyBarrier for the current gate call.
 func (w *World) ProgressNotifyBarrier() {
+	w.ProgressNotifyBarrierWithProgress(nil)
+}
+
+// ProgressNotifyBarrierWithProgress applies the notify.events gate barrier and
+// calls progress after every wait poll that cannot yet proceed.
+func (w *World) ProgressNotifyBarrierWithProgress(progress func()) {
 	if w == nil || !w.ServiceRunning() {
 		return
 	}
@@ -759,9 +799,9 @@ func (w *World) ProgressNotifyBarrier() {
 	if target <= 0 {
 		return
 	}
-	w.WaitFor(fmt.Sprintf("%d stored notifications before notify.events call %d", target, call+1), func() bool {
+	w.waitForWithProgress(fmt.Sprintf("%d stored notifications before notify.events call %d", target, call+1), func() bool {
 		return w.NotificationCount("", "") >= target
-	})
+	}, progress)
 }
 
 // ProgressExternal refreshes external observations while background polling is
@@ -1554,6 +1594,10 @@ func (w *World) waitForTimeout() time.Duration {
 // handlers use it so a timeout returns an error instead of terminating the
 // service goroutine.
 func (w *World) waitForError(what string, cond func() bool) error {
+	return w.waitForErrorWithProgress(what, cond, nil)
+}
+
+func (w *World) waitForErrorWithProgress(what string, cond func() bool, progress func()) error {
 	if w == nil {
 		return errors.New("evals: WaitFor requires a world")
 	}
@@ -1570,6 +1614,9 @@ func (w *World) waitForError(what string, cond func() bool) error {
 			return fmt.Errorf("%w while waiting for %s", errWorldWaitAborted, what)
 		}
 		w.ProgressExternal()
+		if progress != nil {
+			progress()
+		}
 		if !time.Now().Before(deadline) {
 			return fmt.Errorf("evals: timed out after %s waiting for %s", timeout, what)
 		}
@@ -1577,15 +1624,19 @@ func (w *World) waitForError(what string, cond func() bool) error {
 	}
 }
 
-// WaitFor polls cond until it returns true, failing the test after 60 seconds
-// or the world's configured wait timeout.
-func (w *World) WaitFor(what string, cond func() bool) {
+func (w *World) waitForWithProgress(what string, cond func() bool, progress func()) {
 	w.t.Helper()
-	err := w.waitForError(what, cond)
+	err := w.waitForErrorWithProgress(what, cond, progress)
 	if err == nil || errors.Is(err, errWorldWaitAborted) {
 		return
 	}
 	w.t.Fatalf("%v", err)
+}
+
+// WaitFor polls cond until it returns true, failing the test after 60 seconds
+// or the world's configured wait timeout.
+func (w *World) WaitFor(what string, cond func() bool) {
+	w.waitForWithProgress(what, cond, nil)
 }
 
 // Anomalies returns the current anomalies of project.
