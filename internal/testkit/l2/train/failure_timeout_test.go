@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,8 @@ func l2TrainStart(t *testing.T, configure func(*l2TrainEnv)) *testkit.Harness {
 		testkit.WithConfig(func(c *host.Config) {
 			c.External.PollInterval = l2TrainIdleInterval
 			c.Reconcile.Interval = l2TrainIdleInterval
+			c.Observe.Enabled = true
+			c.Observe.Metrics = false
 			if env.host != nil {
 				env.host(c)
 			}
@@ -82,12 +85,16 @@ func l2TrainStart(t *testing.T, configure func(*l2TrainEnv)) *testkit.Harness {
 }
 
 func l2TrainPathWithProject(path string) string {
+	return l2TrainPathForProject(l2TrainProject, path)
+}
+
+func l2TrainPathForProject(project, path string) string {
 	parsed, err := url.Parse(path)
 	if err != nil {
 		return path
 	}
 	query := parsed.Query()
-	query.Set("project", l2TrainProject)
+	query.Set("project", project)
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
 }
@@ -101,6 +108,10 @@ type l2TrainHTTPResult struct {
 }
 
 func l2TrainSend(ctx context.Context, method, rawURL, body string) l2TrainHTTPResult {
+	return l2TrainSendWithSession(ctx, method, rawURL, body, "")
+}
+
+func l2TrainSendWithSession(ctx context.Context, method, rawURL, body, sessionKey string) l2TrainHTTPResult {
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
@@ -111,6 +122,9 @@ func l2TrainSend(ctx context.Context, method, rawURL, body string) l2TrainHTTPRe
 	}
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if sessionKey != "" {
+		req.Header.Set("Devflow-Session", sessionKey)
 	}
 	started := time.Now()
 	resp, err := l2TrainHTTPClient.Do(req)
@@ -128,9 +142,14 @@ func l2TrainSend(ctx context.Context, method, rawURL, body string) l2TrainHTTPRe
 
 func l2TrainDoWithin(t *testing.T, h *testkit.Harness, method, path, body string, timeout time.Duration) l2TrainHTTPResult {
 	t.Helper()
+	return l2TrainDoWithinProject(t, h, l2TrainProject, method, path, body, timeout)
+}
+
+func l2TrainDoWithinProject(t *testing.T, h *testkit.Harness, project, method, path, body string, timeout time.Duration) l2TrainHTTPResult {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	res := l2TrainSend(ctx, method, h.URL()+l2TrainPathWithProject(path), body)
+	res := l2TrainSend(ctx, method, h.URL()+l2TrainPathForProject(project, path), body)
 	if res.err != nil {
 		t.Fatalf("%s %s: %v", method, path, res.err)
 	}
@@ -200,6 +219,11 @@ func l2TrainDecodeMap(t *testing.T, body []byte) map[string]any {
 
 func l2TrainDoJSONResult(t *testing.T, h *testkit.Harness, method, path string, payload any) (l2TrainHTTPResult, map[string]any, []byte) {
 	t.Helper()
+	return l2TrainDoJSONResultSession(t, h, method, path, payload, "")
+}
+
+func l2TrainDoJSONResultSession(t *testing.T, h *testkit.Harness, method, path string, payload any, sessionKey string) (l2TrainHTTPResult, map[string]any, []byte) {
+	t.Helper()
 	var body string
 	if payload != nil {
 		encoded, err := json.Marshal(payload)
@@ -208,7 +232,12 @@ func l2TrainDoJSONResult(t *testing.T, h *testkit.Harness, method, path string, 
 		}
 		body = string(encoded)
 	}
-	res := l2TrainDo(t, h, method, path, body)
+	ctx, cancel := context.WithTimeout(context.Background(), l2TrainHangTimeout)
+	defer cancel()
+	res := l2TrainSendWithSession(ctx, method, h.URL()+l2TrainPathWithProject(path), body, sessionKey)
+	if res.err != nil {
+		t.Fatalf("%s %s: %v", method, path, res.err)
+	}
 	var document map[string]any
 	if len(bytes.TrimSpace(res.body)) > 0 {
 		document = l2TrainDecodeMap(t, res.body)
@@ -219,6 +248,12 @@ func l2TrainDoJSONResult(t *testing.T, h *testkit.Harness, method, path string, 
 func l2TrainDoJSON(t *testing.T, h *testkit.Harness, method, path string, payload any) (int, map[string]any, []byte) {
 	t.Helper()
 	res, document, body := l2TrainDoJSONResult(t, h, method, path, payload)
+	return res.status, document, body
+}
+
+func l2TrainDoJSONSession(t *testing.T, h *testkit.Harness, method, path string, payload any, sessionKey string) (int, map[string]any, []byte) {
+	t.Helper()
+	res, document, body := l2TrainDoJSONResultSession(t, h, method, path, payload, sessionKey)
 	return res.status, document, body
 }
 
@@ -323,9 +358,14 @@ func l2TrainStatusCursor(t *testing.T, h *testkit.Harness, target string) int64 
 
 func l2TrainGetStatus(t *testing.T, h *testkit.Harness, target string) l2TrainStatusView {
 	t.Helper()
-	res := l2TrainDo(t, h, http.MethodGet, l2TrainTargetPath(target, "/status"), "")
+	return l2TrainGetStatusInProject(t, h, l2TrainProject, target)
+}
+
+func l2TrainGetStatusInProject(t *testing.T, h *testkit.Harness, project, target string) l2TrainStatusView {
+	t.Helper()
+	res := l2TrainDoWithinProject(t, h, project, http.MethodGet, l2TrainTargetPath(target, "/status"), "", l2TrainHangTimeout)
 	if res.status != http.StatusOK {
-		t.Fatalf("GET train.status(%s) status = %d, body=%s", target, res.status, res.body)
+		t.Fatalf("GET train.status(%s, %s) status = %d, body=%s", project, target, res.status, res.body)
 	}
 	var view l2TrainStatusView
 	if err := json.Unmarshal(res.body, &view); err != nil {
@@ -355,7 +395,8 @@ func l2TrainSubmitSegment(t *testing.T, h *testkit.Harness, target, branch, head
 		"tag":          tag,
 		"requested_by": "session-a",
 	}
-	status, document, body := l2TrainDoJSON(t, h, http.MethodPost, "/api/v1/trains/submit", payload)
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
+	status, document, body := l2TrainDoJSONSession(t, h, http.MethodPost, "/api/v1/trains/submit", payload, observer.Session.Key())
 	if status != http.StatusOK {
 		t.Fatalf("POST train.submit(%s) status = %d, body=%s", branch, status, body)
 	}
@@ -440,7 +481,7 @@ func l2TrainCreateCheckingSegment(t *testing.T, h *testkit.Harness, target, bran
 	head := l2TrainCreateBranch(t, h, branch, base, files)
 	id := l2TrainSubmitSegment(t, h, target, branch, head, base, tag)
 	l2TrainSync(t, h, target)
-	l2TrainWaitCheckingWithPR(t, h, id)
+	l2TrainWaitCheckingWithPR(t, h, target, id)
 	view := l2TrainGetStatus(t, h, target)
 	segment := l2TrainFindSegment(t, view, id)
 	if segment.State != "checking" {
@@ -456,9 +497,9 @@ func l2TrainFailSegment(t *testing.T, h *testkit.Harness, target string, id int6
 	t.Helper()
 	l2TrainScriptFailedRun(t, h, head, pr, runID, checkID, jobID, suiteID, logText)
 	l2TrainSync(t, h, target)
-	if state := l2TrainDBState(t, h, id); state != "failed" {
-		t.Fatalf("segment %d state = %q, want failed", id, state)
-	}
+	l2TrainWaitSegmentState(t, h, id, "failed")
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
+	l2TrainWaitNotification(t, h, observer, "segment-failed", l2TrainProject, target, &id)
 }
 
 func l2TrainReadDBState(h *testkit.Harness, id int64) (string, error) {
@@ -495,17 +536,16 @@ func l2TrainDBInt(t *testing.T, h *testkit.Harness, query string, args ...any) i
 func l2TrainWaitSegmentState(t *testing.T, h *testkit.Harness, id int64, want string) {
 	t.Helper()
 	h.WaitFor(fmt.Sprintf("segment %d state %s", id, want), func() bool {
-		state, err := l2TrainReadDBState(h, id)
-		return err == nil && state == want
+		return l2TrainGetSegment(t, h, id).State == want
 	})
-	if state := l2TrainDBState(t, h, id); state != want {
+	if state := l2TrainGetSegment(t, h, id).State; state != want {
 		t.Fatalf("segment %d state = %q, want %q", id, state, want)
 	}
 }
 
 func l2TrainRequireSegmentState(t *testing.T, h *testkit.Harness, id int64, want string) {
 	t.Helper()
-	if state := l2TrainDBState(t, h, id); state != want {
+	if state := l2TrainGetSegment(t, h, id).State; state != want {
 		t.Fatalf("segment %d state = %q, want %q", id, state, want)
 	}
 }
@@ -519,11 +559,37 @@ func l2TrainReadCheckingWithPR(h *testkit.Harness, id int64) (string, sql.NullIn
 	return state, pr, err
 }
 
-func l2TrainWaitCheckingWithPR(t *testing.T, h *testkit.Harness, id int64) {
+func l2TrainWaitCheckingWithPR(t *testing.T, h *testkit.Harness, targetOrID any, ids ...int64) {
 	t.Helper()
-	h.WaitFor(fmt.Sprintf("segment %d checking with check_pr", id), func() bool {
-		state, pr, err := l2TrainReadCheckingWithPR(h, id)
-		return err == nil && state == "checking" && pr.Valid && pr.Int64 > 0
+	var target string
+	var id int64
+	switch typed := targetOrID.(type) {
+	case string:
+		if len(ids) != 1 {
+			t.Fatalf("l2TrainWaitCheckingWithPR target %q got %d ids, want 1", typed, len(ids))
+		}
+		target, id = typed, ids[0]
+	case int64:
+		if len(ids) != 0 {
+			t.Fatalf("l2TrainWaitCheckingWithPR segment %d got extra ids %v", typed, ids)
+		}
+		target, id = "main", typed
+	default:
+		t.Fatalf("l2TrainWaitCheckingWithPR got %T, want target string or segment id", targetOrID)
+	}
+	l2TrainWaitCheckingWithPRProject(t, h, l2TrainProject, target, id)
+}
+
+func l2TrainWaitCheckingWithPRProject(t *testing.T, h *testkit.Harness, project, target string, id int64) {
+	t.Helper()
+	h.WaitFor(fmt.Sprintf("segment %d checking with check_pr on %s", id, target), func() bool {
+		view := l2TrainGetStatusInProject(t, h, project, target)
+		for _, segment := range view.Segments {
+			if segment.SegmentID == id {
+				return segment.State == "checking" && segment.CheckPR != nil && *segment.CheckPR > 0
+			}
+		}
+		return false
 	})
 	state, pr, err := l2TrainReadCheckingWithPR(h, id)
 	if err != nil {
@@ -559,10 +625,15 @@ func l2TrainGetEvents(t *testing.T, h *testkit.Harness, target, since string) (i
 	if err != nil {
 		t.Fatalf("resolving project %q for events: %v", l2TrainProject, err)
 	}
-	query := url.Values{}
-	query.Set("since", since)
-	query.Set("limit", "1000")
-	page, err := readL2Events(ctx, svc, target, query)
+	query := trainapi.EventsQuery{Target: target, Limit: 1000}
+	if since != "" {
+		parsed, parseErr := strconv.ParseInt(since, 10, 64)
+		if parseErr != nil {
+			t.Fatalf("reading events target %q since %s: %v", target, since, parseErr)
+		}
+		query.Since = &parsed
+	}
+	page, err := svc.ReadEvents(ctx, query)
 	if err == nil {
 		return http.StatusOK, l2TrainEventsResponse{
 			Events:     page.Events,
@@ -602,7 +673,7 @@ func TestFailureTimeout(t *testing.T) {
 		idC := l2TrainSubmitSegment(t, h, "main", "train/main/ft-c", headC, headB, "ft-c")
 		l2TrainSync(t, h, "main")
 		for _, id := range []int64{idA, idB, idC} {
-			l2TrainWaitCheckingWithPR(t, h, id)
+			l2TrainWaitCheckingWithPR(t, h, "main", id)
 		}
 		view := l2TrainGetStatus(t, h, "main")
 		segmentA := l2TrainFindSegment(t, view, idA)
@@ -623,11 +694,7 @@ func TestFailureTimeout(t *testing.T) {
 		if got := l2TrainFindSegment(t, view, idC).State; got != "checking" {
 			t.Fatalf("segment C state at deadline-1s = %q, want checking", got)
 		}
-		status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-		if status != http.StatusOK {
-			t.Fatalf("train.events before deadline status = %d, problem=%v", status, problem)
-		}
-		for _, event := range events.Events {
+		for _, event := range l2TrainTargetEvents(t, h, "main") {
 			if event.Type == "segment_voided" {
 				t.Fatalf("unexpected segment_voided before deadline: %+v", event)
 			}
@@ -642,19 +709,15 @@ func TestFailureTimeout(t *testing.T) {
 				view.TargetHead, view.NextBase, view.Segments, base)
 		}
 		for _, id := range []int64{idA, idB, idC} {
-			if state := l2TrainDBState(t, h, id); state != "voided" {
+			if state := l2TrainGetSegment(t, h, id).State; state != "voided" {
 				t.Fatalf("segment %d state after timeout = %q, want voided", id, state)
 			}
 			if ended := l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_segments WHERE id = ? AND ended IS NOT NULL", id); ended != 1 {
 				t.Fatalf("segment %d ended column count = %d, want 1", id, ended)
 			}
 		}
-		status, events, problem = l2TrainGetEvents(t, h, "main", "0")
-		if status != http.StatusOK {
-			t.Fatalf("train.events after timeout status = %d, problem=%v", status, problem)
-		}
 		voidedIDs := map[int64]bool{}
-		for _, event := range events.Events {
+		for _, event := range l2TrainTargetEvents(t, h, "main") {
 			if event.Type != "segment_voided" {
 				continue
 			}
@@ -700,18 +763,14 @@ func TestFailureTimeout(t *testing.T) {
 		l2TrainSeedTargetSuccess(t, h, head, 1205, 1206)
 		h.Clock().Advance(timeout + time.Minute)
 		l2TrainSync(t, h, "main")
-		if state := l2TrainDBState(t, h, id); state != "landed" {
+		if state := l2TrainGetSegment(t, h, id).State; state != "landed" {
 			t.Fatalf("segment state after timeout with accepted failure = %q, want landed", state)
 		}
 		view := l2TrainGetStatus(t, h, "main")
 		if view.TargetHead != head || view.NextBase != head || len(view.Segments) != 0 {
 			t.Fatalf("status after accepted landing = %+v, want head/next_base %s", view, head)
 		}
-		status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-		if status != http.StatusOK {
-			t.Fatalf("train.events status = %d, problem=%v", status, problem)
-		}
-		for _, event := range events.Events {
+		for _, event := range l2TrainTargetEvents(t, h, "main") {
 			if event.Type == "segment_voided" && event.SegmentID == id {
 				t.Fatalf("accepted segment was voided after timeout: %+v", event)
 			}
@@ -728,8 +787,8 @@ func TestFailureTimeout(t *testing.T) {
 		headB := l2TrainCreateBranch(t, h, "train/main/ft-pause-b", headA, map[string]string{"ft/pause-b.txt": "b\n"})
 		idB := l2TrainSubmitSegment(t, h, "main", "train/main/ft-pause-b", headB, headA, "ft-pause-b")
 		l2TrainSync(t, h, "main")
-		l2TrainWaitCheckingWithPR(t, h, idA)
-		l2TrainWaitCheckingWithPR(t, h, idB)
+		l2TrainWaitCheckingWithPR(t, h, "main", idA)
+		l2TrainWaitCheckingWithPR(t, h, "main", idB)
 		view := l2TrainGetStatus(t, h, "main")
 		segmentA := l2TrainFindSegment(t, view, idA)
 		if segmentA.CheckPR == nil {
@@ -753,17 +812,13 @@ func TestFailureTimeout(t *testing.T) {
 			t.Fatalf("status after paused timeout = next_base %s segments %+v, want %s and empty", view.NextBase, view.Segments, base)
 		}
 		for _, id := range []int64{idA, idB} {
-			if state := l2TrainDBState(t, h, id); state != "voided" {
+			if state := l2TrainGetSegment(t, h, id).State; state != "voided" {
 				t.Fatalf("segment %d state = %q, want voided", id, state)
 			}
 		}
-		status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-		if status != http.StatusOK {
-			t.Fatalf("train.events status = %d, problem=%v", status, problem)
-		}
 		sawPause := false
 		timeouts := 0
-		for _, event := range events.Events {
+		for _, event := range l2TrainTargetEvents(t, h, "main") {
 			if event.Type == "target_paused" {
 				sawPause = true
 				if !event.At.Equal(pauseAt) {
@@ -801,7 +856,7 @@ func TestFailureTimeout(t *testing.T) {
 		idB := l2TrainSubmitSegment(t, h, "main", "train/main/ft-prev-b", headB, headA, "ft-prev-b")
 		l2TrainSync(t, h, "main")
 		for _, id := range []int64{idP, idA, idB} {
-			l2TrainWaitCheckingWithPR(t, h, id)
+			l2TrainWaitCheckingWithPR(t, h, "main", id)
 		}
 		view := l2TrainGetStatus(t, h, "main")
 		segP := l2TrainFindSegment(t, view, idP)
@@ -813,10 +868,10 @@ func TestFailureTimeout(t *testing.T) {
 		l2TrainScriptFailedRun(t, h, headA, *segA.CheckPR, 1411, 1412, 1413, 1414, "--- FAIL: TestPrev\n")
 		l2TrainPause(t, h, "main", "freeze landing")
 		l2TrainSync(t, h, "main")
-		if state := l2TrainDBState(t, h, idP); state != "passed" {
+		if state := l2TrainGetSegment(t, h, idP).State; state != "passed" {
 			t.Fatalf("segment P state = %q, want passed", state)
 		}
-		if state := l2TrainDBState(t, h, idA); state != "failed" {
+		if state := l2TrainGetSegment(t, h, idA).State; state != "failed" {
 			t.Fatalf("segment A state = %q, want failed", state)
 		}
 		h.Clock().Advance(timeout + time.Second)
@@ -829,16 +884,12 @@ func TestFailureTimeout(t *testing.T) {
 			t.Fatalf("segment P state after timeout = %q, want passed", got)
 		}
 		for _, id := range []int64{idA, idB} {
-			if state := l2TrainDBState(t, h, id); state != "voided" {
+			if state := l2TrainGetSegment(t, h, id).State; state != "voided" {
 				t.Fatalf("segment %d state = %q, want voided", id, state)
 			}
 		}
-		status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-		if status != http.StatusOK {
-			t.Fatalf("train.events status = %d, problem=%v", status, problem)
-		}
 		timeoutEvents := 0
-		for _, event := range events.Events {
+		for _, event := range l2TrainTargetEvents(t, h, "main") {
 			if event.Type == "segment_voided" && event.Reason == "timeout" {
 				timeoutEvents++
 				if event.NextBase != headP {

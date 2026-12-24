@@ -111,7 +111,7 @@ func prepareCallerActions(t *testing.T, configure func(*l2TrainEnv)) *callerActi
 	}
 	l2TrainSync(t, h, "main")
 	for _, id := range f.ids {
-		l2TrainWaitCheckingWithPR(t, h, id)
+		l2TrainWaitCheckingWithPR(t, h, "main", id)
 	}
 	view := l2TrainGetStatus(t, h, "main")
 	for i := 0; i < 4; i++ {
@@ -128,12 +128,12 @@ func prepareCallerActions(t *testing.T, configure func(*l2TrainEnv)) *callerActi
 	}
 	l2TrainSync(t, h, "main")
 	for _, i := range []int{1, 2} {
-		if state := l2TrainDBState(t, h, f.ids[i]); state != "failed" {
+		if state := l2TrainGetSegment(t, h, f.ids[i]).State; state != "failed" {
 			t.Fatalf("segment %d state after failure script = %q, want failed", f.ids[i], state)
 		}
 	}
 	for _, i := range []int{0, 3} {
-		if state := l2TrainDBState(t, h, f.ids[i]); state != "checking" {
+		if state := l2TrainGetSegment(t, h, f.ids[i]).State; state != "checking" {
 			t.Fatalf("segment %d state after preparation = %q, want checking", f.ids[i], state)
 		}
 	}
@@ -395,14 +395,11 @@ func TestCallerActionsWhileGitHubIsSlow(t *testing.T) {
 		if res.err != nil || res.status != http.StatusOK {
 			t.Fatalf("background train.sync status=%d err=%v body=%s", res.status, res.err, res.body)
 		}
-		status, events, problem := l2TrainGetEvents(t, f.h, "main", "0")
-		if status != http.StatusOK {
-			t.Fatalf("train.events status = %d, problem=%v", status, problem)
-		}
+		events := l2TrainTargetEvents(t, f.h, "main")
 		landedFirst := 0
 		voidedFirst := 0
 		external := 0
-		for _, event := range events.Events {
+		for _, event := range events {
 			if event.Type == "target_changed_externally" {
 				external++
 			}
@@ -417,13 +414,13 @@ func TestCallerActionsWhileGitHubIsSlow(t *testing.T) {
 			}
 		}
 		if landedFirst != 1 {
-			t.Errorf("first segment segment_landed events = %d, want 1; events = %+v", landedFirst, events.Events)
+			t.Errorf("first segment segment_landed events = %d, want 1; events = %+v", landedFirst, events)
 		}
 		if voidedFirst != 0 {
-			t.Errorf("first segment segment_voided events = %d, want 0; events = %+v", voidedFirst, events.Events)
+			t.Errorf("first segment segment_voided events = %d, want 0; events = %+v", voidedFirst, events)
 		}
 		if external != 0 {
-			t.Errorf("target_changed_externally events = %d, want 0; events = %+v", external, events.Events)
+			t.Errorf("target_changed_externally events = %d, want 0; events = %+v", external, events)
 		}
 	})
 

@@ -82,11 +82,11 @@ func TestRunEndingAfterDecision(t *testing.T) {
 	})
 	for i := 0; i < 5; i++ {
 		l2TrainSync(t, h, "main")
-		if l2TrainDBState(t, h, segID) == "landed" {
+		if l2TrainGetSegment(t, h, segID).State == "landed" {
 			break
 		}
 	}
-	if state := l2TrainDBState(t, h, segID); state != "landed" {
+	if state := l2TrainGetSegment(t, h, segID).State; state != "landed" {
 		t.Fatalf("segment %d state = %q, want landed", segID, state)
 	}
 	initial := l2RetTrainReport(t, h, "main", "")
@@ -102,10 +102,12 @@ func TestRunEndingAfterDecision(t *testing.T) {
 	})
 	l2RunAfterAdvancePoll(t, h, poll)
 	h.WaitFor("run ending after decision recorded", func() bool {
-		count, err := l2RetQueryCount(h, "SELECT COUNT(*) FROM train_runs WHERE github_run_id = ? AND ended IS NOT NULL", runID)
-		return err == nil && count == 1
+		return l2RetTrainReport(t, h, "main", "").Checks.Runs == 1
 	})
 	h.WaitTrainIdle()
+	if count, err := l2RetQueryCount(h, "SELECT COUNT(*) FROM train_runs WHERE github_run_id = ? AND ended IS NOT NULL", runID); err != nil || count != 1 {
+		t.Fatalf("ended run row count for %d = %d (err=%v), want 1", runID, count, err)
+	}
 
 	report := l2RetTrainReport(t, h, "main", "")
 	wantMedian := int64(updatedAt.Sub(runStarted) / time.Second)
@@ -119,18 +121,10 @@ func TestRunEndingAfterDecision(t *testing.T) {
 		t.Fatalf("first pass = %d/%d, want 1/1", report.Rates.FirstPassNumerator, report.Rates.FirstPassDenominator)
 	}
 
-	status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-	if status != http.StatusOK {
-		t.Fatalf("GET train.events status = %d, problem=%v", status, problem)
-	}
-	var runFinished []trainapi.Event
-	for _, event := range events.Events {
-		if event.Type == "run_finished" {
-			runFinished = append(runFinished, event)
-		}
-	}
+	events := l2TrainTargetEvents(t, h, "main")
+	runFinished := l2TrainFilterEvents(events, "run_finished", nil)
 	if len(runFinished) != 1 {
-		t.Fatalf("run_finished events = %d, want 1", len(runFinished))
+		t.Fatalf("run_finished events = %d, want 1; events=%+v", len(runFinished), events)
 	}
 	event := runFinished[0]
 	if event.RunID != runID {
@@ -169,7 +163,7 @@ func TestRunAppearingAfterVoid(t *testing.T) {
 		"requested_by": "ops",
 	})
 	h.WaitTrainIdle()
-	if state := l2TrainDBState(t, h, segID); state != "voided" {
+	if state := l2TrainGetSegment(t, h, segID).State; state != "voided" {
 		t.Fatalf("segment %d state = %q, want voided", segID, state)
 	}
 	if closed := l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_actions WHERE kind = 'close_check_request' AND status = 'done'"); closed < 1 {
@@ -194,27 +188,33 @@ func TestRunAppearingAfterVoid(t *testing.T) {
 
 	l2RunAfterAdvancePoll(t, h, poll)
 	h.WaitFor("run appearing after void recorded and cancelled", func() bool {
-		runs, runErr := l2RetQueryCount(h, "SELECT COUNT(*) FROM train_runs WHERE github_run_id = ?", runID)
-		return runErr == nil && runs == 1 && l2RunAfterCancelRequestCount(h, runID) >= 1
+		started := len(l2TrainFilterEvents(l2TrainTargetEvents(t, h, "main"), "run_started", func(event trainapi.Event) bool {
+			return event.SegmentID == segID && event.RunID == runID
+		}))
+		return started == 1 && l2RunAfterCancelRequestCount(h, runID) >= 1
 	})
 	h.WaitTrainIdle()
+	if count, err := l2RetQueryCount(h, "SELECT COUNT(*) FROM train_runs WHERE github_run_id = ?", runID); err != nil || count != 1 {
+		t.Fatalf("run row count for %d = %d (err=%v), want 1", runID, count, err)
+	}
 
 	l2RunAfterAdvancePoll(t, h, poll)
 	h.WaitFor("run appearing after void finished", func() bool {
-		count, err := l2RetQueryCount(h, "SELECT COUNT(*) FROM train_runs WHERE github_run_id = ? AND ended IS NOT NULL", runID)
-		return err == nil && count == 1
+		return len(l2TrainFilterEvents(l2TrainTargetEvents(t, h, "main"), "run_finished", func(event trainapi.Event) bool {
+			return event.SegmentID == segID && event.RunID == runID
+		})) > 0
 	})
 	h.WaitTrainIdle()
-
-	status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-	if status != http.StatusOK {
-		t.Fatalf("GET train.events status = %d, problem=%v", status, problem)
+	if count, err := l2RetQueryCount(h, "SELECT COUNT(*) FROM train_runs WHERE github_run_id = ? AND ended IS NOT NULL", runID); err != nil || count != 1 {
+		t.Fatalf("ended run row count for %d = %d (err=%v), want 1", runID, count, err)
 	}
+
+	events := l2TrainTargetEvents(t, h, "main")
 	if count := l2RunAfterCancelRequestCount(h, runID); count != 1 {
 		t.Fatalf("cancel requests for run %d = %d, want exactly 1", runID, count)
 	}
 	sequence := make([]string, 0, 3)
-	for _, event := range events.Events {
+	for _, event := range events {
 		if event.SegmentID != segID {
 			continue
 		}
@@ -225,7 +225,7 @@ func TestRunAppearingAfterVoid(t *testing.T) {
 	}
 	wantSequence := []string{"segment_voided", "run_started", "run_finished"}
 	if len(sequence) != len(wantSequence) {
-		t.Fatalf("segment %d event sequence = %v, want %v; all events=%+v", segID, sequence, wantSequence, events.Events)
+		t.Fatalf("segment %d event sequence = %v, want %v; all events=%+v", segID, sequence, wantSequence, events)
 	}
 	for i := range wantSequence {
 		if sequence[i] != wantSequence[i] {

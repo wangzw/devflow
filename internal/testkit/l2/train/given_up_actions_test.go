@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -198,6 +197,8 @@ func l2GivenUpStartHarness(t *testing.T, gate *l2GivenUpWriteGate) *testkit.Harn
 		testkit.WithConfig(func(c *host.Config) {
 			c.External.PollInterval = l2TrainIdleInterval
 			c.Reconcile.Interval = l2TrainIdleInterval
+			c.Observe.Enabled = true
+			c.Observe.Metrics = false
 		}),
 	}
 	if gate != nil {
@@ -272,36 +273,6 @@ func l2GivenUpRequireNoCancellationLog(t *testing.T, h *testkit.Harness, baselin
 	}
 }
 
-func l2GivenUpWaitEvent(t *testing.T, h *testkit.Harness, target, typ string, match func(trainapi.Event) bool) trainapi.Event {
-	t.Helper()
-	var found trainapi.Event
-	h.WaitFor(fmt.Sprintf("%s event", typ), func() bool {
-		status, events, problem := l2TrainGetEvents(t, h, target, "0")
-		if status != http.StatusOK {
-			t.Fatalf("train.events status = %d, problem=%v", status, problem)
-		}
-		for _, event := range events.Events {
-			if event.Type == typ && (match == nil || match(event)) {
-				found = event
-				return true
-			}
-		}
-		return false
-	})
-	return found
-}
-
-func l2GivenUpReadDBState(h *testkit.Harness, id int64) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), l2TrainHangTimeout)
-	defer cancel()
-	var state string
-	err := h.DB().WithContext(ctx).Raw("SELECT state FROM train_segments WHERE id = ?", id).Row().Scan(&state)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return state, err
-}
-
 // TestGivenUpAbandonedCancelStillVoidsWithoutCancellationLog checks that a cancel whose caller disconnects after its transaction started still commits and logs no caller cancellation.
 func TestGivenUpAbandonedCancelStillVoidsWithoutCancellationLog(t *testing.T) {
 	gate := newL2GivenUpWriteGate("train_segments")
@@ -323,22 +294,18 @@ func TestGivenUpAbandonedCancelStillVoidsWithoutCancellationLog(t *testing.T) {
 		map[string]any{"reason": reason, "requested_by": by})
 	l2GivenUpAbandonAtGate(t, gate, call, cancel, "abandoned cancel")
 
-	h.WaitFor("segment voided after abandoned cancel", func() bool {
-		state, err := l2GivenUpReadDBState(h, id)
-		return err == nil && state == "voided"
-	})
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
+	l2TrainWaitNotification(t, h, observer, "segment-voided", l2TrainProject, "main", &id)
+	l2TrainWaitSegmentState(t, h, id, "voided")
 	h.WaitTrainIdle()
 	view := l2TrainGetStatus(t, h, "main")
 	if view.TargetHead != base || view.NextBase != base || len(view.Segments) != 0 {
 		t.Errorf("status after abandoned cancel = head %s next_base %s segments %+v, want %s and empty",
 			view.TargetHead, view.NextBase, view.Segments, base)
 	}
-	status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-	if status != http.StatusOK {
-		t.Fatalf("train.events status = %d, problem=%v", status, problem)
-	}
+	events := l2TrainTargetEvents(t, h, "main")
 	voided := 0
-	for _, event := range events.Events {
+	for _, event := range events {
 		if event.Type != "segment_voided" || event.SegmentID != id {
 			continue
 		}
@@ -348,7 +315,10 @@ func TestGivenUpAbandonedCancelStillVoidsWithoutCancellationLog(t *testing.T) {
 		}
 	}
 	if voided != 1 {
-		t.Errorf("segment_voided events for segment %d = %d, want 1; events=%+v", id, voided, events.Events)
+		t.Errorf("segment_voided events for segment %d = %d, want 1; events=%+v", id, voided, events)
+	}
+	if notices := l2TrainNotificationsFor(observer, "segment-voided", l2TrainProject, "main", &id); len(notices) != 1 {
+		t.Errorf("segment-voided notifications for segment %d = %+v, want 1", id, notices)
 	}
 	l2GivenUpRequireNoCancellationLog(t, h, baseline)
 }
@@ -358,6 +328,7 @@ func TestGivenUpCanceledPauseStillApplies(t *testing.T) {
 	gate := newL2GivenUpWriteGate("train_targets")
 	h := l2GivenUpStartHarness(t, gate)
 	l2TrainPrepareTarget(t, h, "main")
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
 	baseline := len(cancelLogLines(t, h))
 	pausedAt := h.Clock().Now().UTC()
 
@@ -366,12 +337,13 @@ func TestGivenUpCanceledPauseStillApplies(t *testing.T) {
 		map[string]any{"reason": "maintenance", "requested_by": "ops"})
 	l2GivenUpAbandonAtGate(t, gate, call, cancel, "abandoned pause")
 
-	h.WaitFor("pause committed after caller cancel", func() bool {
-		return l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_targets WHERE target = ? AND paused = 1 AND paused_reason = ?", "main", "maintenance") == 1
-	})
+	l2TrainWaitNotification(t, h, observer, "target-paused", l2TrainProject, "main", nil)
 	h.WaitTrainIdle()
+	if count := l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_targets WHERE target = ? AND paused = 1 AND paused_reason = ?", "main", "maintenance"); count != 1 {
+		t.Errorf("paused target rows after abandoned pause = %d, want 1", count)
+	}
 	requirePausedObject(t, callerActionStatusRaw(t, h, "main"), pausedAt, "maintenance")
-	event := l2GivenUpWaitEvent(t, h, "main", "target_paused", nil)
+	event := l2TrainRequireEvent(t, l2TrainTargetEvents(t, h, "main"), "target_paused", nil)
 	if event.Reason != "maintenance" || event.RequestedBy != "ops" || !event.Since.Equal(pausedAt) || !event.At.Equal(pausedAt) {
 		t.Errorf("target_paused event = %+v, want maintenance by ops at %v", event, pausedAt)
 	}
@@ -385,6 +357,7 @@ func TestGivenUpCanceledResumeStillApplies(t *testing.T) {
 	l2TrainPrepareTarget(t, h, "main")
 	l2TrainPause(t, h, "main", "maintenance")
 	h.WaitTrainIdle()
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
 	baseline := len(cancelLogLines(t, h))
 	resumedAt := h.Clock().Now().UTC()
 
@@ -393,14 +366,15 @@ func TestGivenUpCanceledResumeStillApplies(t *testing.T) {
 		map[string]any{"reason": "done", "requested_by": "ops"})
 	l2GivenUpAbandonAtGate(t, gate, call, cancel, "abandoned resume")
 
-	h.WaitFor("resume committed after caller cancel", func() bool {
-		return l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_targets WHERE target = ? AND paused = 0", "main") == 1
-	})
+	l2TrainWaitNotification(t, h, observer, "target-resumed", l2TrainProject, "main", nil)
 	h.WaitTrainIdle()
 	if raw := callerActionStatusRaw(t, h, "main"); raw["paused"] != false {
 		t.Errorf("train.status paused after abandoned resume = %#v, want false", raw["paused"])
 	}
-	event := l2GivenUpWaitEvent(t, h, "main", "target_resumed", nil)
+	if count := l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_targets WHERE target = ? AND paused = 0", "main"); count != 1 {
+		t.Errorf("resumed target rows after abandoned resume = %d, want 1", count)
+	}
+	event := l2TrainRequireEvent(t, l2TrainTargetEvents(t, h, "main"), "target_resumed", nil)
 	if event.Reason != "done" || event.RequestedBy != "ops" || event.Since.IsZero() || !event.At.Equal(resumedAt) {
 		t.Errorf("target_resumed event = %+v, want done by ops at %v", event, resumedAt)
 	}
@@ -429,17 +403,19 @@ func TestGivenUpCanceledRetryStillApplies(t *testing.T) {
 		map[string]any{"requested_by": "ops"})
 	l2GivenUpAbandonAtGate(t, gate, call, cancel, "abandoned retry")
 
-	h.WaitFor("retry committed after caller cancel", func() bool {
-		state, err := l2GivenUpReadDBState(h, id)
-		return err == nil && state == "checking"
-	})
+	l2TrainWaitSegmentState(t, h, id, "checking")
 	h.WaitTrainIdle()
 	if cleared := l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_segments WHERE id = ? AND failed_at IS NULL", id); cleared != 1 {
 		t.Errorf("segment failed_at not cleared after abandoned retry")
 	}
-	event := l2GivenUpWaitEvent(t, h, "main", "segment_retry_requested", func(event trainapi.Event) bool {
+	events := l2TrainTargetEvents(t, h, "main")
+	retryEvents := l2TrainFilterEvents(events, "segment_retry_requested", func(event trainapi.Event) bool {
 		return event.SegmentID == id
 	})
+	if len(retryEvents) != 1 {
+		t.Fatalf("segment_retry_requested events for %d = %+v, want 1; all events=%+v", id, retryEvents, events)
+	}
+	event := retryEvents[0]
 	if event.RequestedBy != "ops" || len(event.RunIDs) != 1 || event.RunIDs[0] != runID {
 		t.Errorf("segment_retry_requested event = %+v, want ops run %d", event, runID)
 	}
@@ -471,17 +447,19 @@ func TestGivenUpCanceledAcceptStillApplies(t *testing.T) {
 		map[string]any{"reason": "known flaky", "requested_by": "ops"})
 	l2GivenUpAbandonAtGate(t, gate, call, cancel, "abandoned accept")
 
-	h.WaitFor("accept committed after caller cancel", func() bool {
-		state, err := l2GivenUpReadDBState(h, id)
-		return err == nil && state == "passed"
-	})
+	l2TrainWaitSegmentState(t, h, id, "passed")
 	h.WaitTrainIdle()
 	if recorded := l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_segments WHERE id = ? AND accepted_failure = 1 AND accept_reason = ? AND failed_at IS NULL", id, "known flaky"); recorded != 1 {
 		t.Errorf("segment accepted_failure/accept_reason/failed_at not recorded after abandoned accept")
 	}
-	event := l2GivenUpWaitEvent(t, h, "main", "segment_passed", func(event trainapi.Event) bool {
+	events := l2TrainTargetEvents(t, h, "main")
+	passedEvents := l2TrainFilterEvents(events, "segment_passed", func(event trainapi.Event) bool {
 		return event.SegmentID == id
 	})
+	if len(passedEvents) != 1 {
+		t.Fatalf("segment_passed events for %d = %+v, want 1; all events=%+v", id, passedEvents, events)
+	}
+	event := passedEvents[0]
 	if !event.AcceptedFailure || event.Reason != "known flaky" {
 		t.Errorf("segment_passed event = %+v, want accepted_failure reason known flaky", event)
 	}
@@ -509,18 +487,37 @@ func TestGivenUpCanceledSubmitStillAccepted(t *testing.T) {
 	l2GivenUpAbandonAtGate(t, gate, call, cancel, "abandoned submit")
 
 	h.WaitFor("submit accepted after caller cancel", func() bool {
-		return l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_segments WHERE branch = ? AND state IN ('accepted', 'checking')", branch) == 1
+		view := l2TrainGetStatus(t, h, "main")
+		for _, segment := range view.Segments {
+			if segment.Branch == branch && (segment.State == "accepted" || segment.State == "checking") {
+				return true
+			}
+		}
+		return false
 	})
 	h.WaitTrainIdle()
-	id := l2TrainDBInt(t, h, "SELECT id FROM train_segments WHERE branch = ?", branch)
 	view := l2TrainGetStatus(t, h, "main")
-	if view.TargetHead != base || view.NextBase != head || len(view.Segments) != 1 || view.Segments[0].SegmentID != id {
+	var id int64
+	for _, segment := range view.Segments {
+		if segment.Branch == branch {
+			id = segment.SegmentID
+		}
+	}
+	if id <= 0 || view.TargetHead != base || view.NextBase != head || len(view.Segments) != 1 || view.Segments[0].SegmentID != id {
 		t.Errorf("status after abandoned submit = head %s next_base %s segments %+v, want head %s next_base %s and segment %d",
 			view.TargetHead, view.NextBase, view.Segments, base, head, id)
 	}
-	event := l2GivenUpWaitEvent(t, h, "main", "segment_accepted", func(event trainapi.Event) bool {
+	if id <= 0 {
+		t.Fatalf("status after abandoned submit lacks segment on branch %s", branch)
+	}
+	events := l2TrainTargetEvents(t, h, "main")
+	acceptedEvents := l2TrainFilterEvents(events, "segment_accepted", func(event trainapi.Event) bool {
 		return event.SegmentID == id
 	})
+	if len(acceptedEvents) != 1 {
+		t.Fatalf("segment_accepted events for %d = %+v, want 1; all events=%+v", id, acceptedEvents, events)
+	}
+	event := acceptedEvents[0]
 	if event.Branch != branch || event.Head != head || event.Tag != tag || event.RequestedBy != "session-a" {
 		t.Errorf("segment_accepted event = %+v, want branch %s head %s tag %s by session-a", event, branch, head, tag)
 	}

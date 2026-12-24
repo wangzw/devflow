@@ -108,7 +108,7 @@ func TestCancelReturnsWhileSyncTargetHeadReadIsSlow(t *testing.T) {
 	if got, err := first.Int64(); err != nil || got != id {
 		t.Fatalf("cancel voided_segments[0] = %v (err=%v), want %d", first, err, id)
 	}
-	if state := l2TrainDBState(t, h, id); state != "voided" {
+	if state := l2TrainGetSegment(t, h, id).State; state != "voided" {
 		t.Errorf("segment %d state after cancel = %q, want voided", id, state)
 	}
 	release()
@@ -151,6 +151,7 @@ func requirePausedObject(t *testing.T, raw map[string]any, wantSince time.Time, 
 func TestPauseResumeL2Path(t *testing.T) {
 	h := l2TrainStart(t, nil)
 	base := l2TrainPrepareTarget(t, h, "main")
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
 	pauseAt := h.Clock().Now().UTC()
 	status, document, body := l2TrainDoJSON(t, h, http.MethodPost, l2TrainTargetPath("main", "/pause"), map[string]any{
 		"reason": "maintenance", "requested_by": "ops",
@@ -164,6 +165,7 @@ func TestPauseResumeL2Path(t *testing.T) {
 	if reason := l2TrainStringField(t, document, "reason"); reason != "maintenance" {
 		t.Errorf("pause reason = %q, want maintenance", reason)
 	}
+	pausedNotice := l2TrainWaitNotification(t, h, observer, "target-paused", l2TrainProject, "main", nil)
 	sinceText := l2TrainStringField(t, document, "since")
 	since, err := time.Parse(time.RFC3339Nano, sinceText)
 	if err != nil || !since.Equal(pauseAt) || since.Location() != time.UTC {
@@ -215,6 +217,7 @@ func TestPauseResumeL2Path(t *testing.T) {
 	if raw := callerActionStatusRaw(t, h, "main"); raw["paused"] != false {
 		t.Errorf("train.status paused after resume = %#v, want false", raw["paused"])
 	}
+	resumedNotice := l2TrainWaitNotification(t, h, observer, "target-resumed", l2TrainProject, "main", nil)
 
 	status, submitDoc, submitBody := l2TrainDoJSON(t, h, http.MethodPost, "/api/v1/trains/submit", submitPayload)
 	if status != http.StatusOK {
@@ -234,20 +237,20 @@ func TestPauseResumeL2Path(t *testing.T) {
 		t.Errorf("second resume title = %q, want target is not paused", title)
 	}
 
-	eventStatus, events, problem := l2TrainGetEvents(t, h, "main", "0")
-	if eventStatus != http.StatusOK {
-		t.Fatalf("train.events status = %d, problem=%v", eventStatus, problem)
-	}
+	events := l2TrainTargetEvents(t, h, "main")
 	pausedEvents, resumedEvents := 0, 0
-	for _, event := range events.Events {
+	var pausedEventID, resumedEventID int64
+	for _, event := range events {
 		switch event.Type {
 		case "target_paused":
 			pausedEvents++
+			pausedEventID = event.ID
 			if event.Reason != "maintenance" || event.RequestedBy != "ops" || !event.Since.Equal(pauseAt) || !event.At.Equal(pauseAt) {
 				t.Errorf("target_paused event = %+v, want reason maintenance by ops at %v", event, pauseAt)
 			}
 		case "target_resumed":
 			resumedEvents++
+			resumedEventID = event.ID
 			if event.Reason != "done" || event.RequestedBy != "ops" || !event.Since.Equal(pauseAt) || !event.At.Equal(resumedAt) {
 				t.Errorf("target_resumed event = %+v, want since %v at %v", event, pauseAt, resumedAt)
 			}
@@ -258,6 +261,12 @@ func TestPauseResumeL2Path(t *testing.T) {
 	}
 	if resumedEvents != 1 {
 		t.Errorf("target_resumed events = %d, want 1", resumedEvents)
+	}
+	if pausedNotice.Train == nil || pausedNotice.Train.EventID != pausedEventID {
+		t.Errorf("target-paused notification train metadata = %+v, want event_id %d", pausedNotice.Train, pausedEventID)
+	}
+	if resumedNotice.Train == nil || resumedNotice.Train.EventID != resumedEventID {
+		t.Errorf("target-resumed notification train metadata = %+v, want event_id %d", resumedNotice.Train, resumedEventID)
 	}
 	h.WaitTrainIdle()
 }
@@ -296,7 +305,7 @@ func TestRetryFailedSegmentL2Path(t *testing.T) {
 	}
 	h.WaitTrainIdle()
 
-	if state := l2TrainDBState(t, h, id); state != "checking" {
+	if state := l2TrainGetSegment(t, h, id).State; state != "checking" {
 		t.Errorf("segment state after retry = %q, want checking", state)
 	}
 	if cleared := l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_segments WHERE id = ? AND failed_at IS NULL", id); cleared != 1 {
@@ -309,19 +318,14 @@ func TestRetryFailedSegmentL2Path(t *testing.T) {
 		t.Errorf("rerun_failed_jobs actions = %d, want 1", count)
 	}
 
-	eventStatus, events, problem := l2TrainGetEvents(t, h, "main", "0")
-	if eventStatus != http.StatusOK {
-		t.Fatalf("train.events status = %d, problem=%v", eventStatus, problem)
+	events := l2TrainTargetEvents(t, h, "main")
+	retryEvents := l2TrainFilterEvents(events, "segment_retry_requested", func(event trainapi.Event) bool {
+		return event.SegmentID == id
+	})
+	if len(retryEvents) != 1 {
+		t.Fatalf("segment_retry_requested events for %d = %+v, want 1; all events=%+v", id, retryEvents, events)
 	}
-	var retryEvent *trainapi.Event
-	for i := range events.Events {
-		if events.Events[i].Type == "segment_retry_requested" && events.Events[i].SegmentID == id {
-			retryEvent = &events.Events[i]
-		}
-	}
-	if retryEvent == nil {
-		t.Fatalf("segment_retry_requested event missing in %+v", events.Events)
-	}
+	retryEvent := retryEvents[0]
 	if retryEvent.RequestedBy != "ops" {
 		t.Errorf("segment_retry_requested requested_by = %q, want ops", retryEvent.RequestedBy)
 	}
@@ -369,7 +373,7 @@ func TestAcceptFailedSegmentL2Path(t *testing.T) {
 	if state := l2TrainStringField(t, acceptDoc, "state"); state != "passed" {
 		t.Errorf("accept state = %q, want passed", state)
 	}
-	if state := l2TrainDBState(t, h, id); state != "passed" {
+	if state := l2TrainGetSegment(t, h, id).State; state != "passed" {
 		t.Errorf("segment state after accept = %q, want passed", state)
 	}
 	if accepted := l2TrainDBInt(t, h, "SELECT COUNT(*) FROM train_segments WHERE id = ? AND accepted_failure = 1 AND accept_reason = ? AND failed_at IS NULL", id, "known flaky"); accepted != 1 {
@@ -379,19 +383,14 @@ func TestAcceptFailedSegmentL2Path(t *testing.T) {
 		t.Errorf("rerun-failed-jobs requests after accept = %d, want 0", count)
 	}
 
-	eventStatus, events, problem := l2TrainGetEvents(t, h, "main", "0")
-	if eventStatus != http.StatusOK {
-		t.Fatalf("train.events status = %d, problem=%v", eventStatus, problem)
+	events := l2TrainTargetEvents(t, h, "main")
+	passedEvents := l2TrainFilterEvents(events, "segment_passed", func(event trainapi.Event) bool {
+		return event.SegmentID == id
+	})
+	if len(passedEvents) != 1 {
+		t.Fatalf("segment_passed events for %d = %+v, want 1; all events=%+v", id, passedEvents, events)
 	}
-	var passedEvent *trainapi.Event
-	for i := range events.Events {
-		if events.Events[i].Type == "segment_passed" && events.Events[i].SegmentID == id {
-			passedEvent = &events.Events[i]
-		}
-	}
-	if passedEvent == nil {
-		t.Fatalf("segment_passed event missing in %+v", events.Events)
-	}
+	passedEvent := passedEvents[0]
 	if !passedEvent.AcceptedFailure || passedEvent.Reason != "known flaky" {
 		t.Errorf("segment_passed event = %+v, want accepted_failure reason known flaky", passedEvent)
 	}

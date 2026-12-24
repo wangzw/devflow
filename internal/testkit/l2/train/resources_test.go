@@ -282,7 +282,7 @@ func TestResourcesMultiTargetContention(t *testing.T) {
 	holdBranch := "train/hold/res-l2-hold"
 	holdHead := l2TrainCreateBranch(t, h, holdBranch, base, map[string]string{"resources/hold.txt": "l2-hold\n"})
 	hold := resourcesL2Submit(t, h, "hold", holdBranch, holdHead, base, "", "")
-	l2TrainWaitCheckingWithPR(t, h, hold.SegmentID)
+	l2TrainWaitCheckingWithPR(t, h, "hold", hold.SegmentID)
 	holdSeg := resourcesL2Segment(t, resourcesL2Status(t, h, "hold"), hold.SegmentID)
 	if holdSeg.State != "checking" || holdSeg.CheckPR == nil {
 		t.Fatalf("hold segment = %+v, want checking with check_pr", holdSeg)
@@ -429,7 +429,7 @@ func TestResourcesAdmissionOrdering(t *testing.T) {
 	holdBranch := "train/hold/res-l2-order-hold"
 	holdHead := l2TrainCreateBranch(t, h, holdBranch, base, map[string]string{"resources/order-hold.txt": "order-hold\n"})
 	hold := resourcesL2Submit(t, h, "hold", holdBranch, holdHead, base, "", "")
-	l2TrainWaitCheckingWithPR(t, h, hold.SegmentID)
+	l2TrainWaitCheckingWithPR(t, h, "hold", hold.SegmentID)
 	holdSeg := resourcesL2Segment(t, resourcesL2Status(t, h, "hold"), hold.SegmentID)
 	if holdSeg.State != "checking" || holdSeg.CheckPR == nil {
 		t.Fatalf("hold segment = %+v, want checking with check_pr", holdSeg)
@@ -544,7 +544,7 @@ func TestResourcesSelfHostedCapacity(t *testing.T) {
 		branchA := "train/main/res-l2-sh-a"
 		headA := l2TrainCreateBranch(t, h, branchA, base, map[string]string{"resources/sh-a.txt": "sh-a\n"})
 		respA := resourcesL2Submit(t, h, "main", branchA, headA, base, "", "")
-		l2TrainWaitCheckingWithPR(t, h, respA.SegmentID)
+		l2TrainWaitCheckingWithPR(t, h, "main", respA.SegmentID)
 		status = resourcesL2Status(t, h, "main")
 		resourcesL2RequireSelfHosted(t, status, "linux", 2, 1, 1, 0)
 		resourcesL2RequireSelfHosted(t, status, "gpu", 1, 0, 1, 0)
@@ -561,7 +561,7 @@ func TestResourcesSelfHostedCapacity(t *testing.T) {
 
 		resourcesL2Cancel(t, h, respA.SegmentID)
 		l2TrainSync(t, h, "integ")
-		l2TrainWaitCheckingWithPR(t, h, respB.SegmentID)
+		l2TrainWaitCheckingWithPR(t, h, "integ", respB.SegmentID)
 		status = resourcesL2Status(t, h, "integ")
 		resourcesL2RequireSelfHosted(t, status, "linux", 2, 1, 1, 0)
 		resourcesL2RequireSelfHosted(t, status, "gpu", 1, 0, 1, 0)
@@ -716,7 +716,7 @@ func TestResourcesProjectIsolation(t *testing.T) {
 	branchA1 := "train/main/res-l2-isolation-a1"
 	headA1 := resourcesL2CreateProjectBranch(t, h, l2TrainProject, branchA1, baseA, map[string]string{"resources/isolation-a1.txt": "a1\n"})
 	respA1 := resourcesL2ProjectSubmit(t, h, l2TrainProject, "main", branchA1, headA1, baseA)
-	l2TrainWaitCheckingWithPR(t, h, respA1.SegmentID)
+	l2TrainWaitCheckingWithPR(t, h, "main", respA1.SegmentID)
 
 	branchA2 := "train/main/res-l2-isolation-a2"
 	headA2 := resourcesL2CreateProjectBranch(t, h, l2TrainProject, branchA2, headA1, map[string]string{"resources/isolation-a2.txt": "a2\n"})
@@ -730,7 +730,7 @@ func TestResourcesProjectIsolation(t *testing.T) {
 	branchB := "train/main/res-l2-isolation-b"
 	headB := resourcesL2CreateProjectBranch(t, h, otherProject, branchB, baseB, map[string]string{"resources/isolation-b.txt": "b\n"})
 	respB := resourcesL2ProjectSubmit(t, h, otherProject, "main", branchB, headB, baseB)
-	l2TrainWaitCheckingWithPR(t, h, respB.SegmentID)
+	l2TrainWaitCheckingWithPRProject(t, h, otherProject, "main", respB.SegmentID)
 	h.SyncTrain(otherProject, "main")
 	statusB := resourcesL2ProjectStatus(t, h, otherProject, "main")
 	segB := resourcesL2Segment(t, statusB, respB.SegmentID)

@@ -2,16 +2,15 @@ package train
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
 	trainsvc "github.com/wangzw/devflow/internal/train"
 )
@@ -75,25 +74,14 @@ func entryEquivalenceStatusSegmentAcceptedAt(t testing.TB, status map[string]any
 	return ""
 }
 
-func entryEquivalenceResponseEvents(t testing.TB, h *testkit.Harness, project, target string) trainsvc.EventsPage {
+func entryEquivalenceResponseEvents(t testing.TB, h *testkit.Harness, project, target string) []trainsvc.Event {
 	t.Helper()
-	manager := testkit.Resolve[trainsvc.ManagerService](h)
-	ctx, cancel := context.WithTimeout(context.Background(), trainL2Timeout)
-	defer cancel()
-	svc, err := manager.Resolve(ctx, project)
-	if err != nil {
-		t.Fatalf("train l2: resolving project %q for events: %v", project, err)
-	}
-	page, err := readL2Events(ctx, svc, target, url.Values{"since": {"0"}, "limit": {"1000"}})
-	if err != nil {
-		t.Fatalf("train l2: reading events of project %q target %q: %v", project, target, err)
-	}
-	return page
+	return l2TrainObserveEvents(t, h, project, target)
 }
 
-func entryEquivalenceRequireEvent(t testing.TB, events trainsvc.EventsPage, eventType string, wantFields map[string]any) trainsvc.Event {
+func entryEquivalenceRequireEvent(t testing.TB, events []trainsvc.Event, eventType string, wantFields map[string]any) trainsvc.Event {
 	t.Helper()
-	for _, event := range events.Events {
+	for _, event := range events {
 		if event.Type != eventType {
 			continue
 		}
@@ -109,7 +97,7 @@ func entryEquivalenceRequireEvent(t testing.TB, events trainsvc.EventsPage, even
 		}
 		return event
 	}
-	t.Fatalf("train l2: train.events lacks %s event: %+v", eventType, events.Events)
+	t.Fatalf("train l2: observe.changes lacks %s event: %+v", eventType, events)
 	return trainsvc.Event{}
 }
 
@@ -165,9 +153,6 @@ func TestEntryEquivalenceOperationsMatch(t *testing.T) {
 		}
 		entryEquivalenceRequireMCPMatchesHTTP(t, "train.sync", result, httpBody)
 		document := trainL2DecodeMap(t, httpBody, "sync response")
-		if _, ok := document["cursor"]; ok {
-			t.Errorf("train l2: sync response carries cursor: %s", httpBody)
-		}
 		if _, ok := document["observed_at"]; !ok {
 			t.Errorf("train l2: sync response lacks observed_at: %s", httpBody)
 		}
@@ -368,7 +353,7 @@ func TestEntryEquivalenceWriteOperationsMatch(t *testing.T) {
 		}
 		run := func(t *testing.T, useMCP bool) failureCapture {
 			t.Helper()
-			loop := testkit.NewTrainLoop(t, trainL2ProjectA).Start()
+			loop := entryEquivalenceTrainLoop(t)
 			id, head := entryEquivalenceFailedLoopSegment(t, loop, "entry-retry")
 			payload := map[string]any{"requested_by": "ops"}
 			var responseBody []byte
@@ -413,7 +398,7 @@ func TestEntryEquivalenceWriteOperationsMatch(t *testing.T) {
 		}
 		run := func(t *testing.T, useMCP bool) failureCapture {
 			t.Helper()
-			loop := testkit.NewTrainLoop(t, trainL2ProjectA).Start()
+			loop := entryEquivalenceTrainLoop(t)
 			id, head := entryEquivalenceFailedLoopSegment(t, loop, "entry-accept")
 			payload := map[string]any{"reason": "accepted failure", "requested_by": "ops"}
 			var responseBody []byte
@@ -533,6 +518,14 @@ func TestEntryEquivalenceWriteOperationsMatch(t *testing.T) {
 			t.Errorf("train l2: MCP resume body = %s, want HTTP body %s", got, want)
 		}
 	})
+}
+
+func entryEquivalenceTrainLoop(t *testing.T) *testkit.TrainLoop {
+	t.Helper()
+	return testkit.NewTrainLoop(t, trainL2ProjectA, testkit.WithConfig(func(c *host.Config) {
+		c.Observe.Enabled = true
+		c.Observe.Metrics = false
+	})).Start()
 }
 
 func entryEquivalenceFailedLoopSegment(t *testing.T, loop *testkit.TrainLoop, slug string) (int64, string) {
@@ -831,13 +824,13 @@ func TestEntryEquivalenceScalarLiteralsAndProjectRules(t *testing.T) {
 		entryEquivalenceRequireMCPMatchesHTTP(t, "train.status explicit override",
 			f.A.Session.CallRaw("train.status", map[string]any{"project": f.B.Name, "target": f.B.Target}), httpStatusBBody)
 
-		eventsADoc := entryEquivalenceResponseEvents(t, f.H, f.A.Name, f.A.Target)
-		if len(eventsADoc.Events) != 0 {
-			t.Errorf("train l2: project A events = %+v, want none after project B pause", eventsADoc.Events)
+		eventsA := entryEquivalenceResponseEvents(t, f.H, f.A.Name, f.A.Target)
+		if len(eventsA) != 0 {
+			t.Errorf("train l2: project A events = %+v, want none after project B pause", eventsA)
 		}
-		eventsBDoc := entryEquivalenceResponseEvents(t, f.H, f.B.Name, f.B.Target)
-		if len(eventsBDoc.Events) != 1 || eventsBDoc.Events[0].Type != "target_paused" || eventsBDoc.Events[0].Target != f.B.Target {
-			t.Errorf("train l2: project B events = %+v, want one target_paused", eventsBDoc.Events)
+		eventsB := entryEquivalenceResponseEvents(t, f.H, f.B.Name, f.B.Target)
+		if len(eventsB) != 1 || eventsB[0].Type != "target_paused" || eventsB[0].Target != f.B.Target {
+			t.Errorf("train l2: project B events = %+v, want one target_paused", eventsB)
 		}
 	})
 }

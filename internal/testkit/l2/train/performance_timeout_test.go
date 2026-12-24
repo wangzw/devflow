@@ -24,13 +24,6 @@ type perfSubmitResponse struct {
 	VoidedSegments []int64 `json:"voided_segments"`
 }
 
-type l2TrainChangePage struct {
-	Cursor     int64             `json:"cursor"`
-	NextCursor int64             `json:"next_cursor"`
-	HasMore    bool              `json:"has_more"`
-	Events     []json.RawMessage `json:"events"`
-}
-
 func l2TrainStackHasBlockedFunc(stack []byte, needle string) bool {
 	for _, block := range strings.Split(string(stack), "\n\n") {
 		lines := strings.Split(block, "\n")
@@ -158,14 +151,14 @@ func perfStartSync(t *testing.T, h *testkit.Harness, target string, timeout time
 	return result
 }
 
-// TestEventsTimeout checks observe.changes zero wait and invalid wait
-// rejection. The public train.events endpoint was removed with the event
-// subscription APIs; observe.changes is the only public event read path.
-func TestEventsTimeout(t *testing.T) {
+// TestObserveChangesWaitValidation checks observe.changes zero wait and invalid
+// wait rejection using the public observe cursor. observe.changes is the only
+// public event read path.
+func TestObserveChangesWaitValidation(t *testing.T) {
 	h := l2TrainStart(t, func(env *l2TrainEnv) {
 		env.host = func(c *host.Config) { c.Observe.Enabled = true }
 	})
-	cursor := l2TrainStatusCursor(t, h, "main")
+	cursor := l2TrainObserveCursor(t, h, "main")
 
 	t.Run("zero wait returns immediately", func(t *testing.T) {
 		changesRes := l2TrainDoWithin(t, h, http.MethodGet,
@@ -173,7 +166,7 @@ func TestEventsTimeout(t *testing.T) {
 		if changesRes.status != http.StatusOK {
 			t.Fatalf("observe.changes wait=0 status = %d, body=%s", changesRes.status, changesRes.body)
 		}
-		var page l2TrainChangePage
+		var page l2TrainObserveChangePage
 		if err := json.Unmarshal(changesRes.body, &page); err != nil {
 			t.Fatalf("decoding observe.changes wait=0 response %s: %v", changesRes.body, err)
 		}
@@ -215,7 +208,7 @@ func TestPerformanceSubmitStartsCheck(t *testing.T) {
 	branch := "train/main/perf-submit-check"
 	head := l2TrainCreateBranch(t, h, branch, status.TargetHead, map[string]string{"perf-submit-check.txt": "check\n"})
 	submitted := perfSubmit(t, h, "main", branch, head, status.TargetHead)
-	l2TrainWaitCheckingWithPR(t, h, submitted.SegmentID)
+	l2TrainWaitCheckingWithPR(t, h, "main", submitted.SegmentID)
 
 	urgentBranch := "train/main/perf-submit-urgent"
 	urgentHead := l2TrainCreateBranch(t, h, urgentBranch, status.TargetHead, map[string]string{"perf-submit-urgent.txt": "urgent\n"})
@@ -242,7 +235,7 @@ func TestPerformanceSubmitStartsCheck(t *testing.T) {
 	if urgent.State != "accepted" {
 		t.Fatalf("urgent submit state = %q, want accepted; body=%s", urgent.State, res.body)
 	}
-	l2TrainWaitCheckingWithPR(t, h, urgent.SegmentID)
+	l2TrainWaitCheckingWithPR(t, h, "main", urgent.SegmentID)
 	h.WaitTrainIdle()
 }
 
@@ -258,7 +251,7 @@ func TestPerformancePollInterval(t *testing.T) {
 	branch := "train/main/perf-poll"
 	head := l2TrainCreateBranch(t, h, branch, status.TargetHead, map[string]string{"perf-poll.txt": "poll\n"})
 	submitted := perfSubmit(t, h, "main", branch, head, status.TargetHead)
-	l2TrainWaitCheckingWithPR(t, h, submitted.SegmentID)
+	l2TrainWaitCheckingWithPR(t, h, "main", submitted.SegmentID)
 	h.GitHub().SetChecks(l2TrainProject, head, fakegithub.CheckRun{
 		ID: 1, Name: "unit", AppID: 1, Status: "completed", Conclusion: "success", CheckSuiteID: 1, HeadSHA: head,
 	})
@@ -310,8 +303,8 @@ func TestPerformanceMultiTargetConcurrency(t *testing.T) {
 	releaseHead := l2TrainCreateBranch(t, h, releaseBranch, releaseStatus.TargetHead, map[string]string{"perf-release.txt": "release\n"})
 	releaseSubmitted := perfSubmit(t, h, "release", releaseBranch, releaseHead, releaseStatus.TargetHead)
 
-	l2TrainWaitCheckingWithPR(t, h, mainSubmitted.SegmentID)
-	l2TrainWaitCheckingWithPR(t, h, releaseSubmitted.SegmentID)
+	l2TrainWaitCheckingWithPR(t, h, "main", mainSubmitted.SegmentID)
+	l2TrainWaitCheckingWithPR(t, h, "release", releaseSubmitted.SegmentID)
 	h.GitHub().SetChecks(l2TrainProject, mainHead, fakegithub.CheckRun{
 		ID: 1, Name: "unit", AppID: 1, Status: "completed", Conclusion: "success", CheckSuiteID: 1, HeadSHA: mainHead,
 	})

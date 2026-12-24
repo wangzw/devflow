@@ -148,7 +148,7 @@ func TestSegmentQueryL2(t *testing.T) {
 		headB := l2TrainCreateBranch(t, h, "train/main/seg-state-b", headA, map[string]string{"seg/state-b.txt": "b\n"})
 		idB := l2TrainSubmitSegment(t, h, "main", "train/main/seg-state-b", headB, headA, "state-b")
 		l2TrainSync(t, h, "main")
-		l2TrainWaitCheckingWithPR(t, h, idA)
+		l2TrainWaitCheckingWithPR(t, h, "main", idA)
 
 		status := l2TrainGetStatus(t, h, "main")
 		if got := l2TrainFindSegment(t, status, idB); got.State != "accepted" {
@@ -251,6 +251,8 @@ func TestSegmentQueryL2(t *testing.T) {
 		l2TrainPostOK(t, h, http.MethodPost, fmt.Sprintf("/api/v1/trains/segments/%d/cancel", id), map[string]any{
 			"reason": "stop for segment query", "requested_by": "ops",
 		})
+		observer := l2TrainObserverFor(t, h, l2TrainProject)
+		l2TrainWaitNotification(t, h, observer, "segment-voided", l2TrainProject, "main", &id)
 		h.WaitTrainIdle()
 
 		before, beforeJSON := segmentQueryGet(t, h, fmt.Sprintf("/api/v1/trains/segments/%d", id))
@@ -268,12 +270,9 @@ func TestSegmentQueryL2(t *testing.T) {
 		}
 		segmentQueryRequireAbsent(t, beforeJSON, "landed_at")
 
-		status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-		if status != http.StatusOK {
-			t.Fatalf("events before cleanup status = %d, problem=%v", status, problem)
-		}
+		events := l2TrainTargetEvents(t, h, "main")
 		sawVoided := false
-		for _, event := range events.Events {
+		for _, event := range events {
 			if event.Type == "segment_voided" && event.SegmentID == id {
 				sawVoided = true
 				if event.Reason != "cancelled" || event.ReasonDetail != "stop for segment query" {
@@ -282,14 +281,12 @@ func TestSegmentQueryL2(t *testing.T) {
 			}
 		}
 		if !sawVoided {
-			t.Fatalf("events before cleanup lack segment_voided for %d: %+v", id, events.Events)
+			t.Fatalf("events before cleanup lack segment_voided for %d: %+v", id, events)
 		}
 
 		l2RetAdvanceCleanup(t, h, 721*time.Hour)
-		status, _, problem = l2TrainGetEvents(t, h, "main", "0")
-		if status != http.StatusGone {
-			t.Fatalf("events after retention cleanup status = %d, want 410; problem=%v", status, problem)
-		}
+		expired := l2TrainObserveChangesRaw(t, h, l2TrainProject, "main", 0)
+		expired.RequireAppError(t, http.StatusGone, apperr.CursorExpired)
 		after, afterJSON := segmentQueryGet(t, h, fmt.Sprintf("/api/v1/trains/segments/%d", id))
 		if !reflect.DeepEqual(before, after) {
 			t.Fatalf("segment changed after event cleanup:\nbefore=%+v\nafter=%+v", before, after)
