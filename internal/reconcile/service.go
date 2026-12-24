@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -145,6 +146,9 @@ func (s *service) recipients(tx *gorm.DB, project external.ProjectID, item ledge
 }
 
 func (s *service) recipientsForRow(tx *gorm.DB, row anomalyRow, tell []rules.Role, events map[ledger.ItemID][]ledger.EventRecord, waits map[external.ProjectID][]ledger.Wait) ([]session.SessionID, error) {
+	if row.Kind == KindLongDependencyChain {
+		return s.dependencyChainRecipients(tx, row)
+	}
 	recips, err := s.recipients(tx, row.ProjectID, row.itemID(), tell)
 	if err != nil {
 		return nil, err
@@ -165,6 +169,62 @@ func (s *service) recipientsForRow(tx *gorm.DB, row anomalyRow, tell []rules.Rol
 	default:
 		return recips, nil
 	}
+}
+
+func (s *service) dependencyChainRecipients(tx *gorm.DB, row anomalyRow) ([]session.SessionID, error) {
+	if row.Basis == "" {
+		return []session.SessionID{}, nil
+	}
+	stored, err := decodeBasis(row.Basis)
+	if err != nil {
+		return nil, err
+	}
+	ids := dependencyChainUnitIDs(stored.Basis)
+	seen := make(map[session.SessionID]struct{}, len(ids))
+	for _, id := range ids {
+		it, err := s.ledger.Get(tx, id)
+		if err != nil {
+			if code, ok := apperr.CodeOf(err); ok && code == apperr.NotFound {
+				continue
+			}
+			return nil, err
+		}
+		if it.Project != 0 && it.Project != row.ProjectID {
+			continue
+		}
+		if it.Owner != 0 {
+			seen[it.Owner] = struct{}{}
+		}
+	}
+	out := make([]session.SessionID, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func dependencyChainUnitIDs(basis string) []ledger.ItemID {
+	seen := make(map[ledger.ItemID]bool)
+	var ids []ledger.ItemID
+	for _, entry := range strings.Split(basis, ";") {
+		parts := strings.Split(entry, ":")
+		if len(parts) < 2 || parts[0] != "unit" {
+			continue
+		}
+		value, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || value <= 0 {
+			continue
+		}
+		id := ledger.ItemID(value)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func (s *service) waitRowRecipients(tx *gorm.DB, row anomalyRow, waits map[external.ProjectID][]ledger.Wait) ([]session.SessionID, error) {

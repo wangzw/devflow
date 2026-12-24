@@ -21,6 +21,7 @@ func judgeAdvisories(in judgeInput, x *judgeIndex) judgement {
 			{Kind: KindParallelismImbalance},
 			{Kind: KindSharedIdlePrerequisite},
 			{Kind: KindTaskCloseoutGate},
+			{Kind: KindLongDependencyChain},
 		}}
 	}
 	var found []candidate
@@ -34,6 +35,10 @@ func judgeAdvisories(in judgeInput, x *judgeIndex) judgement {
 			found = append(found, sharedIdlePrerequisiteCandidates(in, x, advisory)...)
 		case rules.AdvisoryTaskCloseout:
 			found = append(found, taskCloseoutGateCandidates(in, x, advisory)...)
+		case rules.AdvisoryDependencyChain:
+			if cand, ok := dependencyChainCandidate(in, x, advisory); ok {
+				found = append(found, cand)
+			}
 		}
 	}
 	flowSortCandidates(found)
@@ -604,4 +609,320 @@ func advisoryFormatDuration(d time.Duration) string {
 		return timingFormatDuration(d)
 	}
 	return d.String()
+}
+
+type dependencyChainDep struct {
+	waiter ledger.ItemID
+	on     ledger.ItemID
+	until  ledger.Event
+}
+
+type dependencyChainPath struct {
+	weight int
+	units  []ledger.ItemID
+}
+
+func dependencyChainCandidate(in judgeInput, x *judgeIndex, advisory rules.Advisory) (candidate, bool) {
+	nodes := make(map[ledger.ItemID]ledger.Item)
+	for _, it := range in.Items {
+		if it.Project != in.Project.ID || it.Kind != ledger.KindUnit || x.ended(it.ID) {
+			continue
+		}
+		nodes[it.ID] = it
+	}
+	if len(nodes) == 0 {
+		return candidate{}, false
+	}
+	ids := make([]ledger.ItemID, 0, len(nodes))
+	for id := range nodes {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	adjSets := make(map[ledger.ItemID]map[ledger.ItemID]bool, len(ids))
+	for _, id := range ids {
+		for _, dep := range in.Deps[id] {
+			if dep.Met || dep.Blocks != ledger.StepStart || dep.On == 0 {
+				continue
+			}
+			if _, ok := nodes[dep.On]; !ok {
+				continue
+			}
+			set := adjSets[id]
+			if set == nil {
+				set = make(map[ledger.ItemID]bool)
+				adjSets[id] = set
+			}
+			set[dep.On] = true
+		}
+	}
+	adj := make(map[ledger.ItemID][]ledger.ItemID, len(ids))
+	for _, id := range ids {
+		if len(adjSets[id]) == 0 {
+			continue
+		}
+		targets := make([]ledger.ItemID, 0, len(adjSets[id]))
+		for on := range adjSets[id] {
+			targets = append(targets, on)
+		}
+		sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
+		adj[id] = targets
+	}
+
+	comps, compOf := dependencyChainSCC(ids, adj)
+	compAdj, indegree := dependencyChainCondensation(comps, ids, adj, compOf)
+	dp := make([]dependencyChainPath, len(comps))
+	for index, members := range comps {
+		dp[index] = dependencyChainPath{weight: len(members), units: append([]ledger.ItemID(nil), members...)}
+	}
+	queue := make([]int, 0, len(comps))
+	for index, degree := range indegree {
+		if degree == 0 {
+			queue = append(queue, index)
+		}
+	}
+	for len(queue) > 0 {
+		from := queue[0]
+		queue = queue[1:]
+		for _, to := range compAdj[from] {
+			candidateWeight := dp[from].weight + len(comps[to])
+			candidateUnits := dependencyChainMergeIDs(dp[from].units, comps[to])
+			if candidateWeight > dp[to].weight ||
+				(candidateWeight == dp[to].weight && dependencyChainIDsLess(candidateUnits, dp[to].units)) {
+				dp[to] = dependencyChainPath{weight: candidateWeight, units: candidateUnits}
+			}
+			indegree[to]--
+			if indegree[to] == 0 {
+				queue = append(queue, to)
+			}
+		}
+	}
+	var best dependencyChainPath
+	for _, path := range dp {
+		if path.weight > best.weight ||
+			(path.weight == best.weight && best.weight > 0 && dependencyChainIDsLess(path.units, best.units)) {
+			best = path
+		}
+	}
+	if best.weight <= advisory.MaxUnits {
+		return candidate{}, false
+	}
+
+	chainUnits := make(map[ledger.ItemID]bool, len(best.units))
+	for _, id := range best.units {
+		chainUnits[id] = true
+	}
+	deps := dependencyChainQualifyingDeps(in, best.units, chainUnits)
+	return candidate{
+		candidateKey: candidateKey{
+			Kind: KindLongDependencyChain,
+			Key:  "project",
+		},
+		Project: in.Project.ID,
+		Tell:    []rules.Role{rules.RoleOwner},
+		Basis:   dependencyChainBasis(x, best.units, deps),
+		Text:    dependencyChainText(in, x, advisory, best.units, deps),
+	}, true
+}
+
+func dependencyChainSCC(ids []ledger.ItemID, adj map[ledger.ItemID][]ledger.ItemID) ([][]ledger.ItemID, map[ledger.ItemID]int) {
+	reverse := make(map[ledger.ItemID][]ledger.ItemID, len(ids))
+	for _, id := range ids {
+		for _, on := range adj[id] {
+			reverse[on] = append(reverse[on], id)
+		}
+	}
+	for id := range reverse {
+		prevs := reverse[id]
+		sort.Slice(prevs, func(i, j int) bool { return prevs[i] < prevs[j] })
+	}
+
+	type dfsFrame struct {
+		id   ledger.ItemID
+		next int
+	}
+	visited := make(map[ledger.ItemID]bool, len(ids))
+	order := make([]ledger.ItemID, 0, len(ids))
+	for _, start := range ids {
+		if visited[start] {
+			continue
+		}
+		visited[start] = true
+		stack := []dfsFrame{{id: start}}
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			targets := adj[top.id]
+			if top.next < len(targets) {
+				neighbor := targets[top.next]
+				top.next++
+				if !visited[neighbor] {
+					visited[neighbor] = true
+					stack = append(stack, dfsFrame{id: neighbor})
+				}
+				continue
+			}
+			order = append(order, top.id)
+			stack = stack[:len(stack)-1]
+		}
+	}
+
+	compOf := make(map[ledger.ItemID]int, len(ids))
+	comps := make([][]ledger.ItemID, 0)
+	for index := len(order) - 1; index >= 0; index-- {
+		start := order[index]
+		if _, seen := compOf[start]; seen {
+			continue
+		}
+		compID := len(comps)
+		compOf[start] = compID
+		stack := []ledger.ItemID{start}
+		members := make([]ledger.ItemID, 0, 1)
+		for len(stack) > 0 {
+			id := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			members = append(members, id)
+			for _, prev := range reverse[id] {
+				if _, seen := compOf[prev]; seen {
+					continue
+				}
+				compOf[prev] = compID
+				stack = append(stack, prev)
+			}
+		}
+		sort.Slice(members, func(i, j int) bool { return members[i] < members[j] })
+		comps = append(comps, members)
+	}
+	sort.Slice(comps, func(i, j int) bool { return comps[i][0] < comps[j][0] })
+	for compID, members := range comps {
+		for _, id := range members {
+			compOf[id] = compID
+		}
+	}
+	return comps, compOf
+}
+
+func dependencyChainCondensation(comps [][]ledger.ItemID, ids []ledger.ItemID, adj map[ledger.ItemID][]ledger.ItemID, compOf map[ledger.ItemID]int) ([][]int, []int) {
+	edgeSets := make([]map[int]bool, len(comps))
+	for _, id := range ids {
+		from := compOf[id]
+		for _, on := range adj[id] {
+			to := compOf[on]
+			if from == to {
+				continue
+			}
+			if edgeSets[from] == nil {
+				edgeSets[from] = make(map[int]bool)
+			}
+			edgeSets[from][to] = true
+		}
+	}
+	compAdj := make([][]int, len(comps))
+	indegree := make([]int, len(comps))
+	for from, set := range edgeSets {
+		if len(set) == 0 {
+			continue
+		}
+		targets := make([]int, 0, len(set))
+		for to := range set {
+			targets = append(targets, to)
+		}
+		sort.Ints(targets)
+		compAdj[from] = targets
+		for _, to := range targets {
+			indegree[to]++
+		}
+	}
+	return compAdj, indegree
+}
+
+func dependencyChainMergeIDs(left, right []ledger.ItemID) []ledger.ItemID {
+	out := make([]ledger.ItemID, 0, len(left)+len(right))
+	i, j := 0, 0
+	for i < len(left) && j < len(right) {
+		switch {
+		case left[i] < right[j]:
+			out = append(out, left[i])
+			i++
+		case right[j] < left[i]:
+			out = append(out, right[j])
+			j++
+		default:
+			out = append(out, left[i])
+			i++
+			j++
+		}
+	}
+	out = append(out, left[i:]...)
+	out = append(out, right[j:]...)
+	return out
+}
+
+func dependencyChainIDsLess(left, right []ledger.ItemID) bool {
+	limit := len(left)
+	if len(right) < limit {
+		limit = len(right)
+	}
+	for i := 0; i < limit; i++ {
+		if left[i] != right[i] {
+			return left[i] < right[i]
+		}
+	}
+	return len(left) < len(right)
+}
+
+func dependencyChainQualifyingDeps(in judgeInput, chainIDs []ledger.ItemID, chainUnits map[ledger.ItemID]bool) []dependencyChainDep {
+	seen := make(map[dependencyChainDep]bool)
+	deps := make([]dependencyChainDep, 0)
+	for _, waiter := range chainIDs {
+		for _, dep := range in.Deps[waiter] {
+			if dep.Met || dep.Blocks != ledger.StepStart || dep.On == 0 || !chainUnits[dep.On] {
+				continue
+			}
+			item := dependencyChainDep{waiter: waiter, on: dep.On, until: dep.Until}
+			if seen[item] {
+				continue
+			}
+			seen[item] = true
+			deps = append(deps, item)
+		}
+	}
+	sort.Slice(deps, func(i, j int) bool {
+		if deps[i].waiter != deps[j].waiter {
+			return deps[i].waiter < deps[j].waiter
+		}
+		if deps[i].on != deps[j].on {
+			return deps[i].on < deps[j].on
+		}
+		return deps[i].until < deps[j].until
+	})
+	return deps
+}
+
+func dependencyChainBasis(x *judgeIndex, chainIDs []ledger.ItemID, deps []dependencyChainDep) string {
+	parts := make([]string, 0, len(chainIDs)+len(deps))
+	for _, id := range chainIDs {
+		parts = append(parts, fmt.Sprintf("unit:%d:%d", id, x.lastEvent(id)))
+	}
+	for _, dep := range deps {
+		parts = append(parts, fmt.Sprintf("dep:%d:%d:%s:start", dep.waiter, dep.on, dep.until))
+	}
+	return strings.Join(parts, ";")
+}
+
+func dependencyChainText(in judgeInput, x *judgeIndex, advisory rules.Advisory, chainIDs []ledger.ItemID, deps []dependencyChainDep) string {
+	descriptions := make([]string, len(chainIDs))
+	for i, id := range chainIDs {
+		descriptions[i] = advisoryDescribe(x, id)
+	}
+	text := fmt.Sprintf("%s: longest start-dependency chain has %d units (max-units %d): %s",
+		in.Project.Name, len(chainIDs), advisory.MaxUnits, strings.Join(descriptions, ", "))
+	if len(deps) == 0 {
+		return text
+	}
+	relations := make([]string, len(deps))
+	for i, dep := range deps {
+		relations[i] = fmt.Sprintf("%s waits for %s (until %s, blocks start)",
+			advisoryDescribe(x, dep.waiter), advisoryDescribe(x, dep.on), dep.until)
+	}
+	return text + "; waiting relations: " + strings.Join(relations, ", ")
 }

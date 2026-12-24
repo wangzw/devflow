@@ -149,7 +149,7 @@ func compareList(in listInput) ([]listAction, error) {
 func dismissedClearsWhenGone(kind Kind) bool {
 	switch kind {
 	case KindBranchMissing, KindContentIncorrect, KindOriginConflict, KindOriginUnrecorded, KindOriginUnknown,
-		KindParallelismImbalance, KindSharedIdlePrerequisite, KindTaskCloseoutGate:
+		KindLongDependencyChain, KindParallelismImbalance, KindSharedIdlePrerequisite, KindTaskCloseoutGate:
 		return true
 	default:
 		return false

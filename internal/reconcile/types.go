@@ -71,6 +71,10 @@ const (
 	// ended while at least the configured number of unfinished units wait only
 	// for the task to complete.
 	KindTaskCloseoutGate Kind = "task-closeout-gate"
+	// KindLongDependencyChain is a project whose longest chain of unfinished
+	// units joined by unmet unit start dependencies exceeds the configured
+	// number of units.
+	KindLongDependencyChain Kind = "long-dependency-chain"
 	// KindOverdue is an expected event that did not happen within its time
 	// limit.
 	KindOverdue Kind = "overdue"

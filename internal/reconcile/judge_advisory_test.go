@@ -30,6 +30,10 @@ var (
 		MinWaiters: 2,
 		MinAge:     time.Hour,
 	}
+	advChainDefault = rules.Advisory{
+		Check:    rules.AdvisoryDependencyChain,
+		MaxUnits: 3,
+	}
 )
 
 func advisoryRules(advisories ...rules.Advisory) *rules.Rules {
@@ -1113,6 +1117,570 @@ func TestJudgeAdvisoryTaskCloseout(t *testing.T) {
 	})
 }
 
+func TestJudgeAdvisoryDependencyChain(t *testing.T) {
+	t.Parallel()
+	now := judgeSharedNow()
+	old := now.Add(-2 * time.Hour)
+
+	buildChain := func(t *testing.T, count, maxUnits int, until ledger.Event, multiTask bool) (*judgeFixture, []ledger.ItemID) {
+		t.Helper()
+		f := newJudgeFixture(now)
+		f.in.Rules = advisoryRules(rules.Advisory{Check: rules.AdvisoryDependencyChain, MaxUnits: maxUnits})
+		var taskA, taskB ledger.ItemID
+		if multiTask {
+			taskA = advAddItemAt(f, ledger.KindTask, 0, 0, "Task A", ledger.EventCreated, old)
+			taskB = advAddItemAt(f, ledger.KindTask, 0, 0, "Task B", ledger.EventCreated, old)
+		}
+		ids := make([]ledger.ItemID, 0, count)
+		for i := 0; i < count; i++ {
+			parent := ledger.ItemID(0)
+			if multiTask {
+				parent = taskA
+				if i >= count/2 {
+					parent = taskB
+				}
+			}
+			ids = append(ids, advAddItemAt(f, ledger.KindUnit, parent, 0, fmt.Sprintf("Step %d", i+1), ledger.EventCreated, old))
+		}
+		for i := 0; i+1 < count; i++ {
+			f.in.Deps[ids[i]] = []ledger.Dependency{{On: ids[i+1], Until: until, Blocks: ledger.StepStart}}
+		}
+		return f, ids
+	}
+
+	t.Run("thresholds and multi-task chain", func(t *testing.T) {
+		t.Parallel()
+		if got := advCountKind(advJudge(func() *judgeFixture { f, _ := buildChain(t, 3, 3, ledger.EventLanded, false); return f }()), KindLongDependencyChain); got != 0 {
+			t.Errorf("3-unit chain produced %d candidates, want 0", got)
+		}
+		f4, ids4 := buildChain(t, 4, 3, ledger.EventLanded, false)
+		cand := advCandidateByKey(t, advJudge(f4), KindLongDependencyChain, "project")
+		if cand.Project != 1 || cand.Item != 0 || !reflect.DeepEqual(cand.Tell, []rules.Role{rules.RoleOwner}) ||
+			len(cand.Sources) != 0 || cand.Grace || !cand.GraceFrom.IsZero() || len(cand.Tips) != 0 {
+			t.Errorf("candidate fields = %+v, want project-wide owner advisory without sources or grace", cand)
+		}
+		if strings.Contains(cand.Basis, "task:") {
+			t.Errorf("Basis = %q, want only units and dependencies", cand.Basis)
+		}
+		for _, id := range ids4 {
+			if !strings.Contains(cand.Basis, fmt.Sprintf("unit:%d:", id)) {
+				t.Errorf("Basis = %q, want chain unit %d", cand.Basis, id)
+			}
+		}
+		for i := 0; i+1 < len(ids4); i++ {
+			if !strings.Contains(cand.Basis, fmt.Sprintf("dep:%d:%d:landed:start", ids4[i], ids4[i+1])) {
+				t.Errorf("Basis = %q, want dependency %d -> %d", cand.Basis, ids4[i], ids4[i+1])
+			}
+		}
+		for _, want := range []string{
+			"example/app", "4 units", "max-units 3", "Step 1", "Step 4",
+			"waits for", "until landed", "blocks start",
+		} {
+			if !strings.Contains(cand.Text, want) {
+				t.Errorf("Text = %q, want %q", cand.Text, want)
+			}
+		}
+		if got := advCountKind(advJudge(func() *judgeFixture { f, _ := buildChain(t, 5, 3, ledger.EventLanded, false); return f }()), KindLongDependencyChain); got != 1 {
+			t.Errorf("5-unit chain produced %d candidates, want 1", got)
+		}
+		if got := advCountKind(advJudge(func() *judgeFixture { f, _ := buildChain(t, 4, 4, ledger.EventLanded, false); return f }()), KindLongDependencyChain); got != 0 {
+			t.Errorf("4-unit chain at max-units 4 produced %d candidates, want 0", got)
+		}
+		f5, _ := buildChain(t, 5, 4, ledger.EventLanded, false)
+		cand5 := advCandidateByKey(t, advJudge(f5), KindLongDependencyChain, "project")
+		if !strings.Contains(cand5.Text, "5 units") || !strings.Contains(cand5.Text, "max-units 4") {
+			t.Errorf("Text = %q, want 5 units at max-units 4", cand5.Text)
+		}
+		f4.in.Rules.Advisories[0].MaxUnits = 4
+		if got := advCountKind(advJudge(f4), KindLongDependencyChain); got != 0 {
+			t.Errorf("4-unit chain after raising max-units produced %d candidates, want 0", got)
+		}
+
+		multi, multiIDs := buildChain(t, 4, 3, ledger.EventLanded, true)
+		multiCand := advCandidateByKey(t, advJudge(multi), KindLongDependencyChain, "project")
+		for _, id := range multiIDs {
+			if !strings.Contains(multiCand.Basis, fmt.Sprintf("unit:%d:", id)) {
+				t.Errorf("multi-task Basis = %q, want unit %d", multiCand.Basis, id)
+			}
+		}
+	})
+
+	t.Run("edge exclusions and duplicate dependencies", func(t *testing.T) {
+		t.Parallel()
+		newChain4 := func(t *testing.T) (*judgeFixture, []ledger.ItemID) {
+			t.Helper()
+			return buildChain(t, 4, 3, ledger.EventLanded, false)
+		}
+
+		for _, status := range []ledger.Event{ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn} {
+			f, ids := newChain4(t)
+			f.record(ids[3], ledger.EventRecord{Event: status, At: old})
+			if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+				t.Errorf("ended target %s produced %d candidates, want 0", status, got)
+			}
+			f, ids = newChain4(t)
+			f.record(ids[0], ledger.EventRecord{Event: status, At: old})
+			if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+				t.Errorf("ended waiter %s produced %d candidates, want 0", status, got)
+			}
+		}
+
+		f, ids := newChain4(t)
+		f.in.Deps[ids[1]][0].Met = true
+		if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+			t.Errorf("satisfied dependency produced %d candidates, want 0", got)
+		}
+
+		f, ids = newChain4(t)
+		f.in.Deps[ids[1]][0].Blocks = ledger.StepBoard
+		if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+			t.Errorf("board-blocking dependency produced %d candidates, want 0", got)
+		}
+
+		f, ids = newChain4(t)
+		f.in.Deps[ids[1]][0].On = 999999
+		if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+			t.Errorf("missing target produced %d candidates, want 0", got)
+		}
+
+		for _, targetKind := range []ledger.Kind{ledger.KindTask, ledger.KindWorkItem} {
+			f, ids = newChain4(t)
+			target := advAddItemAt(f, targetKind, 0, 0, "Non-unit target", ledger.EventCreated, old)
+			f.in.Deps[ids[2]][0].On = target
+			if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+				t.Errorf("%s target produced %d candidates, want 0", targetKind, got)
+			}
+		}
+
+		f, ids = newChain4(t)
+		advAddOtherItem(f, 900, 2, "example/lib", ledger.KindUnit, 0, "Other unit", ledger.EventCreated, false, time.Time{}, old)
+		f.in.Deps[ids[2]][0].On = 900
+		if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+			t.Errorf("cross-project target produced %d candidates, want 0", got)
+		}
+
+		f = newJudgeFixture(now)
+		f.in.Rules = advisoryRules(advChainDefault)
+		var short []ledger.ItemID
+		for i := 0; i < 3; i++ {
+			short = append(short, advAddItemAt(f, ledger.KindUnit, 0, 0, fmt.Sprintf("Short %d", i+1), ledger.EventCreated, old))
+		}
+		for i := 0; i+1 < len(short); i++ {
+			f.in.Deps[short[i]] = []ledger.Dependency{{On: short[i+1], Until: ledger.EventLanded, Blocks: ledger.StepStart}}
+		}
+		work := advAddItemAt(f, ledger.KindWorkItem, short[0], 0, "Work waiter", ledger.EventCreated, old)
+		f.in.Deps[work] = []ledger.Dependency{{On: short[0], Until: ledger.EventLanded, Blocks: ledger.StepStart}}
+		if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+			t.Errorf("work-item dependency produced %d candidates, want 0", got)
+		}
+
+		f, ids = newChain4(t)
+		for i := 0; i+1 < len(ids); i++ {
+			dep := f.in.Deps[ids[i]][0]
+			f.in.Deps[ids[i]] = []ledger.Dependency{
+				dep, dep,
+				{On: dep.On, Until: ledger.EventApproved, Blocks: ledger.StepStart},
+			}
+		}
+		dupCand := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		if !strings.Contains(dupCand.Text, "4 units") {
+			t.Errorf("Text = %q, want duplicate edges to count 4 units once", dupCand.Text)
+		}
+		if got := strings.Count(dupCand.Basis, fmt.Sprintf("dep:%d:%d:landed:start", ids[0], ids[1])); got != 1 {
+			t.Errorf("Basis = %q, duplicate landed dependency appears %d times, want 1", dupCand.Basis, got)
+		}
+		if !strings.Contains(dupCand.Basis, fmt.Sprintf("dep:%d:%d:approved:start", ids[0], ids[1])) {
+			t.Errorf("Basis = %q, want parallel approved dependency", dupCand.Basis)
+		}
+	})
+
+	t.Run("until values and SCC cycles", func(t *testing.T) {
+		t.Parallel()
+		for _, until := range []ledger.Event{
+			ledger.EventStarted, ledger.EventSubmitted, ledger.EventApproved,
+			ledger.EventBoarded, ledger.EventLanded, ledger.EventCompleted,
+		} {
+			f, ids := buildChain(t, 4, 3, until, false)
+			cand := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+			if !strings.Contains(cand.Basis, fmt.Sprintf("dep:%d:%d:%s:start", ids[0], ids[1], until)) {
+				t.Errorf("Basis = %q, want until %s dependency", cand.Basis, until)
+			}
+			if !strings.Contains(cand.Text, fmt.Sprintf("until %s", until)) {
+				t.Errorf("Text = %q, want until %s", cand.Text, until)
+			}
+		}
+
+		buildCycle := func(t *testing.T, count, maxUnits int, until ledger.Event) (*judgeFixture, []ledger.ItemID) {
+			t.Helper()
+			f := newJudgeFixture(now)
+			f.in.Rules = advisoryRules(rules.Advisory{Check: rules.AdvisoryDependencyChain, MaxUnits: maxUnits})
+			ids := make([]ledger.ItemID, 0, count)
+			for i := 0; i < count; i++ {
+				ids = append(ids, advAddItemAt(f, ledger.KindUnit, 0, 0, fmt.Sprintf("Cycle %d", i+1), ledger.EventCreated, old))
+			}
+			for i := 0; i < count; i++ {
+				on := ids[(i+1)%count]
+				f.in.Deps[ids[i]] = []ledger.Dependency{{On: on, Until: until, Blocks: ledger.StepStart}}
+			}
+			return f, ids
+		}
+
+		cycle, cycleIDs := buildCycle(t, 4, 3, ledger.EventApproved)
+		cycleCand := advCandidateByKey(t, advJudge(cycle), KindLongDependencyChain, "project")
+		if !strings.Contains(cycleCand.Text, "4 units") {
+			t.Errorf("cycle Text = %q, want 4 units", cycleCand.Text)
+		}
+		for _, id := range cycleIDs {
+			if !strings.Contains(cycleCand.Basis, fmt.Sprintf("unit:%d:", id)) {
+				t.Errorf("cycle Basis = %q, want unit %d", cycleCand.Basis, id)
+			}
+		}
+		for i := 0; i < len(cycleIDs); i++ {
+			on := cycleIDs[(i+1)%len(cycleIDs)]
+			if !strings.Contains(cycleCand.Basis, fmt.Sprintf("dep:%d:%d:approved:start", cycleIDs[i], on)) {
+				t.Errorf("cycle Basis = %q, want cycle edge %d -> %d", cycleCand.Basis, cycleIDs[i], on)
+			}
+		}
+		if got := advCountKind(advJudge(func() *judgeFixture { f, _ := buildCycle(t, 3, 3, ledger.EventApproved); return f }()), KindLongDependencyChain); got != 0 {
+			t.Errorf("3-unit cycle at max-units 3 produced %d candidates, want 0", got)
+		}
+
+		f := newJudgeFixture(now)
+		f.in.Rules = advisoryRules(rules.Advisory{Check: rules.AdvisoryDependencyChain, MaxUnits: 3})
+		var ids []ledger.ItemID
+		for i := 0; i < 4; i++ {
+			ids = append(ids, advAddItemAt(f, ledger.KindUnit, 0, 0, fmt.Sprintf("Mixed %d", i+1), ledger.EventCreated, old))
+		}
+		f.in.Deps[ids[0]] = []ledger.Dependency{{On: ids[1], Until: ledger.EventLanded, Blocks: ledger.StepStart}}
+		f.in.Deps[ids[1]] = []ledger.Dependency{
+			{On: ids[0], Until: ledger.EventApproved, Blocks: ledger.StepStart},
+			{On: ids[2], Until: ledger.EventLanded, Blocks: ledger.StepStart},
+		}
+		f.in.Deps[ids[2]] = []ledger.Dependency{{On: ids[3], Until: ledger.EventLanded, Blocks: ledger.StepStart}}
+		mixed := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		for _, want := range []string{
+			fmt.Sprintf("dep:%d:%d:landed:start", ids[0], ids[1]),
+			fmt.Sprintf("dep:%d:%d:approved:start", ids[1], ids[0]),
+			fmt.Sprintf("dep:%d:%d:landed:start", ids[1], ids[2]),
+			fmt.Sprintf("dep:%d:%d:landed:start", ids[2], ids[3]),
+		} {
+			if !strings.Contains(mixed.Basis, want) {
+				t.Errorf("mixed cycle Basis = %q, want %q", mixed.Basis, want)
+			}
+		}
+		if !strings.Contains(mixed.Text, "4 units") {
+			t.Errorf("mixed cycle Text = %q, want all cycle units", mixed.Text)
+		}
+		f.in.Rules.Advisories[0].MaxUnits = 4
+		if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+			t.Errorf("4-unit mixed chain at max-units 4 produced %d candidates, want 0", got)
+		}
+	})
+
+	t.Run("basis determinism reason insensitivity and text", func(t *testing.T) {
+		t.Parallel()
+		f, ids := buildChain(t, 4, 3, ledger.EventLanded, false)
+		for i := range f.in.Items {
+			f.in.Items[i].Owner = 101
+			f.in.Items[i].Assignee = 102
+		}
+		for i, id := range ids[:3] {
+			f.in.Deps[id][0].Reason = fmt.Sprintf("secret reason owner 777 %d", i)
+		}
+		extra := []ledger.ItemID{
+			advAddItemAt(f, ledger.KindUnit, 0, 0, "Outside one", ledger.EventCreated, old),
+			advAddItemAt(f, ledger.KindUnit, 0, 0, "Outside two", ledger.EventCreated, old),
+		}
+		f.in.Deps[extra[0]] = []ledger.Dependency{{
+			On: extra[1], Until: ledger.EventLanded, Blocks: ledger.StepStart, Reason: "outside secret",
+		}}
+		initial := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		wantParts := make([]string, 0, len(ids)*2)
+		for _, id := range ids {
+			evs := f.in.Events[id]
+			wantParts = append(wantParts, fmt.Sprintf("unit:%d:%d", id, evs[len(evs)-1].ID))
+		}
+		for i := 0; i+1 < len(ids); i++ {
+			wantParts = append(wantParts, fmt.Sprintf("dep:%d:%d:landed:start", ids[i], ids[i+1]))
+		}
+		wantBasis := strings.Join(wantParts, ";")
+		if initial.Basis != wantBasis {
+			t.Errorf("Basis = %q, want %q", initial.Basis, wantBasis)
+		}
+		for _, leak := range []string{"secret", "777", "101", "102", "should"} {
+			if strings.Contains(initial.Text, leak) {
+				t.Errorf("Text = %q, must not contain %q", initial.Text, leak)
+			}
+			if strings.Contains(initial.Basis, leak) {
+				t.Errorf("Basis = %q, must not contain %q", initial.Basis, leak)
+			}
+		}
+		if strings.Contains(initial.Basis, fmt.Sprintf("unit:%d:", extra[0])) || strings.Contains(initial.Basis, fmt.Sprintf("unit:%d:", extra[1])) {
+			t.Errorf("Basis = %q, want chain-external units excluded", initial.Basis)
+		}
+
+		slices.Reverse(f.in.Items)
+		for i := range f.in.Deps {
+			slices.Reverse(f.in.Deps[i])
+		}
+		f.in.Deps[ids[0]][0].Reason = "changed secret reason 888"
+		afterReason := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		if afterReason.Basis != initial.Basis || afterReason.Text != initial.Text {
+			t.Errorf("reason or order changed candidate: basis %q -> %q, text %q -> %q",
+				initial.Basis, afterReason.Basis, initial.Text, afterReason.Text)
+		}
+
+		f.advance(15 * time.Minute)
+		later := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		if later.Basis != initial.Basis || later.Text != initial.Text {
+			t.Errorf("time alone changed candidate: basis %q -> %q, text %q -> %q",
+				initial.Basis, later.Basis, initial.Text, later.Text)
+		}
+
+		f.record(ids[0], ledger.EventRecord{Event: ledger.EventReplanned, At: f.in.Now})
+		afterEvent := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		if afterEvent.Basis == initial.Basis {
+			t.Errorf("Basis after unit event = %q, want change", afterEvent.Basis)
+		}
+		f.in.Deps[ids[1]][0].Until = ledger.EventApproved
+		afterDep := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		if afterDep.Basis == afterEvent.Basis ||
+			!strings.Contains(afterDep.Basis, fmt.Sprintf("dep:%d:%d:approved:start", ids[1], ids[2])) ||
+			!strings.Contains(afterDep.Text, "until approved") {
+			t.Errorf("dependency change not reflected: basis %q text %q", afterDep.Basis, afterDep.Text)
+		}
+	})
+
+	t.Run("deterministic tie-break chooses lexicographically smallest chain", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		f.in.Rules = advisoryRules(advChainDefault)
+		var ids []ledger.ItemID
+		for i := 1; i <= 8; i++ {
+			title := fmt.Sprintf("Even %d", i)
+			if i%2 == 1 {
+				title = fmt.Sprintf("Odd %d", i)
+			}
+			ids = append(ids, advAddItemAt(f, ledger.KindUnit, 0, 0, title, ledger.EventCreated, old))
+		}
+		chainA := []ledger.ItemID{ids[0], ids[2], ids[4], ids[6]}
+		chainB := []ledger.ItemID{ids[1], ids[3], ids[5], ids[7]}
+		for _, chain := range [][]ledger.ItemID{chainA, chainB} {
+			for i := 0; i+1 < len(chain); i++ {
+				f.in.Deps[chain[i]] = []ledger.Dependency{{On: chain[i+1], Until: ledger.EventLanded, Blocks: ledger.StepStart}}
+			}
+		}
+		cand := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		for _, id := range chainA {
+			if !strings.Contains(cand.Basis, fmt.Sprintf("unit:%d:", id)) {
+				t.Errorf("Basis = %q, want selected chain unit %d", cand.Basis, id)
+			}
+		}
+		for _, id := range chainB {
+			if strings.Contains(cand.Basis, fmt.Sprintf("unit:%d:", id)) {
+				t.Errorf("Basis = %q, must not include alternate chain unit %d", cand.Basis, id)
+			}
+		}
+		if !strings.Contains(cand.Text, "Odd 1") || strings.Contains(cand.Text, "Even 2") {
+			t.Errorf("Text = %q, want lexicographically smallest chain", cand.Text)
+		}
+		slices.Reverse(f.in.Items)
+		again := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		if again.Basis != cand.Basis || again.Text != cand.Text {
+			t.Errorf("tie-break not deterministic: basis %q -> %q, text %q -> %q",
+				cand.Basis, again.Basis, cand.Text, again.Text)
+		}
+	})
+}
+
+func TestJudgeAdvisoryDependencyChainLifecycle(t *testing.T) {
+	t.Parallel()
+	now := judgeSharedNow()
+	old := now.Add(-2 * time.Hour)
+
+	newFixture := func(t *testing.T) (*judgeFixture, []ledger.ItemID) {
+		t.Helper()
+		f := newJudgeFixture(now)
+		f.in.Rules = advisoryRules(advChainDefault)
+		ids := make([]ledger.ItemID, 0, 4)
+		for i := 0; i < 4; i++ {
+			ids = append(ids, advAddItemAt(f, ledger.KindUnit, 0, 0, fmt.Sprintf("Life %d", i+1), ledger.EventCreated, old))
+		}
+		for i := 0; i+1 < len(ids); i++ {
+			f.in.Deps[ids[i]] = []ledger.Dependency{{On: ids[i+1], Until: ledger.EventLanded, Blocks: ledger.StepStart}}
+		}
+		return f, ids
+	}
+	activeRow := func(t *testing.T, cand candidate) anomalyRow {
+		t.Helper()
+		raised := now.Add(-time.Hour)
+		return anomalyRow{
+			ID: 2, ProjectID: cand.Project, Kind: cand.Kind, Key: cand.Key,
+			Since: now.Add(-2 * time.Hour), Text: cand.Text,
+			Tell: listTestTell(t, rules.RoleOwner), Basis: listTestBasis(t, cand.Basis),
+			RaisedAt: &raised,
+		}
+	}
+
+	t.Run("dismiss clear reappear and basis change", func(t *testing.T) {
+		t.Parallel()
+		f, ids := newFixture(t)
+		initial := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		actions, err := compareList(listInput{
+			Now: now, Project: 1,
+			Result: judgement{Found: []candidate{initial}},
+		})
+		if err != nil {
+			t.Fatalf("compareList: %v", err)
+		}
+		if len(actions) != 1 || actions[0].Action != listCreateRaise || actions[0].Candidate.Key != "project" {
+			t.Fatalf("new actions = %+v, want createRaise project", actions)
+		}
+
+		dismissed := advDismissedRow(t, KindLongDependencyChain, "project", initial.Basis, now)
+		actions, err = compareList(listInput{
+			Now: now, Project: 1, Rows: []anomalyRow{dismissed},
+			Result: judgement{Found: []candidate{initial}},
+		})
+		if err != nil {
+			t.Fatalf("compareList same basis: %v", err)
+		}
+		if len(actions) != 1 || actions[0].Action != listKeep {
+			t.Fatalf("dismissed same basis actions = %+v, want keep", actions)
+		}
+
+		f.advance(10 * time.Minute)
+		later := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		if later.Basis != initial.Basis || later.Text != initial.Text {
+			t.Errorf("candidate changed with time alone: basis %q -> %q, text %q -> %q",
+				initial.Basis, later.Basis, initial.Text, later.Text)
+		}
+
+		f.record(ids[0], ledger.EventRecord{Event: ledger.EventReplanned, At: f.in.Now})
+		changed := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		if changed.Basis == initial.Basis {
+			t.Fatalf("Basis after unit event = %q, want change", changed.Basis)
+		}
+		actions, err = compareList(listInput{
+			Now: f.in.Now, Project: 1, Rows: []anomalyRow{dismissed},
+			Result: judgement{Found: []candidate{changed}},
+		})
+		if err != nil {
+			t.Fatalf("compareList changed basis: %v", err)
+		}
+		if len(actions) != 2 || actions[0].Action != listClear || actions[1].Action != listCreateRaise {
+			t.Fatalf("dismissed changed basis actions = %+v, want clear then createRaise", actions)
+		}
+
+		active := activeRow(t, changed)
+		f.in.Deps[ids[1]][0].Met = true
+		if got := advCountKind(advJudge(f), KindLongDependencyChain); got != 0 {
+			t.Fatalf("satisfied dependency produced %d candidates, want 0", got)
+		}
+		for _, row := range []anomalyRow{active, dismissed} {
+			actions, err = compareList(listInput{
+				Now: f.in.Now, Project: 1, Rows: []anomalyRow{row},
+				Result: judgement{},
+			})
+			if err != nil {
+				t.Fatalf("compareList gone: %v", err)
+			}
+			if len(actions) != 1 || actions[0].Action != listClear {
+				t.Errorf("condition gone actions for row %+v = %+v, want clear", row, actions)
+			}
+		}
+
+		f.in.Deps[ids[1]][0].Met = false
+		reappeared := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		actions, err = compareList(listInput{
+			Now: f.in.Now, Project: 1,
+			Result: judgement{Found: []candidate{reappeared}},
+		})
+		if err != nil {
+			t.Fatalf("compareList reappeared: %v", err)
+		}
+		if len(actions) != 1 || actions[0].Action != listCreateRaise {
+			t.Fatalf("reappeared actions = %+v, want createRaise", actions)
+		}
+	})
+
+	t.Run("rules freeze and missing check clears", func(t *testing.T) {
+		t.Parallel()
+		f, _ := newFixture(t)
+		initial := advCandidateByKey(t, advJudge(f), KindLongDependencyChain, "project")
+		row := activeRow(t, initial)
+		dismissed := advDismissedRow(t, KindLongDependencyChain, "project", initial.Basis, now)
+
+		f.in.Rules = nil
+		j := advJudge(f)
+		if !slices.Contains(j.Frozen, candidateKey{Kind: KindLongDependencyChain}) {
+			t.Fatalf("Frozen = %+v, want long-dependency-chain", j.Frozen)
+		}
+		for _, existing := range []anomalyRow{row, dismissed} {
+			actions, err := compareList(listInput{
+				Now: now, Project: 1, Rows: []anomalyRow{existing},
+				Result: j,
+			})
+			if err != nil {
+				t.Fatalf("compareList frozen: %v", err)
+			}
+			if len(actions) != 1 || actions[0].Action != listKeep {
+				t.Errorf("frozen actions = %+v, want keep", actions)
+			}
+		}
+
+		f.in.Rules = advisoryRules(advParallelDefault)
+		j = advJudge(f)
+		if got := advCountKind(j, KindLongDependencyChain); got != 0 {
+			t.Fatalf("missing dependency-chain rule produced %d candidates, want 0", got)
+		}
+		for _, existing := range []anomalyRow{row, dismissed} {
+			actions, err := compareList(listInput{
+				Now: now, Project: 1, Rows: []anomalyRow{existing},
+				Result: j,
+			})
+			if err != nil {
+				t.Fatalf("compareList missing check: %v", err)
+			}
+			if len(actions) != 1 || actions[0].Action != listClear {
+				t.Errorf("missing check actions for row %+v = %+v, want clear", existing, actions)
+			}
+		}
+	})
+
+	t.Run("immediate scope skips project advisory candidates and rows", func(t *testing.T) {
+		t.Parallel()
+		cand := advTestCandidate(KindLongDependencyChain, "project", "unit:1:1;dep:1:2:landed:start")
+		actions, err := compareList(listInput{
+			Now: now, Project: 1, Scope: map[ledger.ItemID]bool{10: true},
+			Result: judgement{Found: []candidate{cand}},
+		})
+		if err != nil {
+			t.Fatalf("compareList candidate: %v", err)
+		}
+		if len(actions) != 0 {
+			t.Fatalf("actions = %+v, want none for immediate scope", actions)
+		}
+		raised := now.Add(-time.Hour)
+		row := anomalyRow{
+			ProjectID: 1, Kind: KindLongDependencyChain, Key: "project", Since: now.Add(-2 * time.Hour),
+			Text: "old", Tell: listTestTell(t, rules.RoleOwner),
+			Basis: listTestBasis(t, cand.Basis), RaisedAt: &raised,
+		}
+		actions, err = compareList(listInput{
+			Now: now, Project: 1, Rows: []anomalyRow{row},
+			Scope:  map[ledger.ItemID]bool{10: true},
+			Result: judgement{},
+		})
+		if err != nil {
+			t.Fatalf("compareList row: %v", err)
+		}
+		if len(actions) != 1 || actions[0].Action != listKeep {
+			t.Fatalf("actions = %+v, want keep outside immediate scope", actions)
+		}
+	})
+}
+
 func TestJudgeAdvisoryRulesFreezeAndMissing(t *testing.T) {
 	t.Parallel()
 	now := judgeSharedNow()
@@ -1125,6 +1693,7 @@ func TestJudgeAdvisoryRulesFreezeAndMissing(t *testing.T) {
 		{Kind: KindParallelismImbalance},
 		{Kind: KindSharedIdlePrerequisite},
 		{Kind: KindTaskCloseoutGate},
+		{Kind: KindLongDependencyChain},
 	}
 	if !reflect.DeepEqual(j.Frozen, wantFrozen) {
 		t.Fatalf("Frozen = %+v, want %+v", j.Frozen, wantFrozen)
@@ -1147,6 +1716,34 @@ func TestJudgeAdvisoryRulesFreezeAndMissing(t *testing.T) {
 		}
 		if got := advCountKind(j, KindParallelismImbalance); got != 0 {
 			t.Errorf("valid rules %+v produced %d parallelism candidates, want 0", rulesValue.Advisories, got)
+		}
+		if got := advCountKind(j, KindLongDependencyChain); got != 0 {
+			t.Errorf("valid rules %+v produced %d dependency chain candidates, want 0", rulesValue.Advisories, got)
+		}
+	}
+
+	existing := advDismissedRow(t, KindLongDependencyChain, "project", "unit:1:1;dep:1:2:landed:start", now)
+	activeRaised := now.Add(-time.Hour)
+	active := anomalyRow{
+		ProjectID: 1, Kind: KindLongDependencyChain, Key: "project", Since: now.Add(-2 * time.Hour),
+		Text: "old", Tell: listTestTell(t, rules.RoleOwner),
+		Basis: listTestBasis(t, "unit:1:1;dep:1:2:landed:start"), RaisedAt: &activeRaised,
+	}
+	missingJudgement := advJudge(func() *judgeFixture {
+		g := newJudgeFixture(now)
+		g.in.Rules = advisoryRules(advSharedDefault)
+		return g
+	}())
+	for _, row := range []anomalyRow{existing, active} {
+		actions, err := compareList(listInput{
+			Now: now, Project: 1, Rows: []anomalyRow{row},
+			Result: missingJudgement,
+		})
+		if err != nil {
+			t.Fatalf("compareList missing dependency-chain: %v", err)
+		}
+		if len(actions) != 1 || actions[0].Action != listClear {
+			t.Errorf("missing dependency-chain actions = %+v, want clear", actions)
 		}
 	}
 
@@ -1377,5 +1974,94 @@ func TestJudgeAdvisoryCheckReadOnly(t *testing.T) {
 	}
 	if !reflect.DeepEqual(f.led.deps, copyDeps) {
 		t.Errorf("ledger deps changed during check")
+	}
+
+	g := newCheckFixture(t, now, Options{})
+	g.addProject(1, "example/app")
+	g.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+	g.led.putOwners(1, 101)
+	var chainEventID ledger.EventID
+	for i := ledger.ItemID(10); i < 14; i++ {
+		chainEventID++
+		g.led.putItem(ledger.Item{
+			ID:            i,
+			Project:       1,
+			Kind:          ledger.KindUnit,
+			Title:         fmt.Sprintf("unit %d", i),
+			Owner:         101,
+			Status:        ledger.EventCreated,
+			StatusAt:      old,
+			StepStartedAt: old,
+		})
+		g.led.putEvents(i, ledger.EventRecord{
+			ID: chainEventID, Item: i, Event: ledger.EventCreated, ChangesStatus: true, At: old,
+		})
+	}
+	for i := ledger.ItemID(10); i < 13; i++ {
+		g.led.putDeps(i, ledger.Dependency{On: i + 1, Until: ledger.EventLanded, Blocks: ledger.StepStart})
+	}
+	copyChainItems := make(map[ledger.ItemID]ledger.Item, len(g.led.items))
+	for id, it := range g.led.items {
+		copyChainItems[id] = it
+	}
+	copyChainEvents := make(map[ledger.ItemID][]ledger.EventRecord, len(g.led.events))
+	for id, evs := range g.led.events {
+		copyChainEvents[id] = slices.Clone(evs)
+	}
+	copyChainDeps := make(map[ledger.ItemID][]ledger.Dependency, len(g.led.deps))
+	for id, deps := range g.led.deps {
+		copyChainDeps[id] = slices.Clone(deps)
+	}
+	copyChainProjects := make(map[external.ProjectID]external.Project, len(g.ext.projects))
+	for id, project := range g.ext.projects {
+		copyChainProjects[id] = project
+	}
+	copyChainFacts := make(map[external.ProjectID]external.Facts, len(g.ext.facts))
+	for id, facts := range g.ext.facts {
+		copyChainFacts[id] = facts
+	}
+	copyChainOutages := make(map[external.ProjectID][]external.Outage, len(g.ext.outages))
+	for id, outages := range g.ext.outages {
+		copyChainOutages[id] = slices.Clone(outages)
+	}
+
+	chainReq := checkRequest{Project: 1, Now: now, Rules: advisoryRules(advChainDefault)}
+	if err := g.svc.check(t.Context(), chainReq); err != nil {
+		t.Fatalf("chain check: %v", err)
+	}
+	chainRows := loadCheckAnomalies(t, g.db)
+	var chainFound *anomalyRow
+	for i := range chainRows {
+		if chainRows[i].Kind == KindLongDependencyChain && chainRows[i].Key == "project" {
+			chainFound = &chainRows[i]
+			break
+		}
+	}
+	if chainFound == nil {
+		t.Fatalf("anomalies = %+v, want long-dependency-chain project anomaly", chainRows)
+	}
+	if chainFound.ItemID != nil || chainFound.RaisedAt == nil || !chainFound.RaisedAt.Equal(now) {
+		t.Errorf("dependency-chain row = %+v, want project anomaly raised at %v", chainFound, now)
+	}
+	if g.led.decisionCalls != 0 {
+		t.Errorf("dependency-chain decision calls = %d, want 0", g.led.decisionCalls)
+	}
+	if !reflect.DeepEqual(g.led.items, copyChainItems) {
+		t.Errorf("ledger items changed during dependency-chain check")
+	}
+	if !reflect.DeepEqual(g.led.events, copyChainEvents) {
+		t.Errorf("ledger events changed during dependency-chain check")
+	}
+	if !reflect.DeepEqual(g.led.deps, copyChainDeps) {
+		t.Errorf("ledger deps changed during dependency-chain check")
+	}
+	if !reflect.DeepEqual(g.ext.projects, copyChainProjects) {
+		t.Errorf("external projects changed during dependency-chain check")
+	}
+	if !reflect.DeepEqual(g.ext.facts, copyChainFacts) {
+		t.Errorf("external facts changed during dependency-chain check")
+	}
+	if !reflect.DeepEqual(g.ext.outages, copyChainOutages) {
+		t.Errorf("external outages changed during dependency-chain check")
 	}
 }

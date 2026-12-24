@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"reflect"
@@ -427,6 +428,343 @@ func TestModuleRecipients(t *testing.T) {
 		_, err := s.recipients(nil, 1, 0, []rules.Role{rules.RoleOwner})
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("recipients error = %v, want %v", err, sentinel)
+		}
+	})
+}
+
+func TestModuleDependencyChainRecipients(t *testing.T) {
+	t.Parallel()
+
+	now := checkBase
+	old := now.Add(-2 * time.Hour)
+	chainRules := advisoryRules(rules.Advisory{Check: rules.AdvisoryDependencyChain, MaxUnits: 3})
+
+	type chainEnv struct {
+		f         *checkFixture
+		nextEvent ledger.EventID
+	}
+	newEnv := func(t *testing.T) *chainEnv {
+		t.Helper()
+		f := newCheckFixture(t, now, Options{Interval: time.Minute})
+		f.addProject(1, "example/app")
+		f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+		return &chainEnv{f: f}
+	}
+	addUnit := func(t *testing.T, env *chainEnv, id ledger.ItemID, owner, assignee session.SessionID) {
+		t.Helper()
+		env.nextEvent++
+		env.f.led.putItem(ledger.Item{
+			ID:            id,
+			Project:       1,
+			Kind:          ledger.KindUnit,
+			Title:         fmt.Sprintf("Chain unit %d", id),
+			Owner:         owner,
+			Assignee:      assignee,
+			Status:        ledger.EventCreated,
+			StatusAt:      old,
+			StepStartedAt: old,
+		})
+		env.f.led.putEvents(id, ledger.EventRecord{
+			ID: env.nextEvent, Item: id, Event: ledger.EventCreated, ChangesStatus: true, At: old,
+		})
+	}
+	setChainDeps := func(env *chainEnv, met bool) {
+		for id := ledger.ItemID(10); id < 13; id++ {
+			env.f.led.putDeps(id, ledger.Dependency{
+				On: id + 1, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: met,
+			})
+		}
+	}
+	setOwner := func(env *chainEnv, id ledger.ItemID, owner session.SessionID) {
+		env.f.led.mu.Lock()
+		it := env.f.led.items[id]
+		it.Owner = owner
+		env.f.led.items[id] = it
+		env.f.led.mu.Unlock()
+	}
+	runCheck := func(t *testing.T, env *chainEnv, at time.Time) {
+		t.Helper()
+		env.f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(at.Add(-time.Minute))})
+		if err := env.f.svc.check(t.Context(), checkRequest{Project: 1, Now: at, Rules: chainRules}); err != nil {
+			t.Fatalf("check at %v: %v", at, err)
+		}
+	}
+	findRow := func(t *testing.T, rows []anomalyRow, raised bool) *anomalyRow {
+		t.Helper()
+		for i := range rows {
+			if rows[i].Kind != KindLongDependencyChain || rows[i].Key != "project" {
+				continue
+			}
+			if raised && rows[i].RaisedAt != nil && rows[i].ClearedAt == nil {
+				return &rows[i]
+			}
+			if !raised && rows[i].ClearedAt != nil {
+				return &rows[i]
+			}
+		}
+		return nil
+	}
+	currentAnomalies := func(t *testing.T, env *chainEnv) []Anomaly {
+		t.Helper()
+		got, err := env.f.svc.Current(env.f.db, []external.ProjectID{1}, nil)
+		if err != nil {
+			t.Fatalf("Current: %v", err)
+		}
+		return got
+	}
+
+	t.Run("chain owner recipients dedupe, sort and resolve changes", func(t *testing.T) {
+		t.Parallel()
+		env := newEnv(t)
+		env.f.led.putOwners(1, 3, 5, 7, 9, 11)
+		addUnit(t, env, 10, 7, 88)
+		addUnit(t, env, 11, 5, 88)
+		addUnit(t, env, 12, 7, 88)
+		addUnit(t, env, 13, 3, 88)
+		addUnit(t, env, 20, 9, 88)
+		env.nextEvent++
+		env.f.led.putItem(ledger.Item{
+			ID: 50, Project: 2, Kind: ledger.KindUnit, Title: "Other project unit",
+			Owner: 11, Status: ledger.EventCreated, StatusAt: old, StepStartedAt: old,
+		})
+		env.f.led.putEvents(50, ledger.EventRecord{
+			ID: env.nextEvent, Item: 50, Event: ledger.EventCreated, ChangesStatus: true, At: old,
+		})
+		setChainDeps(env, false)
+
+		runCheck(t, env, now)
+		rows := loadCheckAnomalies(t, env.f.db)
+		row := findRow(t, rows, true)
+		if row == nil {
+			t.Fatalf("anomalies = %+v, want raised long-dependency-chain", rows)
+		}
+		if row.ItemID != nil || row.RaisedAt == nil || !row.RaisedAt.Equal(now) ||
+			row.NotifiedAt == nil || !row.NotifiedAt.Equal(now) {
+			t.Errorf("row = %+v, want raised and notified project anomaly at %v", row, now)
+		}
+		if row.RaisedTo == nil {
+			t.Fatalf("row raised_to = nil, want chain owners")
+		}
+		raisedTo, err := decodeRaisedTo(*row.RaisedTo)
+		if err != nil {
+			t.Fatalf("decode raised_to: %v", err)
+		}
+		if !slices.Equal(raisedTo, []session.SessionID{3, 5, 7}) {
+			t.Errorf("raised_to = %v, want [3 5 7]", raisedTo)
+		}
+		stored, err := decodeBasis(row.Basis)
+		if err != nil {
+			t.Fatalf("decode basis: %v", err)
+		}
+		for _, want := range []string{"unit:10:", "unit:11:", "unit:12:", "unit:13:", "dep:10:11:landed:start", "dep:12:13:landed:start"} {
+			if !strings.Contains(stored.Basis, want) {
+				t.Errorf("Basis = %q, want %q", stored.Basis, want)
+			}
+		}
+		if strings.Contains(stored.Basis, "unit:20:") || strings.Contains(stored.Basis, "unit:50:") {
+			t.Errorf("Basis = %q, want chain-external and other-project units excluded", stored.Basis)
+		}
+		for _, want := range []string{"example/app", "Chain unit 10", "Chain unit 13", "4 units", "max-units 3", "waits for"} {
+			if !strings.Contains(row.Text, want) {
+				t.Errorf("Text = %q, want %q", row.Text, want)
+			}
+		}
+		notices := loadStandInNotices(t, env.f.db)
+		if len(notices) != 1 {
+			t.Fatalf("notices = %d, want 1: %+v", len(notices), notices)
+		}
+		if got := noticeRowRecipients(t, notices[0]); !slices.Equal(got, []session.SessionID{3, 5, 7}) {
+			t.Errorf("notice recipients = %v, want [3 5 7]", got)
+		}
+		if notices[0].ItemID != 0 {
+			t.Errorf("notice item = %d, want 0 for project anomaly", notices[0].ItemID)
+		}
+		current := currentAnomalies(t, env)
+		if len(current) != 1 || current[0].Kind != KindLongDependencyChain || !slices.Equal(current[0].Recipients, []session.SessionID{3, 5, 7}) {
+			t.Errorf("Current = %+v, want chain recipients [3 5 7]", current)
+		}
+
+		setOwner(env, 11, 8)
+		runCheck(t, env, now.Add(time.Minute))
+		current = currentAnomalies(t, env)
+		if len(current) != 1 || !slices.Equal(current[0].Recipients, []session.SessionID{3, 7, 8}) {
+			t.Errorf("Current after owner change = %+v, want recipients [3 7 8]", current)
+		}
+	})
+
+	t.Run("empty recipients wait for owner and do not drop notification", func(t *testing.T) {
+		t.Parallel()
+		env := newEnv(t)
+		env.f.led.putOwners(1, 3, 5, 7)
+		publicOwners := []session.SessionID{0, 0, 0, 0}
+		for index, id := range []ledger.ItemID{10, 11, 12, 13} {
+			addUnit(t, env, id, publicOwners[index], 88)
+		}
+		setChainDeps(env, false)
+
+		runCheck(t, env, now)
+		rows := loadCheckAnomalies(t, env.f.db)
+		row := findRow(t, rows, true)
+		if row == nil {
+			t.Fatalf("anomalies = %+v, want raised chain anomaly", rows)
+		}
+		if row.RaisedAt == nil || row.NotifiedAt != nil || row.RaisedTo != nil {
+			t.Errorf("row = %+v, want raised but unnotified with nil raised_to", row)
+		}
+		if notices := loadStandInNotices(t, env.f.db); len(notices) != 0 {
+			t.Fatalf("notices = %+v, want none while chain units have no owner", notices)
+		}
+
+		setOwner(env, 10, 6)
+		setOwner(env, 11, 6)
+		setOwner(env, 12, 2)
+		runCheck(t, env, now.Add(time.Minute))
+		rows = loadCheckAnomalies(t, env.f.db)
+		notified := findRow(t, rows, true)
+		if notified == nil || notified.NotifiedAt == nil || !notified.NotifiedAt.Equal(now.Add(time.Minute)) {
+			t.Fatalf("row after owners appear = %+v, want notified at %v", notified, now.Add(time.Minute))
+		}
+		if notified.RaisedTo == nil {
+			t.Fatalf("row raised_to = nil, want [2 6]")
+		}
+		gotTo, err := decodeRaisedTo(*notified.RaisedTo)
+		if err != nil {
+			t.Fatalf("decode raised_to: %v", err)
+		}
+		if !slices.Equal(gotTo, []session.SessionID{2, 6}) {
+			t.Errorf("raised_to = %v, want [2 6]", gotTo)
+		}
+		notices := loadStandInNotices(t, env.f.db)
+		if len(notices) != 1 || !slices.Equal(noticeRowRecipients(t, notices[0]), []session.SessionID{2, 6}) {
+			t.Errorf("notices = %+v, want one notice to [2 6]", notices)
+		}
+	})
+
+	t.Run("no resolvable units returns empty recipients", func(t *testing.T) {
+		t.Parallel()
+		env := newEnv(t)
+		env.f.led.putOwners(1, 3, 5, 7)
+		env.f.led.putItem(ledger.Item{ID: 60, Project: 2, Kind: ledger.KindUnit, Owner: 11})
+		cases := []struct {
+			name  string
+			basis string
+		}{
+			{name: "no unit entries", basis: "dep:10:11:landed:start"},
+			{name: "malformed unit entries", basis: "unit:bad:1;unit:0:1"},
+			{name: "other project unit", basis: "unit:60:1"},
+			{name: "missing unit", basis: "unit:999:1"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				row := anomalyRow{
+					ProjectID: 1,
+					Kind:      KindLongDependencyChain,
+					Key:       "project",
+					Tell:      listTestTell(t, rules.RoleOwner),
+					Basis:     listTestBasis(t, tc.basis),
+				}
+				got, err := env.f.svc.recipientsForRow(env.f.db, row, []rules.Role{rules.RoleOwner}, nil, nil)
+				if err != nil {
+					t.Fatalf("recipientsForRow: %v", err)
+				}
+				if got == nil || len(got) != 0 {
+					t.Errorf("recipients = %#v, want non-nil empty list", got)
+				}
+			})
+		}
+		empty := anomalyRow{
+			ProjectID: 1,
+			Kind:      KindLongDependencyChain,
+			Key:       "project",
+			Tell:      listTestTell(t, rules.RoleOwner),
+		}
+		got, err := env.f.svc.recipientsForRow(env.f.db, empty, []rules.Role{rules.RoleOwner}, nil, nil)
+		if err != nil || got == nil || len(got) != 0 {
+			t.Errorf("empty basis recipients = %#v, %v; want non-nil empty list", got, err)
+		}
+	})
+
+	t.Run("condition clears and reappearance notifies current owners", func(t *testing.T) {
+		t.Parallel()
+		env := newEnv(t)
+		addUnit(t, env, 10, 7, 0)
+		addUnit(t, env, 11, 5, 0)
+		addUnit(t, env, 12, 7, 0)
+		addUnit(t, env, 13, 3, 0)
+		setChainDeps(env, false)
+
+		runCheck(t, env, now)
+		rows := loadCheckAnomalies(t, env.f.db)
+		initial := findRow(t, rows, true)
+		if initial == nil {
+			t.Fatalf("anomalies = %+v, want initial chain anomaly", rows)
+		}
+		if notices := loadStandInNotices(t, env.f.db); len(notices) != 1 {
+			t.Fatalf("notices = %d, want 1", len(notices))
+		}
+
+		env.f.led.putDeps(10, ledger.Dependency{
+			On: 11, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: true,
+		})
+		runCheck(t, env, now.Add(time.Minute))
+		rows = loadCheckAnomalies(t, env.f.db)
+		if findRow(t, rows, false) == nil {
+			t.Fatalf("anomalies = %+v, want cleared chain anomaly after dependency satisfied", rows)
+		}
+		if current := currentAnomalies(t, env); len(current) != 0 {
+			t.Fatalf("Current = %+v, want no live anomalies", current)
+		}
+		if notices := loadStandInNotices(t, env.f.db); len(notices) != 1 {
+			t.Fatalf("notices = %d, want no new notice after clear", len(notices))
+		}
+
+		setOwner(env, 11, 8)
+		setChainDeps(env, false)
+		reappearedAt := now.Add(2 * time.Minute)
+		runCheck(t, env, reappearedAt)
+		rows = loadCheckAnomalies(t, env.f.db)
+		reappeared := findRow(t, rows, true)
+		if reappeared == nil || reappeared.ID == initial.ID || reappeared.RaisedAt == nil || !reappeared.RaisedAt.Equal(reappearedAt) {
+			t.Fatalf("row after reappearance = %+v, want new raised row at %v", reappeared, reappearedAt)
+		}
+		notices := loadStandInNotices(t, env.f.db)
+		if len(notices) != 2 {
+			t.Fatalf("notices = %d, want original and reappeared notices", len(notices))
+		}
+		if got := noticeRowRecipients(t, notices[1]); !slices.Equal(got, []session.SessionID{3, 7, 8}) {
+			t.Errorf("reappeared notice recipients = %v, want [3 7 8]", got)
+		}
+	})
+
+	t.Run("immediate check creates no project-level candidate", func(t *testing.T) {
+		t.Parallel()
+		env := newEnv(t)
+		env.nextEvent++
+		env.f.led.putItem(ledger.Item{
+			ID: 30, Project: 1, Kind: ledger.KindTask, Title: "Completed task",
+			Owner: 7, Status: ledger.EventCompleted, Ended: true, EndedAt: old,
+			StatusAt: old, StepStartedAt: old,
+		})
+		env.f.led.putEvents(30, ledger.EventRecord{
+			ID: env.nextEvent, Item: 30, Event: ledger.EventCompleted, ChangesStatus: true, At: old,
+		})
+		addUnit(t, env, 10, 7, 0)
+		addUnit(t, env, 11, 5, 0)
+		addUnit(t, env, 12, 7, 0)
+		addUnit(t, env, 13, 3, 0)
+		setChainDeps(env, false)
+
+		env.f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+		req := checkRequest{Project: 1, Now: now, Rules: chainRules, Task: 30}
+		if err := env.f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("immediate check: %v", err)
+		}
+		if rows := loadCheckAnomalies(t, env.f.db); len(rows) != 0 {
+			t.Errorf("immediate anomalies = %+v, want none", rows)
+		}
+		if notices := loadStandInNotices(t, env.f.db); len(notices) != 0 {
+			t.Errorf("immediate notices = %+v, want none", notices)
 		}
 	})
 }
