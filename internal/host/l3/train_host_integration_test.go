@@ -538,6 +538,41 @@ func trainIntegrationEventsListRaw(t *testing.T, f *trainFixture) trainFixtureRe
 	})
 }
 
+func trainIntegrationEventsListNames(t *testing.T, f *trainFixture) []string {
+	t.Helper()
+	eventsRaw := trainIntegrationEventsListRaw(t, f)
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(eventsRaw.Body, &envelope); err != nil {
+		t.Fatalf("decode events/list envelope %s: %v", eventsRaw.Body, err)
+	}
+	if envelope.Error != nil {
+		t.Fatalf("events/list error = %+v, want event types", envelope.Error)
+	}
+	var listed struct {
+		Events []struct {
+			Name string `json:"name"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(envelope.Result, &listed); err != nil {
+		t.Fatalf("decode events/list result %s: %v", envelope.Result, err)
+	}
+	if listed.Events == nil {
+		t.Fatalf("events/list has no events array: %s", envelope.Result)
+	}
+	names := make([]string, 0, len(listed.Events))
+	for _, event := range listed.Events {
+		names = append(names, event.Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 type trainIntegrationEndpointCase struct {
 	name   string
 	method string
@@ -866,36 +901,12 @@ func TestTrainHostOpenAPIAndMCPTools(t *testing.T) {
 		t.Errorf("MCP serverInfo.name = %q, want devflow", initResult.ServerInfo.Name)
 	}
 
-	eventsRaw := trainIntegrationEventsListRaw(t, f)
-	var eventsEnvelope struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+	eventNames := trainIntegrationEventsListNames(t, f)
+	if !slices.Equal(eventNames, []string{"notify.event"}) {
+		t.Errorf("events/list events = %v, want [notify.event]", eventNames)
 	}
-	if err := json.Unmarshal(eventsRaw.Body, &eventsEnvelope); err != nil {
-		t.Fatalf("decode events/list envelope %s: %v", eventsRaw.Body, err)
-	}
-	if eventsEnvelope.Error != nil {
-		if eventsEnvelope.Error.Code != -32601 || !strings.Contains(eventsEnvelope.Error.Message, "events/list") {
-			t.Errorf("events/list error = %+v, want unsupported method without event types", eventsEnvelope.Error)
-		}
-	} else {
-		var listed map[string]any
-		if err := json.Unmarshal(eventsEnvelope.Result, &listed); err != nil {
-			t.Fatalf("decode events/list result %s: %v", eventsEnvelope.Result, err)
-		}
-		rawEvents, ok := listed["events"].([]any)
-		if !ok {
-			t.Fatalf("events/list has no events array: %v", listed)
-		}
-		for _, rawEvent := range rawEvents {
-			event, _ := rawEvent.(map[string]any)
-			if event["name"] == "train.event" {
-				t.Errorf("events/list declares removed train.event")
-			}
-		}
+	if slices.Contains(eventNames, "train.event") {
+		t.Errorf("events/list declares removed train.event")
 	}
 
 	for _, legacy := range []struct {
@@ -1429,36 +1440,12 @@ func trainIntegrationAssertDisabledRuntime(t *testing.T, f *trainFixture, ghMark
 		}
 	}
 
-	eventsRes := trainIntegrationEventsListRaw(t, f)
-	var eventsEnvelope struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+	eventNames := trainIntegrationEventsListNames(t, f)
+	if !slices.Equal(eventNames, []string{"notify.event"}) {
+		t.Errorf("disabled events/list events = %v, want [notify.event]", eventNames)
 	}
-	if unmarshalErr := json.Unmarshal(eventsRes.Body, &eventsEnvelope); unmarshalErr != nil {
-		t.Fatalf("decode disabled events/list envelope %s: %v", eventsRes.Body, unmarshalErr)
-	}
-	if eventsEnvelope.Error != nil {
-		if eventsEnvelope.Error.Code != -32601 || !strings.Contains(eventsEnvelope.Error.Message, "events/list") {
-			t.Errorf("disabled events/list error = %+v, want method-not-found without event types", eventsEnvelope.Error)
-		}
-	} else {
-		var listed map[string]any
-		if unmarshalErr := json.Unmarshal(eventsEnvelope.Result, &listed); unmarshalErr != nil {
-			t.Fatalf("decode disabled events/list result %s: %v", eventsEnvelope.Result, unmarshalErr)
-		}
-		rawEvents, ok := listed["events"].([]any)
-		if !ok {
-			t.Fatalf("events/list has no events array while disabled: %v", listed)
-		}
-		for _, rawEvent := range rawEvents {
-			event, _ := rawEvent.(map[string]any)
-			if event["name"] == "train.event" {
-				t.Errorf("disabled events/list declares train.event")
-			}
-		}
+	if slices.Contains(eventNames, "train.event") {
+		t.Errorf("disabled events/list declares train.event")
 	}
 
 	if requests := f.GitHub().Requests(); len(requests) != 0 {
