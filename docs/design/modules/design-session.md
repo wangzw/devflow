@@ -315,6 +315,6 @@ stateDiagram-v2
 | 目录和项目的核对，默认项目，加入克隆 | 已实现 | `internal/session/tools.go`、`internal/session/register.go`、`internal/session/service.go` |
 | 加上 `sessions.peers_address` 的迁移，peers 地址的保存和 `peers_topic` 的返回 | 已实现 | `internal/session/migrations/sqlite/0002_sessions_peers_address.sql`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go`、`internal/session/module.go` |
 | `PeersAddress` 和 `PeersAddresses` | 已实现 | `internal/session/service.go` |
-| 守卫重放不写日志、不记成功调用 | 未实现 | — |
+| 守卫重放不写日志、不记成功调用 | 已实现 | `internal/session/middleware.go` |
 | `Displaced` 和接替通道 | 已实现 | `internal/session/displaced.go`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/types.go`、`internal/session/service.go` |
 | `taken-over` 答 410，各操作声明 410 | 已实现 | `internal/apperr/apperr.go`、`internal/session/service.go`、`internal/session/middleware.go`、`internal/observe/handlers.go`、`internal/host/openapi_responses_test.go`、`internal/observe/response_declarations_test.go`、`internal/testkit/l2/contract/openapi_responses_test.go` |
