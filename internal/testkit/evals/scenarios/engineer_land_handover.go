@@ -1589,11 +1589,16 @@ func landTakeOverUnits() evals.Scenario {
 		landBoardUnitOpening(w, eng2, issue2, seg2, c2, base)
 		branch2Worktree = landAddWorktree(w, branch2)
 		landAddPR(w, 102, "Unit two: landed uncleaned", branch2, c2)
-		w.RefreshExternal()
-		w.Repo(landProject).Land(branch2)
-		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 
+		// Restart with the short grace and settle the observation and
+		// reconciliation rounds before landing, so both anomalies are first
+		// observed by one reconciliation check after the landed event.
 		w.StartWithGrace(time.Second)
+		w.RefreshExternal()
+		w.WaitReconcileRound()
+		w.Repo(landProject).Land(branch2)
+		w.RefreshExternal()
+		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 		w.WaitAnomaly(landProject, "ref-left-behind")
 		w.WaitNotificationCount("engineer-2 anomaly notification", landProject, "anomaly", 1)
 		for _, issue := range []int{issue1, issue2} {
