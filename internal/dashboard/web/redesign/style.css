@@ -2600,3 +2600,430 @@ main#content > .block-group > .now-block {
     padding: 4px 3px;
   }
 }
+
+/* ---- Stats view ---------------------------------------------------------- */
+
+.stats-view .columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(320px, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+.stats-view .columns-even {
+  grid-template-columns: minmax(0, 1.25fr) minmax(360px, 1fr);
+}
+
+.stats-view .column-main,
+.stats-view .column-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-content: start;
+  min-width: 0;
+}
+
+@media (max-width: 1080px) {
+  .stats-view .columns,
+  .stats-view .columns-even {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.stats-view {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.stats-view .compare-scroll {
+  max-width: 100%;
+  max-height: 340px;
+  overflow: auto;
+}
+
+.stats-view .compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-view .compare-table th,
+.stats-view .compare-table td {
+  padding: 4px 6px;
+  border-top: 1px solid var(--line);
+  font-weight: 400;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.stats-view .compare-table thead th {
+  border-top: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stats-view .compare-table th.num,
+.stats-view .compare-table td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats-view .compare-table tbody th,
+.stats-view .compare-table thead th:first-child {
+  width: 40%;
+}
+
+.stats-view .compare-table tbody tr[data-current="true"] > * {
+  background: var(--surface-2);
+}
+
+.stats-view .compare-pick {
+  max-width: 36ch;
+  padding: 2px 8px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.stats-view .compare-pick:hover {
+  text-decoration: underline;
+}
+
+.stats-view .compare-pick[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.stats-view .compare-value {
+  font-weight: 600;
+}
+
+.stats-view .compare-table .spark {
+  margin-left: 10px;
+  vertical-align: middle;
+}
+
+.stats-view .stats-project {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+
+.stats-view .stats-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  min-width: 0;
+}
+
+.stats-view .stats-title {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stats-view .stats-window {
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.stats-view .method {
+  min-width: 0;
+  font-size: 13px;
+}
+
+.stats-view .method > summary {
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.stats-view .stats-method-text {
+  max-width: 100ch;
+  margin-top: 4px;
+}
+
+.stats-view .kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+}
+
+/* Flex rather than grid areas: beside a wide value the sparkline narrows to
+   48px, and only a value too wide for that moves it under the value. */
+.stats-view .kpi {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: start;
+  justify-content: space-between;
+  gap: 1px 8px;
+  min-width: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.stats-view .kpi-label {
+  flex: 0 0 100%;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.stats-view .kpi-value {
+  flex: 0 0 auto;
+  order: 1;
+  margin: 0;
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* Below 55px the end dot reaches past the box. */
+.stats-view .kpi .spark {
+  flex: 1 0 48px;
+  order: 2;
+  min-width: 48px;
+  max-width: 88px;
+  overflow: visible;
+}
+
+.stats-view .kpi-note {
+  flex: 0 0 100%;
+  order: 3;
+  font-size: 12.5px;
+}
+
+.stats-view .kpis-compact {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.stats-view .kpis-compact .kpi {
+  padding: 6px 10px;
+  border: 0;
+  background: var(--surface-2);
+}
+
+.stats-view .kpis-compact .kpi-value {
+  font-size: 20px;
+}
+
+.stats-view .stats-cycle-time .group-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.stats-view .stats-cycle-time .group-title .muted {
+  font-weight: 400;
+}
+
+.stats-view .stats-cycle-time .phase-group:first-child .group-title {
+  margin-top: 0;
+}
+
+.stats-view .phases,
+.stats-view .phase-group,
+.stats-view .phase-row {
+  min-width: 0;
+}
+
+.stats-view .phase-toggle {
+  align-items: center;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.stats-view .phase {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns:
+    minmax(196px, 1.1fr) minmax(60px, 1.3fr) max(64px, var(--phase-median-width, 64px))
+    max(48px, var(--phase-count-width, 48px)) 88px;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.stats-view .phase-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 550;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stats-view .phase-bar {
+  display: block;
+  min-width: 0;
+  height: 8px;
+}
+
+.stats-view .phase-bar::before {
+  display: block;
+  width: var(--fill, 0%);
+  min-width: 2px;
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+  background: var(--series);
+  content: "";
+}
+
+.stats-view .phase-median,
+.stats-view .phase-count {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats-view .phase-median {
+  font-weight: 600;
+}
+
+.stats-view .phase-toggle + .disclosure-body {
+  max-width: 560px;
+  min-width: 0;
+  padding: 4px 0 12px 24px;
+}
+
+.stats-view .phase-trends-empty,
+.stats-view .stat-none {
+  margin: 8px 0 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.stats-view .flow-quality {
+  min-width: 0;
+}
+
+.stats-view .flow-charts,
+.stats-view .token-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 16px 20px;
+  min-width: 0;
+}
+
+/* Only the flow charts align to the top: the token class chart stretches to the daily chart's height. */
+.stats-view .flow-charts {
+  align-items: start;
+}
+
+.stats-view .flow-chart,
+.stats-view .token-chart {
+  min-width: 0;
+}
+
+.stats-view .chart.chart-bars {
+  gap: 4px;
+}
+
+.stats-view :focus-visible {
+  outline-offset: 1px;
+}
+
+.stats-view .compare-pick:focus-visible,
+.stats-view .phase-toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.stats-view .phase-toggle .spark {
+  flex: 0 0 auto;
+  max-width: 88px;
+}
+
+@media (max-width: 760px) {
+  .stats-view .phase {
+    grid-template-columns:
+      minmax(0, 1fr) max(64px, var(--phase-group-median-width, 64px))
+      max(48px, var(--phase-group-count-width, 48px));
+  }
+
+  .stats-view .compare-table th,
+  .stats-view .compare-table td {
+    padding: 4px 3px;
+  }
+
+  .stats-view .phase .phase-bar,
+  .stats-view .phase .spark {
+    display: none;
+  }
+
+  .stats-view .phase-name {
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  .stats-view .kpis-compact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stats-view .phase-toggle + .disclosure-body {
+    max-width: none;
+    padding-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stats-view *,
+  .stats-view *::before,
+  .stats-view *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .stats-view .compare-pick,
+  .stats-view .phase-toggle,
+  .stats-view .phase-bar,
+  .stats-view .kpis-compact .kpi {
+    border: 1px solid CanvasText;
+  }
+
+  .stats-view .phase-bar::before {
+    forced-color-adjust: none;
+  }
+
+  .stats-view .compare-pick:focus-visible,
+  .stats-view .phase-toggle:focus-visible,
+  .stats-view .chart-plot:focus-visible {
+    outline-color: Highlight;
+  }
+}

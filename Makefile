@@ -132,6 +132,7 @@ perf:
 	go test -tags perf -count=1 -timeout 45m -v ./internal/testkit/perf/...
 	go test -tags perf -count=1 -timeout 5m -v ./internal/dashboard -run '^TestRedesignWorkStressPerf$$'
 	go test -tags perf -count=1 -timeout 5m -v ./internal/dashboard -run '^TestRedesignAuditStressPerf$$'
+	go test -tags perf -count=1 -timeout 5m -v ./internal/dashboard -run '^TestRedesignStatsStressPerf$$'
 
 check-commits:
 	@if [ -z '$(BASE)' ]; then \

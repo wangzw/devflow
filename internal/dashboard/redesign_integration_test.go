@@ -54,6 +54,15 @@ type redesignNetRequest struct {
 	Method string
 	URL    string
 	Status int
+
+	Type      network.ResourceType
+	Initiator network.InitiatorType
+}
+
+// sentByPage reports whether the document or a navigation of its frame started
+// the request. Full Chrome fetches the page icon on its own, initiator "other".
+func (r redesignNetRequest) sentByPage() bool {
+	return r.Initiator != network.InitiatorTypeOther || r.Type == network.ResourceTypeDocument
 }
 
 type redesignNetLog struct {
@@ -86,6 +95,10 @@ func (l *redesignNetLog) handle(ev any) {
 			ID:     event.RequestID,
 			Method: event.Request.Method,
 			URL:    event.Request.URL,
+			Type:   event.Type,
+		}
+		if event.Initiator != nil {
+			request.Initiator = event.Initiator.Type
 		}
 		l.byID[event.RequestID] = request
 		l.order = append(l.order, request)
@@ -114,6 +127,17 @@ func (l *redesignNetLog) snapshot() []redesignNetRequest {
 		out = append(out, *request)
 	}
 	return out
+}
+
+// sentByPageCount counts the requests the page itself sent.
+func (l *redesignNetLog) sentByPageCount() int {
+	n := 0
+	for _, request := range l.snapshot() {
+		if request.sentByPage() {
+			n++
+		}
+	}
+	return n
 }
 
 func (l *redesignNetLog) waitFor(t *testing.T, timeout time.Duration, what string, match func([]redesignNetRequest, int) bool) []redesignNetRequest {

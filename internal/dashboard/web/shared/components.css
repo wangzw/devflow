@@ -394,6 +394,7 @@ a.ref:hover {
 
 .chart {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   min-width: 0;
 }
@@ -408,10 +409,6 @@ a.ref:hover {
   font-weight: 600;
 }
 
-.chart-latest {
-  font-size: 12.5px;
-}
-
 .chart-plot {
   min-width: 0;
   max-width: 100%;
@@ -424,6 +421,56 @@ a.ref:hover {
   max-width: 100%;
   height: auto;
   overflow: visible;
+}
+
+.chart-plot > svg.chart-svg {
+  width: 100%;
+  max-width: none;
+  height: 124px;
+  border-radius: 6px;
+}
+
+.chart-tick {
+  fill: var(--ink-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chart-area {
+  fill: var(--series-wash);
+}
+
+.chart-end,
+.chart-dot {
+  fill: var(--series);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.chart-cursor {
+  stroke: var(--ink-2);
+  stroke-width: 1;
+}
+
+.chart-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.chart-hit:focus {
+  outline: none;
+}
+
+.chart-svg .chart-empty-message {
+  font-size: 12.5px;
 }
 
 .chart-plot svg.bar-graphic {
@@ -599,8 +646,70 @@ a.ref:hover {
   stroke-width: 3;
 }
 
+.chart-svg .chart-bar,
+.chart-svg .chart-bar.is-active {
+  stroke-width: 0;
+}
+
+.chart-svg .chart-bar.is-active {
+  fill: var(--series-strong);
+}
+
+.meter-list {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 6px;
+  font-size: 13px;
+}
+
+.meter-row {
+  display: grid;
+  grid-template-columns: 104px minmax(40px, 1fr) 60px 52px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  border-radius: 4px;
+}
+
+.meter-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.meter-bar {
+  display: block;
+  min-width: 0;
+  height: 8px;
+}
+
+.meter-bar::before {
+  display: block;
+  width: var(--fill, 0%);
+  min-width: 2px;
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+  background: var(--series);
+  content: "";
+}
+
+.meter-value,
+.meter-share {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.meter-row.is-active,
+.meter-row[data-active="true"],
+.meter-row:focus-visible {
+  background: var(--series-wash);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .trend-details {
-  margin-top: 2px;
+  min-width: 0;
   font-size: 12.5px;
 }
 
@@ -645,6 +754,11 @@ a.ref:hover {
   text-align: right;
 }
 
+.trend-details th,
+.trend-details td {
+  white-space: nowrap;
+}
+
 .data-table {
   font-size: 12.5px;
 }
@@ -655,7 +769,6 @@ a.ref:hover {
   left: var(--tip-x, 8px);
   z-index: 50;
   display: grid;
-  gap: 1px;
   max-width: min(24rem, calc(100vw - 16px));
   padding: 5px 8px;
   border-radius: 6px;
@@ -712,6 +825,7 @@ a.ref:hover {
   .dot,
   .progress-seg,
   .meter-fill,
+  .meter-bar::before,
   .bar-row.is-active,
   .trend-point.is-active,
   .chart-point.is-active {

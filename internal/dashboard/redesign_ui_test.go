@@ -520,8 +520,7 @@ type redesignUIPagerResult struct {
 	InitialRenderCount int                     `json:"initialRenderCount"`
 }
 
-// TestRedesignUI checks the shared UI components and charts on the redesigned
-// page.
+// TestRedesignUI checks the shared UI components on the redesigned page.
 func TestRedesignUI(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignModulePage(t, "UTC")
@@ -1747,8 +1746,6 @@ func TestRedesignUI(t *testing.T) {
 		}
 	})
 
-	runRedesignChartChecks(t, ctx)
-
 	t.Run("anchors and the skip link land below the sticky header", func(t *testing.T) {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 900)); err != nil {
 			t.Fatalf("setting viewport: %v", err)
@@ -1894,6 +1891,8 @@ type redesignChartNormalizedResult struct {
 	ColumnsRows      []string `json:"columnsRows"`
 	DailyPoints      []string `json:"dailyPoints"`
 	ColumnPoints     []string `json:"columnPoints"`
+	DailySlots       []string `json:"dailySlots"`
+	ColumnSlots      []string `json:"columnSlots"`
 	DailyLatest      string   `json:"dailyLatest"`
 	DailyInputSame   bool     `json:"dailyInputSame"`
 	CompareRows      []string `json:"compareRows"`
@@ -1915,8 +1914,11 @@ type redesignChartActive struct {
 	TipText     string `json:"tipText"`
 }
 
-func runRedesignChartChecks(t *testing.T, ctx context.Context) {
-	t.Helper()
+// TestRedesignCharts checks the shared chart components on the redesigned page.
+func TestRedesignCharts(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignModulePage(t, "UTC")
+
 	t.Run("chart markup and accessible names", func(t *testing.T) {
 		got := homepageEval[redesignChartLineResult](t, ctx, `(async () => {
 			const charts = await import("/shared/charts.js");
@@ -2025,7 +2027,7 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 		}
 		if got.ZhSummary != "数据表" || got.ZhCaption != "数据表" || got.ZhOpen ||
 			got.ZhKey != "chart:zh" || got.ZhFocus != "chart:zh" || len(got.ZhMissing) != 0 ||
-			got.ZhSummaryAria != "数据表: chart:zh" {
+			got.ZhSummaryAria != "数据表：chart:zh" {
 			t.Errorf("zh data table = summary %q aria %q caption %q open %t key %q focus %q missing %v",
 				got.ZhSummary, got.ZhSummaryAria, got.ZhCaption, got.ZhOpen, got.ZhKey, got.ZhFocus, got.ZhMissing)
 		}
@@ -2053,6 +2055,8 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				.map((row) => Array.from(row.children).map((cell) => cell.textContent || "").join("|"));
 			const pointDates = (figure) => Array.from(figure.querySelectorAll("[data-point]"))
 				.map((point) => point.getAttribute("data-date") || "");
+			const pointSlots = (figure) => Array.from(figure.querySelectorAll("[data-point]"))
+				.map((point) => point.getAttribute("data-index") || "");
 			const barLabels = (figure) => Array.from(figure.querySelectorAll(".bar-label"))
 				.map((node) => node.textContent || "");
 			const barValues = (figure) => Array.from(figure.querySelectorAll(".bar-value"))
@@ -2074,6 +2078,8 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 			const columnsRows = rowsOf(columns);
 			const dailyPoints = pointDates(line);
 			const columnPoints = pointDates(columns);
+			const dailySlots = pointSlots(line);
+			const columnSlots = pointSlots(columns);
 			const dailyLatest = line.querySelector(".chart-latest")?.textContent || "";
 			const dailyInputSame = JSON.stringify(dailyInput) === dailyBefore;
 
@@ -2113,6 +2119,8 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				columnsRows,
 				dailyPoints,
 				columnPoints,
+				dailySlots,
+				columnSlots,
 				dailyLatest,
 				dailyInputSame,
 				compareRows,
@@ -2138,6 +2146,11 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 		wantDailyPoints := []string{"2026-12-21", "2026-12-22", "2026-12-23", "2026-12-25"}
 		if !slices.Equal(got.DailyPoints, wantDailyPoints) || !slices.Equal(got.ColumnPoints, wantDailyPoints) {
 			t.Errorf("normalized daily points = %v / %v, want %v", got.DailyPoints, got.ColumnPoints, wantDailyPoints)
+		}
+		wantDailySlots := []string{"0", "1", "2", "4"}
+		if !slices.Equal(got.DailySlots, wantDailySlots) || !slices.Equal(got.ColumnSlots, wantDailySlots) {
+			t.Errorf("daily slots = %v / %v, want %v with the slot of the missing 12-24 left empty",
+				got.DailySlots, got.ColumnSlots, wantDailySlots)
 		}
 		if !strings.Contains(got.DailyLatest, "12 u") || !strings.Contains(got.DailyLatest, "12-25") {
 			t.Errorf("normalized daily latest = %q, want 12 u at 12-25", got.DailyLatest)
@@ -2321,9 +2334,12 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 				state.Readout != wantTip {
 				t.Errorf("%s active = %+v, want index %d readout %q", label, state, index, wantTip)
 			}
-			if tipVisible && (state.TipHidden || !strings.Contains(state.TipText, wantTip)) {
-				t.Errorf("%s tip = hidden %t text %q, want visible with %q",
-					label, state.TipHidden, state.TipText, wantTip)
+			wantValue := []string{"10 u", "20 u", "30 u"}[index]
+			wantDate := "2026-12-" + []string{"21", "22", "23"}[index]
+			if tipVisible && (state.TipHidden || !strings.Contains(state.TipText, wantValue) ||
+				!strings.Contains(state.TipText, wantDate)) {
+				t.Errorf("%s tip = hidden %t text %q, want visible with %q and %q",
+					label, state.TipHidden, state.TipText, wantValue, wantDate)
 			}
 			if !tipVisible && (!state.TipHidden || state.Readout != "") {
 				t.Errorf("%s cleared = tip hidden %t readout %q", label, state.TipHidden, state.Readout)
@@ -2371,5 +2387,6 @@ func runRedesignChartChecks(t *testing.T, ctx context.Context) {
 		if !slices.Equal(got.DetailsRows, wantRows) {
 			t.Errorf("data table rows = %v, want %v", got.DetailsRows, wantRows)
 		}
+		assertRedesignClean(t, ctx)
 	})
 }
