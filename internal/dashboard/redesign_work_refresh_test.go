@@ -188,6 +188,52 @@ func TestRedesignWorkRefresh(t *testing.T) {
 `)
 	})
 
+	t.Run("plan default is chosen again when the default task leaves the list", func(t *testing.T) {
+		t.Parallel()
+		evaluateRedesignWorkLayout(t, redesignWorkControllerHelpers+`
+  i18n.setLocale("en");
+  const app = "example/app";
+  const task = (id, unitId, status) => workTask(app, id, "Task " + id, "architect", [mkUnit(app, unitId, status)]);
+  let tasks = [task(10, 1, "In progress"), task(11, 2, "Dispatched"), task(12, 3, "Dispatched")];
+  const harness = startWorkController({
+    search: "?view=work&layout=plan",
+    raw: () => workRaw([], { projects: [app], active: { tasks: tasks, units: [] } }),
+  });
+  harness.controller.start();
+  await flush();
+  const keyOf = (id) => "plan:task:example/app:" + id;
+  const groups = () => Array.from(document.querySelectorAll("#content .plan-group")).map((group) => ({
+    key: group.getAttribute("data-key"),
+    expanded: group.querySelector(".plan-toggle").getAttribute("aria-expanded"),
+    hidden: group.querySelector(".disclosure-body").hidden,
+    grid: Boolean(group.querySelector(".plan-grid")),
+  }));
+  const open = (id) => ({ key: keyOf(id), expanded: "true", hidden: false, grid: true });
+  const closed = (id) => ({ key: keyOf(id), expanded: "false", hidden: true, grid: false });
+  const toggle = (id) => document.querySelector('#content .plan-toggle[data-focus-key="' + keyOf(id) + '"]');
+  eq(groups(), [open(10), closed(11), closed(12)], "the first Plan opens the task with a moving unit");
+
+  tasks = [task(11, 2, "Dispatched"), task(12, 3, "In progress")];
+  await harness.advance(5000);
+  eq(harness.dashboardCalls(), 2, "the refresh timer fetched the dashboard once more");
+  eq(groups(), [closed(11), open(12)], "after the default task left the list, the task with a moving unit opens");
+
+  tasks = [task(11, 2, "In progress"), task(12, 3, "Dispatched")];
+  await harness.advance(5000);
+  eq(groups(), [closed(11), open(12)], "the default chosen again stays on its task when another task starts moving");
+
+  toggle(11).click();
+  toggle(11).click();
+  eq(groups(), [closed(11), open(12)], "task 11 is collapsed by hand");
+  tasks = [task(11, 2, "In progress"), task(13, 4, "Dispatched")];
+  await harness.advance(5000);
+  eq(harness.dashboardCalls(), 4, "two more refresh rounds");
+  eq(groups(), [closed(11), closed(13)], "a task collapsed by hand stays collapsed when the default is chosen again");
+  harness.controller.stop();
+  await flush();
+`)
+	})
+
 	t.Run("relative times move on the refresh timer", func(t *testing.T) {
 		t.Parallel()
 		evaluateRedesignWorkLayout(t, redesignWorkControllerHelpers+`

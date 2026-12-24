@@ -629,6 +629,7 @@ function planSectionId(task) {
 }
 
 function planSections(model) {
+  const scope = planProjectScope(model);
   const sections = [];
   for (const task of arrayValue(model.tasks)) {
     if (!isObject(task)) {
@@ -639,6 +640,7 @@ function planSections(model) {
       kind: "task",
       sectionId,
       stateKey: `plan:${sectionId}`,
+      openKey: `plan:${sectionId}${scope}`,
       task,
       units: arrayValue(task.units),
     });
@@ -649,6 +651,7 @@ function planSections(model) {
       kind: "root",
       sectionId: "root",
       stateKey: "plan:task:root",
+      openKey: `plan:task:root${scope}`,
       task: null,
       units: rootUnits,
     });
@@ -666,11 +669,11 @@ function planDefaultKey(sections) {
   return sections.length > 0 ? sections[0].stateKey : null;
 }
 
-function planSectionOpen(ui, stateKey, defaultKey) {
-  if (uiHas(ui, stateKey)) {
-    return Boolean(uiGet(ui, stateKey, false));
+function planSectionOpen(ui, section, defaultKey) {
+  if (uiHas(ui, section.openKey)) {
+    return Boolean(uiGet(ui, section.openKey, false));
   }
-  return defaultKey !== null && stateKey === defaultKey;
+  return defaultKey !== null && section.stateKey === defaultKey;
 }
 
 function collectPlanRelations(selectedUnit) {
@@ -728,16 +731,21 @@ function planDefaultStateKey(model) {
   return project === "" ? "plan:default" : `plan:default:${project}`;
 }
 
+function listedPlanDefault(sections, value) {
+  if (typeof value !== "string" || value === "") {
+    return null;
+  }
+  return sections.some((section) => section.stateKey === value) ? value : null;
+}
+
 function preparePlan(model, ctx) {
   const sections = planSections(model);
   const defaultStateKey = planDefaultStateKey(model);
-  const storedDefaultRaw = uiGet(ctx && ctx.ui, defaultStateKey, null);
-  const storedDefault =
-    typeof storedDefaultRaw === "string" && storedDefaultRaw !== "" ? storedDefaultRaw : null;
+  const storedDefault = listedPlanDefault(sections, uiGet(ctx && ctx.ui, defaultStateKey, null));
   const computedDefault = planDefaultKey(sections);
   const defaultKey = storedDefault !== null ? storedDefault : computedDefault;
   for (const section of sections) {
-    section.open = planSectionOpen(ctx && ctx.ui, section.stateKey, defaultKey);
+    section.open = planSectionOpen(ctx && ctx.ui, section, defaultKey);
   }
   const unitsByKey = new Map();
   for (const section of sections) {
@@ -901,7 +909,11 @@ function planSelectedKey(ctx) {
 }
 
 function fixPlanDefault(ctx, plan) {
-  if (plan && plan.defaultKey && !uiHas(ctx && ctx.ui, plan.defaultStateKey)) {
+  if (!plan || !plan.defaultKey) {
+    return;
+  }
+  const stored = uiGet(ctx && ctx.ui, plan.defaultStateKey, null);
+  if (listedPlanDefault(plan.sections, stored) === null) {
     uiSet(ctx && ctx.ui, plan.defaultStateKey, plan.defaultKey);
   }
 }
@@ -1323,11 +1335,22 @@ function makeCardToggle(ctx, key, buildDetail) {
   };
 }
 
+const cardsPressedInDetail = new WeakSet();
+
 function wireCard(card, ctx, key, buildDetail) {
   const toggle = makeCardToggle(ctx, key, buildDetail);
+  card.addEventListener("pointerdown", (event) => {
+    const target = event.target;
+    if (target && typeof target.closest === "function" && target.closest(".card-detail")) {
+      cardsPressedInDetail.add(event.currentTarget);
+    } else {
+      cardsPressedInDetail.delete(event.currentTarget);
+    }
+  });
   card.addEventListener("click", (event) => {
+    const pressedInDetail = cardsPressedInDetail.delete(event && event.currentTarget);
     const target = event && event.target;
-    if (target && typeof target.closest === "function" && target.closest("a, button")) {
+    if (pressedInDetail || (target && typeof target.closest === "function" && target.closest("a, button, .card-detail"))) {
       return;
     }
     toggle(event, card);
@@ -1766,7 +1789,7 @@ function wirePlanGroup(group, button, ctx, plan, section, dctx) {
         : group;
     fixPlanDefault(ctx, plan);
     const next = liveButton.getAttribute("aria-expanded") !== "true";
-    uiSet(ctx && ctx.ui, section.stateKey, next);
+    uiSet(ctx && ctx.ui, section.openKey, next);
     liveButton.setAttribute("aria-expanded", next ? "true" : "false");
     const liveBody = liveGroup ? liveGroup.querySelector(".disclosure-body") : null;
     if (liveBody) {
@@ -1798,11 +1821,8 @@ function wirePlanGroup(group, button, ctx, plan, section, dctx) {
   return group;
 }
 
-// The renderer keeps the expanded state of a reused group toggle and restores
-// it by state key; scoping both keys by project keeps the state a task had in
-// another project's view from overriding the default task of this project.
-function planProjectScope(plan) {
-  const project = textValue(plan && plan.model && plan.model.project);
+function planProjectScope(model) {
+  const project = textValue(model && model.project);
   return project === "" ? "" : `@${project}`;
 }
 
@@ -1810,12 +1830,13 @@ function buildPlanGroup(section, ctx, dctx, plan) {
   const open = Boolean(section.open);
   const data = planSummaryData(section, dctx);
   const bodyId = `plan-body-${encodeId(section.stateKey)}`;
+  // No data-state-key: the renderer would put back the expanded state the
+  // toggle had before a refresh over a default task chosen again.
   const button = h(
     "button",
     {
       type: "button",
       class: "disclosure-toggle plan-toggle",
-      "data-state-key": `${section.stateKey}${planProjectScope(plan)}`,
       "data-focus-key": section.stateKey,
       "aria-expanded": open ? "true" : "false",
       "aria-controls": bodyId,
@@ -1849,7 +1870,7 @@ function buildPlanGroup(section, ctx, dctx, plan) {
       class: "plan-group",
       data: {
         key: section.stateKey,
-        renderKey: `plan-group:${section.sectionId}${planProjectScope(plan)}`,
+        renderKey: `plan-group:${section.sectionId}${planProjectScope(plan && plan.model)}`,
         section: section.sectionId,
         kind: section.kind,
       },

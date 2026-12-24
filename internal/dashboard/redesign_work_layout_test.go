@@ -228,7 +228,7 @@ func TestRedesignWorkBoardLayout(t *testing.T) {
   );
   check(card.textContent.includes("Waiting because of a conflict with web#77"), "wait phrase keeps the other project's repository");
   state.layout = "plan";
-  store.set("plan:task:root", true);
+  store.set("plan:task:root@" + app, true);
   store.set("plan:selected", "example/app:20");
   state.render();
   const selected = state.root.querySelector(".plan-selected");

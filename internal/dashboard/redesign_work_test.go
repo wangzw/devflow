@@ -973,6 +973,135 @@ func TestRedesignWorkBoard(t *testing.T) {
   eq(Boolean(uiStore.get("card:example/app:110", false)), false, "new card has no open state");
 `)
 	})
+
+	t.Run("clicks and text selections inside card details keep the card open", func(t *testing.T) {
+		t.Parallel()
+		ctx := openRedesignKernelTestPage(t, chromedp.EmulateViewport(1280, 800))
+		evaluateRedesignWorkChecks(t, ctx, redesignWorkMountHelpers+redesignWorkControllerHelpers+`
+  i18n.setLocale("en");
+  const app = "example/app";
+  const unit = mkUnit(app, 40, "In progress");
+  const harness = startWorkController({
+    raw: () => workRaw([], { projects: [app], active: { tasks: [workTask(app, 900, "Task Nine Hundred", "architect", [unit])], units: [] } }),
+  });
+  harness.controller.start();
+  await flush();
+  window.__workCardHarness = harness;
+  const card = () => document.querySelector('#content .card[data-key="card:example/app:40"]');
+  const expanded = () => [card().getAttribute("aria-expanded"), card().querySelector(".card-detail").hidden ? "hidden" : "shown"];
+  eq(Array.from(document.querySelectorAll("#content .card")).map((node) => node.getAttribute("data-key")), ["card:example/app:40"], "the Board shows the unit card");
+  card().querySelector(".card-text").click();
+  eq(expanded(), ["true", "shown"], "a click on the summary expands the card");
+  card().scrollIntoView({ block: "center", inline: "center" });
+  window.__workCardClicks = [];
+  document.addEventListener("click", (event) => {
+    window.__workCardClicks.push(Boolean(event.target.closest('#content .card[data-key="card:example/app:40"] .card-detail')));
+  }, true);
+`)
+		type dragPoints struct {
+			FromX  float64 `json:"fromX"`
+			FromY  float64 `json:"fromY"`
+			ToX    float64 `json:"toX"`
+			ToY    float64 `json:"toY"`
+			Inside bool    `json:"inside"`
+		}
+		points := homepageEval[dragPoints](t, ctx, `(() => {
+  const card = document.querySelector('#content .card[data-key="card:example/app:40"]');
+  const value = Array.from(card.querySelectorAll(".card-detail .detail-row"))
+    .find((row) => row.querySelector("dt").textContent === "Usual duration")
+    .querySelector("dd");
+  const text = value.firstChild;
+  const range = document.createRange();
+  const charBox = (offset) => {
+    range.setStart(text, offset);
+    range.setEnd(text, offset + 1);
+    return range.getBoundingClientRect();
+  };
+  const first = charBox(0);
+  const last = charBox(text.length - 1);
+  const from = { x: first.left + 1, y: first.top + first.height / 2 };
+  const to = { x: last.right - 1, y: last.top + last.height / 2 };
+  const on = (point) => value.contains(document.elementFromPoint(point.x, point.y));
+  return { fromX: from.x, fromY: from.y, toX: to.x, toY: to.y, inside: on(from) && on(to) };
+})()`)
+		if !points.Inside {
+			t.Fatalf("the drag points are not on the detail value: %+v", points)
+		}
+		if _, err := chromedp.Run(ctx, chromedp.DragAndDropXY(points.FromX, points.FromY, points.ToX, points.ToY)); err != nil {
+			t.Fatalf("dragging across the detail value: %v", err)
+		}
+		evaluateRedesignWorkChecks(t, ctx, `
+  const card = () => document.querySelector('#content .card[data-key="card:example/app:40"]');
+  const expanded = () => [card().getAttribute("aria-expanded"), card().querySelector(".card-detail").hidden ? "hidden" : "shown"];
+  eq(window.__workCardClicks, [true], "the drag ends in one click inside the details");
+  eq(expanded(), ["true", "shown"], "a text selection dragged inside the details keeps the card open");
+  const detail = card().querySelector(".card-detail");
+  const selection = window.getSelection();
+  check(selection.toString().length > 10, "the drag selected the detail text: " + JSON.stringify(selection.toString()));
+  check(detail.contains(selection.anchorNode) && detail.contains(selection.focusNode), "the selection lies inside the details");
+  selection.removeAllRanges();
+  for (const [label, selector] of [["the details box", ""], ["a detail label", "dt"], ["a detail value", "dd"]]) {
+    const box = card().querySelector(".card-detail");
+    const node = selector === "" ? box : box.querySelector(selector);
+    check(Boolean(node), label + " is in the card");
+    if (!node) continue;
+    node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    eq(expanded(), ["true", "shown"], "a click on " + label + " keeps the card open");
+  }
+  const link = card().querySelector(".card-detail a");
+  check(Boolean(link), "the details hold a link");
+  let reached = null;
+  if (link) {
+    link.addEventListener("click", (event) => {
+      reached = event.defaultPrevented ? "prevented" : "default";
+      event.preventDefault();
+    });
+    link.click();
+  }
+  eq(reached, "default", "a click on a link inside the details keeps its default action");
+  eq(expanded(), ["true", "shown"], "a click on a link inside the details keeps the card open");
+`)
+		outward := homepageEval[dragPoints](t, ctx, `(() => {
+  const card = document.querySelector('#content .card[data-key="card:example/app:40"]');
+  const detail = card.querySelector(".card-detail");
+  const value = Array.from(detail.querySelectorAll(".detail-row"))
+    .find((row) => row.querySelector("dt").textContent === "Usual duration")
+    .querySelector("dd");
+  const range = document.createRange();
+  range.setStart(value.firstChild, 0);
+  range.setEnd(value.firstChild, 1);
+  const first = range.getBoundingClientRect();
+  const summary = card.querySelector(".card-text").getBoundingClientRect();
+  const from = { x: first.left + 1, y: first.top + first.height / 2 };
+  const to = { x: summary.left + summary.width / 2, y: summary.top + summary.height / 2 };
+  const hit = (point) => document.elementFromPoint(point.x, point.y);
+  return {
+    fromX: from.x, fromY: from.y, toX: to.x, toY: to.y,
+    inside: detail.contains(hit(from)) && card.querySelector(".card-text").contains(hit(to)),
+  };
+})()`)
+		if !outward.Inside {
+			t.Fatalf("the press point is not in the details or the release point is not on the card summary: %+v", outward)
+		}
+		if _, err := chromedp.Run(ctx, chromedp.DragAndDropXY(outward.FromX, outward.FromY, outward.ToX, outward.ToY)); err != nil {
+			t.Fatalf("dragging from the details to the card summary: %v", err)
+		}
+		evaluateRedesignWorkChecks(t, ctx, `
+  const harness = window.__workCardHarness;
+  const card = () => document.querySelector('#content .card[data-key="card:example/app:40"]');
+  const expanded = () => [card().getAttribute("aria-expanded"), card().querySelector(".card-detail").hidden ? "hidden" : "shown"];
+  eq(expanded(), ["true", "shown"], "a press inside the details released on the card summary keeps the card open");
+  card().querySelector(".card-text").click();
+  eq(expanded(), ["false", "hidden"], "a click on the summary still collapses the card");
+  card().focus();
+  card().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  eq(expanded(), ["true", "shown"], "Enter on the card expands it");
+  card().dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+  eq(expanded(), ["false", "hidden"], "Space on the card collapses it");
+  harness.controller.stop();
+  await flush();
+`)
+	})
 }
 
 // TestRedesignWorkPlan checks the Plan task groups, step columns, default expansion, paging and the selection with its details.
@@ -1157,7 +1286,7 @@ func TestRedesignWorkPlan(t *testing.T) {
   const group2 = groupByKey("plan:task:example/app:2");
   check(Boolean(group2), "preferred task group exists");
   eq(group2.getAttribute("data-state-key"), null, "plan group itself has no state key");
-  eq(toggleOf("plan:task:example/app:2").getAttribute("data-state-key"), "plan:task:example/app:2", "plan toggle state key");
+  eq(toggleOf("plan:task:example/app:2").getAttribute("data-state-key"), null, "plan toggle has no state key for the renderer to restore");
   eq(group2.getAttribute("data-render-key"), "plan-group:task:example/app:2", "plan group render key");
   const toggle2 = toggleOf("plan:task:example/app:2");
   eq(toggle2.tagName, "BUTTON", "plan toggle is button");
@@ -2831,6 +2960,78 @@ func TestRedesignWorkState(t *testing.T) {
   eq(grid().scrollLeft, savedGridScroll, "render recovery keeps grid scroll");
   checkViewKept(savedView, "render recovery");
   controller.stop();
+  await flush();
+`)
+	})
+
+	t.Run("plan expansion state is kept per project context", func(t *testing.T) {
+		t.Parallel()
+		evaluateRedesignWorkLayout(t, redesignWorkControllerHelpers+`
+  i18n.setLocale("en");
+  const app = "example/app";
+  const web = "example/web";
+  const task = (project, id, status) => workTask(project, id, "Task " + id, "architect", [mkUnit(project, 100 + id, status)]);
+  const tasks = [task(app, 1, "Dispatched"), task(app, 2, "In progress"), task(web, 3, "Dispatched")];
+  const harness = startWorkController({
+    search: "?view=work&layout=plan",
+    raw: () => workRaw([], { projects: [app, web], active: { tasks: tasks, units: [] } }),
+  });
+  harness.controller.start();
+  await flush();
+  const keyOf = (project, id) => "plan:task:" + project + ":" + id;
+  const states = () => Array.from(document.querySelectorAll("#content .plan-group")).map((group) => [
+    group.getAttribute("data-key"),
+    group.querySelector(".plan-toggle").getAttribute("aria-expanded"),
+    group.querySelector(".disclosure-body").hidden ? "hidden" : "shown",
+  ]);
+  const open = (project, id) => [keyOf(project, id), "true", "shown"];
+  const closed = (project, id) => [keyOf(project, id), "false", "hidden"];
+  const toggle = (project, id) => document.querySelector('#content .plan-toggle[data-focus-key="' + keyOf(project, id) + '"]');
+  const selectProject = async (project) => {
+    const before = harness.dashboardCalls();
+    const link = document.querySelector('#projects a[data-project="' + project + '"]');
+    if (link) {
+      link.click();
+    } else {
+      const select = document.querySelector("#projects select");
+      select.value = project;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    const shown = await untilFrame(() => harness.dashboardCalls() === before + 1 && document.querySelectorAll("#content .plan-group").length === (project === "" ? 3 : 2));
+    check(shown, "the Plan of " + (project || "all projects") + " is shown after the switch");
+  };
+  eq(states(), [closed(app, 1), open(app, 2), closed(web, 3)], "all projects opens the task with a moving unit");
+
+  toggle(app, 2).click();
+  eq(states(), [closed(app, 1), closed(app, 2), closed(web, 3)], "task 2 collapsed by hand in all projects");
+
+  await selectProject(app);
+  eq(states(), [closed(app, 1), open(app, 2)], "the project opens its default task although all projects collapsed it");
+
+  toggle(app, 1).click();
+  toggle(app, 2).click();
+  eq(states(), [open(app, 1), closed(app, 2)], "task 1 expanded and task 2 collapsed by hand in the project");
+  await harness.advance(5000);
+  eq(states(), [open(app, 1), closed(app, 2)], "the project's state survives a refresh");
+
+  await selectProject("");
+  eq(states(), [closed(app, 1), closed(app, 2), closed(web, 3)], "all projects keeps its own state and does not take the project's");
+
+  await selectProject(app);
+  eq(states(), [open(app, 1), closed(app, 2)], "the project's state survives a round trip through all projects");
+
+  document.querySelector('#language [data-focus-key="language:zh"]').click();
+  await flush();
+  eq(states(), [open(app, 1), closed(app, 2)], "the project's state survives a language switch");
+  document.querySelector('#language [data-focus-key="language:en"]').click();
+  await flush();
+  document.querySelector('[data-focus-key="work-mode:board"]').click();
+  await flush();
+  check(Boolean(document.querySelector("#content .board")), "Board is shown");
+  document.querySelector('[data-focus-key="work-mode:plan"]').click();
+  await flush();
+  eq(states(), [open(app, 1), closed(app, 2)], "the project's state survives a view switch");
+  harness.controller.stop();
   await flush();
 `)
 	})
