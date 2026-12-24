@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/testkit"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
 const project = "example/app"
@@ -112,14 +114,16 @@ func decodeStrict(t *testing.T, raw []byte, out any) {
 	}
 }
 
-func setupNotificationHarness(t *testing.T) (*testkit.Harness, *testkit.FakeSession, string) {
+func setupNotificationHarness(t *testing.T, opts ...testkit.Option) (*testkit.Harness, *testkit.FakeSession, string) {
 	t.Helper()
 	// Empty reconcile rules keep the synthetic ledger sequences from raising anomaly notices.
 	rules := filepath.Join(t.TempDir(), "rules.yaml")
 	if err := os.WriteFile(rules, []byte("status-labels: []\nwithin: []\nprevious: []\nissue-state: []\n"), 0o600); err != nil {
 		t.Fatalf("writing empty rules: %v", err)
 	}
-	h := testkit.NewHarness(t, testkit.WithRules(rules))
+	all := []testkit.Option{testkit.WithRules(rules)}
+	all = append(all, opts...)
+	h := testkit.NewHarness(t, all...)
 	h.Start()
 	h.Register(project)
 	h.Settle()
@@ -497,4 +501,50 @@ func sameItem(a, b *noticeItemWire) bool {
 	}
 	return a.ID == b.ID && a.Kind == b.Kind && a.Title == b.Title &&
 		a.Status == b.Status && sameStringValue(a.Issue, b.Issue)
+}
+
+// rawNotificationObjects returns each notification object from a notify.events
+// response as raw fields, so tests can distinguish omitted optional keys from
+// explicit false or null values.
+func rawNotificationObjects(t *testing.T, body map[string]json.RawMessage) []map[string]json.RawMessage {
+	t.Helper()
+	raw, ok := body["notifications"]
+	if !ok {
+		t.Fatalf("notify.events body has no notifications key: %v", rawKeys(body))
+	}
+	var objects []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &objects); err != nil {
+		t.Fatalf("decoding notifications array %s: %v", raw, err)
+	}
+	return objects
+}
+
+// presetIssueWithComments stores issue number and appends comments with
+// explicit creation times.
+func presetIssueWithComments(t *testing.T, h *testkit.Harness, number int, title string, createdAt time.Time, comments ...fakegithub.IssueComment) {
+	t.Helper()
+	h.GitHub().SetIssue(project, fakegithub.Issue{
+		Number:    number,
+		Title:     title,
+		State:     "open",
+		CreatedAt: createdAt,
+		UpdatedAt: createdAt,
+	})
+	if len(comments) == 0 {
+		return
+	}
+	if err := h.GitHub().ChangeIssue(project, number, func(detail *fakegithub.IssueDetail) {
+		detail.Comments = append(detail.Comments, comments...)
+	}); err != nil {
+		t.Fatalf("presetting comments on issue %d: %v", number, err)
+	}
+}
+
+func issueComment(author, body string, at time.Time) fakegithub.IssueComment {
+	return fakegithub.IssueComment{Author: author, Body: body, CreatedAt: at}
+}
+
+func expectedIssueCommentsBeforeText(itemID int64, issue int, title string, count int, latest time.Time) string {
+	return fmt.Sprintf("Unit %d (%s#%d %s) has earlier issue comments\n%d comments, latest at %s",
+		itemID, project, issue, title, count, clock.Local(latest).Format(time.RFC3339))
 }
