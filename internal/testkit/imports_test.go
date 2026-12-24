@@ -1696,6 +1696,9 @@ func TestInternalPackageOrder(t *testing.T) {
 		rank("train") >= rank("external") || rank("external") >= rank("peers") {
 		t.Fatalf("businessPackages order = %v, want host < dashboard < observe < stats < train < external < peers", businessPackages)
 	}
+	if len(businessPackages) == 0 || businessPackages[len(businessPackages)-1] != "peers" {
+		t.Fatalf("businessPackages = %v, want peers as the last item", businessPackages)
+	}
 	if slices.Contains(businessPackages, "metrics") {
 		t.Fatalf("businessPackages = %v, must not include common package metrics", businessPackages)
 	}

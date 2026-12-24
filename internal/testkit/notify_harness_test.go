@@ -84,6 +84,10 @@ func TestHarnessReadStates(t *testing.T) {
 			h.Stop()
 			t.Fatalf("registered sessions = %d, want 2", len(ids))
 		}
+		if err := h.DB().Exec(`INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)`, int64(ids["solo"])).Error; err != nil {
+			h.Stop()
+			t.Fatalf("inserting NULL notify_reads row: %v", err)
+		}
 
 		states := h.ReadStates()
 		if len(states) != 2 {
@@ -134,6 +138,20 @@ func TestHarnessReadStates(t *testing.T) {
 		}
 
 		beforeReads := notifyReadsSnapshot(t, h)
+		foundNullRow := false
+		for _, row := range beforeReads {
+			if row.SessionID == int64(ids["solo"]) {
+				if row.QueriedAt != nil {
+					h.Stop()
+					t.Fatalf("solo notify_reads queried_at = %v, want NULL", row.QueriedAt)
+				}
+				foundNullRow = true
+			}
+		}
+		if !foundNullRow {
+			h.Stop()
+			t.Fatal("notify_reads snapshot has no NULL queried_at row for solo")
+		}
 		beforeCounts := notifyTableCounts(t, h)
 		for range 3 {
 			if got := h.ReadStates(); len(got) != 2 {
@@ -150,6 +168,8 @@ func TestHarnessReadStates(t *testing.T) {
 			t.Fatalf("ReadStates changed notify table counts: before %v after %v", beforeCounts, afterCounts)
 		}
 
+		firstQueriedAt := *architect.LastQueriedAt
+
 		h.Restart()
 		states = h.ReadStates()
 		bySession = notifyStatesBySession(t, states)
@@ -157,9 +177,35 @@ func TestHarnessReadStates(t *testing.T) {
 			h.Stop()
 			t.Fatalf("ReadStates after Restart returned %d states, want 2", len(bySession))
 		}
-		if got := bySession[ids["architect"]].LastQueriedAt; got == nil {
+		afterRestart := bySession[ids["architect"]].LastQueriedAt
+		if afterRestart == nil || !afterRestart.Equal(firstQueriedAt) {
 			h.Stop()
-			t.Fatal("architect LastQueriedAt = nil after Restart")
+			t.Fatalf("architect LastQueriedAt after Restart = %v, want %v", afterRestart, firstQueriedAt)
+		}
+		if got := bySession[ids["solo"]].LastQueriedAt; got != nil {
+			h.Stop()
+			t.Fatalf("solo LastQueriedAt after Restart = %v, want nil", got)
+		}
+
+		h.Clock().Advance(10 * time.Second)
+		h.Settle()
+		first.Notifications(0)
+		secondQueriedAt := h.Clock().Now()
+		if !secondQueriedAt.After(firstQueriedAt) {
+			h.Stop()
+			t.Fatalf("manual clock after advance = %v, want after %v", secondQueriedAt, firstQueriedAt)
+		}
+		states = h.ReadStates()
+		bySession = notifyStatesBySession(t, states)
+		updated := bySession[ids["architect"]].LastQueriedAt
+		if updated == nil {
+			h.Stop()
+			t.Fatal("architect LastQueriedAt = nil after post-Restart query")
+		}
+		if updated.Before(firstQueriedAt) || !updated.Equal(secondQueriedAt) {
+			h.Stop()
+			t.Fatalf("architect LastQueriedAt after post-Restart query = %v, want monotonic %v (previous %v)",
+				updated, secondQueriedAt, firstQueriedAt)
 		}
 		h.Stop()
 	})
