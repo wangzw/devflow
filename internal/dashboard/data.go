@@ -398,7 +398,7 @@ func (d *dataRead) loadNotify() error {
 
 func dataWake(state notify.Wake) string {
 	switch state {
-	case notify.WakePeers, notify.WakeIneffective, notify.WakeNone:
+	case notify.WakeSubscription, notify.WakePeers, notify.WakeIneffective, notify.WakeNone:
 		return string(state)
 	default:
 		return string(notify.WakeNone)

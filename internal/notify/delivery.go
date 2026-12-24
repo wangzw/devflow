@@ -31,7 +31,7 @@ type deliverySample struct {
 
 // queryDeliveryChannel returns the delivery channel for a query.
 func queryDeliveryChannel(in notifyEventsInput) string {
-	if in.Woken != nil {
+	if in.Woken != nil || in.Pushed != nil {
 		return deliveryChannelPollAfterWake
 	}
 	return deliveryChannelPoll

@@ -161,8 +161,8 @@ func readNotifyRead(tx *gorm.DB, id session.SessionID) (notifyReadRow, bool, err
 	return rows[0], true, nil
 }
 
-// wakeOf computes the current wake state of s from its saved address and the
-// in-memory peers and wake confirmation state.
+// wakeOf computes the current wake state of s from its effective subscription,
+// saved address and the in-memory peers and wake confirmation state.
 func (m *module) wakeOf(s session.Session, _ *time.Time) Wake {
 	return m.wakeStatus(s.ID, s.PeersAddress)
 }

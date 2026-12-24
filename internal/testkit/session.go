@@ -443,6 +443,13 @@ func (s *FakeSession) Woken(after, n int64) NotificationList {
 	return s.callNotifications(map[string]any{"after": after, "woken": n})
 }
 
+// Pushed calls notify.events once with after and pushed=n, passing both
+// arguments even when zero, and returns its response without waiting. Any
+// failed call or malformed response fails the session's test.
+func (s *FakeSession) Pushed(after, n int64) NotificationList {
+	return s.callNotifications(map[string]any{"after": after, "pushed": n})
+}
+
 func (s *FakeSession) callNotifications(args any) NotificationList {
 	s.requireUsable(s.t)
 	r := s.call("notify.events", args, false)

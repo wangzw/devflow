@@ -89,9 +89,9 @@ func TestContractPageSamples(t *testing.T) {
 			for _, session := range got.Sessions {
 				contractCheckWaits(t, path, "session", session.Waits)
 				switch session.Wake {
-				case "peers", "ineffective", "none":
+				case "subscription", "peers", "ineffective", "none":
 				default:
-					t.Errorf("%s: session %q wake = %q, want peers, ineffective or none", path, session.Name, session.Wake)
+					t.Errorf("%s: session %q wake = %q, want subscription, peers, ineffective or none", path, session.Name, session.Wake)
 				}
 			}
 			contractCheckSessionReadStateKeys(t, path, data)

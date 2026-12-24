@@ -541,9 +541,10 @@ func TestEventsQueryAfterSave(t *testing.T) {
 }
 
 // TestEventsRequireErrorsAndInvalidArguments checks that Require errors take
-// precedence over parameter validation, that negative after and woken return
-// invalid-argument with details naming the parameter, and that failures leave
-// no notify_reads row.
+// precedence over parameter validation, that negative after and non-positive
+// woken and pushed return invalid-argument with details naming the parameter,
+// validation runs in after, woken, pushed order, and that failures leave no
+// notify_reads row.
 func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 	t.Parallel()
 	for _, code := range []apperr.Code{
@@ -564,7 +565,9 @@ func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 				{After: afterPtr(-1)},
 				{Woken: wokenPtr(-1)},
 				{Woken: wokenPtr(0)},
-				{After: afterPtr(0), Woken: wokenPtr(1)},
+				{Pushed: wokenPtr(-1)},
+				{Pushed: wokenPtr(0)},
+				{After: afterPtr(0), Woken: wokenPtr(1), Pushed: wokenPtr(1)},
 			} {
 				out, err := f.mod.events(t.Context(), in)
 				if !errors.Is(err, want) {
@@ -637,17 +640,54 @@ func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 		}
 	})
 
+	t.Run("negative pushed", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCaller(1, "engineer-1")
+		f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
+		for _, pushed := range []int64{0, -1} {
+			out, err := f.mod.events(t.Context(), notifyEventsInput{Pushed: wokenPtr(pushed)})
+			if err == nil {
+				t.Fatalf("notify.events with pushed=%d returned no error", pushed)
+			}
+			var problem *apperr.Error
+			if !errors.As(err, &problem) || problem.Code != apperr.InvalidArgument {
+				t.Fatalf("error with pushed=%d = %v, want invalid-argument", pushed, err)
+			}
+			if !strings.Contains(problem.Detail, "pushed") {
+				t.Errorf("detail = %q, want it to name pushed", problem.Detail)
+			}
+			if out.Notifications != nil {
+				t.Errorf("response has %d notifications on invalid pushed", len(out.Notifications))
+			}
+		}
+		if f.session.namesCallCount() != 0 {
+			t.Errorf("Names was called %d times on invalid pushed", f.session.namesCallCount())
+		}
+		if count := eventsReadCount(t, f.db); count != 0 {
+			t.Errorf("notify_reads rows after invalid pushed = %d, want 0", count)
+		}
+	})
+
 	t.Run("both invalid reports after first", func(t *testing.T) {
 		t.Parallel()
 		f := newEventsToolFixture(t)
 		f.setCaller(1, "engineer-1")
-		_, err := f.mod.events(t.Context(), notifyEventsInput{After: afterPtr(-1), Woken: wokenPtr(-1)})
-		var problem *apperr.Error
-		if !errors.As(err, &problem) || problem.Code != apperr.InvalidArgument {
-			t.Fatalf("error = %v, want invalid-argument", err)
-		}
-		if !strings.Contains(problem.Detail, "after") {
-			t.Errorf("detail = %q, want it to name after first", problem.Detail)
+		for _, tc := range []struct {
+			in   notifyEventsInput
+			want string
+		}{
+			{in: notifyEventsInput{After: afterPtr(-1), Woken: wokenPtr(-1), Pushed: wokenPtr(-1)}, want: "after"},
+			{in: notifyEventsInput{Woken: wokenPtr(-1), Pushed: wokenPtr(-1)}, want: "woken"},
+		} {
+			_, err := f.mod.events(t.Context(), tc.in)
+			var problem *apperr.Error
+			if !errors.As(err, &problem) || problem.Code != apperr.InvalidArgument {
+				t.Fatalf("error for %+v = %v, want invalid-argument", tc.in, err)
+			}
+			if !strings.Contains(problem.Detail, tc.want) {
+				t.Errorf("detail for %+v = %q, want it to name %s first", tc.in, problem.Detail, tc.want)
+			}
 		}
 	})
 
@@ -1485,7 +1525,7 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 		if tool == nil {
 			t.Fatalf("tools/list returned %+v, want notify.events", listed.Tools)
 		}
-		for _, want := range []string{"Immediately return", "after", "offered", "acknowledged position", "reset", "woken", "wake", "report_peers_address", "empty list"} {
+		for _, want := range []string{"Immediately return", "after", "offered", "acknowledged position", "reset", "woken", "pushed", "independent", "wake", "report_peers_address", "empty list"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("tool description %q does not mention %q", tool.Description, want)
 			}
@@ -1504,7 +1544,7 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 			}
 		}
 		properties, _ := tool.InputSchema["properties"].(map[string]any)
-		for _, name := range []string{"after", "woken"} {
+		for _, name := range []string{"after", "woken", "pushed"} {
 			property, ok := properties[name].(map[string]any)
 			if !ok {
 				t.Fatalf("tool input properties = %v, want %q", properties, name)
@@ -1534,6 +1574,11 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 		const wantWokenDescription = "Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"
 		if got := wokenProperty["description"]; got != wantWokenDescription {
 			t.Errorf("woken property description = %v, want %q", got, wantWokenDescription)
+		}
+		pushedProperty, _ := properties["pushed"].(map[string]any)
+		const wantPushedDescription = "Notification number from a subscription write; confirms the subscription without changing the notifications returned. Must be positive"
+		if got := pushedProperty["description"]; got != wantPushedDescription {
+			t.Errorf("pushed property description = %v, want %q", got, wantPushedDescription)
 		}
 		for _, hint := range []string{"readOnlyHint", "idempotentHint"} {
 			value, ok := tool.Annotations[hint].(bool)
@@ -1623,6 +1668,22 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 			t.Errorf("MCP body with positive woken = %s, want same as %s", wokenMCP, httpBody)
 		}
 
+		status, pushedHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet,
+			"/api/v1/notify/events?after=0&pushed=7", nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET with pushed answered %d; body %s", status, pushedHTTP)
+		}
+		if !bytes.Equal(pushedHTTP, httpBody) {
+			t.Errorf("HTTP body with positive pushed = %s, want same as %s", pushedHTTP, httpBody)
+		}
+		isError, pushedMCP := eventsToolMCPCall(t, dispatcher, 9, map[string]any{"after": 0, "pushed": 7})
+		if isError {
+			t.Fatalf("MCP notify.events with positive pushed reported error: %s", pushedMCP)
+		}
+		if pushedMCP != string(httpBody) {
+			t.Errorf("MCP body with positive pushed = %s, want same as %s", pushedMCP, httpBody)
+		}
+
 		status, zeroHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet,
 			"/api/v1/notify/events?after=0&woken=0", nil, nil)
 		if status != http.StatusBadRequest {
@@ -1659,6 +1720,46 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 		}
 		if !strings.Contains(zeroMCPProblem.Detail, "woken") {
 			t.Errorf("MCP woken=0 detail = %q, want it to name woken", zeroMCPProblem.Detail)
+		}
+
+		for _, pushed := range []int{0, -1} {
+			path := fmt.Sprintf("/api/v1/notify/events?after=0&pushed=%d", pushed)
+			status, pushedHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet, path, nil, nil)
+			if status != http.StatusBadRequest {
+				t.Fatalf("GET with pushed=%d answered %d; body %s", pushed, status, pushedHTTP)
+			}
+			var pushedProblem struct {
+				Type   string `json:"type"`
+				Status int    `json:"status"`
+				Detail string `json:"detail"`
+			}
+			if err := json.Unmarshal(pushedHTTP, &pushedProblem); err != nil {
+				t.Fatalf("decode HTTP pushed=%d problem %s: %v", pushed, pushedHTTP, err)
+			}
+			if pushedProblem.Type != "urn:devflow:invalid-argument" || pushedProblem.Status != http.StatusBadRequest {
+				t.Errorf("GET pushed=%d problem = %+v, want invalid-argument 400", pushed, pushedProblem)
+			}
+			if !strings.Contains(pushedProblem.Detail, "pushed") {
+				t.Errorf("GET pushed=%d detail = %q, want it to name pushed", pushed, pushedProblem.Detail)
+			}
+			isError, pushedMCP := eventsToolMCPCall(t, dispatcher, 11+pushed, map[string]any{"after": 0, "pushed": pushed})
+			if !isError {
+				t.Fatalf("MCP notify.events with pushed=%d reported success: %s", pushed, pushedMCP)
+			}
+			var pushedMCPProblem struct {
+				Type   string `json:"type"`
+				Status int    `json:"status"`
+				Detail string `json:"detail"`
+			}
+			if err := json.Unmarshal([]byte(pushedMCP), &pushedMCPProblem); err != nil {
+				t.Fatalf("decode MCP pushed=%d problem %q: %v", pushed, pushedMCP, err)
+			}
+			if pushedMCPProblem.Type != "urn:devflow:invalid-argument" || pushedMCPProblem.Status != http.StatusBadRequest {
+				t.Errorf("MCP pushed=%d problem = %+v, want invalid-argument 400", pushed, pushedMCPProblem)
+			}
+			if !strings.Contains(pushedMCPProblem.Detail, "pushed") {
+				t.Errorf("MCP pushed=%d detail = %q, want it to name pushed", pushed, pushedMCPProblem.Detail)
+			}
 		}
 
 		status, emptyHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet,
@@ -1732,9 +1833,9 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 	})
 }
 
-// TestEventsHTTPAndMCPTypeErrors checks that non-integer after and woken are
-// rejected as invalid-argument before reaching the handler, and that the
-// handler rejects negative values with a detail naming the parameter.
+// TestEventsHTTPAndMCPTypeErrors checks that non-integer after, woken and
+// pushed are rejected as invalid-argument before reaching the handler, and
+// that the handler rejects invalid values with a detail naming the parameter.
 func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 	t.Parallel()
 	f := newEventsToolFixture(t)
@@ -1744,6 +1845,7 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 		for _, path := range []string{
 			"/api/v1/notify/events?after=bad",
 			"/api/v1/notify/events?woken=bad",
+			"/api/v1/notify/events?pushed=bad",
 		} {
 			status, httpBody := eventsToolDispatch(t, dispatcher, http.MethodGet, path, nil, nil)
 			if status != http.StatusBadRequest {
@@ -1771,6 +1873,7 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 		for _, arguments := range []map[string]any{
 			{"after": "bad"},
 			{"woken": "bad"},
+			{"pushed": "bad"},
 		} {
 			isError, mcpBody := eventsToolMCPCall(t, dispatcher, 2, arguments)
 			if !isError {
@@ -1802,6 +1905,8 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 			{path: "/api/v1/notify/events?after=-1", wantWord: "after"},
 			{path: "/api/v1/notify/events?woken=-1", wantWord: "woken"},
 			{path: "/api/v1/notify/events?woken=0", wantWord: "woken"},
+			{path: "/api/v1/notify/events?pushed=-1", wantWord: "pushed"},
+			{path: "/api/v1/notify/events?pushed=0", wantWord: "pushed"},
 		} {
 			status, httpBody := eventsToolDispatch(t, dispatcher, http.MethodGet, tc.path, nil, nil)
 			if status != http.StatusBadRequest {
@@ -1823,24 +1928,32 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 			}
 		}
 
-		for _, woken := range []int{0, -1} {
-			isError, invalidWokenMCP := eventsToolMCPCall(t, dispatcher, 3, map[string]any{"woken": woken})
-			if !isError {
-				t.Fatalf("MCP notify.events with woken=%d reported success: %s", woken, invalidWokenMCP)
-			}
-			var invalidProblem struct {
-				Type   string `json:"type"`
-				Status int    `json:"status"`
-				Detail string `json:"detail"`
-			}
-			if err := json.Unmarshal([]byte(invalidWokenMCP), &invalidProblem); err != nil {
-				t.Fatalf("decode MCP problem %q: %v", invalidWokenMCP, err)
-			}
-			if invalidProblem.Type != "urn:devflow:invalid-argument" || invalidProblem.Status != http.StatusBadRequest {
-				t.Errorf("MCP invalid woken problem = %+v, want invalid-argument 400", invalidProblem)
-			}
-			if !strings.Contains(invalidProblem.Detail, "woken") {
-				t.Errorf("MCP invalid woken detail = %q, want it to name woken", invalidProblem.Detail)
+		for _, tc := range []struct {
+			key  string
+			word string
+		}{
+			{key: "woken", word: "woken"},
+			{key: "pushed", word: "pushed"},
+		} {
+			for _, value := range []int{0, -1} {
+				isError, invalidMCP := eventsToolMCPCall(t, dispatcher, 3, map[string]any{tc.key: value})
+				if !isError {
+					t.Fatalf("MCP notify.events with %s=%d reported success: %s", tc.key, value, invalidMCP)
+				}
+				var invalidProblem struct {
+					Type   string `json:"type"`
+					Status int    `json:"status"`
+					Detail string `json:"detail"`
+				}
+				if err := json.Unmarshal([]byte(invalidMCP), &invalidProblem); err != nil {
+					t.Fatalf("decode MCP problem %q: %v", invalidMCP, err)
+				}
+				if invalidProblem.Type != "urn:devflow:invalid-argument" || invalidProblem.Status != http.StatusBadRequest {
+					t.Errorf("MCP invalid %s=%d problem = %+v, want invalid-argument 400", tc.key, value, invalidProblem)
+				}
+				if !strings.Contains(invalidProblem.Detail, tc.word) {
+					t.Errorf("MCP invalid %s=%d detail = %q, want it to name %s", tc.key, value, invalidProblem.Detail, tc.word)
+				}
 			}
 		}
 		if count := eventsReadCount(t, f.db); count != 0 {

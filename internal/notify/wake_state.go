@@ -271,10 +271,16 @@ func (w *wakeState) takeDuePending(now time.Time) []session.SessionID {
 }
 
 func (w *wakeState) status(sid session.SessionID, savedAddress string) Wake {
+	var ineffective bool
+	if w.m.peers != nil {
+		ineffective = w.expireSession(sid)
+	}
+	if w.m.effectiveSubscription(sid) {
+		return WakeSubscription
+	}
 	if w.m.peers == nil {
 		return WakeNone
 	}
-	ineffective := w.expireSession(sid)
 	if savedAddress == "" || !w.addressState().addressValid(sid, savedAddress) {
 		return WakeNone
 	}
@@ -286,14 +292,19 @@ func (w *wakeState) status(sid session.SessionID, savedAddress string) Wake {
 }
 
 func (m *module) wakeStatus(sid session.SessionID, savedAddress string) Wake {
-	if m == nil || m.peers == nil {
+	if m == nil {
 		return WakeNone
 	}
 	return m.wakeState().status(sid, savedAddress)
 }
 
 func (m *module) wakeActive(sid session.SessionID, savedAddress string) bool {
-	return m.wakeStatus(sid, savedAddress) == WakePeers
+	switch m.wakeStatus(sid, savedAddress) {
+	case WakeSubscription, WakePeers:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *module) confirmWakeNumber(sid session.SessionID, woken int64) bool {

@@ -25,15 +25,16 @@ const (
 		"reset is present as true only when after was not adopted. " +
 		"wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. " +
 		"When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. " +
-		"woken confirms a wake message number without changing which notifications are returned."
+		"woken confirms a wake message number without changing which notifications are returned, and pushed confirms a subscription-written notification number without changing which notifications are returned; woken and pushed are independent and may be given together."
 )
 
 //go:embed openapi/notify_events.json
 var notifyEventsDocument []byte
 
 type notifyEventsInput struct {
-	After *int64 `query:"after" description:"Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true, and when a retained notification for this session exists between the acknowledged position and after only notifications numbered below after are returned. When omitted, reading starts after the acknowledged position"`
-	Woken *int64 `query:"woken" description:"Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"`
+	After  *int64 `query:"after" description:"Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true, and when a retained notification for this session exists between the acknowledged position and after only notifications numbered below after are returned. When omitted, reading starts after the acknowledged position"`
+	Woken  *int64 `query:"woken" description:"Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"`
+	Pushed *int64 `query:"pushed" description:"Notification number from a subscription write; confirms the subscription without changing the notifications returned. Must be positive"`
 }
 
 type notifyEventsOutput struct {
@@ -104,6 +105,9 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		}
 		if in.Woken != nil {
 			wokenMatched = m.checkQueryWake(caller.Session.ID, *in.Woken)
+		}
+		if in.Pushed != nil {
+			m.confirmSubscriptionPushed(caller.Session.ID, *in.Pushed, m.clock.Now().UTC())
 		}
 		addressCheck, err = m.queryWakeCheck(tx, caller.Session.ID)
 		if err != nil {

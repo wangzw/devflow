@@ -3796,6 +3796,53 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 	})
 }
 
+// TestDataWakeSubscription checks that dataWake accepts subscription, that
+// the Dashboard projects notify.WakeSubscription for a session with an
+// effective subscription, and that the response passes the strict contract
+// decode.
+func TestDataWakeSubscription(t *testing.T) {
+	t.Parallel()
+
+	if got := dataWake(notify.WakeSubscription); got != "subscription" {
+		t.Fatalf("dataWake(subscription) = %q, want subscription", got)
+	}
+	if got := dataWake(notify.Wake("unknown")); got != "none" {
+		t.Fatalf("dataWake(unknown) = %q, want none", got)
+	}
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "engineer-sub", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+		{ID: 2, Name: "engineer-plain", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+	}
+	queriedAt := dataNow.Add(-10 * time.Minute)
+	f.notif.readStates = []notify.ReadState{
+		{Session: 1, LastQueriedAt: &queriedAt, Wake: notify.WakeSubscription},
+		{Session: 2, LastQueriedAt: nil, Wake: notify.WakeNone},
+	}
+
+	resp := f.readOK(t, "")
+	sub := dataFindSession(t, resp.Sessions, "engineer-sub")
+	if sub.Wake != "subscription" {
+		t.Errorf("engineer-sub wake = %q, want subscription", sub.Wake)
+	}
+	dataAssertPtrTime(t, "engineer-sub last_queried_at", sub.LastQueriedAt, queriedAt)
+	plain := dataFindSession(t, resp.Sessions, "engineer-plain")
+	if plain.Wake != "none" {
+		t.Errorf("engineer-plain wake = %q, want none", plain.Wake)
+	}
+
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal response: %v", err)
+	}
+	var decoded response
+	if err := contractDecodeStrict(encoded, &decoded); err != nil {
+		t.Fatalf("contract decode with subscription wake: %v", err)
+	}
+}
+
 // TestDataShelvedChanges checks that only projectless shelved changes are
 // projected, ordered by source and sequence, mapped with local times, and
 // unaffected by the project parameter.

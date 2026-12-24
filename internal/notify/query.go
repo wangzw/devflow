@@ -11,14 +11,17 @@ import (
 
 // validateEventsInput checks the query parameters inside the query's write
 // transaction, after the caller has been identified. after is optional, but
-// when present it must not be negative; woken is optional, but when present it
-// must be positive.
+// when present it must not be negative; woken and pushed are optional, but
+// when present they must be positive.
 func validateEventsInput(in notifyEventsInput) error {
 	if in.After != nil && *in.After < 0 {
 		return apperr.New(apperr.InvalidArgument, "after cannot be negative, got %d", *in.After)
 	}
 	if in.Woken != nil && *in.Woken <= 0 {
 		return apperr.New(apperr.InvalidArgument, "woken must be positive, got %d", *in.Woken)
+	}
+	if in.Pushed != nil && *in.Pushed <= 0 {
+		return apperr.New(apperr.InvalidArgument, "pushed must be positive, got %d", *in.Pushed)
 	}
 	return nil
 }
@@ -109,9 +112,6 @@ func (m *module) queryWakeCheck(tx *gorm.DB, sid session.SessionID) (wakeQueryCh
 }
 
 func (m *module) afterQueryWake(ctx context.Context, sid session.SessionID, woken *int64, wokenMatched bool, check wakeQueryCheck) (bool, bool) {
-	if m.peers == nil {
-		return false, false
-	}
 	if woken != nil && wokenMatched {
 		m.confirmWakeNumber(sid, *woken)
 	}
@@ -119,6 +119,9 @@ func (m *module) afterQueryWake(ctx context.Context, sid session.SessionID, woke
 		_ = m.wakeAddresses().recoverAfterQuery(ctx, check)
 	}
 	wake := m.wakeActive(sid, check.SavedAddress)
+	if m.peers == nil {
+		return wake, false
+	}
 	report := m.wakeAddresses().reportPeersAddress(sid, check.SavedAddress)
 	return wake, report
 }

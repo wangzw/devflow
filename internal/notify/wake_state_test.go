@@ -340,6 +340,37 @@ func TestWakeStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("peers disabled effective subscription wakes", func(t *testing.T) {
+		h := newSubscriptionWakeHarness(t, false)
+		ch := make(chan struct{})
+		sub, _ := h.openOnChannel(t, 1, "key-1", ch)
+		defer sub.Close()
+		if got := h.mod.wakeStatus(1, "addr-1"); got != WakeSubscription {
+			t.Fatalf("disabled wakeStatus with subscription = %q, want %q", got, WakeSubscription)
+		}
+		if !h.mod.wakeActive(1, "addr-1") {
+			t.Fatal("disabled wakeActive with subscription = false, want true")
+		}
+	})
+
+	t.Run("subscription wins over expired peers", func(t *testing.T) {
+		h := newSubscriptionWakeHarness(t, false)
+		peer := newFakePeers(h.clock)
+		peer.SetRegistered(true)
+		h.mod.peers = peer
+		ch := make(chan struct{})
+		sub, _ := h.openOnChannel(t, 1, "key-1", ch)
+		defer sub.Close()
+		h.mod.wakeState().recordSuccess(1, 61)
+		h.clock.Advance(5*time.Minute + time.Nanosecond)
+		if got := h.mod.wakeStatus(1, "addr-1"); got != WakeSubscription {
+			t.Fatalf("wakeStatus = %q, want %q", got, WakeSubscription)
+		}
+		if !wakeIneffectiveState(h.mod.wakeState(), 1) {
+			t.Fatal("peers state was not expired while returning subscription")
+		}
+	})
+
 	t.Run("three value matrix", func(t *testing.T) {
 		env := newWakeStateEnv(t)
 		sid := session.SessionID(1)

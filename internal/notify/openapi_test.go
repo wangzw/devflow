@@ -349,12 +349,17 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 		"reset is present as true only when after was not adopted. " +
 		"wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. " +
 		"When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. " +
-		"woken confirms a wake message number without changing which notifications are returned."
+		"woken confirms a wake message number without changing which notifications are returned, and pushed confirms a subscription-written notification number without changing which notifications are returned; woken and pushed are independent and may be given together."
 	if description != wantDescription {
 		t.Errorf("description = %q, want %q", description, wantDescription)
 	}
 	if strings.Contains(description, "notify.list") {
 		t.Errorf("description still mentions notify.list: %q", description)
+	}
+	for _, want := range []string{"pushed confirms a subscription-written notification number", "independent", "given together"} {
+		if !strings.Contains(description, want) {
+			t.Errorf("description %q does not mention %q", description, want)
+		}
 	}
 	for _, stale := range []string{"highest existing number", "all notifications within the retention period", "greater than the highest"} {
 		if strings.Contains(description, stale) {
@@ -363,8 +368,8 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	}
 
 	parameters, _ := get["parameters"].([]any)
-	if len(parameters) != 2 {
-		t.Fatalf("parameters = %#v, want after and woken parameters", parameters)
+	if len(parameters) != 3 {
+		t.Fatalf("parameters = %#v, want after, woken and pushed parameters", parameters)
 	}
 	after := eventsOpenAPIObject(t, parameters[0], "after parameter")
 	if after["name"] != "after" || after["in"] != "query" {
@@ -404,6 +409,24 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	}
 	if eventsSchemaAllowsNull(wokenSchema) {
 		t.Errorf("woken schema allows null: %v", wokenSchema)
+	}
+	pushed := eventsOpenAPIObject(t, parameters[2], "pushed parameter")
+	if pushed["name"] != "pushed" || pushed["in"] != "query" {
+		t.Errorf("parameter = %v, want query parameter pushed", pushed)
+	}
+	const wantPushedDescription = "Notification number from a subscription write; confirms the subscription without changing the notifications returned. Must be positive"
+	if pushedDescription, _ := pushed["description"].(string); pushedDescription != wantPushedDescription {
+		t.Errorf("pushed description = %q, want %q", pushedDescription, wantPushedDescription)
+	}
+	if required, _ := pushed["required"].(bool); required {
+		t.Error("pushed parameter is required, want optional")
+	}
+	pushedSchema := eventsOpenAPIObject(t, pushed["schema"], "pushed schema")
+	if pushedSchema["type"] == "string" || pushedSchema["type"] != "integer" {
+		t.Errorf("pushed schema type = %v, want integer", pushedSchema["type"])
+	}
+	if eventsSchemaAllowsNull(pushedSchema) {
+		t.Errorf("pushed schema allows null: %v", pushedSchema)
 	}
 
 	toolExtension := eventsOpenAPIObject(t, get[speedhttp.ToolExtensionKey], "x-speed-mcp")

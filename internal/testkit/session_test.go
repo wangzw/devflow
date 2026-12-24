@@ -1781,6 +1781,106 @@ func TestFakeSessionWokenAfterExitFailsTest(t *testing.T) {
 	}
 }
 
+// TestFakeSessionPushed checks that Pushed passes both after and pushed,
+// including zero values, without modifying the decoded notification set.
+func TestFakeSessionPushed(t *testing.T) {
+	t.Parallel()
+	const response = `{"notifications":[{"number":7,"at":"2026-12-16T15:02:10+08:00","project":"","event":"unit-landed","item":null,"text":"pushed","recipients":["engineer-1"]}],"last":7,"wake":true}`
+	state := &sessionTestMCP{}
+	seen := make(chan map[string]json.RawMessage, 3)
+	state.add("notify.events", map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"after":  map[string]any{"type": "integer"},
+			"pushed": map[string]any{"type": "integer"},
+		},
+	}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args := map[string]json.RawMessage{}
+		if len(req.Params.Arguments) > 0 {
+			if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+				return sessionTestError(err.Error()), nil
+			}
+		}
+		seen <- args
+		return sessionTestText(response), nil
+	})
+	srv := state.start(t, "")
+	s := Connect(t, srv.URL, "pushed-key")
+	t.Cleanup(s.Exit)
+	check := func(call func() NotificationList, wantAfter, wantPushed int64) {
+		t.Helper()
+		got := call()
+		if len(got.Notifications) != 1 || got.Notifications[0].Number != 7 || got.Last != 7 || !got.Wake {
+			t.Fatalf("Pushed result = %+v, want notification 7, last 7, wake true", got)
+		}
+		select {
+		case args := <-seen:
+			for key, want := range map[string]int64{"after": wantAfter, "pushed": wantPushed} {
+				raw, ok := args[key]
+				if !ok {
+					t.Errorf("Pushed omitted %s argument: %v", key, args)
+					continue
+				}
+				var value int64
+				if err := json.Unmarshal(raw, &value); err != nil || value != want {
+					t.Errorf("%s argument = %s (err %v), want %d", key, raw, err, want)
+				}
+			}
+			if len(args) != 2 {
+				t.Errorf("Pushed arguments = %v, want only after and pushed", args)
+			}
+		case <-time.After(sessionTestTimeout):
+			t.Fatal("notify.events handler was not called for Pushed")
+		}
+	}
+	check(func() NotificationList { return s.Pushed(4, 6) }, 4, 6)
+	check(func() NotificationList { return s.Pushed(0, 6) }, 0, 6)
+	check(func() NotificationList { return s.Pushed(4, 0) }, 4, 0)
+}
+
+// TestFakeSessionPushedErrorFailsTest checks that an error response to Pushed
+// fails the test with notify.events, the status and the error code.
+func TestFakeSessionPushedErrorFailsTest(t *testing.T) {
+	t.Parallel()
+	state := &sessionTestMCP{}
+	state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return sessionTestError(`{"type":"urn:devflow:invalid-argument","title":"Bad Request","status":400,"detail":"pushed must be positive"}`), nil
+	})
+	srv := state.start(t, "")
+	capture := sessionTestRunCaptured(t, func(tb testing.TB) {
+		s := newFakeSession(tb, srv.URL, "pushed-error-key")
+		tb.Cleanup(s.Exit)
+		s.Pushed(4, 0)
+	})
+	if !capture.Failed() {
+		t.Fatal("Pushed did not fail the test on an error response")
+	}
+	joined := strings.Join(capture.messagesCopy(), "\n")
+	for _, want := range []string{"notify.events", "400", "invalid-argument"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failure output = %q, want it to mention %q", joined, want)
+		}
+	}
+}
+
+// TestFakeSessionPushedAfterExitFailsTest checks that Pushed fails the test after Exit.
+func TestFakeSessionPushedAfterExitFailsTest(t *testing.T) {
+	t.Parallel()
+	state := &sessionTestMCP{}
+	state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return sessionTestText(`{"notifications":[],"wake":false}`), nil
+	})
+	srv := state.start(t, "")
+	capture := sessionTestRunCaptured(t, func(tb testing.TB) {
+		s := newFakeSession(tb, srv.URL, "pushed-exit-key")
+		s.Exit()
+		s.Pushed(0, 0)
+	})
+	if !capture.Failed() {
+		t.Fatal("Pushed after Exit did not fail the test")
+	}
+}
+
 // TestFakeSessionNotificationsAfterExitFailsTest checks that Notifications fails the test after Exit.
 func TestFakeSessionNotificationsAfterExitFailsTest(t *testing.T) {
 	t.Parallel()

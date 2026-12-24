@@ -834,6 +834,35 @@ func TestWireOutcomeFieldOrder(t *testing.T) {
 	}
 }
 
+// TestWireWakeSubscription checks that a session wake subscription value
+// round-trips through the JSON wire response and strict decode.
+func TestWireWakeSubscription(t *testing.T) {
+	t.Parallel()
+
+	filled := response{
+		Sessions: wireSlice[sessionEntry]{{
+			Name: "engineer-1",
+			Wake: "subscription",
+		}},
+	}
+	got, err := json.Marshal(filled)
+	if err != nil {
+		t.Fatalf("marshal response: %v", err)
+	}
+	if !bytes.Contains(got, []byte(`"wake":"subscription"`)) {
+		t.Fatalf("response JSON = %s, want wake subscription", got)
+	}
+	decoded := wireDecodeResponse(t, got)
+	if len(decoded.Sessions) != 1 || decoded.Sessions[0].Wake != "subscription" {
+		t.Fatalf("decoded sessions = %+v, want one with wake subscription", decoded.Sessions)
+	}
+	roundTrip, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatalf("marshal decoded response: %v", err)
+	}
+	wireAssertJSON(t, roundTrip, string(got))
+}
+
 // TestWireLocalTimes checks that time.Time fields encode as RFC 3339 strings
 // with the local offset and preserve the instant.
 func TestWireLocalTimes(t *testing.T) {

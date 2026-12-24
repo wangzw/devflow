@@ -304,6 +304,33 @@ func TestReadStatesReflectsCommittedRows(t *testing.T) {
 	}
 }
 
+// TestReadStatesWakeSubscription checks ReadStates reports WakeSubscription
+// for a session with an effective subscription and returns to WakeNone after
+// the subscription closes.
+func TestReadStatesWakeSubscription(t *testing.T) {
+	t.Parallel()
+	h := newSubscriptionWakeHarness(t, false)
+	h.session.setSessions(session.Session{ID: 7})
+	ch := make(chan struct{})
+	sub, _ := h.openOnChannel(t, 7, "key-7", ch)
+
+	states, err := h.mod.ReadStates(h.db)
+	if err != nil {
+		t.Fatalf("ReadStates before close: %v", err)
+	}
+	if got := readStatesBySession(t, states)[7].Wake; got != WakeSubscription {
+		t.Fatalf("Wake before close = %q, want %q", got, WakeSubscription)
+	}
+	sub.Close()
+	states, err = h.mod.ReadStates(h.db)
+	if err != nil {
+		t.Fatalf("ReadStates after close: %v", err)
+	}
+	if got := readStatesBySession(t, states)[7].Wake; got != WakeNone {
+		t.Errorf("Wake after close = %q, want %q", got, WakeNone)
+	}
+}
+
 // TestReadStatesReflectsEventsQuery checks that ReadStates sees the queried_at
 // written by a real notify.events query.
 func TestReadStatesReflectsEventsQuery(t *testing.T) {

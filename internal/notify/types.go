@@ -47,6 +47,8 @@ type AnomalyStates interface {
 type Wake string
 
 const (
+	// WakeSubscription means the session has an effective subscription.
+	WakeSubscription Wake = "subscription"
 	// WakePeers means the session can be woken through peers.
 	WakePeers Wake = "peers"
 	// WakeIneffective means peers is enabled but the wake channel is not effective.
