@@ -190,8 +190,8 @@ func stateTableRows(t *testing.T, db *gorm.DB, table, orderBy string) []stateRow
 		t.Fatalf("read %s: %v", table, err)
 	}
 	defer func() {
-		if err := rows.Close(); err != nil {
-			t.Errorf("close %s rows: %v", table, err)
+		if closeErr := rows.Close(); closeErr != nil {
+			t.Errorf("close %s rows: %v", table, closeErr)
 		}
 	}()
 	columns, err := rows.Columns()

@@ -28,8 +28,8 @@ func notifyStateTableRows(t *testing.T, db *gorm.DB, table, orderBy string) []no
 		t.Fatalf("read %s: %v", table, err)
 	}
 	defer func() {
-		if err := rows.Close(); err != nil {
-			t.Errorf("close %s rows: %v", table, err)
+		if closeErr := rows.Close(); closeErr != nil {
+			t.Errorf("close %s rows: %v", table, closeErr)
 		}
 	}()
 	columns, err := rows.Columns()
@@ -81,8 +81,8 @@ func notifyStateGet(t *testing.T, address, key string) (int, string, []byte) {
 		t.Fatalf("GET /api/v1/notify/state: %v", err)
 	}
 	defer func() {
-		if err := response.Body.Close(); err != nil {
-			t.Errorf("close notify.state response: %v", err)
+		if closeErr := response.Body.Close(); closeErr != nil {
+			t.Errorf("close notify.state response: %v", closeErr)
 		}
 	}()
 	body, err := io.ReadAll(response.Body)

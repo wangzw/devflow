@@ -170,21 +170,21 @@ func withStateGuardHTTPAssembly(
 		Depth:        core.StageServe,
 		Participants: participants,
 		Action: func(ctx context.Context, reg *core.Registry) error {
-			router, err := core.Resolve[speedhttp.Router](reg)
-			if err != nil {
-				return err
+			router, resolveErr := core.Resolve[speedhttp.Router](reg)
+			if resolveErr != nil {
+				return resolveErr
 			}
 			addresses, ok := router.(speedhttp.ListenerAddresses)
 			if !ok {
 				return fmt.Errorf("http router %T does not report listener addresses", router)
 			}
-			address, err := addresses.ListenAddr("main")
-			if err != nil {
-				return err
+			address, resolveErr := addresses.ListenAddr("main")
+			if resolveErr != nil {
+				return resolveErr
 			}
-			dispatcher, err := core.Resolve[speedhttp.Dispatcher](reg)
-			if err != nil {
-				return err
+			dispatcher, resolveErr := core.Resolve[speedhttp.Dispatcher](reg)
+			if resolveErr != nil {
+				return resolveErr
 			}
 			action(address, dispatcher)
 			return nil

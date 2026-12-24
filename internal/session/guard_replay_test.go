@@ -285,7 +285,7 @@ func (m *guardReplayModule) module() core.Module {
 			}
 			handler := m.op.Handle(apperr.Handler(func(ctx context.Context, _ struct{}) (guardReplayOutput, error) {
 				var out guardReplayOutput
-				err := dbtx.Read(ctx, rt.db, func(tx *gorm.DB) error {
+				readErr := dbtx.Read(ctx, rt.db, func(tx *gorm.DB) error {
 					caller, requireErr := rt.svc.Require(ctx, tx)
 					if requireErr != nil {
 						return requireErr
@@ -296,8 +296,8 @@ func (m *guardReplayModule) module() core.Module {
 				guardEvent, guardMarked := mcp.GuardCheckOf(ctx)
 				operation, _ := speedhttp.OperationOf(ctx)
 				errText := ""
-				if err != nil {
-					errText = err.Error()
+				if readErr != nil {
+					errText = readErr.Error()
 				}
 				m.probe.noteHandler(guardHandlerRecord{
 					operation:   operation,
@@ -306,7 +306,7 @@ func (m *guardReplayModule) module() core.Module {
 					guardEvent:  guardEvent,
 					guardMarked: guardMarked,
 				})
-				return out, err
+				return out, readErr
 			}))
 			endpoint.Route(
 				m.op.Method,
