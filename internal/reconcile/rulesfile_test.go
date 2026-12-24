@@ -160,6 +160,7 @@ var advisoriesTable = []rules.Advisory{
 	{Check: rules.AdvisorySharedPrerequisite, MinWaiters: 3, MinAge: 30 * time.Minute},
 	{Check: rules.AdvisoryTaskCloseout, MinWaiters: 2, MinAge: time.Hour},
 	{Check: rules.AdvisoryDependencyChain, MaxUnits: 3},
+	{Check: rules.AdvisorySizeDrift, Ratio: 2, MinCodeLines: 500, MinReviewLines: 1000, MinFiles: 10},
 }
 
 type rulesCheck struct {
@@ -331,11 +332,18 @@ func TestRulesFileContentChecksLimits(t *testing.T) {
 // TestRulesFileContentChecksAdvisories checks that checkRulesFile rejects a rules file missing a required advisory check.
 func TestRulesFileContentChecksAdvisories(t *testing.T) {
 	t.Parallel()
-	r := cloneRules(loadRulesFile(t))
-	idx := mustFindAdvisory(t, r, rules.AdvisoryTaskCloseout)
-	r.Advisories = slices.Delete(r.Advisories, idx, idx+1)
-	if problems := checkRulesFile(r); len(problems) == 0 {
-		t.Error("checkRulesFile accepted missing advisories")
+	base := loadRulesFile(t)
+	for _, want := range advisoriesTable {
+		want := want
+		t.Run(want.Check, func(t *testing.T) {
+			t.Parallel()
+			r := cloneRules(base)
+			idx := mustFindAdvisory(t, r, want.Check)
+			r.Advisories = slices.Delete(r.Advisories, idx, idx+1)
+			if problems := checkRulesFile(r); len(problems) == 0 {
+				t.Errorf("checkRulesFile accepted missing advisory %s", want.Check)
+			}
+		})
 	}
 }
 
@@ -812,6 +820,46 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 			checkAdvisoriesTable,
 		},
 		{
+			"remove size-drift advisory",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisorySizeDrift)
+				r.Advisories = slices.Delete(r.Advisories, idx, idx+1)
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"change size-drift ratio",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisorySizeDrift)
+				r.Advisories[idx].Ratio = 3
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"change size-drift min-code-lines",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisorySizeDrift)
+				r.Advisories[idx].MinCodeLines = 501
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"change size-drift min-review-lines",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisorySizeDrift)
+				r.Advisories[idx].MinReviewLines = 1001
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"change size-drift min-files",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindAdvisory(t, r, rules.AdvisorySizeDrift)
+				r.Advisories[idx].MinFiles = 11
+			},
+			checkAdvisoriesTable,
+		},
+		{
 			"extra advisory rule",
 			func(t *testing.T, r *rules.Rules) {
 				r.Advisories = append(r.Advisories, rules.Advisory{Check: "bogus", MinWaiters: 1, MinAge: time.Minute})
@@ -822,6 +870,20 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 			"extra advisory rule with matching thresholds",
 			func(t *testing.T, r *rules.Rules) {
 				r.Advisories = append(r.Advisories, advisoriesTable[0])
+			},
+			checkAdvisoriesTable,
+		},
+		{
+			"extra size-drift advisory rule",
+			func(t *testing.T, r *rules.Rules) {
+				r.Advisories = append(r.Advisories, rules.Advisory{Check: rules.AdvisorySizeDrift, Ratio: 3, MinCodeLines: 500, MinReviewLines: 1000, MinFiles: 10})
+			},
+			checkNoUnaccountedRules,
+		},
+		{
+			"extra size-drift advisory rule with matching thresholds",
+			func(t *testing.T, r *rules.Rules) {
+				r.Advisories = append(r.Advisories, advisoriesTable[4])
 			},
 			checkAdvisoriesTable,
 		},
@@ -868,6 +930,22 @@ func TestAdvisoriesTableReportsDuplicateCheck(t *testing.T) {
 	}
 }
 
+// TestAdvisoriesRuleReportsUnaccountedFields checks that the unaccounted message names the size-drift thresholds.
+func TestAdvisoriesRuleReportsUnaccountedFields(t *testing.T) {
+	t.Parallel()
+	r := cloneRules(loadRulesFile(t))
+	idx := mustFindAdvisory(t, r, rules.AdvisorySizeDrift)
+	r.Advisories[idx].Ratio = 3
+	problems := checkNoUnaccountedRules(r)
+	if len(problems) != 1 {
+		t.Fatalf("checkNoUnaccountedRules returned %d problems, want 1: %v", len(problems), problems)
+	}
+	want := fmt.Sprintf("advisories rule check=%s min-ready=%d max-active=%d min-waiters=%d max-units=%d min-age=%s ratio=%g min-code-lines=%d min-review-lines=%d min-files=%d is not required", rules.AdvisorySizeDrift, 0, 0, 0, 0, time.Duration(0), 3.0, 500, 1000, 10)
+	if problems[0] != want {
+		t.Errorf("problem = %q, want %q", problems[0], want)
+	}
+}
+
 // TestRulesFileContentRejectsInvalidAdvisories checks that modified shipped advisories are rejected by Parse.
 func TestRulesFileContentRejectsInvalidAdvisories(t *testing.T) {
 	t.Parallel()
@@ -880,7 +958,8 @@ func TestRulesFileContentRejectsInvalidAdvisories(t *testing.T) {
 	sharedLine := "  - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}"
 	taskLine := "  - {check: task-closeout, min-waiters: 2, min-age: 1h}"
 	dependencyChainLine := "  - {check: dependency-chain, max-units: 3}"
-	for _, line := range []string{parallelLine, sharedLine, taskLine, dependencyChainLine} {
+	sizeDriftLine := "  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10}"
+	for _, line := range []string{parallelLine, sharedLine, taskLine, dependencyChainLine, sizeDriftLine} {
 		if !strings.Contains(base, line) {
 			t.Fatalf("%s has unexpected advisory rule %q", rulesFilePath, line)
 		}
@@ -925,7 +1004,7 @@ func TestRulesFileContentRejectsInvalidAdvisories(t *testing.T) {
 			"unknown check",
 			"check: task-closeout",
 			"check: task-close",
-			[]string{"key 'check' value 'task-close' is unknown", "parallelism, shared-prerequisite, task-closeout or dependency-chain"},
+			[]string{"key 'check' value 'task-close' is unknown", "parallelism, shared-prerequisite, task-closeout, dependency-chain or size-drift"},
 		},
 		{
 			"duplicate check",
@@ -944,6 +1023,84 @@ func TestRulesFileContentRejectsInvalidAdvisories(t *testing.T) {
 			"min-ready: 4",
 			"min-ready: four",
 			[]string{"key 'min-ready' must be a positive integer", "'four'"},
+		},
+		{
+			"size-drift missing ratio",
+			sizeDriftLine,
+			"  - {check: size-drift, min-code-lines: 500, min-review-lines: 1000, min-files: 10}",
+			[]string{"missing key 'ratio'"},
+		},
+		{
+			"size-drift ratio one",
+			"ratio: 2",
+			"ratio: 1",
+			[]string{"key 'ratio' value '1' must be greater than 1"},
+		},
+		{
+			"size-drift ratio NaN",
+			"ratio: 2",
+			"ratio: .nan",
+			[]string{"key 'ratio' value '.nan' must be a finite number greater than 1"},
+		},
+		{
+			"size-drift ratio infinity",
+			"ratio: 2",
+			"ratio: .inf",
+			[]string{"key 'ratio' value '.inf' must be a finite number greater than 1"},
+		},
+		{
+			"size-drift ratio string",
+			"ratio: 2",
+			`ratio: "2"`,
+			[]string{"key 'ratio' must be a number greater than 1", "'2'"},
+		},
+		{
+			"size-drift ratio bool",
+			"ratio: 2",
+			"ratio: true",
+			[]string{"key 'ratio' must be a number greater than 1", "'true'"},
+		},
+		{
+			"size-drift ratio null",
+			"ratio: 2",
+			"ratio: null",
+			[]string{"key 'ratio' must be a number greater than 1", "null"},
+		},
+		{
+			"size-drift zero min-code-lines",
+			"min-code-lines: 500",
+			"min-code-lines: 0",
+			[]string{"key 'min-code-lines' value '0' must be greater than zero"},
+		},
+		{
+			"size-drift negative min-review-lines",
+			"min-review-lines: 1000",
+			"min-review-lines: -1",
+			[]string{"key 'min-review-lines' value '-1' must be a positive decimal integer"},
+		},
+		{
+			"size-drift decimal min-files",
+			"min-files: 10",
+			"min-files: 1.5",
+			[]string{"key 'min-files' must be a positive integer", "'1.5'"},
+		},
+		{
+			"size-drift unknown key tell",
+			sizeDriftLine,
+			"  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10, tell: [owner]}",
+			[]string{"unknown key 'tell'", "check, ratio, min-code-lines, min-review-lines, min-files"},
+		},
+		{
+			"size-drift unknown key min-age",
+			sizeDriftLine,
+			"  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10, min-age: 1h}",
+			[]string{"unknown key 'min-age'", "check, ratio, min-code-lines, min-review-lines, min-files"},
+		},
+		{
+			"duplicate size-drift",
+			taskLine,
+			"  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10}",
+			[]string{"duplicate advisories rule: both rules have the same check name"},
 		},
 	}
 	for _, tc := range cases {
@@ -1374,6 +1531,18 @@ func checkAdvisoriesTable(r *rules.Rules) []string {
 		if got.MinAge != want.MinAge {
 			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-age %s, want %s", want.Check, got.MinAge, want.MinAge))
 		}
+		if got.Ratio != want.Ratio {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has ratio %g, want %g", want.Check, got.Ratio, want.Ratio))
+		}
+		if got.MinCodeLines != want.MinCodeLines {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-code-lines %d, want %d", want.Check, got.MinCodeLines, want.MinCodeLines))
+		}
+		if got.MinReviewLines != want.MinReviewLines {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-review-lines %d, want %d", want.Check, got.MinReviewLines, want.MinReviewLines))
+		}
+		if got.MinFiles != want.MinFiles {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-files %d, want %d", want.Check, got.MinFiles, want.MinFiles))
+		}
 	}
 	return problems
 }
@@ -1413,7 +1582,7 @@ func checkNoUnaccountedRules(r *rules.Rules) []string {
 	}
 	for _, a := range r.Advisories {
 		if !accountedAdvisory(a) {
-			problems = append(problems, fmt.Sprintf("advisories rule check=%s min-ready=%d max-active=%d min-waiters=%d max-units=%d min-age=%s is not required", a.Check, a.MinReady, a.MaxActive, a.MinWaiters, a.MaxUnits, a.MinAge))
+			problems = append(problems, fmt.Sprintf("advisories rule check=%s min-ready=%d max-active=%d min-waiters=%d max-units=%d min-age=%s ratio=%g min-code-lines=%d min-review-lines=%d min-files=%d is not required", a.Check, a.MinReady, a.MaxActive, a.MinWaiters, a.MaxUnits, a.MinAge, a.Ratio, a.MinCodeLines, a.MinReviewLines, a.MinFiles))
 		}
 	}
 	return problems

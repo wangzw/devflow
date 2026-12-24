@@ -16,6 +16,8 @@ advisories:
   - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}
   - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}
   - {check: task-closeout, min-waiters: 2, min-age: 1h}
+  - {check: dependency-chain, max-units: 3}
+  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10}
 `
 
 const baseAdvisoriesBlock = `status-labels: []
@@ -33,6 +35,13 @@ advisories:
   - check: task-closeout
     min-waiters: 2
     min-age: 1h
+  - check: dependency-chain
+    max-units: 3
+  - check: size-drift
+    ratio: 2
+    min-code-lines: 500
+    min-review-lines: 1000
+    min-files: 10
 `
 
 const baseAdvisoriesParallelismFlow = `status-labels: []
@@ -76,6 +85,14 @@ advisories:
     max-units: 3
 `
 
+const baseAdvisoriesSizeDriftFlow = `status-labels: []
+within: []
+previous: []
+issue-state: []
+advisories:
+  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10}
+`
+
 // TestAdvisoriesParse checks the advisories sections accepted by Parse and their parsed fields.
 func TestAdvisoriesParse(t *testing.T) {
 	t.Parallel()
@@ -109,9 +126,11 @@ func TestAdvisoriesParse(t *testing.T) {
 		{Check: AdvisoryParallelism, MinReady: 4, MaxActive: 1, MinAge: time.Hour},
 		{Check: AdvisorySharedPrerequisite, MinWaiters: 3, MinAge: 30 * time.Minute},
 		{Check: AdvisoryTaskCloseout, MinWaiters: 2, MinAge: time.Hour},
+		{Check: AdvisoryDependencyChain, MaxUnits: 3},
+		{Check: AdvisorySizeDrift, Ratio: 2, MinCodeLines: 500, MinReviewLines: 1000, MinFiles: 10},
 	}
 
-	t.Run("all three checks flow", func(t *testing.T) {
+	t.Run("all five checks flow", func(t *testing.T) {
 		t.Parallel()
 		got, err := Parse([]byte(baseAdvisoriesFlow))
 		if err != nil {
@@ -122,7 +141,7 @@ func TestAdvisoriesParse(t *testing.T) {
 		}
 	})
 
-	t.Run("all three checks block", func(t *testing.T) {
+	t.Run("all five checks block", func(t *testing.T) {
 		t.Parallel()
 		got, err := Parse([]byte(baseAdvisoriesBlock))
 		if err != nil {
@@ -133,13 +152,44 @@ func TestAdvisoriesParse(t *testing.T) {
 		}
 	})
 
+	t.Run("existing three checks without size-drift", func(t *testing.T) {
+		t.Parallel()
+		const data = baseAllEmpty + `advisories:
+  - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}
+  - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}
+  - {check: task-closeout, min-waiters: 2, min-age: 1h}
+`
+		got, err := Parse([]byte(data))
+		if err != nil {
+			t.Fatalf("Parse returned error: %v", err)
+		}
+		if !reflect.DeepEqual(got.Advisories, wantAll[:3]) {
+			t.Fatalf("Advisories = %#v, want %#v", got.Advisories, wantAll[:3])
+		}
+	})
+
+	t.Run("size-drift decimal ratio", func(t *testing.T) {
+		t.Parallel()
+		const data = baseAllEmpty + "advisories:\n  - {check: size-drift, ratio: 1.5, min-code-lines: 1, min-review-lines: 2, min-files: 3}\n"
+		got, err := Parse([]byte(data))
+		if err != nil {
+			t.Fatalf("Parse returned error: %v", err)
+		}
+		want := []Advisory{{Check: AdvisorySizeDrift, Ratio: 1.5, MinCodeLines: 1, MinReviewLines: 2, MinFiles: 3}}
+		if !reflect.DeepEqual(got.Advisories, want) {
+			t.Fatalf("Advisories = %#v, want %#v", got.Advisories, want)
+		}
+	})
+
 	t.Run("partial checks in file order", func(t *testing.T) {
 		t.Parallel()
 		const data = baseAllEmpty + `advisories:
+  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10}
   - {check: task-closeout, min-waiters: 1, min-age: 5m}
   - {check: parallelism, min-ready: 1, max-active: 0, min-age: 1m}
 `
 		want := []Advisory{
+			{Check: AdvisorySizeDrift, Ratio: 2, MinCodeLines: 500, MinReviewLines: 1000, MinFiles: 10},
 			{Check: AdvisoryTaskCloseout, MinWaiters: 1, MinAge: 5 * time.Minute},
 			{Check: AdvisoryParallelism, MinReady: 1, MaxActive: 0, MinAge: time.Minute},
 		}
@@ -211,21 +261,14 @@ func TestAdvisoriesParse(t *testing.T) {
 		})
 	}
 
-	t.Run("all four checks in file order", func(t *testing.T) {
+	t.Run("all five checks in file order", func(t *testing.T) {
 		t.Parallel()
-		data := baseAdvisoriesFlow + "  - {check: dependency-chain, max-units: 3}\n"
-		got, err := Parse([]byte(data))
+		got, err := Parse([]byte(baseAdvisoriesFlow))
 		if err != nil {
 			t.Fatalf("Parse returned error: %v", err)
 		}
-		want := []Advisory{
-			{Check: AdvisoryParallelism, MinReady: 4, MaxActive: 1, MinAge: time.Hour},
-			{Check: AdvisorySharedPrerequisite, MinWaiters: 3, MinAge: 30 * time.Minute},
-			{Check: AdvisoryTaskCloseout, MinWaiters: 2, MinAge: time.Hour},
-			{Check: AdvisoryDependencyChain, MaxUnits: 3},
-		}
-		if !reflect.DeepEqual(got.Advisories, want) {
-			t.Fatalf("Advisories = %#v, want %#v", got.Advisories, want)
+		if !reflect.DeepEqual(got.Advisories, wantAll) {
+			t.Fatalf("Advisories = %#v, want %#v", got.Advisories, wantAll)
 		}
 	})
 }
@@ -286,7 +329,7 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		old:            "check: parallelism",
 		new:            "check: parallel",
 		wantLineMarker: "check: parallel",
-		want:           []string{"key 'check' value 'parallel' is unknown", "parallelism, shared-prerequisite, task-closeout or dependency-chain"},
+		want:           []string{"key 'check' value 'parallel' is unknown", "parallelism, shared-prerequisite, task-closeout, dependency-chain or size-drift"},
 	})
 	add(invalidCase{
 		name:           "advisories empty check",
@@ -330,6 +373,11 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		{"task-closeout missing min-waiters", baseAdvisoriesTaskFlow, "min-waiters: 2, ", "", "min-waiters", "  - {check: task-closeout"},
 		{"task-closeout missing min-age", baseAdvisoriesTaskFlow, ", min-age: 1h}", "}", "min-age", "  - {check: task-closeout"},
 		{"dependency-chain missing max-units", baseAdvisoriesDependencyChainFlow, "check: dependency-chain, max-units: 3", "check: dependency-chain", "max-units", "  - {check: dependency-chain}"},
+		{"size-drift missing check", baseAdvisoriesSizeDriftFlow, "check: size-drift, ", "", "check", "  - {ratio: 2"},
+		{"size-drift missing ratio", baseAdvisoriesSizeDriftFlow, "ratio: 2, ", "", "ratio", "  - {check: size-drift"},
+		{"size-drift missing min-code-lines", baseAdvisoriesSizeDriftFlow, "min-code-lines: 500, ", "", "min-code-lines", "  - {check: size-drift"},
+		{"size-drift missing min-review-lines", baseAdvisoriesSizeDriftFlow, "min-review-lines: 1000, ", "", "min-review-lines", "  - {check: size-drift"},
+		{"size-drift missing min-files", baseAdvisoriesSizeDriftFlow, ", min-files: 10}", "}", "min-files", "  - {check: size-drift"},
 	} {
 		add(invalidCase{
 			name:           "advisories " + tc.name,
@@ -402,6 +450,25 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		wantLineMarker: "max-units: 3",
 		want:           []string{"unknown key 'max-units'", "check, min-waiters, min-age"},
 	})
+	for _, tc := range []struct {
+		name string
+		old  string
+		new  string
+		key  string
+	}{
+		{"tell", "min-files: 10}", "min-files: 10, tell: [owner]}", "tell"},
+		{"min-age", "min-files: 10}", "min-files: 10, min-age: 1h}", "min-age"},
+		{"min-ready", "min-files: 10}", "min-files: 10, min-ready: 4}", "min-ready"},
+	} {
+		add(invalidCase{
+			name:           "size-drift unknown key " + tc.name,
+			base:           baseAdvisoriesSizeDriftFlow,
+			old:            tc.old,
+			new:            tc.new,
+			wantLineMarker: tc.key + ":",
+			want:           []string{"unknown key '" + tc.key + "'", "check, ratio, min-code-lines, min-review-lines, min-files"},
+		})
+	}
 
 	// Numeric fields.
 	for _, field := range []struct {
@@ -471,6 +538,68 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		})
 	}
 
+	// size-drift ratio field.
+	for _, tc := range []struct {
+		name string
+		new  string
+		want []string
+	}{
+		{"one", "ratio: 1", []string{"key 'ratio' value '1' must be greater than 1"}},
+		{"zero", "ratio: 0", []string{"key 'ratio' value '0' must be greater than 1"}},
+		{"negative", "ratio: -1", []string{"key 'ratio' value '-1' must be greater than 1"}},
+		{"NaN", "ratio: .nan", []string{"key 'ratio' value '.nan' must be a finite number greater than 1"}},
+		{"positive infinity", "ratio: .inf", []string{"key 'ratio' value '.inf' must be a finite number greater than 1"}},
+		{"negative infinity", "ratio: -.inf", []string{"key 'ratio' value '-.inf' must be a finite number greater than 1"}},
+		{"quoted string", `ratio: "2"`, []string{"key 'ratio' must be a number greater than 1", "'2'"}},
+		{"string", "ratio: two", []string{"key 'ratio' must be a number greater than 1", "'two'"}},
+		{"bool", "ratio: true", []string{"key 'ratio' must be a number greater than 1", "'true'"}},
+		{"null", "ratio: null", []string{"key 'ratio' must be a number greater than 1", "null"}},
+	} {
+		add(invalidCase{
+			name:           "ratio " + tc.name,
+			base:           baseAdvisoriesSizeDriftFlow,
+			old:            "ratio: 2",
+			new:            tc.new,
+			wantLineMarker: tc.new,
+			want:           tc.want,
+		})
+	}
+
+	// size-drift floor fields.
+	for _, field := range []struct {
+		name string
+		old  string
+	}{
+		{"min-code-lines", "min-code-lines: 500"},
+		{"min-review-lines", "min-review-lines: 1000"},
+		{"min-files", "min-files: 10"},
+	} {
+		field := field
+		key := field.old[:strings.Index(field.old, ":")]
+		for _, tc := range []struct {
+			name string
+			new  string
+			want []string
+		}{
+			{"zero", key + ": 0", []string{"key '" + field.name + "' value '0' must be greater than zero"}},
+			{"negative", key + ": -1", []string{"key '" + field.name + "' value '-1' must be a positive decimal integer"}},
+			{"decimal", key + ": 1.5", []string{"key '" + field.name + "' must be a positive integer", "'1.5'"}},
+			{"string", key + ": 3k", []string{"key '" + field.name + "' must be a positive integer", "'3k'"}},
+			{"quoted", key + `: "3"`, []string{"key '" + field.name + "' must be a positive integer", "'3'"}},
+			{"bool", key + ": true", []string{"key '" + field.name + "' must be a positive integer", "'true'"}},
+			{"null", key + ": null", []string{"key '" + field.name + "' must be a positive integer", "null"}},
+		} {
+			add(invalidCase{
+				name:           field.name + " " + tc.name,
+				base:           baseAdvisoriesSizeDriftFlow,
+				old:            field.old,
+				new:            tc.new,
+				wantLineMarker: tc.new,
+				want:           tc.want,
+			})
+		}
+	}
+
 	// Duplicate checks.
 	add(invalidCase{
 		name:           "duplicate advisories check",
@@ -486,6 +615,14 @@ func TestAdvisoriesInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state: []\nadvisories:\n  - {check: dependency-chain, max-units: 3}\n  - {check: dependency-chain, max-units: 5}\n",
 		wantLineMarker: "  - {check: dependency-chain, max-units: 5}",
+		want:           []string{"duplicate advisories rule: both rules have the same check name", "the previous one is on line 6"},
+	})
+	add(invalidCase{
+		name:           "duplicate size-drift check",
+		base:           baseAllEmpty,
+		old:            "issue-state: []\n",
+		new:            "issue-state: []\nadvisories:\n  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10}\n  - {check: size-drift, ratio: 3, min-code-lines: 500, min-review-lines: 1000, min-files: 10}\n",
+		wantLineMarker: "  - {check: size-drift, ratio: 3, min-code-lines: 500, min-review-lines: 1000, min-files: 10}",
 		want:           []string{"duplicate advisories rule: both rules have the same check name", "the previous one is on line 6"},
 	})
 	add(invalidCase{
@@ -542,6 +679,26 @@ func TestAdvisoriesMultipleProblems(t *testing.T) {
 		})
 	})
 
+	t.Run("size-drift reports every invalid value", func(t *testing.T) {
+		t.Parallel()
+		const data = baseAllEmpty + `advisories:
+  - {check: size-drift, ratio: 1, min-code-lines: 0, min-review-lines: 1.5, min-files: -2}
+`
+		got, err := Parse([]byte(data))
+		if err == nil {
+			t.Fatal("Parse accepted invalid advisories")
+		}
+		if got != nil {
+			t.Fatalf("Parse returned Rules %#v with error, want nil", got)
+		}
+		checkProblems(t, err, []wantProblem{
+			{6, []string{"key 'ratio' value '1' must be greater than 1"}},
+			{6, []string{"key 'min-code-lines' value '0' must be greater than zero"}},
+			{6, []string{"key 'min-review-lines' must be a positive integer"}},
+			{6, []string{"key 'min-files' value '-2' must be a positive decimal integer"}},
+		})
+	})
+
 	t.Run("invalid count still reports duplicate check", func(t *testing.T) {
 		t.Parallel()
 		const data = baseAllEmpty + `advisories:
@@ -593,6 +750,7 @@ func TestAdvisoriesShippedRulesFile(t *testing.T) {
 		{Check: AdvisorySharedPrerequisite, MinWaiters: 3, MinAge: 30 * time.Minute},
 		{Check: AdvisoryTaskCloseout, MinWaiters: 2, MinAge: time.Hour},
 		{Check: AdvisoryDependencyChain, MaxUnits: 3},
+		{Check: AdvisorySizeDrift, Ratio: 2, MinCodeLines: 500, MinReviewLines: 1000, MinFiles: 10},
 	}
 	if !reflect.DeepEqual(got.Advisories, want) {
 		t.Fatalf("shipped Advisories = %#v, want %#v", got.Advisories, want)

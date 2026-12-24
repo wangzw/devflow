@@ -116,9 +116,10 @@ limits:
   - {limit: plan-code-lines, max: 3000}
   - {limit: submitted-code-lines, max: 3000}
 
-# Review advisories: notify only owners to review dependencies, splitting and dispatch; they change nothing.
+# Review advisories: notify only owners to review dependencies, splitting and dispatch; unit-level size-drift notifies the unit owner to review size drift. Recipients and thresholds come from this rules file, not the service; advisories change nothing.
 advisories:
   - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}
   - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}
   - {check: task-closeout, min-waiters: 2, min-age: 1h}
   - {check: dependency-chain, max-units: 3}
+  - {check: size-drift, ratio: 2, min-code-lines: 500, min-review-lines: 1000, min-files: 10}

@@ -44,6 +44,7 @@ const (
 	AdvisorySharedPrerequisite = "shared-prerequisite"
 	AdvisoryTaskCloseout       = "task-closeout"
 	AdvisoryDependencyChain    = "dependency-chain"
+	AdvisorySizeDrift          = "size-drift"
 )
 
 // Limit is the time limit of a within rule. Either Fixed is set or Times is; AtLeast applies only to Times.
@@ -101,14 +102,18 @@ type SizeLimit struct {
 	Max   int    // largest allowed value; equal to it is not over the limit
 }
 
-// Advisory configures one owner review advisory check.
+// Advisory configures one review advisory check.
 type Advisory struct {
-	Check      string        // check name: parallelism, shared-prerequisite, task-closeout or dependency-chain
-	MinReady   int           // parallelism: fewest ready units; positive
-	MaxActive  int           // parallelism: most in-flight units allowed; non-negative
-	MinWaiters int           // shared-prerequisite and task-closeout: fewest waiting units; positive
-	MinAge     time.Duration // minimum idle age; positive
-	MaxUnits   int           // dependency-chain: most units allowed in a chain; positive
+	Check          string        // check name: parallelism, shared-prerequisite, task-closeout, dependency-chain or size-drift
+	MinReady       int           // parallelism: fewest ready units; positive
+	MaxActive      int           // parallelism: most in-flight units allowed; non-negative
+	MinWaiters     int           // shared-prerequisite and task-closeout: fewest waiting units; positive
+	MinAge         time.Duration // minimum idle age; positive
+	MaxUnits       int           // dependency-chain: most units allowed in a chain; positive
+	Ratio          float64       // size-drift: actual-to-plan ratio; finite and greater than 1
+	MinCodeLines   int           // size-drift: fewest actual code lines; positive
+	MinReviewLines int           // size-drift: fewest actual review lines; positive
+	MinFiles       int           // size-drift: fewest actual files; positive
 }
 
 // Rules is a parsed rules file.

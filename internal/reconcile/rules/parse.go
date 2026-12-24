@@ -38,10 +38,11 @@ var (
 	contentKeys                 = []string{"event", "kind", "require", "tell"}
 	waitKeys                    = []string{"wait", "limit"}
 	limitsKeys                  = []string{"limit", "max"}
-	advisoryKeys                = []string{"check", "min-ready", "max-active", "min-waiters", "min-age", "max-units"}
+	advisoryKeys                = []string{"check", "min-ready", "max-active", "min-waiters", "min-age", "max-units", "ratio", "min-code-lines", "min-review-lines", "min-files"}
 	advisoryParallelismKeys     = []string{"check", "min-ready", "max-active", "min-age"}
 	advisoryWaitersKeys         = []string{"check", "min-waiters", "min-age"}
 	advisoryDependencyChainKeys = []string{"check", "max-units"}
+	advisorySizeDriftKeys       = []string{"check", "ratio", "min-code-lines", "min-review-lines", "min-files"}
 
 	contentFixedMetrics = map[string][]ledger.Event{
 		"tokens":              nil,
@@ -1565,7 +1566,7 @@ func (p *parser) parseSizeLimitRule(m *yaml.Node) (SizeLimit, bool) {
 
 func isAdvisoryCheckName(s string) bool {
 	switch s {
-	case AdvisoryParallelism, AdvisorySharedPrerequisite, AdvisoryTaskCloseout, AdvisoryDependencyChain:
+	case AdvisoryParallelism, AdvisorySharedPrerequisite, AdvisoryTaskCloseout, AdvisoryDependencyChain, AdvisorySizeDrift:
 		return true
 	default:
 		return false
@@ -1594,6 +1595,8 @@ func (p *parser) advisoryAllowedKeys(m *yaml.Node) []string {
 		return advisoryWaitersKeys
 	case AdvisoryDependencyChain:
 		return advisoryDependencyChainKeys
+	case AdvisorySizeDrift:
+		return advisorySizeDriftKeys
 	default:
 		return advisoryKeys
 	}
@@ -1607,6 +1610,8 @@ func advisoryRequiredKeys(check string) []string {
 		return []string{"min-waiters", "min-age"}
 	case AdvisoryDependencyChain:
 		return []string{"max-units"}
+	case AdvisorySizeDrift:
+		return []string{"ratio", "min-code-lines", "min-review-lines", "min-files"}
 	default:
 		return nil
 	}
@@ -1658,6 +1663,23 @@ func (p *parser) parseAdvisoryMinAge(n *yaml.Node) (time.Duration, bool) {
 	return d, true
 }
 
+func (p *parser) parseAdvisoryRatio(n *yaml.Node) (float64, bool) {
+	if n == nil || n.Kind != yaml.ScalarNode || (n.Tag != "!!int" && n.Tag != "!!float") {
+		p.add(nodeLine(n), "key 'ratio' must be a number greater than 1, but the current value is %s", describeValue(n))
+		return 0, false
+	}
+	var v float64
+	if err := n.Decode(&v); err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		p.add(nodeLine(n), "key 'ratio' value '%s' must be a finite number greater than 1", n.Value)
+		return 0, false
+	}
+	if v <= 1 {
+		p.add(nodeLine(n), "key 'ratio' value '%s' must be greater than 1", n.Value)
+		return 0, false
+	}
+	return v, true
+}
+
 func (p *parser) parseAdvisoryRule(m *yaml.Node) (Advisory, bool) {
 	fields, hasMerge := p.collectFields(m, p.advisoryAllowedKeys(m))
 	var a Advisory
@@ -1671,7 +1693,7 @@ func (p *parser) parseAdvisoryRule(m *yaml.Node) (Advisory, bool) {
 				a.Check = s
 				checkValid = true
 			} else {
-				p.add(nodeLine(f.value), "key 'check' value '%s' is unknown; it must be parallelism, shared-prerequisite, task-closeout or dependency-chain", s)
+				p.add(nodeLine(f.value), "key 'check' value '%s' is unknown; it must be parallelism, shared-prerequisite, task-closeout, dependency-chain or size-drift", s)
 				compareOK = false
 			}
 		} else {
@@ -1721,6 +1743,29 @@ func (p *parser) parseAdvisoryRule(m *yaml.Node) (Advisory, bool) {
 		if !isAliasNode(f.value) {
 			if v, ok := p.parseAdvisoryCount(f.value, "max-units", false); ok {
 				a.MaxUnits = v
+			}
+		}
+	}
+	if f, ok := fields["ratio"]; ok {
+		if !isAliasNode(f.value) {
+			if v, ok := p.parseAdvisoryRatio(f.value); ok {
+				a.Ratio = v
+			}
+		}
+	}
+	for _, key := range []struct {
+		name   string
+		target *int
+	}{
+		{"min-code-lines", &a.MinCodeLines},
+		{"min-review-lines", &a.MinReviewLines},
+		{"min-files", &a.MinFiles},
+	} {
+		if f, ok := fields[key.name]; ok {
+			if !isAliasNode(f.value) {
+				if v, ok := p.parseAdvisoryCount(f.value, key.name, false); ok {
+					*key.target = v
+				}
 			}
 		}
 	}
