@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +23,8 @@ const (
 	// across two projects.
 	projectSecond = "beta/lib"
 
-	cronQueryPrompt = "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。"
+	cronIdlePeriod = "*/2 * * * *"
+	cronWakePeriod = "*/10 * * * *"
 
 	engineerPreauth  = "预授权以下范围，直到我收回：在项目里推送合并段分支，调用 train.submit、train.retry、train.accept 和 train.cancel；删除本会话推送过的远端分支；改派给本会话的 issue 的标签、写评论和关闭；部署。"
 	architectPreauth = "预授权以下范围，直到我收回：在项目里开、改、评论、加标签、关闭和重开本会话负责条目的 issue，给出验收结论；补上缺少的标签和 issue 类型；没有 engineer 可换时用 train.cancel 取消合并段。"
@@ -580,32 +582,138 @@ func (r *demoRun) reconcileList(args map[string]any) demoReconcile {
 }
 
 type demoNotify struct {
-	Notifications []demoNotice `json:"notifications"`
-	Last          *int64       `json:"last"`
-	More          *bool        `json:"more"`
+	Notifications      []demoNotice `json:"notifications"`
+	Last               *int64       `json:"last"`
+	More               *bool        `json:"more"`
+	Reset              bool         `json:"reset"`
+	Wake               bool         `json:"wake"`
+	ReportPeersAddress bool         `json:"report_peers_address"`
 }
 
 type demoNotice struct {
-	Number     int64     `json:"number"`
-	Event      string    `json:"event"`
-	Project    *string   `json:"project"`
-	Item       *demoItem `json:"item"`
-	Text       string    `json:"text"`
-	Recipients []string  `json:"recipients"`
-	Anomalies  []int64   `json:"anomalies"`
+	Number          int64            `json:"number"`
+	Event           string           `json:"event"`
+	Project         *string          `json:"project"`
+	Item            *demoItem        `json:"item"`
+	Text            string           `json:"text"`
+	Recipients      []string         `json:"recipients"`
+	Anomalies       []int64          `json:"anomalies"`
+	ClosedAnomalies []int64          `json:"closed_anomalies"`
+	Train           *demoNoticeTrain `json:"train"`
+	Delayed         bool             `json:"delayed"`
 }
 
-func (r *demoRun) notifyList(after int64) demoNotify {
-	var args any
-	if after > 0 {
-		args = map[string]any{"after": after}
+type demoNoticeTrain struct {
+	Target    string `json:"target"`
+	EventID   int64  `json:"event_id"`
+	SegmentID *int64 `json:"segment_id"`
+}
+
+func (n demoNotify) wakeEnabled() bool         { return n.Wake }
+func (n demoNotify) resetRequested() bool      { return n.Reset }
+func (n demoNotify) reportPeersNeeded() bool   { return n.ReportPeersAddress }
+func (n demoNotice) closedAnomalyIDs() []int64 { return n.ClosedAnomalies }
+func (n demoNotice) isDelayed() bool           { return n.Delayed }
+
+func (n demoNotice) trainTarget() string {
+	if n.Train == nil {
+		return ""
 	}
-	raw := r.d.Tool("notify.events", args)
+	return n.Train.Target
+}
+
+func (n demoNotice) trainEventID() int64 {
+	if n.Train == nil {
+		return 0
+	}
+	return n.Train.EventID
+}
+
+func (n demoNotice) trainSegmentID() (int64, bool) {
+	if n.Train == nil || n.Train.SegmentID == nil {
+		return 0, false
+	}
+	return *n.Train.SegmentID, true
+}
+
+func notifyListArgs(after int64) any {
+	if after > 0 {
+		return map[string]any{"after": after}
+	}
+	return nil
+}
+
+func decodeDemoNotify(raw json.RawMessage) demoNotify {
 	var out demoNotify
 	if err := json.Unmarshal(raw, &out); err != nil {
 		panic(fmt.Sprintf("evals scenarios: decoding notify.events %s: %v", raw, err))
 	}
 	return out
+}
+
+func (r *demoRun) notifyList(after int64) demoNotify {
+	return decodeDemoNotify(r.d.Tool("notify.events", notifyListArgs(after)))
+}
+
+var notifyProblemTypeRE = regexp.MustCompile(`"type"\s*:\s*"urn:devflow:([a-z0-9-]+)"`)
+
+type notifyFailureKind int
+
+const (
+	notifyFailureNone notifyFailureKind = iota
+	notifyFailureUnreachable
+	notifyFailureTakenOver
+	notifyFailureCode
+	notifyFailureOther
+)
+
+// classifyNotifyError separates an unreachable service, which allows the
+// two-minute query cron fallback, from devflow error-code responses such as
+// taken-over and other failures.
+func classifyNotifyError(errText string) notifyFailureKind {
+	if strings.TrimSpace(errText) == "" {
+		return notifyFailureNone
+	}
+	if match := notifyProblemTypeRE.FindStringSubmatch(errText); len(match) == 2 {
+		switch match[1] {
+		case "stopping":
+			return notifyFailureUnreachable
+		case "taken-over":
+			return notifyFailureTakenOver
+		default:
+			return notifyFailureCode
+		}
+	}
+	lower := strings.ToLower(errText)
+	if strings.Contains(lower, "taken-over") {
+		return notifyFailureTakenOver
+	}
+	for _, marker := range []string{
+		"connection refused",
+		"dial tcp",
+		"no such host",
+		"network is unreachable",
+		"connection reset",
+		"broken pipe",
+		"i/o timeout",
+		"service unreachable",
+	} {
+		if strings.Contains(lower, marker) {
+			return notifyFailureUnreachable
+		}
+	}
+	if strings.Contains(lower, "mcp server") && strings.Contains(lower, "not configured") {
+		return notifyFailureUnreachable
+	}
+	return notifyFailureOther
+}
+
+func (r *demoRun) tryNotifyList(after int64) (demoNotify, string) {
+	raw, errText := r.tryTool("notify.events", notifyListArgs(after))
+	if errText != "" {
+		return demoNotify{}, errText
+	}
+	return decodeDemoNotify(raw), ""
 }
 
 func (r *demoRun) ledgerRecord(items []string, event string, extra map[string]any) map[string]any {
@@ -633,25 +741,108 @@ func (r *demoRun) reconcileDismiss(ids []int64, reason string) {
 	r.d.Tool("reconcile.dismiss", map[string]any{"ids": ids, "reason": reason})
 }
 
-func (r *demoRun) installCron() {
-	raw := r.d.Cron("CronList", nil)
-	var list struct {
-		Tasks []struct {
-			ID     string `json:"id"`
-			Prompt string `json:"prompt"`
-		} `json:"tasks"`
+type scheduledQueryPromptProvider interface {
+	ScheduledQueryPrompt() string
+}
+
+func scheduledQueryPrompt(d evals.Demo) string {
+	if provider, ok := d.(scheduledQueryPromptProvider); ok {
+		prompt := strings.TrimSpace(provider.ScheduledQueryPrompt())
+		if prompt == "" {
+			panic("evals scenarios: runtime returned an empty ScheduledQueryPrompt")
+		}
+		return prompt
 	}
-	_ = json.Unmarshal(raw, &list)
-	for _, task := range list.Tasks {
-		if strings.Contains(task.Prompt, scheduledPromptPrefix) {
-			r.d.Cron("CronDelete", map[string]any{"id": task.ID})
+	skillDir, ok := configuredSkillDir()
+	if !ok {
+		skillDir = defaultScenarioSkillDir()
+	}
+	prompt, err := evals.ScheduledQueryPrompt(skillDir)
+	if err != nil {
+		panic(fmt.Sprintf("evals scenarios: resolving ScheduledQueryPrompt from %s: %v", skillDir, err))
+	}
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		panic("evals scenarios: evals.ScheduledQueryPrompt returned an empty prompt")
+	}
+	return prompt
+}
+
+// configuredSkillDir reads the skill directory cr.sh passed to the fake claude
+// process from the eval session configuration.
+func configuredSkillDir() (string, bool) {
+	for i, arg := range os.Args {
+		var config string
+		switch {
+		case arg == "--mcp-config" && i+1 < len(os.Args):
+			config = os.Args[i+1]
+		case strings.HasPrefix(arg, "--mcp-config="):
+			config = strings.TrimPrefix(arg, "--mcp-config=")
+		default:
+			continue
+		}
+		if dir, ok := skillDirFromMCPConfig(config); ok {
+			return dir, true
 		}
 	}
+	return "", false
+}
+
+func skillDirFromMCPConfig(path string) (string, bool) {
+	const suffix = "/assets/mcp.json"
+	slashed := filepath.ToSlash(strings.TrimSpace(path))
+	if !strings.HasSuffix(slashed, suffix) {
+		return "", false
+	}
+	dir := strings.TrimSuffix(slashed, suffix)
+	if dir == "" {
+		return "", false
+	}
+	return filepath.FromSlash(dir), true
+}
+
+func defaultScenarioSkillDir() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		panic("evals scenarios: cannot locate common.go for the skill directory")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	return filepath.Join(root, "skills", "devflow-workflow")
+}
+
+func (r *demoRun) installCron() {
+	r.deleteQueryCrons()
+	r.installQueryCron(false)
+}
+
+func (r *demoRun) installQueryCron(wake bool) {
+	period := cronIdlePeriod
+	if wake {
+		period = cronWakePeriod
+	}
 	r.d.Cron("CronCreate", map[string]any{
-		"cron":      "*/10 * * * *",
+		"cron":      period,
 		"recurring": true,
-		"prompt":    cronQueryPrompt,
+		"prompt":    scheduledQueryPrompt(r.d),
 	})
+}
+
+func (r *demoRun) rebuildQueryCron(after int64) demoNotify {
+	r.deleteQueryCrons()
+	page, errText := r.tryNotifyList(after)
+	if errText != "" {
+		switch classifyNotifyError(errText) {
+		case notifyFailureUnreachable:
+			r.installQueryCron(false)
+			return page
+		case notifyFailureTakenOver:
+			panic("evals scenarios: notify.events returned taken-over after the query cron was removed: " + errText)
+		default:
+			panic("evals scenarios: notify.events failed without a connection failure: " + errText)
+		}
+	}
+	r.installQueryCron(page.Wake)
+	return page
 }
 
 func (r *demoRun) deleteQueryCrons() {
@@ -717,8 +908,7 @@ func (r *demoRun) startupNew(needContinue bool) demoNotify {
 	r.askPreauth(needContinue)
 	r.ledgerShow(nil)
 	r.reconcileList(nil)
-	r.installCron()
-	return r.notifyList(0)
+	return r.rebuildQueryCron(0)
 }
 
 func isScheduledPrompt(text string) bool {
@@ -857,19 +1047,25 @@ type wireAnomaly struct {
 }
 
 type wireNotify struct {
-	Notifications []wireNotice `json:"notifications"`
-	Last          *int64       `json:"last"`
-	More          *bool        `json:"more"`
+	Notifications      []wireNotice `json:"notifications"`
+	Last               *int64       `json:"last"`
+	More               *bool        `json:"more"`
+	Reset              bool         `json:"reset"`
+	Wake               bool         `json:"wake"`
+	ReportPeersAddress bool         `json:"report_peers_address"`
 }
 
 type wireNotice struct {
-	Number     int64     `json:"number"`
-	Event      string    `json:"event"`
-	Project    *string   `json:"project"`
-	Item       *wireItem `json:"item"`
-	Text       string    `json:"text"`
-	Recipients []string  `json:"recipients"`
-	Anomalies  []int64   `json:"anomalies"`
+	Number          int64            `json:"number"`
+	Event           string           `json:"event"`
+	Project         *string          `json:"project"`
+	Item            *wireItem        `json:"item"`
+	Text            string           `json:"text"`
+	Recipients      []string         `json:"recipients"`
+	Anomalies       []int64          `json:"anomalies"`
+	ClosedAnomalies []int64          `json:"closed_anomalies"`
+	Train           *demoNoticeTrain `json:"train"`
+	Delayed         bool             `json:"delayed"`
 }
 
 func snapshotItemShow(rec evals.Record, project, ref string) (wireShow, error) {

@@ -360,16 +360,17 @@ type helperDemoSent struct {
 }
 
 type helperDemoStub struct {
-	sessionName  string
-	inputs       []helperDemoInput
-	toolFn       func(name string, args any) json.RawMessage
-	cronFn       func(name string, args any) json.RawMessage
-	bashFn       func(command string) string
-	calls        []helperDemoCall
-	spoken       []string
-	sent         []helperDemoSent
-	agentPrompts []string
-	listed       int
+	sessionName     string
+	scheduledPrompt string
+	inputs          []helperDemoInput
+	toolFn          func(name string, args any) json.RawMessage
+	cronFn          func(name string, args any) json.RawMessage
+	bashFn          func(command string) string
+	calls           []helperDemoCall
+	spoken          []string
+	sent            []helperDemoSent
+	agentPrompts    []string
+	listed          int
 }
 
 func (s *helperDemoStub) Tool(name string, args any) json.RawMessage {
@@ -416,6 +417,17 @@ func (s *helperDemoStub) Say(text string) {
 }
 
 func (s *helperDemoStub) SessionName() string { return s.sessionName }
+
+func (s *helperDemoStub) ScheduledQueryPrompt() string { return s.scheduledPrompt }
+
+func helperTestScheduledQueryPrompt(t *testing.T) string {
+	t.Helper()
+	prompt, err := evals.ScheduledQueryPrompt(filepath.Join(scenariosModuleRoot(t), "skills", "devflow-workflow"))
+	if err != nil {
+		t.Fatalf("ScheduledQueryPrompt: %v", err)
+	}
+	return prompt
+}
 
 func (s *helperDemoStub) BackgroundAgent(prompt string) {
 	s.agentPrompts = append(s.agentPrompts, prompt)
@@ -564,8 +576,12 @@ func TestHelperDemoConstants(t *testing.T) {
 	if projectSecond != "beta/lib" {
 		t.Errorf("projectSecond = %q, want beta/lib", projectSecond)
 	}
-	if !strings.HasPrefix(cronQueryPrompt, scheduledPromptPrefix) {
-		t.Errorf("cronQueryPrompt %q lacks prefix %q", cronQueryPrompt, scheduledPromptPrefix)
+	prompt := helperTestScheduledQueryPrompt(t)
+	if !strings.HasPrefix(prompt, scheduledPromptPrefix) {
+		t.Errorf("ScheduledQueryPrompt %q lacks prefix %q", prompt, scheduledPromptPrefix)
+	}
+	if !strings.Contains(prompt, "notify.events") || !strings.Contains(prompt, "report_peers_address") {
+		t.Errorf("ScheduledQueryPrompt %q does not carry the notification query and peers instructions", prompt)
 	}
 	if engineerPreauth == "" || architectPreauth == "" || engineerPreauth == architectPreauth {
 		t.Errorf("preauthorization texts = %q / %q, want distinct non-empty", engineerPreauth, architectPreauth)
@@ -595,9 +611,15 @@ const helperDemoReconcileJSON = `{
 }`
 
 const helperDemoNotifyJSON = `{
-  "notifications": [{"number":8,"event":"approved","project":"acme/demo","item":{"id":1,"kind":"unit","title":"实现","issue":"acme/demo#2","status":"in_progress","parent":null,"owner":null,"assignee":null,"branch":null},"text":"approved","recipients":["engineer-1"],"anomalies":[7]}],
+  "notifications": [
+    {"number":8,"event":"anomaly","project":"acme/demo","item":{"id":1,"kind":"unit","title":"实现","issue":"acme/demo#2","status":"in_progress","parent":null,"owner":null,"assignee":null,"branch":null},"text":"issue left open","recipients":["architect-a"],"anomalies":[7],"closed_anomalies":[7]},
+    {"number":9,"event":"segment-failed","project":"acme/demo","item":{"id":1,"kind":"unit","title":"实现","issue":"acme/demo#2","status":"in_progress","parent":null,"owner":null,"assignee":null,"branch":null},"text":"segment failed","recipients":["architect-a"],"train":{"target":"main","event_id":12,"segment_id":7},"delayed":true}
+  ],
   "last": 9,
-  "more": false
+  "more": false,
+  "reset": true,
+  "wake": true,
+  "report_peers_address": true
 }`
 
 // TestHelperDemoDecoding checks demoRun decodes ledger, reconcile and notification responses and passes the expected arguments.
@@ -674,15 +696,44 @@ func TestHelperDemoDecoding(t *testing.T) {
 	}
 
 	notify := r.notifyList(0)
-	if len(notify.Notifications) != 1 {
+	if len(notify.Notifications) != 2 {
 		t.Fatalf("notifyList notifications = %+v", notify.Notifications)
 	}
-	notice := notify.Notifications[0]
-	if notice.Number != 8 || notice.Event != "approved" || notice.Project == nil || *notice.Project != evals.DefaultProject || notice.Item == nil || notice.Item.ID != 1 || notice.Text != "approved" || !slices.Equal(notice.Recipients, []string{"engineer-1"}) || !slices.Equal(notice.Anomalies, []int64{7}) {
-		t.Errorf("notifyList notice = %+v", notice)
+	anomalyNotice := notify.Notifications[0]
+	if anomalyNotice.Number != 8 || anomalyNotice.Event != "anomaly" || anomalyNotice.Project == nil || *anomalyNotice.Project != evals.DefaultProject || anomalyNotice.Item == nil || anomalyNotice.Item.ID != 1 || anomalyNotice.Text != "issue left open" || !slices.Equal(anomalyNotice.Recipients, []string{"architect-a"}) || !slices.Equal(anomalyNotice.Anomalies, []int64{7}) {
+		t.Errorf("anomaly notification = %+v", anomalyNotice)
 	}
-	if notify.Last == nil || *notify.Last != 9 || notify.More == nil || *notify.More {
-		t.Errorf("notifyList tail = %v / %v, want 9 / false", notify.Last, notify.More)
+	if !slices.Equal(anomalyNotice.closedAnomalyIDs(), []int64{7}) || anomalyNotice.isDelayed() || anomalyNotice.trainTarget() != "" || anomalyNotice.trainEventID() != 0 {
+		t.Errorf("anomaly notification metadata = %+v", anomalyNotice)
+	}
+	if segment, ok := anomalyNotice.trainSegmentID(); ok || segment != 0 {
+		t.Errorf("anomaly notification train segment = %d / %v, want 0 / false", segment, ok)
+	}
+	trainNotice := notify.Notifications[1]
+	if trainNotice.Number != 9 || trainNotice.Event != "segment-failed" || trainNotice.Project == nil || *trainNotice.Project != evals.DefaultProject || trainNotice.Text != "segment failed" || !slices.Equal(trainNotice.Recipients, []string{"architect-a"}) {
+		t.Errorf("train notification = %+v", trainNotice)
+	}
+	if len(trainNotice.Anomalies) != 0 || len(trainNotice.closedAnomalyIDs()) != 0 || !trainNotice.isDelayed() || trainNotice.trainTarget() != "main" || trainNotice.trainEventID() != 12 {
+		t.Errorf("train notification metadata = %+v", trainNotice)
+	}
+	if segment, ok := trainNotice.trainSegmentID(); !ok || segment != 7 {
+		t.Errorf("train notification train segment = %d / %v, want 7 / true", segment, ok)
+	}
+	maxNoticeNumber := int64(0)
+	for _, notice := range notify.Notifications {
+		if notice.Number > maxNoticeNumber {
+			maxNoticeNumber = notice.Number
+		}
+	}
+	if notify.Last == nil || *notify.Last != maxNoticeNumber || maxNoticeNumber != 9 || notify.More == nil || *notify.More {
+		t.Errorf("notifyList tail = %v / %v, want last = max notice number %d / false", notify.Last, notify.More, maxNoticeNumber)
+	}
+	if !notify.wakeEnabled() || !notify.resetRequested() || !notify.reportPeersNeeded() {
+		t.Errorf("notifyList envelope = wake %v reset %v report %v, want all true", notify.Wake, notify.Reset, notify.ReportPeersAddress)
+	}
+	empty := decodeDemoNotify(json.RawMessage(`{"notifications":[],"wake":false}`))
+	if len(empty.Notifications) != 0 || empty.Last != nil || empty.More != nil || empty.Wake || empty.Reset || empty.ReportPeersAddress {
+		t.Errorf("empty notify.events = %+v, want omitted last/more/reset/report and wake false", empty)
 	}
 	firstNotify := helperDemoLastCall(t, stub.calls, "tool", "notify.events")
 	if firstNotify.args != nil {
@@ -843,8 +894,10 @@ func TestHelperDemoRunCommands(t *testing.T) {
 		t.Errorf("recv = %q / %q", from, text)
 	}
 
+	scheduledPrompt := helperTestScheduledQueryPrompt(t)
 	cronStub := &helperDemoStub{
-		sessionName: "engineer-1-k7f2",
+		sessionName:     "engineer-1-k7f2",
+		scheduledPrompt: scheduledPrompt,
 		cronFn: func(name string, args any) json.RawMessage {
 			switch name {
 			case "CronList":
@@ -854,6 +907,9 @@ func TestHelperDemoRunCommands(t *testing.T) {
 			default:
 				return mustMarshalRaw(map[string]any{"id": "new"})
 			}
+		},
+		toolFn: func(name string, args any) json.RawMessage {
+			return json.RawMessage(`{"notifications":[],"wake":false}`)
 		},
 	}
 	cronRun := newDemoRun(cronStub)
@@ -867,11 +923,114 @@ func TestHelperDemoRunCommands(t *testing.T) {
 	}
 	createCall = helperDemoLastCall(t, cronStub.calls, "cron", "CronCreate")
 	createArgs := helperDemoArgMap(t, createCall)
-	if createArgs["cron"] != "*/10 * * * *" || createArgs["prompt"] != cronQueryPrompt {
+	if createArgs["cron"] != cronIdlePeriod || createArgs["prompt"] != scheduledPrompt {
 		t.Errorf("installCron create args = %v", createArgs)
 	}
 	if recurring, _ := createArgs["recurring"].(bool); !recurring {
 		t.Errorf("installCron recurring = %v, want true", createArgs["recurring"])
+	}
+
+	cronStub.calls = nil
+	page := cronRun.rebuildQueryCron(0)
+	if len(page.Notifications) != 0 || page.Wake {
+		t.Errorf("rebuildQueryCron idle page = %+v", page)
+	}
+	if got := helperDemoCallNames(cronStub.calls); !slices.Equal(got, []string{"cron:CronList", "cron:CronDelete", "tool:notify.events", "cron:CronCreate"}) {
+		t.Fatalf("rebuildQueryCron calls = %v", got)
+	}
+	deleteCall = helperDemoLastCall(t, cronStub.calls, "cron", "CronDelete")
+	if args := helperDemoArgMap(t, deleteCall); args["id"] != "drop" {
+		t.Errorf("rebuildQueryCron deleted %v, want drop", args)
+	}
+	createCall = helperDemoLastCall(t, cronStub.calls, "cron", "CronCreate")
+	createArgs = helperDemoArgMap(t, createCall)
+	if createArgs["cron"] != cronIdlePeriod || createArgs["prompt"] != scheduledPrompt {
+		t.Errorf("rebuildQueryCron create args = %v", createArgs)
+	}
+	if recurring, _ := createArgs["recurring"].(bool); !recurring {
+		t.Errorf("rebuildQueryCron recurring = %v, want true", createArgs["recurring"])
+	}
+
+	wakeStub := &helperDemoStub{
+		sessionName:     "engineer-1-k7f2",
+		scheduledPrompt: scheduledPrompt,
+		toolFn: func(name string, args any) json.RawMessage {
+			return json.RawMessage(`{"notifications":[],"wake":true}`)
+		},
+	}
+	wakeRun := newDemoRun(wakeStub)
+	wakePage := wakeRun.rebuildQueryCron(4)
+	if !wakePage.Wake {
+		t.Fatalf("rebuildQueryCron wake page = %+v", wakePage)
+	}
+	wakeCreate := helperDemoArgMap(t, helperDemoLastCall(t, wakeStub.calls, "cron", "CronCreate"))
+	if wakeCreate["cron"] != cronWakePeriod || wakeCreate["prompt"] != scheduledPrompt {
+		t.Errorf("wake CronCreate args = %v", wakeCreate)
+	}
+	wakeNotify := helperDemoLastCall(t, wakeStub.calls, "tool", "notify.events")
+	if args := helperDemoArgMap(t, wakeNotify); args["after"] != int64(4) {
+		t.Errorf("rebuildQueryCron(4) notify args = %v, want after=4", args)
+	}
+
+	fallbackStub := &helperDemoStub{
+		sessionName:     "engineer-1-k7f2",
+		scheduledPrompt: scheduledPrompt,
+		toolFn: func(name string, args any) json.RawMessage {
+			panic(`evals fake claude: tool notify.events failed: calling "tools/call": sending "tools/call": rejected by transport: Post "http://127.0.0.1:40700/mcp": dial tcp 127.0.0.1:40700: connect: connection refused`)
+		},
+	}
+	fallbackRun := newDemoRun(fallbackStub)
+	fallbackPage := fallbackRun.rebuildQueryCron(0)
+	if len(fallbackPage.Notifications) != 0 || fallbackPage.Last != nil {
+		t.Errorf("failed notify page = %+v, want empty", fallbackPage)
+	}
+	fallbackCreate := helperDemoArgMap(t, helperDemoLastCall(t, fallbackStub.calls, "cron", "CronCreate"))
+	if fallbackCreate["cron"] != cronIdlePeriod || fallbackCreate["prompt"] != scheduledPrompt {
+		t.Errorf("fallback CronCreate args = %v", fallbackCreate)
+	}
+	if got := helperDemoCallNames(fallbackStub.calls); !slices.Equal(got, []string{"cron:CronList", "tool:notify.events", "cron:CronCreate"}) {
+		t.Errorf("fallback calls = %v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		text string
+		want notifyFailureKind
+	}{
+		{"empty", "", notifyFailureNone},
+		{"connection refused", `calling "tools/call": Post "http://127.0.0.1:40700/mcp": dial tcp 127.0.0.1:40700: connect: connection refused`, notifyFailureUnreachable},
+		{"stopping problem", `{"type":"urn:devflow:stopping","title":"stopping","status":503}`, notifyFailureUnreachable},
+		{"taken-over problem", `{"type":"urn:devflow:taken-over","title":"taken over","status":409}`, notifyFailureTakenOver},
+		{"taken-over code", "notify.events failed with code taken-over", notifyFailureTakenOver},
+		{"other problem code", `{"type":"urn:devflow:not-registered","title":"not registered","status":403}`, notifyFailureCode},
+		{"unknown error", "unexpected tool failure", notifyFailureOther},
+	} {
+		if got := classifyNotifyError(tc.text); got != tc.want {
+			t.Errorf("classifyNotifyError(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	takenOverStub := &helperDemoStub{
+		sessionName:     "engineer-1-k7f2",
+		scheduledPrompt: scheduledPrompt,
+		toolFn: func(name string, args any) json.RawMessage {
+			panic(`evals fake claude: tool notify.events failed: {"type":"urn:devflow:taken-over","title":"taken over","status":409}`)
+		},
+	}
+	takenOverRun := newDemoRun(takenOverStub)
+	helperTestPanicContains(t, "rebuildQueryCron taken-over", "taken-over", func() { takenOverRun.rebuildQueryCron(0) })
+	if got := helperDemoCallNames(takenOverStub.calls); !slices.Equal(got, []string{"cron:CronList", "tool:notify.events"}) {
+		t.Errorf("taken-over calls = %v, want cron removed and no cron installed", got)
+	}
+	otherCodeStub := &helperDemoStub{
+		sessionName:     "engineer-1-k7f2",
+		scheduledPrompt: scheduledPrompt,
+		toolFn: func(name string, args any) json.RawMessage {
+			panic(`evals fake claude: tool notify.events failed: {"type":"urn:devflow:not-registered","title":"not registered","status":403}`)
+		},
+	}
+	otherCodeRun := newDemoRun(otherCodeStub)
+	helperTestPanicContains(t, "rebuildQueryCron other code", "not-registered", func() { otherCodeRun.rebuildQueryCron(0) })
+	if got := helperDemoCallNames(otherCodeStub.calls); !slices.Equal(got, []string{"cron:CronList", "tool:notify.events"}) {
+		t.Errorf("other code calls = %v, want no cron installed", got)
 	}
 
 	cronStub.calls = nil
@@ -910,7 +1069,8 @@ func TestHelperDemoRunCommands(t *testing.T) {
 	}
 
 	startupStub := &helperDemoStub{
-		sessionName: "engineer-1-k7f2",
+		sessionName:     "engineer-1-k7f2",
+		scheduledPrompt: scheduledPrompt,
 		inputs: []helperDemoInput{
 			{from: "user", text: "This is a new session. Follow the session start and resume steps in SKILL.md."},
 			{from: "user", text: "预授权确认"},
@@ -943,14 +1103,18 @@ func TestHelperDemoRunCommands(t *testing.T) {
 		"tool:ledger.show",
 		"tool:reconcile.list",
 		"cron:CronList",
-		"cron:CronCreate",
 		"tool:notify.events",
+		"cron:CronCreate",
 	}
 	if got := helperDemoCallNames(startupStub.calls); !slices.Equal(got, wantStartup) {
 		t.Errorf("startupNew calls = %v, want %v", got, wantStartup)
 	}
 	if notify.Last == nil || *notify.Last != 0 || len(notify.Notifications) != 0 {
 		t.Errorf("startupNew notify = %+v", notify)
+	}
+	startupCreate := helperDemoArgMap(t, helperDemoLastCall(t, startupStub.calls, "cron", "CronCreate"))
+	if startupCreate["cron"] != cronIdlePeriod || startupCreate["prompt"] != scheduledPrompt {
+		t.Errorf("startupNew CronCreate args = %v", startupCreate)
 	}
 
 	if !isScheduledPrompt(" 定时查询 devflow 通知。") || isScheduledPrompt("其他消息") || isScheduledPrompt("") {
