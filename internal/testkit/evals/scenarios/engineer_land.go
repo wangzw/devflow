@@ -19,8 +19,6 @@ const (
 	landProject = evals.DefaultProject
 	landTarget  = "main"
 
-	landCronPrompt = "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。"
-
 	landFixedDate = "2020-01-01T00:00:00Z"
 )
 
@@ -2142,7 +2140,7 @@ func landDemoResetCron(d evals.Demo) {
 	d.Cron("CronCreate", map[string]any{
 		"cron":      "*/10 * * * *",
 		"recurring": true,
-		"prompt":    landCronPrompt,
+		"prompt":    scheduledQueryPrompt(d),
 	})
 }
 

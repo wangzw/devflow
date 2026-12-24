@@ -2764,7 +2764,8 @@ func TestLandDemoRuntimeAndStartup(t *testing.T) {
 			t.Errorf("second deleted cron id = %v, want job-3", id)
 		}
 		create := landTestArgsMap(t, d.cronCalls[3].args)
-		if create["cron"] != "*/10 * * * *" || create["recurring"] != true || create["prompt"] != landCronPrompt {
+		expectedPrompt := helperTestScheduledQueryPrompt(t)
+		if create["cron"] != "*/10 * * * *" || create["recurring"] != true || create["prompt"] != expectedPrompt {
 			t.Errorf("CronCreate args = %v", create)
 		}
 	})
