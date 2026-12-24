@@ -26,6 +26,8 @@ check-skill:
 	python3 -I -m json.tool skills/devflow-workflow/assets/mcp.json >/dev/null
 	tools/check-skill-text.sh
 	tools/check-skill-text-test.sh
+	tools/check-skill-notify-subscription.sh
+	tools/check-skill-notify-subscription-test.sh
 
 check-docs:
 	tools/check-mermaid.sh docs skills
