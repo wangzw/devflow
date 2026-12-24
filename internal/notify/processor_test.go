@@ -3260,3 +3260,153 @@ func TestProcessorClearOtherFailureResetsFailure(t *testing.T) {
 		t.Fatalf("shelved rows = %+v, want none", rows)
 	}
 }
+
+// TestProcessorPublishesAfterCommittedNotification checks a normal change that
+// saves notifications calls Published once after the transaction commits and
+// the hook sees the saved rows.
+func TestProcessorPublishesAfterCommittedNotification(t *testing.T) {
+	e := newProcessorEnv(t)
+	base := e.base
+	eventAt := base.Add(-time.Hour)
+	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 12, Parent: 0, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 60, Assignee: 50, Status: ledger.EventLanded,
+	}
+	e.led.putItem(item)
+	e.led.putEvents(item.ID, ledger.EventRecord{
+		ID: 301, Item: item.ID, At: eventAt, Event: ledger.EventLanded,
+		Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+	})
+	e.led.putChange(ledger.Change{
+		Seq: 7, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: eventAt,
+		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+	})
+
+	var hookCalls int
+	var hookedNotices, hookedRecipients int
+	var hookErr error
+	observePublished(t, func() {
+		hookCalls++
+		if err := e.db.Raw("SELECT count(*) FROM notifications").Scan(&hookedNotices).Error; err != nil {
+			hookErr = err
+			return
+		}
+		if err := e.db.Raw("SELECT count(*) FROM notification_recipients").Scan(&hookedRecipients).Error; err != nil {
+			hookErr = err
+		}
+	})
+
+	m := e.newModule(e.clock)
+	p := newProcessor(m, newHandler(m))
+	m.background = []background{p}
+	t.Cleanup(m.Stop)
+	m.Start(t.Context())
+	waitProcessorFor(t, "change processed and idle", func() bool {
+		return len(processorNotices(t, e.db)) == 2 && m.Idle()
+	})
+	if hookCalls != 1 {
+		t.Fatalf("Published calls = %d, want 1", hookCalls)
+	}
+	if hookErr != nil {
+		t.Fatalf("Published observed database error: %v", hookErr)
+	}
+	if hookedNotices != 2 || hookedRecipients != 2 {
+		t.Fatalf("Published observed notices=%d recipients=%d, want 2, 2 after commit",
+			hookedNotices, hookedRecipients)
+	}
+	e.requirePosition(t, streamLedger, 7)
+}
+
+// TestProcessorPublishesSkipsNoNotificationAndZeroRecipients checks changes
+// that save nothing do not call Published.
+func TestProcessorPublishesSkipsNoNotificationAndZeroRecipients(t *testing.T) {
+	t.Run("no notification", func(t *testing.T) {
+		e := newProcessorEnv(t)
+		base := e.base
+		e.led.putChange(ledger.Change{
+			Seq: 1, At: base, Kind: ledger.ChangeItemUpdated,
+			Data: handleData(t, ledger.ItemUpdatedData{Fields: []string{"title"}}),
+		})
+		var hookCalls int
+		observePublished(t, func() { hookCalls++ })
+		m := e.newModule(e.clock)
+		p := newProcessor(m, newHandler(m))
+		m.background = []background{p}
+		t.Cleanup(m.Stop)
+		m.Start(t.Context())
+		waitProcessorFor(t, "change processed and idle", func() bool {
+			return e.positions(t)[streamLedger] == 1 && m.Idle()
+		})
+		if hookCalls != 0 {
+			t.Fatalf("Published calls without notification = %d, want 0", hookCalls)
+		}
+		if notices := processorNotices(t, e.db); len(notices) != 0 {
+			t.Fatalf("notifications = %+v, want none", notices)
+		}
+	})
+
+	t.Run("zero recipients", func(t *testing.T) {
+		e := newProcessorEnv(t)
+		base := e.base
+		eventAt := base.Add(-time.Hour)
+		e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+		item := ledger.Item{
+			ID: 12, Parent: 0, Project: 2, Kind: ledger.KindUnit,
+			Title: "No recipients", Status: ledger.EventLanded,
+		}
+		e.led.putItem(item)
+		e.led.putEvents(item.ID, ledger.EventRecord{
+			ID: 301, Item: item.ID, At: eventAt, Event: ledger.EventLanded,
+			Commit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", ChangesStatus: true,
+		})
+		e.led.putChange(ledger.Change{
+			Seq: 1, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 301, At: eventAt,
+			Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
+		})
+		var hookCalls int
+		observePublished(t, func() { hookCalls++ })
+		m := e.newModule(e.clock)
+		p := newProcessor(m, newHandler(m))
+		m.background = []background{p}
+		t.Cleanup(m.Stop)
+		m.Start(t.Context())
+		waitProcessorFor(t, "zero-recipient change processed and idle", func() bool {
+			return e.positions(t)[streamLedger] == 1 && m.Idle()
+		})
+		if hookCalls != 0 {
+			t.Fatalf("Published calls for zero recipients = %d, want 0", hookCalls)
+		}
+		if notices := processorNotices(t, e.db); len(notices) != 0 {
+			t.Fatalf("notifications = %+v, want none", notices)
+		}
+	})
+}
+
+// TestProcessorPublishesSkipsRolledBackTransaction checks a transaction that
+// saves a notification and then fails rolls back without calling Published.
+func TestProcessorPublishesSkipsRolledBackTransaction(t *testing.T) {
+	e := newProcessorEnv(t)
+	base := e.base
+	change := ledger.Change{Seq: 1, At: base, Kind: ledger.ChangeItemUpdated}
+	e.led.putChange(change)
+	var hookCalls int
+	observePublished(t, func() { hookCalls++ })
+	m := e.newModule(e.clock)
+	p := newProcessor(m, &publishThenFailHandler{m: m, err: errors.New("boom")})
+	next := nextChange{
+		key:    changeKey{stream: streamLedger, seq: change.Seq},
+		at:     change.At,
+		ledger: change,
+	}
+	if err := p.apply(t.Context(), next); err == nil {
+		t.Fatal("apply succeeded, want failure")
+	}
+	if hookCalls != 0 {
+		t.Fatalf("Published calls on rolled-back transaction = %d, want 0", hookCalls)
+	}
+	if notices := processorNotices(t, e.db); len(notices) != 0 {
+		t.Fatalf("notifications = %+v, want none", notices)
+	}
+}

@@ -238,6 +238,10 @@ var publishedHook = func() {}
 // Published notifies the module that a caller committed new notifications.
 func (m *module) Published() {
 	publishedHook()
+	if m == nil || m.wake == nil {
+		return
+	}
+	m.wake.signal()
 }
 
 // Shelved returns every shelved change in the caller's transaction, ordered by
