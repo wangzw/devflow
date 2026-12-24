@@ -629,8 +629,8 @@ func TestReadStatesDeletionAndRetention(t *testing.T) {
 	}
 
 	clk.Advance(2 * time.Hour)
-	if err := f.mod.deleteExpired(t.Context()); err != nil {
-		t.Fatalf("deleteExpired all: %v", err)
+	if deleteErr := f.mod.deleteExpired(t.Context()); deleteErr != nil {
+		t.Fatalf("deleteExpired all: %v", deleteErr)
 	}
 	got, err = f.mod.ReadStates(f.db)
 	if err != nil {
@@ -680,8 +680,8 @@ func TestReadStatesExcludesMarkerRow(t *testing.T) {
 	requireReadState(t, bySession[1], 0, 0, 1, &created, &created)
 	requireReadState(t, bySession[2], 0, 0, 0, nil, nil)
 	var markers int64
-	if err := f.db.Raw(`SELECT COUNT(*) FROM notify_reads WHERE session_id = 0 AND acked = 1 AND offered = 99`).Scan(&markers).Error; err != nil {
-		t.Fatalf("count marker: %v", err)
+	if countErr := f.db.Raw(`SELECT COUNT(*) FROM notify_reads WHERE session_id = 0 AND acked = 1 AND offered = 99`).Scan(&markers).Error; countErr != nil {
+		t.Fatalf("count marker: %v", countErr)
 	}
 	if markers != 1 {
 		t.Errorf("marker rows after ReadStates = %d, want unchanged 1", markers)
@@ -712,8 +712,8 @@ func TestReadStatesReadOnlyWithoutChangelog(t *testing.T) {
 	}
 
 	for range 2 {
-		if _, err := f.mod.ReadStates(f.db); err != nil {
-			t.Fatalf("ReadStates: %v", err)
+		if _, readErr := f.mod.ReadStates(f.db); readErr != nil {
+			t.Fatalf("ReadStates: %v", readErr)
 		}
 	}
 
