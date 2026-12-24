@@ -147,8 +147,8 @@ func TestSubscriptionTakeoverCleanupBeforeClose(t *testing.T) {
 	if records := h.mod.writtenRecords(st, trackedA); len(records) != 0 {
 		t.Errorf("closed A records = %+v, want empty", records)
 	}
-	if union := h.mod.sessionWritten(7, now); len(union) != 1 {
-		t.Errorf("union after closing A = %+v, want only B entry", union)
+	if afterClosingA := h.mod.sessionWritten(7, now); len(afterClosingA) != 1 {
+		t.Errorf("union after closing A = %+v, want only B entry", afterClosingA)
 	}
 
 	h.mod.recordWritten(st, trackedB, 3, now, now.Add(-3*time.Second))
@@ -169,8 +169,8 @@ func TestSubscriptionTakeoverCleanupBeforeClose(t *testing.T) {
 	if records := h.mod.writtenRecords(st, trackedB); len(records) != 0 {
 		t.Errorf("closed B records = %+v, want empty", records)
 	}
-	if union := h.mod.sessionWritten(7, now); len(union) != 0 {
-		t.Errorf("union after closing B = %+v, want empty", union)
+	if afterClosingB := h.mod.sessionWritten(7, now); len(afterClosingB) != 0 {
+		t.Errorf("union after closing B = %+v, want empty", afterClosingB)
 	}
 
 	h.takeover.closeChannel(t, 1)
