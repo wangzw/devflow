@@ -101,6 +101,7 @@ FULL_PACKAGE_TARGETS = {
 L2_FULL_TARGET = "check-go-l2"
 L2_FULL_PACKAGES = [
     "./internal/testkit",
+    "./internal/testkit/changelogtest",
     "./internal/testkit/l2/...",
     "./internal/testkit/sandbox",
     "./internal/testkit/dbtest",
@@ -114,6 +115,7 @@ L2_TRAIN_PACKAGE = "./internal/testkit/l2/train"
 L2_REST_TARGET = "check-go-l2-rest"
 L2_REST_PACKAGES = [
     "./internal/testkit",
+    "./internal/testkit/changelogtest",
     "./internal/testkit/l2/contract",
     "./internal/testkit/l2/notices",
     "./internal/testkit/l2/observe",
