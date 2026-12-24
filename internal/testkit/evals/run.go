@@ -627,8 +627,9 @@ func normalizeRecord(rec Record, info NormalizeInfo) Record {
 	out.Ledger = transformRawJSON(out.Ledger, transformString, transformString)
 	out.Ledger = canonicalizeRawMetricValues(out.Ledger)
 	// Whole-second user text is a rounded timestamp; an issue time equalling it
-	// depends on which wall-clock second the run happened in, so it is not a
-	// stable anchor for truncated issue times.
+	// depends on which wall-clock second the run happened in, so a pure user-text
+	// key is not a stable anchor for truncated issue times. A value that also
+	// appears in an action or result timestamp keeps its canonical time.
 	issueKnown := canonicalTimes
 	if len(coarseTimes) > 0 {
 		issueKnown = make(map[int64]time.Time, len(canonicalTimes))
@@ -719,57 +720,97 @@ func (s *canonicalIssueTimes) mapTime(at time.Time, known map[int64]time.Time) t
 
 type canonicalTimeInfo struct {
 	at             time.Time
-	minBoundary    int
+	minOrder       int
 	coarseFirst    int
 	coarseLast     int
 	toolArgActions []int
+	userCoarse     bool
+	nonUser        bool
+	truncated      bool
 }
 
-// canonicalTimeMap maps distinct record timestamps to canonical seconds in
-// timestamp order. The order never groups timestamps by their absolute
-// wall-clock second: doing so makes the canonical layout depend on which side
-// of a second boundary a recording landed on. Whole-second timestamps written
-// in user messages are ordered after earlier actions in the same coarse second
-// so truncated text does not move across the actions it follows.
+var (
+	timestampFieldBeforeRE = regexp.MustCompile(`\\*"([^"\\]+)\\*"\s*:\s*\\*"$`)
+	nonTruncatedTimeFields = map[string]bool{
+		"commit_at":   true,
+		"observed_at": true,
+		"accepted_at": true,
+		"landed_at":   true,
+		"traced_at":   true,
+	}
+)
+
+func isTruncatedFieldValue(s string, start int) bool {
+	prefix := s[:start]
+	if len(prefix) > 200 {
+		prefix = prefix[len(prefix)-200:]
+	}
+	match := timestampFieldBeforeRE.FindStringSubmatch(prefix)
+	if match == nil {
+		return false
+	}
+	return !nonTruncatedTimeFields[match[1]]
+}
+
+// canonicalTimeMap maps distinct record timestamps to canonical times while
+// preserving their raw order. Timestamps are never grouped by absolute
+// wall-clock second. Whole-second timestamps written in user messages anchor
+// tool argument timestamps from the actions between their first and last
+// occurrence: the raw span from the anchor through the last related tool
+// argument shares the anchor's canonical second as subsecond offsets, so
+// truncation comparisons survive without reordering intermediate timestamps
+// and without folding earlier unrelated actions into the text group.
 //
-// A whole-second user timestamp has only second precision. Timestamps in tool
-// arguments from actions between the first and last occurrence of that user
-// timestamp and inside the following second share its canonical second as
-// subsecond offsets, preserving truncation comparisons without folding
-// unrelated actions into the user text group. All other timestamps keep one
-// canonical second per distinct value in sorted order.
+// A truncated whole-second timestamp derived from service output can share a
+// raw second with precise timestamps; its position in that second follows
+// record occurrence order rather than the fractional tail, while precise
+// timestamps keep their raw order. Pure user-text keys are reported so
+// truncated issue times do not anchor to rounded text that has no non-user
+// appearance.
 func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int64]bool) {
 	infos := map[int64]*canonicalTimeInfo{}
-	infoFor := func(t time.Time) *canonicalTimeInfo {
+	nextOrder := 0
+	takeOrder := func() int {
+		order := nextOrder
+		nextOrder++
+		return order
+	}
+	infoFor := func(t time.Time, order int) *canonicalTimeInfo {
 		u := t.UTC()
 		key := u.UnixNano()
 		info, ok := infos[key]
 		if !ok {
-			info = &canonicalTimeInfo{at: u, minBoundary: -1, coarseFirst: -1, coarseLast: -1}
+			info = &canonicalTimeInfo{at: u, minOrder: order, coarseFirst: -1, coarseLast: -1}
 			infos[key] = info
+		} else if order < info.minOrder {
+			info.minOrder = order
 		}
 		return info
 	}
-	addBoundary := func(t time.Time, actionIndex int) {
+	addBoundary := func(t time.Time) {
 		if t.IsZero() {
 			return
 		}
-		info := infoFor(t)
-		if actionIndex >= 0 && (info.minBoundary < 0 || actionIndex < info.minBoundary) {
-			info.minBoundary = actionIndex
+		info := infoFor(t, takeOrder())
+		info.nonUser = true
+		if info.at.Nanosecond() == 0 {
+			info.truncated = true
 		}
 	}
 	addString := func(s string, actionIndex int, argsOfTool, userMessage bool) {
-		for _, match := range embeddedTimeRE.FindAllString(s, -1) {
-			parsed, ok := parseTimeString(match)
+		for _, loc := range embeddedTimeRE.FindAllStringIndex(s, -1) {
+			parsed, ok := parseTimeString(s[loc[0]:loc[1]])
 			if !ok {
 				continue
 			}
-			info := infoFor(parsed)
+			info := infoFor(parsed, takeOrder())
 			if argsOfTool && actionIndex >= 0 {
 				info.toolArgActions = append(info.toolArgActions, actionIndex)
 			}
-			if userMessage && actionIndex >= 0 && parsed.Nanosecond() == 0 {
+			if !userMessage {
+				info.nonUser = true
+			} else if parsed.Nanosecond() == 0 && actionIndex >= 0 {
+				info.userCoarse = true
 				if info.coarseFirst < 0 || actionIndex < info.coarseFirst {
 					info.coarseFirst = actionIndex
 				}
@@ -777,16 +818,22 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 					info.coarseLast = actionIndex
 				}
 			}
-		}
-		for _, match := range gitDateRE.FindAllString(s, -1) {
-			if parsed, err := time.Parse(gitDateLayout, match); err == nil {
-				infoFor(parsed)
+			if !userMessage && parsed.Nanosecond() == 0 && isTruncatedFieldValue(s, loc[0]) {
+				info.truncated = true
 			}
+		}
+		for _, loc := range gitDateRE.FindAllStringIndex(s, -1) {
+			parsed, err := time.Parse(gitDateLayout, s[loc[0]:loc[1]])
+			if err != nil {
+				continue
+			}
+			info := infoFor(parsed, takeOrder())
+			info.nonUser = true
 		}
 	}
 	for i, a := range rec.Actions {
-		addBoundary(a.Start, i)
-		addBoundary(a.End, i)
+		addBoundary(a.Start)
+		addBoundary(a.End)
 		addString(a.Name, i, false, false)
 		if len(a.Args) > 0 {
 			addString(string(a.Args), i, a.Kind == KindTool, a.Kind == KindUser)
@@ -831,49 +878,45 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
 
-	type orderedKey struct {
-		key   int64
-		order int64
-		tie   int
-	}
-	ordered := make([]orderedKey, 0, len(keys))
-	for _, key := range keys {
-		info := infos[key]
-		order, tie := key, 0
-		if info.coarseFirst >= 0 {
-			limit := info.at.Add(time.Second).UnixNano()
-			var maxPrior int64
-			found := false
-			for _, other := range keys {
-				if other <= key || other >= limit {
-					continue
+	ordered := append([]int64(nil), keys...)
+	for i := 0; i < len(ordered); {
+		second := infos[ordered[i]].at.Truncate(time.Second)
+		j := i
+		for j < len(ordered) && infos[ordered[j]].at.Truncate(time.Second).Equal(second) {
+			j++
+		}
+		if j-i > 1 {
+			first := ordered[i]
+			info := infos[first]
+			if info.at.Equal(second) && info.truncated && !info.userCoarse {
+				precise := append([]int64(nil), ordered[i+1:j]...)
+				bestGap, bestViolations := 0, -1
+				for gap := 0; gap <= len(precise); gap++ {
+					violations := 0
+					for index, key := range precise {
+						if index < gap {
+							if infos[key].minOrder > info.minOrder {
+								violations++
+							}
+						} else if infos[key].minOrder < info.minOrder {
+							violations++
+						}
+					}
+					if bestViolations < 0 || violations < bestViolations {
+						bestGap, bestViolations = gap, violations
+					}
 				}
-				otherInfo := infos[other]
-				if otherInfo.minBoundary < 0 || otherInfo.minBoundary >= info.coarseFirst {
-					continue
-				}
-				if !found || other > maxPrior {
-					maxPrior = other
-					found = true
-				}
+				reordered := make([]int64, 0, j-i)
+				reordered = append(reordered, precise[:bestGap]...)
+				reordered = append(reordered, first)
+				reordered = append(reordered, precise[bestGap:]...)
+				copy(ordered[i:j], reordered)
 			}
-			if found && maxPrior > key {
-				order, tie = maxPrior, 1
-			}
 		}
-		ordered = append(ordered, orderedKey{key: key, order: order, tie: tie})
+		i = j
 	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].order != ordered[j].order {
-			return ordered[i].order < ordered[j].order
-		}
-		if ordered[i].tie != ordered[j].tie {
-			return ordered[i].tie < ordered[j].tie
-		}
-		return ordered[i].key < ordered[j].key
-	})
 
-	groupAnchor := map[int64]int64{}
+	maxMember := map[int64]int64{}
 	for _, key := range keys {
 		info := infos[key]
 		if info.coarseFirst < 0 || info.coarseLast < info.coarseFirst {
@@ -885,34 +928,33 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 				continue
 			}
 			if actionInRange(infos[other].toolArgActions, info.coarseFirst, info.coarseLast) {
-				groupAnchor[other] = key
+				if current, ok := maxMember[key]; !ok || other > current {
+					maxMember[key] = other
+				}
 			}
 		}
 	}
 
-	handled := map[int64]bool{}
+	assigned := map[int64]bool{}
 	groups := make([][]int64, 0, len(keys))
-	for _, entry := range ordered {
-		key := entry.key
-		if handled[key] {
-			continue
-		}
-		if anchor, ok := groupAnchor[key]; ok && anchor != key {
+	for _, key := range ordered {
+		if assigned[key] {
 			continue
 		}
 		group := []int64{key}
-		handled[key] = true
-		if infos[key].coarseFirst >= 0 {
-			var members []int64
-			for other, anchor := range groupAnchor {
-				if anchor == key && !handled[other] {
-					members = append(members, other)
+		assigned[key] = true
+		if endRaw, ok := maxMember[key]; ok {
+			for _, other := range ordered {
+				if other == key {
+					continue
 				}
-			}
-			sort.Slice(members, func(i, j int) bool { return members[i] < members[j] })
-			for _, member := range members {
-				handled[member] = true
-				group = append(group, member)
+				if other < key || other > endRaw {
+					continue
+				}
+				if !assigned[other] {
+					assigned[other] = true
+					group = append(group, other)
+				}
 			}
 		}
 		groups = append(groups, group)
@@ -921,7 +963,7 @@ func canonicalTimeMap(rec Record, base time.Time) (map[int64]time.Time, map[int6
 	mapped := make(map[int64]time.Time, len(keys))
 	coarse := make(map[int64]bool, len(keys))
 	for key, info := range infos {
-		if info.coarseFirst >= 0 {
+		if info.userCoarse && !info.nonUser {
 			coarse[key] = true
 		}
 	}
