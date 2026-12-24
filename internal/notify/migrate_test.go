@@ -404,3 +404,197 @@ func TestNotifyMigrateRunsAfterExternalMigrationsInDrive(t *testing.T) {
 		t.Fatalf("Drive: %v", err)
 	}
 }
+
+func readTrainPosition(t *testing.T, db *gorm.DB) (int64, bool) {
+	t.Helper()
+	var rows []struct {
+		Seq int64 `gorm:"column:seq"`
+	}
+	if err := db.Raw("SELECT seq FROM notify_positions WHERE stream = ?", streamTrain).Scan(&rows).Error; err != nil {
+		t.Fatalf("read train position: %v", err)
+	}
+	if len(rows) == 0 {
+		return 0, false
+	}
+	return rows[0].Seq, true
+}
+
+func countNotifications(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+	var count int64
+	if err := db.Raw("SELECT count(*) FROM notifications").Scan(&count).Error; err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	return count
+}
+
+func TestModuleMigrateTrainWritesLatestPosition(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	fm := &fakeTrainManager{}
+	fm.setBounds(1, 12)
+	ext := &migrateExternal{}
+	m := &module{db: db, external: ext, train: fm}
+
+	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if seq, ok := readTrainPosition(t, db); !ok || seq != 12 {
+		t.Fatalf("train position = %d (present %v), want 12", seq, ok)
+	}
+	boundsCalls := fm.boundsSnapshot()
+	if len(boundsCalls) != 1 {
+		t.Fatalf("SourceBounds calls = %d, want 1", len(boundsCalls))
+	}
+	if boundsCalls[0] == nil || boundsCalls[0] == db {
+		t.Errorf("SourceBounds handle = %p, want the migration transaction", boundsCalls[0])
+	}
+	if got := countNotifications(t, db); got != 0 {
+		t.Errorf("notifications after Migrate = %d, want 0", got)
+	}
+	if queries := fm.eventsQueries(); len(queries) != 0 {
+		t.Errorf("SourceEvents calls after Migrate = %d, want 0", len(queries))
+	}
+	if got := fm.subscribeCount(); got != 0 {
+		t.Errorf("Subscribe calls after Migrate = %d, want 0", got)
+	}
+	if fm.startCount() != 0 || fm.stopCount() != 0 || fm.resolveCount() != 0 {
+		t.Errorf("train manager lifecycle calls after Migrate = start %d stop %d resolve %d, want 0",
+			fm.startCount(), fm.stopCount(), fm.resolveCount())
+	}
+
+	fm.setBounds(1, 20)
+	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	if seq, ok := readTrainPosition(t, db); !ok || seq != 12 {
+		t.Errorf("train position after second Migrate = %d (present %v), want 12", seq, ok)
+	}
+	if got := len(fm.boundsSnapshot()); got != 1 {
+		t.Errorf("SourceBounds calls after second Migrate = %d, want 1", got)
+	}
+}
+
+func TestModuleMigrateTrainKeepsExistingPosition(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
+	execSQL(t, db, "INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", streamTrain, 4)
+	fm := &fakeTrainManager{}
+	fm.setBounds(1, 12)
+	m := &module{db: db, external: &migrateExternal{}, train: fm}
+
+	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if seq, ok := readTrainPosition(t, db); !ok || seq != 4 {
+		t.Fatalf("train position = %d (present %v), want 4", seq, ok)
+	}
+	if got := len(fm.boundsSnapshot()); got != 0 {
+		t.Errorf("SourceBounds calls with existing position = %d, want 0", got)
+	}
+}
+
+func TestModuleMigrateTrainEmptyTableWritesZero(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
+	fm := &fakeTrainManager{}
+	fm.setBounds(1, 0)
+	m := &module{db: db, external: &migrateExternal{}, train: fm}
+
+	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if seq, ok := readTrainPosition(t, db); !ok || seq != 0 {
+		t.Fatalf("train position = %d (present %v), want 0 written", seq, ok)
+	}
+}
+
+func TestModuleMigrateTrainDisabledSkips(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
+	execSQL(t, db, "INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", streamLedger, 42)
+	m := &module{db: db, external: &migrateExternal{}}
+	before := dbtest.Dump(t, db)
+
+	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if _, ok := readTrainPosition(t, db); ok {
+		t.Fatal("train position row created while train is disabled")
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Errorf("database changed while train is disabled\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	execSQL(t, db, "INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", streamTrain, 7)
+	before = dbtest.Dump(t, db)
+	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	if seq, ok := readTrainPosition(t, db); !ok || seq != 7 {
+		t.Fatalf("train position = %d (present %v), want existing 7 kept", seq, ok)
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Errorf("database changed while train is disabled with existing row\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestModuleMigrateTrainBoundsErrorRollsBack(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
+	failure := errors.New("train bounds failed")
+	fm := &fakeTrainManager{}
+	fm.setBoundsErr(failure)
+	m := &module{db: db, external: &migrateExternal{}, train: fm}
+	before := dbtest.Dump(t, db)
+
+	err := Module(Options{}).Migrate(t.Context(), nil, m)
+	if !errors.Is(err, failure) {
+		t.Fatalf("Migrate error = %v, want %v", err, failure)
+	}
+	if _, ok := readTrainPosition(t, db); ok {
+		t.Fatal("train position row written after SourceBounds error")
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Errorf("database changed after SourceBounds error\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestModuleMigrateTrainWriteErrorRollsBack(t *testing.T) {
+	t.Parallel()
+	fault := dbtest.NewWriteFault()
+	faultModule := core.Module{
+		Name:      "test-notify-train-migrate-fault",
+		Resources: []any{fault.Plugin()},
+	}
+	db := dbtest.Open(t, Module(Options{}), faultModule)
+	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
+	fm := &fakeTrainManager{}
+	fm.setBounds(1, 12)
+	m := &module{db: db, external: &migrateExternal{}, train: fm}
+	before := dbtest.Dump(t, db)
+
+	fault.Arm(1)
+	err := Module(Options{}).Migrate(t.Context(), nil, m)
+	fault.Arm(0)
+	if !errors.Is(err, dbtest.ErrInjected) {
+		t.Fatalf("Migrate error = %v, want %v", err, dbtest.ErrInjected)
+	}
+	if _, ok := readTrainPosition(t, db); ok {
+		t.Fatal("train position row written after write failure")
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Errorf("database changed after write failure\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
+		t.Fatalf("Migrate retry: %v", err)
+	}
+	if seq, ok := readTrainPosition(t, db); !ok || seq != 12 {
+		t.Fatalf("train position after retry = %d (present %v), want 12", seq, ok)
+	}
+}

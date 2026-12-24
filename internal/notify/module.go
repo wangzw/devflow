@@ -82,7 +82,10 @@ func Module(o Options) core.Module {
 			if !ok || m == nil {
 				return fmt.Errorf("notify: Migrate received %T, want a notify module", instance)
 			}
-			return m.migrate(ctx)
+			if err := m.migrate(ctx); err != nil {
+				return err
+			}
+			return m.migratePositions(ctx)
 		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {
 			m, ok := instance.(*module)
