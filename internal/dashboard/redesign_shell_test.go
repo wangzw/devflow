@@ -44,7 +44,7 @@ func TestRedesignShell(t *testing.T) {
 		if err := chromedp.Listen(ctx, requests.handle); err != nil {
 			t.Fatalf("listening for page requests: %v", err)
 		}
-		if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/redesign/")); err != nil {
+		if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
 			t.Fatalf("failed to open redesign shell: %v", err)
 		}
 		waitAppCondition(t, ctx, `(() => {
@@ -122,7 +122,7 @@ func TestRedesignShell(t *testing.T) {
 		t.Parallel()
 		initial := time.UnixMilli(1_765_000_000_000)
 		base, loads := serveRedesignFailingStartup(t, "/redesign/app.js")
-		ctx := openRedesignTestPage(t, base, "/redesign/", installAppClock(initial))
+		ctx := openRedesignTestPage(t, base, "/", installAppClock(initial))
 		loads.Wait(t, 2)
 		assertRedesignIncomplete(t, ctx)
 		if stored := redesignStoredReloadAt(t, ctx); stored != strconv.FormatInt(initial.UnixMilli(), 10) {
@@ -152,7 +152,7 @@ func TestRedesignShell(t *testing.T) {
 		initial := time.UnixMilli(1_765_000_000_000)
 		recent := initial.Add(-10 * time.Second)
 		base, loads := serveRedesignFailingStartup(t, "/redesign/app.js")
-		ctx := openRedesignTestPage(t, base, "/redesign/",
+		ctx := openRedesignTestPage(t, base, "/",
 			installAppClock(initial),
 			redesignSeedReloadOnce(t, recent),
 		)
@@ -185,7 +185,7 @@ func TestRedesignShell(t *testing.T) {
 		initial := time.UnixMilli(1_765_000_000_000)
 		future := initial.Add(10 * time.Minute)
 		base, loads := serveRedesignFailingStartup(t, "/redesign/app.js")
-		ctx := openRedesignTestPage(t, base, "/redesign/",
+		ctx := openRedesignTestPage(t, base, "/",
 			installAppClock(initial),
 			redesignSeedReloadOnce(t, future),
 		)
@@ -206,7 +206,7 @@ func TestRedesignShell(t *testing.T) {
 	t.Run("startup failure without session storage", func(t *testing.T) {
 		t.Parallel()
 		base, loads := serveRedesignFailingStartup(t, "/redesign/app.js")
-		ctx := openRedesignTestPage(t, base, "/redesign/",
+		ctx := openRedesignTestPage(t, base, "/",
 			installAppClock(time.UnixMilli(1_765_000_000_000)),
 			disableAppSessionStorage(),
 		)
@@ -222,7 +222,7 @@ func TestRedesignShell(t *testing.T) {
 		t.Parallel()
 		initial := time.UnixMilli(1_765_000_000_000)
 		base, loads := serveRedesignFailingStartup(t, "/shared/i18n.js")
-		ctx := openRedesignTestPage(t, base, "/redesign/", installAppClock(initial))
+		ctx := openRedesignTestPage(t, base, "/", installAppClock(initial))
 		loads.Wait(t, 2)
 		assertRedesignIncomplete(t, ctx)
 		if got := evalValue[string](t, ctx, `document.documentElement.lang`); got != "en" {
@@ -317,7 +317,7 @@ func serveRedesignFailingStartup(t *testing.T, blocked string) (string, *redesig
 	t.Helper()
 	loads := newRedesignShellLoads()
 	base := serveRedesignTestPage(t, func(r *http.Request, w http.ResponseWriter) bool {
-		if r.URL.Path == "/redesign/" {
+		if r.URL.Path == "/" {
 			loads.Inc()
 		}
 		if r.URL.Path == blocked {
@@ -338,9 +338,6 @@ func serveRedesignTestPage(t *testing.T, override func(*http.Request, http.Respo
 	engine.HandleMethodNotAllowed = true
 	engine.GET("/*path", func(c *gin.Context) {
 		if override != nil && override(c.Request, c.Writer) {
-			return
-		}
-		if serveRedesignPage(c.Writer, c.Request) {
 			return
 		}
 		files.ServeHTTP(c.Writer, c.Request)

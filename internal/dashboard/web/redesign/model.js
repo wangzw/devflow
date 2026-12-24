@@ -52,6 +52,8 @@ export const ANOMALY_KIND_NAMES = {
   "wait-conflict-ended": "waiting for a conflicting item that has ended",
   "wait-load-idle": "waiting for machine load with nothing in progress",
   "wait-overdue": "waiting longer than the time limit",
+  "long-dependency-chain": "long start-dependency chain",
+  "size-drift": "unit size drifted from plan",
 };
 
 // Most time strings of a refresh round repeat the previous round's, so their

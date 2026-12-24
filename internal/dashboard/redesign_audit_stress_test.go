@@ -599,7 +599,7 @@ func advanceRedesignAuditStress(t *testing.T, ctx context.Context, requests *red
 // budget is TestRedesignAuditStressPerf's, which make perf runs.
 func TestRedesignAuditStress(t *testing.T) {
 	raw := redesignAuditStressFixture(t)
-	ctx, requests := openRedesignAuditStressPage(t, raw, "/redesign/?view=audit", "en-US")
+	ctx, requests := openRedesignAuditStressPage(t, raw, "/?view=audit", "en-US")
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
 		t.Fatalf("setting 1440px viewport: %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/chromedp"
 	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	collectormetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
@@ -622,12 +623,17 @@ func replayPageReadOnlySnapshotOf(t *testing.T, h *testkit.Harness, s *testkit.F
 	}
 }
 
+const replayPageDashboardLink = `#views a[data-focus-key="nav:replay"]`
+
 // TestReplayPageEntryStatesAndAddress covers REQ-replay-019 and REQ-replay-020:
 // empty and unknown states, entry and back links, address retention over
 // refresh, project and quick range selection, and the 31-day rejection.
 func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 	h := replayPageHarness(t)
 	ctx := replayPageBrowser(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+		t.Fatalf("replay page: setting viewport: %v", err)
+	}
 
 	pageNavigate(t, ctx, h.URL()+"/replay/")
 	pageWaitStatus(t, ctx, 10*time.Second, "no-projects")
@@ -671,17 +677,17 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 
 	pageNavigate(t, ctx, h.URL()+"/?project=example%2Fapp")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
-	if got := replayPageAttr(t, ctx, "#replay-link", "href"); got != "/replay/?project=example%2Fapp" {
+	if got := replayPageAttr(t, ctx, replayPageDashboardLink, "href"); got != "/replay/?project=example%2Fapp" {
 		t.Errorf("top replay link = %q, want /replay/?project=example%%2Fapp", got)
 	}
-	if got := pageEval[int](t, ctx, `document.querySelectorAll("nav#projects a.replay-link[data-project]").length`); got != 0 {
+	if got := pageEval[int](t, ctx, `document.querySelectorAll('nav#projects a[href^="/replay/"]').length`); got != 0 {
 		t.Errorf("project navigation replay links = %d, want 0", got)
 	}
 	if got := pageEval[int](t, ctx, `Array.from(document.querySelectorAll("a")).filter((link) => (link.textContent || "").trim() === "Replay").length`); got != 1 {
 		t.Errorf("page Replay links = %d, want only the single header link", got)
 	}
 
-	pageClickSelector(t, ctx, "#replay-link")
+	pageClickSelector(t, ctx, replayPageDashboardLink)
 	pageWait(t, ctx, 10*time.Second, "replay page after entry click", `window.location.pathname === "/replay/" && document.getElementById("status")?.dataset.state === "ok"`)
 	if got := replayPageValue(t, ctx, "#replay-project"); got != dataApp {
 		t.Errorf("project after entry click = %q, want %q", got, dataApp)
@@ -695,11 +701,11 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 
 	pageClickSelector(t, ctx, "#back-link")
 	pageWait(t, ctx, 10*time.Second, "dashboard after back click", `window.location.pathname === "/" && window.location.search === "?project=example%2Fapp" && document.getElementById("status")?.dataset.state === "ok"`)
-	if got := pageEval[string](t, ctx, `document.querySelector('nav#projects a[href="/?project=example%2Fapp"]')?.getAttribute("aria-current") || ""`); got != "page" {
+	if got := pageEval[string](t, ctx, `document.querySelector('nav#projects a[href="./?project=example%2Fapp"]')?.getAttribute("aria-current") || ""`); got != "page" {
 		t.Errorf("dashboard selected project aria-current = %q, want page", got)
 	}
 
-	pageClickSelector(t, ctx, "#replay-link")
+	pageClickSelector(t, ctx, replayPageDashboardLink)
 	pageWait(t, ctx, 10*time.Second, "replay page again", `window.location.pathname === "/replay/" && document.getElementById("status")?.dataset.state === "ok"`)
 
 	replayPageSetValue(t, ctx, "#replay-project", dataWeb)

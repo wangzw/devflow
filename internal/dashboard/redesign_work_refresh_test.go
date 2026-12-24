@@ -41,7 +41,7 @@ const redesignWorkControllerHelpers = `
       timers: window,
       storage: { getItem() { return null; }, setItem() {} },
       history: { pushState() {}, replaceState() {} },
-      location: { search: search, pathname: "/redesign/", href: "http://local/redesign/" + search },
+      location: { search: search, pathname: "/", href: "http://local/" + search },
     });
     harness.dashboardCalls = () => calls.filter((url) => url === "/api/v1/dashboard" || url.startsWith("/api/v1/dashboard?")).length;
     harness.advance = async (ms) => {

@@ -17,7 +17,7 @@ type redesignStatsCheckResult struct {
 	Checks   int      `json:"checks"`
 }
 
-// openRedesignStatsTestPage serves the real /redesign/ shell with its CSP
+// openRedesignStatsTestPage serves the real entry document with its CSP
 // headers, but replaces boot.js so the module test can build the Stats view
 // without starting the dashboard controller.
 func openRedesignStatsTestPage(t *testing.T) context.Context {
@@ -37,7 +37,7 @@ func openRedesignStatsTestPage(t *testing.T) context.Context {
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
 		t.Fatalf("setting Stats test viewport: %v", err)
 	}
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/redesign/")); err != nil {
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
 		t.Fatalf("failed to open redesign page for Stats test: %v", err)
 	}
 	waitAppCondition(t, ctx, `(() => {

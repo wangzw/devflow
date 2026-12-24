@@ -1,11 +1,8 @@
 package dashboard
 
 import (
-	"fmt"
 	"net/http"
-	"net/url"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +13,6 @@ import (
 
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
-	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
 func telemetryHarness(t *testing.T) *testkit.Harness {
@@ -477,136 +473,4 @@ func TestDataTelemetryRenameAndCrossProject(t *testing.T) {
 			t.Fatalf("engineer-cross-on app assignee units = %v, want [%d]", got, appAssignedUnit)
 		}
 	})
-}
-
-// TestPageTelemetryMarker covers REQ-dashboard-022 in the browser: a session
-// with telemetry switched off shows the marker after ten minutes without an
-// anomaly, and the marker disappears after it re-registers and exports.
-func TestPageTelemetryMarker(t *testing.T) {
-	h := telemetryHarness(t)
-	start := h.Clock().Now()
-
-	engineer1 := h.Session(dataApp, "engineer-page-on")
-	engineer2 := h.Session(dataApp, "engineer-page-off")
-	h.Settle()
-	unit := pageCreateUnit(t, engineer1, "page telemetry unit")
-	pageRecordEvents(t, engineer1, "dispatched", []int64{unit}, map[string]any{"assignee": "engineer-page-on"})
-	pageRecordEvents(t, engineer1, "started", []int64{unit}, nil)
-	h.Settle()
-
-	telemetryAdvanceTo(t, h, start.Add(time.Second))
-	firstReceivedAt := h.Clock().Now()
-	telemetrySend(t, engineer1, firstReceivedAt.Add(-time.Second), 1)
-	telemetryFlush(t, h)
-	telemetryAdvanceTo(t, h, start.Add(10*time.Minute))
-
-	ctx := browser.New(t, browser.WithManualTimers())
-	pageSetBrowserTimezone(t, ctx, pageBrowserTimezone)
-	pageNavigate(t, ctx, h.URL()+"/?project="+url.QueryEscape(dataApp))
-	pageWaitStatus(t, ctx, 10*time.Second, "ok")
-
-	offSelector := `#sessions article.item.session[data-name="engineer-page-off"]`
-	onSelector := `#sessions article.item.session[data-name="engineer-page-on"]`
-	healthyDetails := `#sessions details[data-key="sessions-healthy"]`
-	pageWait(t, ctx, 10*time.Second, "flagged session and healthy grouping", `(() => {
-		const flagged = document.querySelector('#sessions .sessions-flagged article.session-card[data-name="engineer-page-off"]');
-		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
-		const healthy = document.querySelector('#sessions .sessions-healthy-grid article.session-card[data-name="engineer-page-on"]');
-		return Boolean(flagged && flagged.checkVisibility() && details && !details.open &&
-			healthy && !healthy.checkVisibility() &&
-			document.querySelector('#overview [data-overview-key="sessions-flagged"] .overview-count')?.textContent === '1');
-	})()`)
-	if got := pageEval[string](t, ctx, fmt.Sprintf(`document.querySelector(%s).getAttribute("data-session-health") || ""`, pageJS(offSelector))); got != "flagged" {
-		t.Errorf("engineer-page-off session health = %q, want flagged", got)
-	}
-	if got := strings.TrimSpace(pageText(t, ctx, healthyDetails+" > summary")); got != "Healthy sessions (1)" {
-		t.Errorf("healthy sessions summary = %q, want Healthy sessions (1)", got)
-	}
-	if got := pageEval[string](t, ctx, fmt.Sprintf(`document.querySelector(%s).dataset.focusKey || ""`, pageJS(healthyDetails+" > summary"))); got != "sessions-healthy" {
-		t.Errorf("healthy sessions summary focus key = %q, want sessions-healthy", got)
-	}
-	pageWaitTextContains(t, ctx, 10*time.Second, "missing telemetry marker", offSelector, "No telemetry received")
-	if got := strings.TrimSpace(pageText(t, ctx, offSelector+" .no-telemetry")); got != "No telemetry received" {
-		t.Errorf("no telemetry marker = %q, want %q", got, "No telemetry received")
-	}
-	if !pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
-		const marker = document.querySelector(%s);
-		return Boolean(marker && marker.checkVisibility());
-	})()`, pageJS(offSelector+" .no-telemetry"))) {
-		t.Error("flagged session No telemetry received marker should be visible")
-	}
-	offText := pageText(t, ctx, offSelector)
-	for _, want := range []string{
-		"owner of 0", "assignee of 0", "Waiting", "Last recorded", "Never", "Name registered",
-	} {
-		if !strings.Contains(offText, want) {
-			t.Errorf("engineer-page-off session should contain %q: %q", want, offText)
-		}
-	}
-	if n := pageEval[int](t, ctx, fmt.Sprintf(`document.querySelectorAll(%s).length`, pageJS(onSelector+" .no-telemetry"))); n != 0 {
-		t.Errorf("engineer-page-on has %d no-telemetry markers, want 0", n)
-	}
-	if !pageEval[bool](t, ctx, `(() => {
-		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
-		const summary = details ? details.querySelector(':scope > summary') : null;
-		if (!details || !summary) return false;
-		summary.click();
-		return details.open;
-	})()`) {
-		t.Fatal("healthy sessions details did not expand")
-	}
-	pageWait(t, ctx, 10*time.Second, "healthy session visible after expansion", `(() => {
-		const healthy = document.querySelector('#sessions .sessions-healthy-grid article.session-card[data-name="engineer-page-on"]');
-		const flagged = document.querySelector('#sessions article[data-name="engineer-page-off"]');
-		return Boolean(healthy && healthy.checkVisibility() && flagged && flagged.checkVisibility() &&
-			document.querySelector('#sessions article[data-name="engineer-page-off"] .no-telemetry')?.checkVisibility());
-	})()`)
-	if got := pageEval[string](t, ctx, fmt.Sprintf(`document.querySelector(%s).getAttribute("data-session-health") || ""`, pageJS(onSelector))); got != "healthy" {
-		t.Errorf("engineer-page-on session health = %q, want healthy", got)
-	}
-	onText := pageText(t, ctx, onSelector)
-	onRecorded := pageLocalTime(t, start, pageBrowserTimezone)
-	for _, want := range []string{"owner of 1", "assignee of 1", "Last recorded", onRecorded} {
-		if !strings.Contains(onText, want) {
-			t.Errorf("engineer-page-on session should contain %q: %q", want, onText)
-		}
-	}
-	pageWaitTextContains(t, ctx, 10*time.Second, "telemetry unit", fmt.Sprintf(`#units article.unit-card[data-id="%d"]`, unit), "page telemetry unit")
-	if n := pageEval[int](t, ctx, `document.querySelectorAll("#anomalies article.anomaly").length`); n != 0 {
-		t.Errorf("anomalies = %d, want none for missing telemetry", n)
-	}
-
-	engineer2.Exit()
-	recoveryAt := h.Clock().Now()
-	engineer2b := h.Session(dataApp, "engineer-page-off")
-	h.Settle()
-	telemetryAdvanceTo(t, h, recoveryAt.Add(time.Second))
-	recoveryReceivedAt := h.Clock().Now()
-	telemetrySend(t, engineer2b, recoveryReceivedAt.Add(-time.Second), 2)
-	telemetryFlush(t, h)
-	telemetryAdvanceTo(t, h, recoveryAt.Add(10*time.Minute+time.Second))
-
-	if err := browser.Advance(ctx, 5*time.Second); err != nil {
-		t.Fatalf("advancing page timers: %v", err)
-	}
-	pageWait(t, ctx, 10*time.Second, "missing telemetry marker removed",
-		fmt.Sprintf(`document.querySelectorAll(%s).length === 0`, pageJS(offSelector+" .no-telemetry")))
-	pageWaitTextContains(t, ctx, 10*time.Second, "restored session remains", offSelector, "engineer-page-off")
-	pageWait(t, ctx, 10*time.Second, "recovered healthy sessions grouping", `(() => {
-		const details = document.querySelector('#sessions details[data-key="sessions-healthy"]');
-		const summary = details ? details.querySelector(':scope > summary') : null;
-		const names = Array.from(document.querySelectorAll('#sessions .sessions-healthy-grid article.session-card'))
-			.map((card) => card.dataset.name || "");
-		const off = document.querySelector('#sessions article[data-name="engineer-page-off"]');
-		const note = document.querySelector('#sessions .sessions-healthy-note');
-		return Boolean(!document.querySelector('#sessions .sessions-flagged') &&
-			details && details.open && summary && summary.textContent === 'Healthy sessions (2)' &&
-			names.join('|') === 'engineer-page-off|engineer-page-on' &&
-			off && off.checkVisibility() && note && note.checkVisibility() &&
-			note.textContent === 'No sessions need attention.' &&
-			document.querySelector('#overview [data-overview-key="sessions-flagged"] .overview-count')?.textContent === '0');
-	})()`)
-	if n := pageEval[int](t, ctx, `document.querySelectorAll("#anomalies article.anomaly").length`); n != 0 {
-		t.Errorf("anomalies after recovery = %d, want none", n)
-	}
 }

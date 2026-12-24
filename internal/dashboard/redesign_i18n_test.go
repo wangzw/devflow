@@ -400,6 +400,17 @@ func TestRedesignI18n(t *testing.T) {
 			for (const kind of Object.keys(mod.ANOMALY_KIND_NAMES)) {
 				anomalyZh[kind] = i18n.t(mod.anomalyKindName(kind));
 			}
+			const auditSource = await (await fetch("/redesign/views/audit.js")).text();
+			const actionsBlock = auditSource.slice(
+				auditSource.indexOf("const ANOMALY_KIND_ACTIONS = {"),
+				auditSource.indexOf("\n};", auditSource.indexOf("const ANOMALY_KIND_ACTIONS = {")),
+			);
+			const actionTexts = [];
+			for (const match of actionsBlock.matchAll(/^\s+(?:next|close): "(.*)",$/gm)) {
+				actionTexts.push(match[1]);
+			}
+			const zhModule = await import("/shared/locale-zh.js");
+			const actionsUntranslated = actionTexts.filter((text) => !zhModule.ZH[text]);
 			const customKind = mod.anomalyKindName("custom-kind");
 			const emptyKind = mod.anomalyKindName("");
 			i18n.setLocale("en");
@@ -413,6 +424,8 @@ func TestRedesignI18n(t *testing.T) {
 				reasonZh,
 				anomalyEn,
 				anomalyZh,
+				actionCount: actionTexts.length,
+				actionsUntranslated,
 				customKind,
 				emptyKind,
 				modelStable:
@@ -506,6 +519,10 @@ func TestRedesignI18n(t *testing.T) {
 				t.Errorf("anomaly kind %q not translated: en %q zh %q", kind, got.AnomalyEn[kind], got.AnomalyZh[kind])
 			}
 		}
+		if got.ActionCount == 0 || len(got.ActionsUntranslated) != 0 {
+			t.Errorf("anomaly kind actions: %d texts found, untranslated = %v, want some found and none untranslated",
+				got.ActionCount, got.ActionsUntranslated)
+		}
 		if got.CustomKind != "custom-kind" || got.EmptyKind != "unknown" {
 			t.Errorf("fallback anomaly kinds = %q / %q, want custom-kind/unknown", got.CustomKind, got.EmptyKind)
 		}
@@ -554,19 +571,21 @@ func TestRedesignI18n(t *testing.T) {
 }
 
 type redesignModelI18nResult struct {
-	CoreEn       []string          `json:"coreEn"`
-	CoreZh       []string          `json:"coreZh"`
-	ObservedKeys []string          `json:"observedKeys"`
-	ObservedEn   []string          `json:"observedEn"`
-	ObservedZh   []string          `json:"observedZh"`
-	ReasonEn     []string          `json:"reasonEn"`
-	ReasonZh     []string          `json:"reasonZh"`
-	AnomalyEn    map[string]string `json:"anomalyEn"`
-	AnomalyZh    map[string]string `json:"anomalyZh"`
-	CustomKind   string            `json:"customKind"`
-	EmptyKind    string            `json:"emptyKind"`
-	ModelStable  bool              `json:"modelStable"`
-	Missing      []string          `json:"missing"`
+	CoreEn              []string          `json:"coreEn"`
+	CoreZh              []string          `json:"coreZh"`
+	ObservedKeys        []string          `json:"observedKeys"`
+	ObservedEn          []string          `json:"observedEn"`
+	ObservedZh          []string          `json:"observedZh"`
+	ReasonEn            []string          `json:"reasonEn"`
+	ReasonZh            []string          `json:"reasonZh"`
+	AnomalyEn           map[string]string `json:"anomalyEn"`
+	AnomalyZh           map[string]string `json:"anomalyZh"`
+	ActionCount         int               `json:"actionCount"`
+	ActionsUntranslated []string          `json:"actionsUntranslated"`
+	CustomKind          string            `json:"customKind"`
+	EmptyKind           string            `json:"emptyKind"`
+	ModelStable         bool              `json:"modelStable"`
+	Missing             []string          `json:"missing"`
 }
 
 func stringPointer(value string) *string {

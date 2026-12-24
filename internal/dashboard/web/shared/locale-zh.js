@@ -436,6 +436,10 @@ export const ZH = {
   "The bug-fix unit has a recorded introduced-by.": "修复 bug 的单元已有登记的引入于。",
   "Determine the introduced-by before submitting.": "送审前确定引入于。",
   "The introduced-by is recorded or resolved.": "引入于已登记或已确定。",
+  "Break up the dependency chain or explain why it cannot be shortened.": "拆开依赖链，或说明不能缩短的原因。",
+  "The longest chain is within the allowed length or its explanation is recorded.": "最长的依赖链不超过允许的长度，或已登记解释。",
+  "Review the unit size and split it, or explain why the unit stays as planned.": "核对单元的规模并拆分，或说明维持原计划的原因。",
+  "The unit is within the planned size or the anomaly is dismissed with a reason.": "单元不超过计划的规模，或异常已说明原因后解除。",
   "Chose {choice}": "选择 {choice}",
   "user": "用户",
   "session": "会话",
@@ -483,6 +487,8 @@ export const ZH = {
   "waiting for a conflicting item that has ended": "等的冲突条目已经结束",
   "waiting for machine load with nothing in progress": "等本机负载但没有单元在进行",
   "waiting longer than the time limit": "等待超过时限",
+  "long start-dependency chain": "开工依赖链过长",
+  "unit size drifted from plan": "单元规模偏离计划",
 
   // ---- Stats ----
   "Projects": "项目",

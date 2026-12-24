@@ -297,7 +297,7 @@ func TestRedesignNowPage(t *testing.T) {
     window.localStorage.setItem("devflow.dashboard.last-seen", %s);
   } catch (_) {}
 })();`, pageJS(strconv.FormatInt(lastSeenAt.UnixMilli(), 10)))
-	ctx, requests := redesignServiceOpen(t, h.URL(), "/redesign/", lastSeenScript)
+	ctx, requests := redesignServiceOpen(t, h.URL(), "/", lastSeenScript)
 	pageWait(t, ctx, 10*time.Second, "Now blocks and unavailable trains", `(() => {
   const content = document.getElementById("content");
   if (!content || content.querySelectorAll("[data-block-key]").length !== 10) return false;
@@ -554,5 +554,5 @@ func TestRedesignNowPage(t *testing.T) {
 
 	redesignServiceAssertClean(t, ctx)
 	redesignServiceAssertReads(t, requests, h.URL(),
-		"/redesign/", "/api/v1/dashboard", "/api/v1/observe/trains", "/api/v1/observe/report")
+		"/", "/api/v1/dashboard", "/api/v1/observe/trains", "/api/v1/observe/report")
 }

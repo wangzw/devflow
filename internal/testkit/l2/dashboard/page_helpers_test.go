@@ -71,24 +71,6 @@ type pageRecordResponse struct {
 	Records []pageRecordResultWire `json:"records"`
 }
 
-type pageIDResponse struct {
-	ID int64 `json:"id"`
-}
-
-type pageLink struct {
-	Index int    `json:"index"`
-	Href  string `json:"href"`
-	Text  string `json:"text"`
-	Nav   bool   `json:"nav"`
-}
-
-type pageSection struct {
-	ID      string  `json:"id"`
-	Heading string  `json:"heading"`
-	Top     float64 `json:"top"`
-	Hidden  bool    `json:"hidden"`
-}
-
 type pageRequest struct {
 	Method string
 	URL    string
@@ -155,12 +137,6 @@ func pageCreateItems(t *testing.T, s *testkit.FakeSession, items []map[string]an
 	return out
 }
 
-func pageCreateUnit(t *testing.T, s *testkit.FakeSession, title string) int64 {
-	t.Helper()
-	out := pageCreateItems(t, s, []map[string]any{{"kind": "unit", "title": title}})
-	return out.Items[0].ID
-}
-
 func pageRecordEvents(t *testing.T, s *testkit.FakeSession, event string, ids []int64, extra map[string]any) pageRecordResponse {
 	t.Helper()
 	refs := make([]string, len(ids))
@@ -180,30 +156,10 @@ func pageRecordEvents(t *testing.T, s *testkit.FakeSession, event string, ids []
 	return out
 }
 
-func pageRecordID(t *testing.T, s *testkit.FakeSession, tool string, args map[string]any) int64 {
-	t.Helper()
-	r := pageCallOK(t, s, tool, args)
-	var out pageIDResponse
-	pageDecodeStrict(t, r.Body, &out)
-	if out.ID == 0 {
-		t.Fatalf("page: tool %s returned zero ID: %s", tool, r.Body)
-	}
-	return out.ID
-}
-
 func pageShowRaw(t *testing.T, s *testkit.FakeSession) []byte {
 	t.Helper()
 	r := pageCallOK(t, s, "ledger.show", nil)
 	return append([]byte(nil), r.Body...)
-}
-
-func pageStartHarness(t *testing.T, opts ...testkit.Option) *testkit.Harness {
-	t.Helper()
-	h := testkit.NewHarness(t, opts...)
-	h.Start()
-	h.Register(pageProject)
-	h.Settle()
-	return h
 }
 
 func pageJS(value string) string {
@@ -231,33 +187,6 @@ func pageSetBrowserTimezone(t *testing.T, ctx context.Context, timezone string) 
 }
 
 const pageBrowserTimezone = "Asia/Shanghai"
-
-func pageLocalTime(t *testing.T, at time.Time, timezone string) string {
-	t.Helper()
-	location, err := time.LoadLocation(timezone)
-	if err != nil {
-		t.Fatalf("page: loading timezone %s: %v", timezone, err)
-	}
-	local := at.In(location)
-	_, offset := local.Zone()
-	sign := "+"
-	if offset < 0 {
-		sign = "-"
-		offset = -offset
-	}
-	return local.Format("2006-01-02 15:04:05") +
-		fmt.Sprintf(" UTC%s%02d:%02d", sign, offset/3600, offset%3600/60)
-}
-
-func TestPageLocalTimeUsesBrowserTimezone(t *testing.T) {
-	at := time.Date(2026, 12, 17, 1, 2, 3, 0, time.UTC)
-	if got, want := pageLocalTime(t, at, pageBrowserTimezone), "2026-12-17 09:02:03 UTC+08:00"; got != want {
-		t.Errorf("page local time for %s = %q, want %q", pageBrowserTimezone, got, want)
-	}
-	if got, want := pageLocalTime(t, at, "America/Phoenix"), "2026-12-16 18:02:03 UTC-07:00"; got != want {
-		t.Errorf("page local time for America/Phoenix = %q, want %q", got, want)
-	}
-}
 
 func pageWait(t *testing.T, ctx context.Context, timeout time.Duration, what, expr string) {
 	t.Helper()
@@ -296,16 +225,6 @@ func pageWaitStatus(t *testing.T, ctx context.Context, timeout time.Duration, st
 		pageJS(state),
 	)
 	pageWait(t, ctx, timeout, "status state "+state, expr)
-}
-
-func pageWaitTextContains(t *testing.T, ctx context.Context, timeout time.Duration, what, selector, part string) {
-	t.Helper()
-	expr := fmt.Sprintf(
-		`(() => { const el = document.querySelector(%s); return Boolean(el && (el.textContent || "").includes(%s)); })()`,
-		pageJS(selector),
-		pageJS(part),
-	)
-	pageWait(t, ctx, timeout, what, expr)
 }
 
 func pageText(t *testing.T, ctx context.Context, selector string) string {
@@ -363,64 +282,11 @@ func pageClickSelector(t *testing.T, ctx context.Context, selector string) {
 	}
 }
 
-func pageClickLinkByIndex(t *testing.T, ctx context.Context, index int) {
-	t.Helper()
-	expr := fmt.Sprintf(`(() => {
-		const links = document.querySelectorAll("a[href]");
-		if (links.length <= %d) return false;
-		window.__pageClickToken = "pending";
-		window.addEventListener("hashchange", () => { delete window.__pageClickToken; }, { once: true });
-		requestAnimationFrame(() => links[%d].click());
-		return true;
-	})()`, index, index)
-	if !pageEval[bool](t, ctx, expr) {
-		t.Fatalf("page: cannot click link %d", index)
-	}
-}
-
-func pageWaitAfterClick(t *testing.T, ctx context.Context, timeout time.Duration, state string) {
-	t.Helper()
-	expr := fmt.Sprintf(`(() => {
-		if (window.__pageClickToken !== undefined) return false;
-		if (document.readyState !== "complete") return false;
-		const path = window.location.pathname;
-		if (path === "/replay" || path === "/replay/") {
-			return Boolean(document.getElementById("replay-selection") && document.getElementById("back-link"));
-		}
-		const status = document.getElementById("status");
-		return Boolean(status && status.dataset.state === %s);
-	})()`, pageJS(state))
-	pageWait(t, ctx, timeout, "page after click", expr)
-}
-
-func pageClickNonLinkElements(t *testing.T, ctx context.Context) int {
-	t.Helper()
-	expr := `(() => {
-		const nodes = Array.from(document.querySelectorAll("button, summary, input, select, textarea, [role='button'], [onclick]"))
-			.filter((node) => node.tagName !== "A");
-		for (const node of nodes) {
-			node.click();
-		}
-		return nodes.length;
-	})()`
-	return pageEval[int](t, ctx, expr)
-}
-
 func pageNextFrames(t *testing.T, ctx context.Context) {
 	t.Helper()
 	if !pageEval[bool](t, ctx, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`) {
 		t.Fatal("page: animation frames did not complete")
 	}
-}
-
-func pageLinks(t *testing.T, ctx context.Context) []pageLink {
-	t.Helper()
-	return pageEval[[]pageLink](t, ctx, `Array.from(document.querySelectorAll("a[href]")).map((link, index) => ({
-		index: index,
-		href: link.getAttribute("href") || "",
-		text: (link.textContent || "").trim(),
-		nav: link.matches("[data-overview-target], [data-nav-target]"),
-	}))`)
 }
 
 func pageHTTPGet(t *testing.T, rawURL string) (int, http.Header, []byte) {

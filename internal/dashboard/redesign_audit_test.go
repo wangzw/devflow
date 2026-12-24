@@ -1616,7 +1616,7 @@ func redesignAuditReadShelvedToggle(t *testing.T, ctx context.Context, key strin
 func TestRedesignAuditDecisions(t *testing.T) {
 	t.Parallel()
 	t.Run("layout, decisions and filters", func(t *testing.T) {
-		ctx, dashboardRequests := openRedesignAuditPage(t, redesignAuditMainFixture(), "/redesign/?view=audit")
+		ctx, dashboardRequests := openRedesignAuditPage(t, redesignAuditMainFixture(), "/?view=audit")
 
 		badge := homepageEval[struct {
 			Text  string `json:"text"`
@@ -1932,7 +1932,7 @@ func TestRedesignAuditDecisions(t *testing.T) {
 		current.Store(redesignAuditPayloadBytes(t, raw))
 		ctx, _ := openRedesignAuditBytesPage(t, func() []byte {
 			return current.Load().([]byte)
-		}, "/redesign/?view=audit")
+		}, "/?view=audit")
 		readPager := func() redesignAuditPagerInfo {
 			return redesignAuditReadPagerByFocus(t, ctx, "pager:decisions:user")
 		}
@@ -2010,7 +2010,7 @@ func TestRedesignAuditDecisions(t *testing.T) {
 		raw := redesignAuditAnomalyMainFixture()
 		raw["decisions"] = redesignAuditMainFixture()["decisions"]
 		raw["shelved_changes"] = redesignAuditAnomalyShelvedFixture()["shelved_changes"]
-		ctx, _ := openRedesignAuditPage(t, raw, "/redesign/?view=audit&project=example/app")
+		ctx, _ := openRedesignAuditPage(t, raw, "/?view=audit&project=example/app")
 		controls := redesignAuditReadControls(t, ctx)
 		if controls.Buttons[0].Count != "4" || controls.Buttons[1].Count != "2" ||
 			controls.Buttons[2].Count != "1" || controls.Buttons[3].Count != "1" {
@@ -2063,7 +2063,7 @@ func TestRedesignAuditDecisions(t *testing.T) {
 		}
 		assertRedesignClean(t, ctx)
 
-		emptyCtx, _ := openRedesignAuditPage(t, redesignAuditAnomalyRaw([]any{}, nil, []any{}), "/redesign/?view=audit")
+		emptyCtx, _ := openRedesignAuditPage(t, redesignAuditAnomalyRaw([]any{}, nil, []any{}), "/?view=audit")
 		if homepageEval[bool](t, emptyCtx, `Boolean(document.querySelector('#views [data-focus-key="nav:audit"] .badge'))`) {
 			t.Error("empty Audit should not show a tab badge")
 		}
@@ -2096,7 +2096,7 @@ func TestRedesignAuditDecisions(t *testing.T) {
 	})
 
 	t.Run("dismissal batches, filter round trip and refresh", func(t *testing.T) {
-		ctx, dashboardRequests := openRedesignAuditPage(t, redesignAuditDismissalFixture(), "/redesign/?view=audit")
+		ctx, dashboardRequests := openRedesignAuditPage(t, redesignAuditDismissalFixture(), "/?view=audit")
 
 		controls := redesignAuditReadControls(t, ctx)
 		if controls.Corrected != "1 corrected" || controls.Range != "last 7 days" {
@@ -2376,7 +2376,7 @@ func TestRedesignAuditDecisions(t *testing.T) {
 	})
 
 	t.Run("dismissal merge boundaries and id ordering", func(t *testing.T) {
-		ctx, _ := openRedesignAuditPage(t, redesignAuditDismissalBoundaryFixture(), "/redesign/?view=audit")
+		ctx, _ := openRedesignAuditPage(t, redesignAuditDismissalBoundaryFixture(), "/?view=audit")
 		fold := redesignAuditReadDismissalsFold(t, ctx)
 		if !fold.Found || fold.Count != "8" || fold.Note != "in 5 batches by time and reason" {
 			t.Errorf("boundary fold = %+v", fold)
@@ -2462,7 +2462,7 @@ func TestRedesignAuditDecisions(t *testing.T) {
 		largeKey := "dismissal:2026-12-20T11:30:00Z|" + longReason
 		raw["decisions"] = append(raw["decisions"].([]any), redesignAuditDismissalLargeBatchFixture()["decisions"].([]any)...)
 		wantKeys := append([]string{largeKey}, pagedKeys...)
-		ctx, _ := openRedesignAuditPage(t, raw, "/redesign/?view=audit")
+		ctx, _ := openRedesignAuditPage(t, raw, "/?view=audit")
 		fold := redesignAuditReadDismissalsFold(t, ctx)
 		if !fold.Found || fold.Count != "80" || fold.Note != "in 21 batches by time and reason" {
 			t.Errorf("pagination fold = %+v", fold)
@@ -2694,7 +2694,7 @@ func redesignAuditSwitchChinese(t *testing.T, ctx context.Context) {
 func TestRedesignAuditAnomalies(t *testing.T) {
 	t.Parallel()
 	t.Run("panel, groups, merges and retained fields", func(t *testing.T) {
-		ctx, _ := openRedesignAuditPage(t, redesignAuditAnomalyMainFixture(), "/redesign/?view=audit")
+		ctx, _ := openRedesignAuditPage(t, redesignAuditAnomalyMainFixture(), "/?view=audit")
 
 		view := redesignAuditReadAnomalyPanel(t, ctx)
 		if view.Count != "14" || view.Aside != "handled by agent sessions, not by you" || view.Note != "" ||
@@ -2974,7 +2974,7 @@ func TestRedesignAuditAnomalies(t *testing.T) {
 	})
 
 	t.Run("group and card paging and refresh", func(t *testing.T) {
-		ctx, _ := openRedesignAuditPage(t, redesignAuditAnomalyPaginationFixture(), "/redesign/?view=audit")
+		ctx, _ := openRedesignAuditPage(t, redesignAuditAnomalyPaginationFixture(), "/?view=audit")
 		groups := redesignAuditReadAnomalyGroups(t, ctx)
 		if len(groups) != 12 {
 			t.Fatalf("initial groups = %d, want 12", len(groups))
@@ -3051,7 +3051,7 @@ func TestRedesignAuditAnomalies(t *testing.T) {
 		current.Store(redesignAuditPayloadBytes(t, raw))
 		ctx, _ := openRedesignAuditBytesPage(t, func() []byte {
 			return current.Load().([]byte)
-		}, "/redesign/?view=audit")
+		}, "/?view=audit")
 		panel := redesignAuditReadAnomalyPanel(t, ctx)
 		if panel.Count != "2" || !panel.NoticeFound || panel.NoticeTone != "warn" ||
 			panel.NoticeTitle != "Shelved notification changes without a project (3)" ||
@@ -3223,7 +3223,7 @@ func redesignAuditAssertQuietPanel(t *testing.T, ctx context.Context, name strin
 func TestRedesignAuditConvergence(t *testing.T) {
 	t.Parallel()
 	t.Run("windows, KPIs, table, reasons and signals state", func(t *testing.T) {
-		ctx, _ := openRedesignAuditPage(t, redesignAuditAnomalyConvergenceFixture(), "/redesign/?view=audit")
+		ctx, _ := openRedesignAuditPage(t, redesignAuditAnomalyConvergenceFixture(), "/?view=audit")
 		beforeFetch := appFetch(t, ctx).Count
 		beforeURL := homepageEval[string](t, ctx, `window.location.href`)
 
@@ -3440,7 +3440,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		current.Store(redesignAuditPayloadBytes(t, redesignAuditConvergenceCaseFixture(true, nil)))
 		ctx, _ := openRedesignAuditBytesPage(t, func() []byte {
 			return current.Load().([]byte)
-		}, "/redesign/?view=audit")
+		}, "/?view=audit")
 		show := func(active bool, summary any) {
 			t.Helper()
 			current.Store(redesignAuditPayloadBytes(t, redesignAuditConvergenceCaseFixture(active, summary)))
@@ -3871,7 +3871,7 @@ type redesignAuditSelectionView struct {
 func TestRedesignAuditState(t *testing.T) {
 	t.Parallel()
 	t.Run("paging, keyboard, state, language and view roundtrip", func(t *testing.T) {
-		ctx, dashboardRequests := openRedesignAuditPage(t, redesignAuditStateFixture(), "/redesign/?view=audit")
+		ctx, dashboardRequests := openRedesignAuditPage(t, redesignAuditStateFixture(), "/?view=audit")
 		const (
 			mainGroup = "anomaly-group:example/app:overdue:architect"
 			batchKey  = "dismissal:2026-12-20T11:30:00Z|state batch"
@@ -4422,7 +4422,7 @@ func TestRedesignAuditState(t *testing.T) {
 	})
 
 	t.Run("no horizontal overflow at three widths", func(t *testing.T) {
-		ctx, _ := openRedesignAuditPage(t, redesignAuditStateLayoutFixture(), "/redesign/?view=audit")
+		ctx, _ := openRedesignAuditPage(t, redesignAuditStateLayoutFixture(), "/?view=audit")
 		const longProject = "acme/very-long-project-name-that-should-be-truncated"
 		groupKey := "anomaly-group:" + longProject + ":overdue:" + strings.Repeat("session-", 12) + "name"
 		cardKey := "anomaly:" + longProject + ":1"

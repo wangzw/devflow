@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +20,6 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/testkit"
-	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
 const reportedContentRules = `  - {event: submitted, require: [reason, base], tell: [assignee]}
@@ -489,178 +486,5 @@ func TestReportedContentZeroValues(t *testing.T) {
 	}
 	if got := reportedStatFor(t, withRules, dataWeb); got != (reconcile.Quality{}) {
 		t.Errorf("reported_content after writing content rules for %s = %+v, want zeros", dataWeb, got)
-	}
-}
-
-type reportedPageGroup struct {
-	Heading string            `json:"heading"`
-	Labels  []string          `json:"labels"`
-	Values  map[string]string `json:"values"`
-	Charts  int               `json:"charts"`
-	Tiles   int               `json:"tiles"`
-	InChart bool              `json:"inChart"`
-}
-
-func reportedPageGroupExpr(project string) string {
-	return fmt.Sprintf(`(() => {
-		const article = Array.from(document.querySelectorAll("#stats article.item.stats"))
-			.find((node) => node.dataset.project === %s);
-		if (!article) return null;
-		const group = article.querySelector(".stat-group.reported-content");
-		if (!group) return null;
-		const heading = (group.querySelector("h4")?.textContent || "").trim();
-		const labels = Array.from(group.querySelectorAll("dt")).map((node) => (node.textContent || "").trim());
-		const values = {};
-		for (const dd of group.querySelectorAll("dd.reported-content-value")) {
-			values[dd.dataset.field] = (dd.textContent || "").trim();
-		}
-		const charts = group.querySelectorAll("svg, canvas, .stat-chart, .chart").length;
-		const tiles = group.querySelectorAll("div.field.tile").length;
-		const inChart = Boolean(group.closest(".stat-chart, .chart"));
-		return { heading, labels, values, charts, tiles, inChart };
-	})()`, pageJS(project))
-}
-
-func reportedMustJSON(t *testing.T, value any) string {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encoding %v: %v", value, err)
-	}
-	return string(raw)
-}
-
-func reportedPageWait(t *testing.T, ctx context.Context, timeout time.Duration, project string, want map[string]string) {
-	t.Helper()
-	wantLabels := []string{"Required", "Missing", "Mismatched", "Corrected"}
-	expr := fmt.Sprintf(`(() => {
-		const g = %s;
-		if (g === null) return false;
-		if (g.heading !== "Reported content") return false;
-		const labels = %s;
-		if (g.labels.length !== labels.length) return false;
-		for (let i = 0; i < labels.length; i++) {
-			if (g.labels[i] !== labels[i]) return false;
-		}
-		const want = %s;
-		const keys = Object.keys(want);
-		if (Object.keys(g.values).length !== keys.length) return false;
-		for (const [key, value] of Object.entries(want)) {
-			if (g.values[key] !== value) return false;
-		}
-		return g.charts === 0 && g.tiles === 4 && !g.inChart;
-	})()`, reportedPageGroupExpr(project), reportedMustJSON(t, wantLabels), reportedMustJSON(t, want))
-	pageWait(t, ctx, timeout, "reported content for "+project, expr)
-}
-
-func reportedPageRead(t *testing.T, ctx context.Context, project string) reportedPageGroup {
-	t.Helper()
-	value := pageEval[*reportedPageGroup](t, ctx, reportedPageGroupExpr(project))
-	if value == nil {
-		t.Fatalf("reported content group for %q not found", project)
-	}
-	return *value
-}
-
-// TestReportedContentPage covers REQ-dashboard-018 in a browser: the
-// Statistics section shows Reported content with four labelled values and no
-// chart, and refresh updates them when new data is recorded.
-func TestReportedContentPage(t *testing.T) {
-	rules := filepath.Join(t.TempDir(), "rules.yaml")
-	reportedWriteRules(t, rules, reportedContentRules)
-	h := reportedNewHarness(t, rules)
-	h.Settle()
-	h.Register(dataApp)
-	h.Register(dataWeb)
-	h.Settle()
-	h.Elapse(time.Minute)
-
-	appArch := h.Session(dataApp, "arch-reported-page")
-	appEng := h.Session(dataApp, "eng-reported-page")
-	webArch := h.Session(dataWeb, "arch-reported-web")
-
-	appUnit1 := dataCreateItem(t, appArch, map[string]any{"kind": "unit", "title": "page submitted unit"})
-	appSubmitted := reportedRecord(t, appEng, "submitted", []int64{appUnit1}, map[string]any{
-		"note":   "no commits",
-		"reason": "initial reason",
-	})
-	appUnit2 := dataCreateItem(t, appArch, map[string]any{"kind": "unit", "title": "page return unit"})
-	dataRecord(t, appArch, "returned", []int64{appUnit2}, map[string]any{
-		"note":    "tests missing",
-		"metrics": reportedMetrics("returned-items", 2),
-	})
-	dataRecord(t, appEng, "submitted", []int64{appUnit2}, map[string]any{
-		"note":    "reworked",
-		"reason":  "one fixed",
-		"metrics": reportedMetrics("handled-items", 1),
-	})
-	appUnit3 := dataCreateItem(t, appArch, map[string]any{"kind": "unit", "title": "page approved unit"})
-	dataRecord(t, appArch, "approved", []int64{appUnit3}, map[string]any{})
-
-	webUnit1 := dataCreateItem(t, webArch, map[string]any{"kind": "unit", "title": "web approved unit"})
-	dataRecord(t, webArch, "approved", []int64{webUnit1}, map[string]any{})
-	h.Settle()
-	apiDashboard := dataGetDashboard(t, h.URL(), dataApp)
-	if len(apiDashboard.Stats) != 1 || len(apiDashboard.Stats[0].Outcomes.Trend) != 30 {
-		t.Fatalf("dashboard statistics for %s = %+v, want one 30-day trend", dataApp, apiDashboard.Stats)
-	}
-	trend := apiDashboard.Stats[0].Outcomes.Trend
-	wantWindow := fmt.Sprintf("Window: %s to %s (last 30 local calendar days)",
-		trend[0].Date, trend[len(trend)-1].Date)
-
-	ctx := browser.New(t, browser.WithManualTimers())
-	pageNavigate(t, ctx, h.URL()+"/")
-	pageWaitStatus(t, ctx, 10*time.Second, "ok")
-	reportedPageWait(t, ctx, 10*time.Second, dataApp, map[string]string{
-		"required": "4", "missing": "1", "mismatched": "1", "corrected": "0",
-	})
-	reportedPageWait(t, ctx, 10*time.Second, dataWeb, map[string]string{
-		"required": "1", "missing": "1", "mismatched": "0", "corrected": "0",
-	})
-	for _, project := range []string{dataApp, dataWeb} {
-		selector := fmt.Sprintf(`#stats article.item.stats[data-project=%s] .stats-window`, pageJS(project))
-		if got := strings.TrimSpace(pageText(t, ctx, selector)); got != wantWindow {
-			t.Errorf("reported content window for %s = %q, want %q", project, got, wantWindow)
-		}
-	}
-	appGroup := reportedPageRead(t, ctx, dataApp)
-	if appGroup.Charts != 0 || appGroup.Tiles != 4 || appGroup.InChart {
-		t.Errorf("reported content group = %+v, want four tiles and no chart", appGroup)
-	}
-	if !slices.Equal(appGroup.Labels, []string{"Required", "Missing", "Mismatched", "Corrected"}) {
-		t.Errorf("reported content labels = %v", appGroup.Labels)
-	}
-	if !reflect.DeepEqual(appGroup.Values, map[string]string{
-		"required": "4", "missing": "1", "mismatched": "1", "corrected": "0",
-	}) {
-		t.Errorf("reported content values = %v", appGroup.Values)
-	}
-
-	reportedCorrect(t, appEng, appSubmitted, map[string]any{"reason": "first corrected reason"})
-	reportedCorrect(t, appEng, appSubmitted, map[string]any{"reason": "final corrected reason"})
-	appUnit4 := dataCreateItem(t, appArch, map[string]any{"kind": "unit", "title": "page second approved unit"})
-	dataRecord(t, appArch, "approved", []int64{appUnit4}, map[string]any{})
-	h.Settle()
-
-	if err := browser.Advance(ctx, 5*time.Second); err != nil {
-		t.Fatalf("advancing page timers: %v", err)
-	}
-	reportedPageWait(t, ctx, 10*time.Second, dataApp, map[string]string{
-		"required": "5", "missing": "2", "mismatched": "1", "corrected": "2",
-	})
-	reportedPageWait(t, ctx, 10*time.Second, dataWeb, map[string]string{
-		"required": "1", "missing": "1", "mismatched": "0", "corrected": "0",
-	})
-	updated := reportedPageRead(t, ctx, dataApp)
-	if updated.Charts != 0 || updated.Tiles != 4 || updated.InChart {
-		t.Errorf("reported content group after refresh = %+v, want four tiles and no chart", updated)
-	}
-	if !slices.Equal(updated.Labels, []string{"Required", "Missing", "Mismatched", "Corrected"}) {
-		t.Errorf("reported content labels after refresh = %v", updated.Labels)
-	}
-	if !reflect.DeepEqual(updated.Values, map[string]string{
-		"required": "5", "missing": "2", "mismatched": "1", "corrected": "2",
-	}) {
-		t.Errorf("reported content values after refresh = %v", updated.Values)
 	}
 }

@@ -116,7 +116,7 @@ func TestRedesignWorkRealBrowser(t *testing.T) {
 	base := h.URL()
 	ledgerBefore := pageShowRaw(t, fixture.architect)
 
-	ctx, requests := redesignServiceOpen(t, base, "/redesign/?view=work")
+	ctx, requests := redesignServiceOpen(t, base, "/?view=work")
 	pageWait(t, ctx, 10*time.Second, "Board columns",
 		`document.querySelector("#work .panel-head h2")?.textContent === "Board" && document.querySelectorAll("#work .board-column").length === 5`)
 	counts := pageEval[map[string]string](t, ctx, `Object.fromEntries(Array.from(document.querySelectorAll("#work .board-column"))
@@ -170,7 +170,7 @@ func TestRedesignWorkRealBrowser(t *testing.T) {
 	pageWait(t, ctx, 10*time.Second, "other project's root unit in Plan", fmt.Sprintf(`Boolean(document.querySelector(%s))`, pageJS(webNode)))
 
 	redesignServiceAssertClean(t, ctx)
-	redesignServiceAssertReads(t, requests, base, "/redesign/", "/api/v1/dashboard")
+	redesignServiceAssertReads(t, requests, base, "/", "/api/v1/dashboard")
 	ledgerAfter := pageShowRaw(t, fixture.architect)
 	if !bytes.Equal(ledgerBefore, ledgerAfter) {
 		t.Errorf("ledger.show changed after Work page interactions\nbefore: %s\nafter: %s", ledgerBefore, ledgerAfter)

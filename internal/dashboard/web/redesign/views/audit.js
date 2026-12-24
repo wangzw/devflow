@@ -156,6 +156,14 @@ const ANOMALY_KIND_ACTIONS = {
     next: "Determine the introduced-by before submitting.",
     close: "The introduced-by is recorded or resolved.",
   },
+  "long-dependency-chain": {
+    next: "Break up the dependency chain or explain why it cannot be shortened.",
+    close: "The longest chain is within the allowed length or its explanation is recorded.",
+  },
+  "size-drift": {
+    next: "Review the unit size and split it, or explain why the unit stays as planned.",
+    close: "The unit is within the planned size or the anomaly is dismissed with a reason.",
+  },
 };
 
 function isObject(value) {

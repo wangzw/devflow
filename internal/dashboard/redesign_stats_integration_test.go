@@ -534,7 +534,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	t.Run("real API zero-valued project", func(t *testing.T) {
-		ctx, log := statsOpenPage(t, h.URL(), "/redesign/?view=stats", "")
+		ctx, log := statsOpenPage(t, h.URL(), "/?view=stats", "")
 		redesignWait(t, ctx, 10*time.Second, "zero Stats view", `Boolean(document.querySelector(".stats-project[data-project='example/app']"))`)
 		statsWaitDashboard(t, log, h.URL(), "", 1, http.StatusOK, 10*time.Second)
 		statsWaitObserveRound(t, log, []string{"example/app"}, 1, 10*time.Second)
@@ -623,7 +623,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 	t.Run("selection and language switch", func(t *testing.T) {
 		proxy.setMode(1)
 		proxy.setFailing(false)
-		ctx, log := statsOpenPage(t, base, "/redesign/?view=stats", "")
+		ctx, log := statsOpenPage(t, base, "/?view=stats", "")
 		redesignWaitStatus(t, ctx, 10*time.Second, "ok")
 		redesignWait(t, ctx, 10*time.Second, "Stats view", `Boolean(document.querySelector(".stats-project[data-project='example/app']"))`)
 		statsWaitDashboard(t, log, base, "", 1, http.StatusOK, 10*time.Second)
@@ -736,7 +736,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 	t.Run("header Stats tab and project filter switch", func(t *testing.T) {
 		proxy.setMode(1)
 		proxy.setFailing(false)
-		ctx, log := statsOpenPage(t, base, "/redesign/", "")
+		ctx, log := statsOpenPage(t, base, "/", "")
 		redesignWaitStatus(t, ctx, 10*time.Second, "ok")
 		redesignWait(t, ctx, 10*time.Second, "header Stats tab", `Boolean(document.querySelector('#views [data-focus-key="nav:stats"]'))`)
 		statsWaitDashboard(t, log, base, "", 1, http.StatusOK, 10*time.Second)
@@ -807,7 +807,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 	t.Run("failure keeps Stats state and recovery updates", func(t *testing.T) {
 		proxy.setMode(1)
 		proxy.setFailing(false)
-		ctx, log := statsOpenPage(t, base, "/redesign/?view=stats", "")
+		ctx, log := statsOpenPage(t, base, "/?view=stats", "")
 		redesignWaitStatus(t, ctx, 10*time.Second, "ok")
 		redesignWait(t, ctx, 10*time.Second, "Stats loaded", `Boolean(document.querySelector(".stats-project[data-project='example/app']"))`)
 		statsWaitDashboard(t, log, base, "", 1, http.StatusOK, 10*time.Second)
@@ -1026,7 +1026,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 		proxy.setMode(1)
 		proxy.setFailing(false)
 		dates := statsFixtureDates()
-		ctx, log := statsOpenPage(t, base, "/redesign/?view=stats", "America/Los_Angeles")
+		ctx, log := statsOpenPage(t, base, "/?view=stats", "America/Los_Angeles")
 		redesignWaitStatus(t, ctx, 10*time.Second, "ok")
 		redesignWait(t, ctx, 10*time.Second, "timezone Stats", `Boolean(document.querySelector(".stats-project[data-project='example/app']"))`)
 		statsWaitDashboard(t, log, base, "", 1, http.StatusOK, 10*time.Second)
@@ -1963,7 +1963,7 @@ func statsOpenStressPage(t *testing.T, language string, width int, initSources .
 	payload := statsStressFixtureJSON(t, projects, 1900)
 	harness := redesignHarness(t, projects...)
 	server := newStatsStressServer(t, harness.URL(), payload, projects)
-	ctx, log := statsOpenPreviewPage(t, server.URL, "/redesign/?view=stats", language, width, 900, initSources...)
+	ctx, log := statsOpenPreviewPage(t, server.URL, "/?view=stats", language, width, 900, initSources...)
 	redesignWait(t, ctx, 10*time.Second, "Stress Stats loaded", `(() => {
 		const panel = document.querySelector(".stats-project");
 		return Boolean(panel && document.querySelectorAll(".stats-projects tbody tr").length === 8 &&

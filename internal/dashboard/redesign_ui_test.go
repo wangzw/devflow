@@ -41,7 +41,7 @@ func openRedesignModulePage(t *testing.T, timezone string) context.Context {
 		t.Fatalf("failed to install redesign page scripts: %v", err)
 	}
 	setHomepageBrowserTimezone(t, ctx, timezone)
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/redesign/")); err != nil {
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
 		t.Fatalf("failed to open redesign page: %v", err)
 	}
 	waitAppCondition(t, ctx, `(() => {

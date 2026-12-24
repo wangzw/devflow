@@ -1199,6 +1199,139 @@ func TestRedesignRenderer(t *testing.T) {
 `)
 	})
 
+	t.Run("reused nodes gaining once listeners install runtime shims", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const makeScenario = (rootId, initialMode) => {
+    const root = makeRoot(rootId);
+    const store = patch.createUiStore();
+    const renderer = patch.createRenderer({ root: root, document: document, window: window });
+    const calls = [];
+    const shared = () => calls.push("shared");
+    const old = () => calls.push("old");
+    const view = {
+      key: rootId,
+      blocks(model) {
+        return [{
+          key: "main",
+          signature: patch.stableSignature({ version: model.version }),
+          build: () => {
+            const button = ui.h("button", {
+              type: "button",
+              class: "action",
+              "data-render-key": "action",
+            }, "Run");
+            if (model.version === "v1" && initialMode === "plain") {
+              button.addEventListener("click", old);
+            }
+            if (model.version === "v2") {
+              button.addEventListener("click", shared, { once: true });
+            }
+            return button;
+          },
+        }];
+      },
+    };
+    const context = { ui: store, locale: "en" };
+    eq(renderer.render(view, { version: "v1" }, context), { ok: true, changed: true }, rootId + ": v1");
+    const button = root.querySelector(".action");
+    eq(renderer.render(view, { version: "v2" }, context), { ok: true, changed: true }, rootId + ": v2");
+    check(root.querySelector(".action") === button, rootId + ": button reused");
+    return { root, button, calls, shared };
+  };
+
+  const removeNone = makeScenario("once-reuse-remove-none", "none");
+  removeNone.button.removeEventListener("click", removeNone.shared);
+  removeNone.button.click();
+  eq(removeNone.calls, [], "runtime remove drops once listener gained on listenerless reused node");
+  removeNone.root.remove();
+
+  const removePlain = makeScenario("once-reuse-remove-plain", "plain");
+  removePlain.button.removeEventListener("click", removePlain.shared);
+  removePlain.button.click();
+  eq(removePlain.calls, [], "runtime remove drops gained once listener and old listener on reused node");
+  removePlain.root.remove();
+
+  const duplicateNone = makeScenario("once-reuse-dup-none", "none");
+  duplicateNone.button.addEventListener("click", duplicateNone.shared, { once: true });
+  duplicateNone.button.addEventListener("click", duplicateNone.shared, { once: true });
+  duplicateNone.button.click();
+  duplicateNone.button.click();
+  eq(duplicateNone.calls, ["shared"], "runtime duplicate once add on reused listenerless node triggers once");
+  duplicateNone.root.remove();
+
+  const duplicatePlain = makeScenario("once-reuse-dup-plain", "plain");
+  duplicatePlain.button.addEventListener("click", duplicatePlain.shared, { once: true });
+  duplicatePlain.button.click();
+  duplicatePlain.button.click();
+  eq(duplicatePlain.calls, ["shared"], "runtime duplicate once add on reused plain node triggers once");
+  duplicatePlain.root.remove();
+`)
+	})
+
+	t.Run("listener reconcile keeps unaffected event groups in place", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-cross-type-prepend");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  const A = () => calls.push("A");
+  const C = () => calls.push("C");
+  const U = () => calls.push("U");
+  const view = {
+    key: "cross-type-prepend",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version }),
+        build: () => {
+          const button = ui.h("button", {
+            type: "button",
+            class: "action",
+            "data-render-key": "action",
+          }, "Run");
+          if (model.version === "v1") {
+            button.addEventListener("click", A);
+          } else {
+            button.addEventListener("focus", C);
+            button.addEventListener("click", A);
+          }
+          return button;
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1" }, context), { ok: true, changed: true }, "prepend baseline");
+  const button = root.querySelector(".action");
+  button.addEventListener("click", U);
+  button.click();
+  eq(calls, ["A", "U"], "prepend baseline keeps untracked click after A");
+  calls.length = 0;
+  const removed = [];
+  const originalRemove = EventTarget.prototype.removeEventListener;
+  EventTarget.prototype.removeEventListener = function(type, listener, options) {
+    if (this === button) {
+      removed.push(type);
+    }
+    return originalRemove.call(this, type, listener, options);
+  };
+  let result;
+  try {
+    result = renderer.render(view, { version: "v2" }, context);
+  } finally {
+    EventTarget.prototype.removeEventListener = originalRemove;
+  }
+  eq(result, { ok: true, changed: true }, "cross-type prepend commits");
+  check(root.querySelector(".action") === button, "cross-type prepend reuses button");
+  eq(removed, [], "cross-type prepend removes no unchanged click listener");
+  button.click();
+  eq(calls, ["A", "U"], "cross-type prepend preserves click A before untracked U");
+  button.dispatchEvent(new Event("focus"));
+  eq(calls, ["A", "U", "C"], "cross-type prepend adds the new focus listener");
+  root.remove();
+`)
+	})
+
 	t.Run("listener migration rolls back with failed commit", func(t *testing.T) {
 		evaluateRedesignPatchChecks(t, ctx, `
   const root = makeRoot("patch-listener-rollback");
@@ -1258,6 +1391,69 @@ func TestRedesignRenderer(t *testing.T) {
   eq(renderer.render(view, { version: "v2", rows: ["a", "b"] }, context), { ok: true, changed: true }, "listener retry commits");
   button.click();
   eq(calls, ["v2:click"], "retry activates new listener without duplicates");
+  root.remove();
+`)
+	})
+
+	t.Run("listener rollback preserves trigger order", func(t *testing.T) {
+		evaluateRedesignPatchChecks(t, ctx, `
+  const root = makeRoot("patch-listener-order");
+  const store = patch.createUiStore();
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const calls = [];
+  const view = {
+    key: "listener-order",
+    blocks(model) {
+      return [{
+        key: "main",
+        signature: patch.stableSignature({ version: model.version, rows: model.rows }),
+        build: () => {
+          const version = model.version;
+          const button = ui.h("button", {
+            type: "button",
+            class: "action",
+            "data-render-key": "action",
+          }, "Run");
+          button.addEventListener("click", () => calls.push(version + ":A"));
+          button.addEventListener("click", () => calls.push(version + ":B"));
+          return ui.h("section", { class: "order" },
+            button,
+            ui.h("div", { class: "rows" },
+              model.rows.map((row) => ui.h("span", { "data-render-key": "row:" + row }, row))));
+        },
+      }];
+    },
+  };
+  const context = { ui: store, locale: "en" };
+  eq(renderer.render(view, { version: "v1", rows: ["a"] }, context), { ok: true, changed: true }, "order baseline");
+  const button = root.querySelector(".action");
+  button.click();
+  eq(calls, ["v1:A", "v1:B"], "baseline listener order");
+  calls.length = 0;
+  const originalInsert = Node.prototype.insertBefore;
+  let insertCalls = 0;
+  Node.prototype.insertBefore = function(node, ref) {
+    insertCalls += 1;
+    if (insertCalls === 1) {
+      Node.prototype.insertBefore = originalInsert;
+      throw new Error("listener order rollback failure");
+    }
+    return originalInsert.call(this, node, ref);
+  };
+  let failed;
+  try {
+    failed = renderer.render(view, { version: "v2", rows: ["a", "b"] }, context);
+  } finally {
+    Node.prototype.insertBefore = originalInsert;
+  }
+  eq(failed.ok, false, "listener order rollback failure reported");
+  eq(insertCalls, 1, "listener order failure injected once");
+  button.click();
+  eq(calls, ["v1:A", "v1:B"], "rollback restores listeners in original order");
+  calls.length = 0;
+  eq(renderer.render(view, { version: "v2", rows: ["a", "b"] }, context), { ok: true, changed: true }, "listener order retry");
+  button.click();
+  eq(calls, ["v2:A", "v2:B"], "retry activates new listeners in order exactly once");
   root.remove();
 `)
 	})

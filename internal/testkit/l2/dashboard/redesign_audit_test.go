@@ -254,7 +254,7 @@ func redesignAuditL2OpenPage(t *testing.T, h *testkit.Harness) (context.Context,
 	requests := pageListenRequests(t, ctx)
 	pageInstallScriptOnNewDocument(t, ctx, redesignAuditL2CaptureScript)
 	pageInstallScriptOnNewDocument(t, ctx, redesignAuditL2LanguageScript)
-	pageNavigate(t, ctx, h.URL()+"/redesign/?view=audit")
+	pageNavigate(t, ctx, h.URL()+"/?view=audit")
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageWait(t, ctx, 10*time.Second, "redesign audit shell", `(() => {
 		const status = document.getElementById('status');

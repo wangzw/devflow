@@ -5,59 +5,41 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>devflow Dashboard</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/style.css">
-<script type="module" src="/app.js"></script>
+<link rel="stylesheet" href="/shared/tokens.css">
+<link rel="stylesheet" href="/shared/base.css">
+<link rel="stylesheet" href="/shared/components.css">
+<link rel="stylesheet" href="/redesign/style.css">
+<script src="/redesign/boot.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#content" data-focus-key="skip-link">Skip to content</a>
-<header>
-<h1>devflow Dashboard</h1>
-<a id="replay-link" href="/replay/" data-focus-key="replay-link">Replay</a>
+<header class="topbar">
+<a class="brand" href="./" data-focus-key="brand">devflow</a>
+<nav id="projects" class="projects" aria-label="Projects">
+<a class="nav-link" href="./" aria-current="page" data-focus-key="project:all">All projects</a>
+</nav>
+<nav id="views" class="views" aria-label="Views">
+<a class="nav-link" href="./" aria-current="page" data-focus-key="nav:now">Now</a>
+<a class="nav-link" href="./?view=work" data-focus-key="nav:work">Work</a>
+<a class="nav-link" href="./?view=audit" data-focus-key="nav:audit">Audit</a>
+<a class="nav-link" href="./?view=stats" data-focus-key="nav:stats">Stats</a>
+<a class="nav-link" href="/replay/" data-focus-key="nav:replay">Replay</a>
+</nav>
+<div class="topbar-tools">
 <div class="status-line">
-<p id="status" role="status" data-state="loading" aria-live="polite">Loading...</p>
-<p id="status-time" class="status-time"></p>
+<span id="status" class="status" role="status" aria-live="polite" aria-atomic="true" data-state="loading" title="Loading..."><i class="dot" aria-hidden="true"></i><span class="status-text">Loading...</span></span>
+<span id="status-time" class="status-time" aria-live="off"></span>
 </div>
 <div class="refresh-controls" role="group" aria-label="Refresh controls">
-<button type="button" id="refresh-toggle" data-focus-key="refresh-toggle">Pause refresh</button>
-<button type="button" id="refresh-now" data-focus-key="refresh-now">Refresh now</button>
-<div id="changed-marker" class="changed-marker" role="status" aria-live="polite" hidden>Changed since last viewed <button type="button" id="mark-viewed" data-focus-key="mark-viewed">Mark as viewed</button></div>
+<button type="button" id="refresh-toggle" class="tool" aria-label="Pause refresh" aria-pressed="false" data-paused="false" data-focus-key="refresh-toggle"><span class="tool-icon tool-icon-pause" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg></span><span class="tool-icon tool-icon-play" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5l7 4.5-7 4.5z"/></svg></span><span class="tool-label">Pause</span></button>
+<button type="button" id="refresh-now" class="tool" aria-label="Refresh now" data-focus-key="refresh-now"><span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 11-1.6-3.7M13 2.5v3h-3"/></svg></span><span class="tool-label">Refresh</span></button>
+</div>
+<div id="language" class="segmented language" role="group" aria-label="Language">
+<button type="button" class="seg" lang="en" aria-pressed="true" data-focus-key="language:en">EN</button>
+<button type="button" class="seg" lang="zh-CN" aria-pressed="false" data-focus-key="language:zh">中文</button>
+</div>
 </div>
 </header>
-<nav id="projects" aria-label="Projects"></nav>
-<main id="content" tabindex="-1">
-<nav id="overview" class="overview" aria-label="Supervisor overview" hidden><div class="overview-items" data-overview-items></div></nav>
-<section id="needs" aria-labelledby="needs-heading">
-<h2 id="needs-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="needs-body" data-focus-key="section-toggle:needs"><span class="section-toggle-label">Needs you</span> <span class="section-count" data-section-count></span></button></h2>
-<div class="section-body" id="needs-body" data-section-body hidden></div>
-</section>
-<section id="anomalies" aria-labelledby="anomalies-heading">
-<h2 id="anomalies-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="anomalies-body" data-focus-key="section-toggle:anomalies"><span class="section-toggle-label">Agent anomalies</span> <span class="section-count" data-section-count></span></button></h2>
-<div class="section-body" id="anomalies-body" data-section-body hidden></div>
-</section>
-<section id="tasks" aria-labelledby="tasks-heading">
-<h2 id="tasks-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="tasks-body" data-focus-key="section-toggle:tasks"><span class="section-toggle-label">Tasks</span> <span class="section-count" data-section-count></span></button></h2>
-<div class="section-body" id="tasks-body" data-section-body hidden></div>
-</section>
-<section id="units" aria-labelledby="units-heading">
-<h2 id="units-heading">Units</h2>
-<div class="section-body" data-section-body></div>
-</section>
-<section id="trains" aria-labelledby="trains-heading">
-<h2 id="trains-heading">Trains</h2>
-<div class="section-body" data-section-body></div>
-</section>
-<section id="sessions" aria-labelledby="sessions-heading">
-<h2 id="sessions-heading">Sessions</h2>
-<div class="section-body" data-section-body></div>
-</section>
-<section id="decisions" aria-labelledby="decisions-heading">
-<h2 id="decisions-heading"><button type="button" class="section-toggle" aria-expanded="false" aria-controls="decisions-body" data-focus-key="section-toggle:decisions"><span class="section-toggle-label">Decisions</span> <span class="section-count" data-section-count></span></button></h2>
-<div class="section-body" id="decisions-body" data-section-body hidden></div>
-</section>
-<section id="stats" aria-labelledby="stats-heading">
-<h2 id="stats-heading">Statistics</h2>
-<div class="section-body" data-section-body></div>
-</section>
-</main>
+<main id="content" tabindex="-1"></main>
 </body>
 </html>

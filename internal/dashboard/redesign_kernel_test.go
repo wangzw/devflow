@@ -26,8 +26,8 @@ type redesignKernelCheckResult struct {
 func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromedp.Void]) context.Context {
 	t.Helper()
 	index := strings.Replace(
-		readSharedWebFile(t, "redesign/index.html"),
-		`<script src="./boot.js" defer></script>`,
+		readSharedWebFile(t, "index.html"),
+		`<script src="/redesign/boot.js" defer></script>`,
 		"",
 		1,
 	)
@@ -36,7 +36,7 @@ func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromed
 	}
 	files := http.FileServerFS(WebFS())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/redesign/harness" {
+		if r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = io.WriteString(w, index)
 			return
@@ -51,7 +51,7 @@ func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromed
 			t.Fatalf("failed to install kernel page script: %v", err)
 		}
 	}
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/harness")); err != nil {
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/")); err != nil {
 		t.Fatalf("failed to open kernel harness page: %v", err)
 	}
 	return ctx
@@ -62,8 +62,8 @@ func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromed
 func openRedesignTrainsFailureTestPage(t *testing.T) (context.Context, *atomic.Int32) {
 	t.Helper()
 	index := strings.Replace(
-		readSharedWebFile(t, "redesign/index.html"),
-		`<script src="./boot.js" defer></script>`,
+		readSharedWebFile(t, "index.html"),
+		`<script src="/redesign/boot.js" defer></script>`,
 		"",
 		1,
 	)
@@ -74,7 +74,7 @@ func openRedesignTrainsFailureTestPage(t *testing.T) (context.Context, *atomic.I
 			http.NotFound(w, r)
 			return
 		}
-		if r.URL.Path == "/redesign/harness" {
+		if r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = io.WriteString(w, index)
 			return
@@ -84,7 +84,7 @@ func openRedesignTrainsFailureTestPage(t *testing.T) (context.Context, *atomic.I
 	t.Cleanup(server.Close)
 	ctx := browser.New(t, browser.WithManualTimers())
 	setHomepageBrowserTimezone(t, ctx, "UTC")
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/redesign/harness")); err != nil {
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL+"/")); err != nil {
 		t.Fatalf("failed to open trains failure harness page: %v", err)
 	}
 	return ctx, &attempts
@@ -502,15 +502,15 @@ const redesignKernelHarnessPrefix = `(async () => {
     };
     h.location = {
       search: opts.search || "",
-      pathname: "/redesign/",
-      href: "http://local/redesign/" + (opts.search || ""),
+      pathname: "/",
+      href: "http://local/" + (opts.search || ""),
     };
     h.history = {
       calls: [],
       pushState(_state, _title, url) {
         h.history.calls.push(url);
         try {
-          const resolved = new URL(String(url), "http://local/redesign/");
+          const resolved = new URL(String(url), "http://local/");
           h.location.pathname = resolved.pathname;
           h.location.search = resolved.search;
           h.location.href = resolved.href;
@@ -580,7 +580,7 @@ const redesignKernelHarnessPrefix = `(async () => {
     };
     h.setSearch = (search) => {
       h.location.search = search;
-      h.location.href = "http://local/redesign/" + search;
+      h.location.href = "http://local/" + search;
     };
     h.popstate = (search) => {
       if (typeof search === "string") h.setSearch(search);

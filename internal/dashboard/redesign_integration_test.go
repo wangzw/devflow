@@ -318,7 +318,7 @@ func redesignOpenPageWithNetwork(t *testing.T, base string, actions ...chromedp.
 	}
 	redesignAddInitScript(t, ctx, redesignIntegrationInitSource)
 	log := redesignListenNetwork(t, ctx)
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/redesign/")); err != nil {
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
 		t.Fatalf("opening redesign page: %v", err)
 	}
 	return ctx, log

@@ -74,8 +74,9 @@ func dashboardStart(t *testing.T, opts ...testkit.Option) (*testkit.Harness, *ht
 	return h, client
 }
 
-// TestDashboardPage checks that the running service serves the embedded page
-// and assets with the page headers and correct media types.
+// TestDashboardPage checks that the running service serves the four-view entry
+// document at / with the page headers and no-cache caching, that the entry
+// document links the icon, and that its style sheet and the icon are served.
 func TestDashboardPage(t *testing.T) {
 	h, client := dashboardStart(t)
 
@@ -90,19 +91,31 @@ func TestDashboardPage(t *testing.T) {
 	if got, want := root.header.Get("X-Content-Type-Options"), "nosniff"; got != want {
 		t.Errorf("GET / X-Content-Type-Options = %q, want %q", got, want)
 	}
+	if got, want := root.header.Get("Cache-Control"), "no-cache"; got != want {
+		t.Errorf("GET / Cache-Control = %q, want %q", got, want)
+	}
 	if got := dashboardMediaType(t, "GET /", root); got != "text/html" {
 		t.Errorf("GET / media type = %q, want text/html", got)
 	}
 	if want := dashboardAsset(t, "index.html"); string(root.body) != string(want) {
 		t.Errorf("GET / body does not match embedded index.html\nbody: %s", root.body)
 	}
+	for _, link := range []string{
+		`<link rel="icon" href="/favicon.ico">`,
+		`<link rel="stylesheet" href="/redesign/style.css">`,
+		`<script src="/redesign/boot.js" defer></script>`,
+	} {
+		if !strings.Contains(string(root.body), link) {
+			t.Errorf("GET / body lacks %s", link)
+		}
+	}
 
 	assets := []struct {
 		path      string
 		mediaType string
 	}{
-		{"/app.js", "text/javascript"},
-		{"/style.css", "text/css"},
+		{"/redesign/style.css", "text/css"},
+		{"/favicon.ico", ""},
 	}
 	for _, asset := range assets {
 		url := h.URL() + asset.path
@@ -110,8 +123,10 @@ func TestDashboardPage(t *testing.T) {
 		if response.status != http.StatusOK {
 			t.Fatalf("GET %s answered %d, want 200; body %s", asset.path, response.status, response.body)
 		}
-		if got := dashboardMediaType(t, "GET "+asset.path, response); got != asset.mediaType {
-			t.Errorf("GET %s media type = %q, want %q", asset.path, got, asset.mediaType)
+		if asset.mediaType != "" {
+			if got := dashboardMediaType(t, "GET "+asset.path, response); got != asset.mediaType {
+				t.Errorf("GET %s media type = %q, want %q", asset.path, got, asset.mediaType)
+			}
 		}
 		if want := dashboardAsset(t, strings.TrimPrefix(asset.path, "/")); string(response.body) != string(want) {
 			t.Errorf("GET %s body does not match the embedded asset", asset.path)
@@ -282,7 +297,7 @@ func TestDashboardUnknownAPIPath(t *testing.T) {
 func TestDashboardForeignHost(t *testing.T) {
 	h, client := dashboardStart(t)
 
-	for _, path := range []string{"/", "/app.js", "/replay/", "/replay", "/api/v1/dashboard"} {
+	for _, path := range []string{"/", "/redesign/boot.js", "/replay/", "/replay", "/api/v1/dashboard"} {
 		response := dashboardSend(t, client, http.MethodGet, h.URL()+path, func(request *http.Request) {
 			request.Host = "evil.example"
 		})

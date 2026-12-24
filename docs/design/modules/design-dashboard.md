@@ -1,6 +1,6 @@
 # dashboard 模块
 
-`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。首页提供四个视图：Now（默认，`view` 省略或 `view=now`）、Work（`view=work`，`layout` 省略或 `layout=board` 显示 Board，`layout=plan` 显示 Plan）、Audit（`view=audit`）和 Stats（`view=stats`）。Now 汇总状态横幅、流转条、Needs you、In flight、Tasks、Up next、Sessions、Merge train、Agent anomalies 简表和 Latest；Work 用 Board 看各阶段和用 Plan 看依赖步数；Audit 查看 Decisions 和 Agent anomalies；Stats 给出最近 30 个本地日历日的关键数字和图表，多个项目时先显示项目对比表。页头在宽度够时只有一行，放不下时先把项目链接换成下拉框，仍放不下再折成多行，包含项目切换（只登记一个项目且未指定 `project` 时显示单项目标签，登记项目超过 4 个、页面宽度不超过 760px 或项目链接放不下时改为下拉框）、四个视图标签与第五个 Replay 标签、读取状态、暂停/恢复自动刷新、手动刷新和位于右侧的语言切换（EN/中文）；视图和布局写在地址的 `view`/`layout` 参数里，`project` 参数的含义不变。新页面支持英文/中文界面切换，页面自己生成的文字使用显式消息键和完整的中英文消息资源，账上内容和服务错误说明按原文显示；各列表按统一的首屏和每页条数分页，展开页码跨自动刷新和语言切换保持。在 #758 切换前，新页面只通过临时非默认入口 `/redesign/` 提供，根路径 `/` 保留旧首页，旧首页不链接 `/redesign/`；#758 把根路径切到四视图（默认显示 Now）并删除临时入口，之后 `/` 默认打开 Now。共享颜色 token、基础样式、共享组件、语言资源和分页组件放在可供未来回放重设计复用的中性位置，本任务组不改 `web/replay/`。新页面只读，只调用现有 `GET /api/v1/dashboard`、`GET /api/v1/observe/trains`、`GET /api/v1/observe/report`、`GET /api/v1/observe/trains/<target~encoded>` 和 `GET /api/v1/replay`；`GET /api/v1/dashboard` 新增的后端字段是 `sessions[].unread`、`sessions[].oldest_unread_at` 和 `sessions[].oldest_unoffered_at`，它们总是出现，页面按必有字段读取；`shelved_changes[]`、`sessions[].last_queried_at` 和 `sessions[].wake` 按可选字段处理，由 #729 另行提供 API；除这些新增的后端字段之外，本任务组不改后端、路由、MCP 工具、OpenAPI、schema、错误码或 observe/notify 行为。
+`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。首页提供四个视图：Now（默认，`view` 省略或 `view=now`）、Work（`view=work`，`layout` 省略或 `layout=board` 显示 Board，`layout=plan` 显示 Plan）、Audit（`view=audit`）和 Stats（`view=stats`）。Now 汇总状态横幅、流转条、Needs you、In flight、Tasks、Up next、Sessions、Merge train、Agent anomalies 简表和 Latest；Work 用 Board 看各阶段和用 Plan 看依赖步数；Audit 查看 Decisions 和 Agent anomalies；Stats 给出最近 30 个本地日历日的关键数字和图表，多个项目时先显示项目对比表。页头在宽度够时只有一行，放不下时先把项目链接换成下拉框，仍放不下再折成多行，包含项目切换（只登记一个项目且未指定 `project` 时显示单项目标签，登记项目超过 4 个、页面宽度不超过 760px 或项目链接放不下时改为下拉框）、四个视图标签与第五个 Replay 标签、读取状态、暂停/恢复自动刷新、手动刷新和位于右侧的语言切换（EN/中文）；视图和布局写在地址的 `view`/`layout` 参数里，`project` 参数的含义不变。新页面支持英文/中文界面切换，页面自己生成的文字使用显式消息键和完整的中英文消息资源，账上内容和服务错误说明按原文显示；各列表按统一的首屏和每页条数分页，展开页码跨自动刷新和语言切换保持。四视图页面在根路径 `/` 提供，缺省打开 Now。共享颜色 token、基础样式、共享组件、语言资源和分页组件放在可供未来回放重设计复用的中性位置，本任务组不改 `web/replay/`。新页面只读，只调用现有 `GET /api/v1/dashboard`、`GET /api/v1/observe/trains`、`GET /api/v1/observe/report`、`GET /api/v1/observe/trains/<target~encoded>` 和 `GET /api/v1/replay`；`GET /api/v1/dashboard` 新增的后端字段是 `sessions[].unread`、`sessions[].oldest_unread_at` 和 `sessions[].oldest_unoffered_at`，它们总是出现，页面按必有字段读取；`shelved_changes[]`、`sessions[].last_queried_at` 和 `sessions[].wake` 按可选字段处理，由 #729 另行提供 API；除这些新增的后端字段之外，本任务组不改后端、路由、MCP 工具、OpenAPI、schema、错误码或 observe/notify 行为。
 
 另有一个[回放](../../glossary.md)页面，按时间播放一个项目一段时间里的经过。它的数据取自同样几个模块，外加 `telemetry` 按时间段的活动和明细、`reconcile` 的异常历史和停机时段；单元的阶段和会话没有活动时的说明由本模块算出，起因只显示账上登记的，播放在浏览器里进行。回放页面和 `/api/v1/replay`、遥测明细接口以及 `web/replay/` 在本任务组中都不改动。
 
@@ -30,9 +30,9 @@
 
 ### 网页
 
-新页面在 #758 切换前只通过临时非默认入口 `/redesign/`（或等价非根静态入口）提供，根路径 `/` 在 #758 前继续提供旧首页，旧首页不链接 `/redesign/`；#758 把根路径切换到四视图页面（默认显示 Now，即 `view` 省略或 `view=now`）并删除临时入口。四视图页面的静态文件随二进制嵌入，放在 `internal/dashboard/web/` 下，具体文件名和临时入口的文件布局由 #753 确定；共享颜色 token、基础样式、共享组件、语言资源和分页组件放在可供未来回放重设计引用的中性可复用位置，不复用或编辑 `web/replay/` 中的文件。两阶段都不编辑 `web/replay/`，新页面页头的第五个 Replay 标签仍指向 `/replay/`。页面只加载随页面提供的共享/视图文件、语言资源和 `favicon.ico`，不从其他地址加载资源，也不执行页面文件之外的脚本；`index.html` 用 `<link rel="icon" href="/favicon.ico">` 链接图标，四视图页面和临时 `/redesign/` 入口都请求成功，不返回 404（REQ-dashboard-030、REQ-dashboard-034、REQ-dashboard-059）。页面不包含演示专用的数据源/主题开关、原型配置、原型状态栏、样例数据、压测数据或 `devflow.prototype.*` 存储键。
+四视图页面在根路径 `/` 提供，缺省显示 Now（`view` 省略或 `view=now`），没有别的入口。页面的静态文件随二进制嵌入，放在 `internal/dashboard/web/` 下：入口文档是 `web/index.html`，页面的其余文件在 `web/redesign/`，入口文档用绝对地址 `/redesign/style.css` 和 `/redesign/boot.js` 引用它们；共享颜色 token、基础样式、共享组件、语言资源和分页组件放在 `web/shared/`，可供未来回放重设计引用，不复用 `web/replay/` 中的文件。入口文档与其余静态文件一样由 speed webui 提供，webui 对入口文档返回 `Cache-Control: no-cache`；dashboard 和 `host` 不为根路径注册路由或中间件，后端路由、数据接口、错误码、CSP、`Host` 检查和只读模型与入口无关（REQ-dashboard-005、REQ-dashboard-032、REQ-dashboard-034、REQ-dashboard-056）。页头的第五个 Replay 标签指向 `/replay/`。页面只加载随页面提供的共享/视图文件、语言资源和 `favicon.ico`，不从其他地址加载资源，也不执行页面文件之外的脚本；`index.html` 用 `<link rel="icon" href="/favicon.ico">` 链接图标，请求成功，不返回 404（REQ-dashboard-030、REQ-dashboard-034、REQ-dashboard-059）。页面不包含演示专用的数据源/主题开关、原型配置、原型状态栏、样例数据、压测数据或 `devflow.prototype.*` 存储键。
 
-地址参数 `view` 省略或为 `now` 时显示 Now（默认）；`view=work` 显示 Work，`layout` 省略或为 `board` 显示 Board，`layout=plan` 显示 Plan；其他 `view` 值分别为 `audit` 和 `stats`。未知 `view` 回退 Now，未知 `layout` 回退 Board；规范化后只有非默认视图和非默认布局需要写入地址。`project` 写项目全名，表示只看这个项目，例如 `?project=example/app`；不写就显示全部；`project` 在所有视图、第五个 Replay 标签和页头链接之间保持。视图切换和项目切换用 `pushState` 写入浏览器历史，`popstate` 恢复对应视图、布局和项目；刷新页面和保存书签保持当前视图与布局。切换视图或布局只改变显示，不重新请求 `/api/v1/dashboard`；切换项目按新项目重新请求 `/api/v1/dashboard` 和 observe 数据；切换界面语言只更新页面文字、`html lang` 和 `devflow.dashboard.locale`，不改变地址、查询参数、`view`/`layout`/`project` 或请求。临时入口和最终根路径都用当前页面的 `pathname` 拼地址，不把 `/redesign/` 写死为最终地址。视图切换、项目切换和地址同步的链接都保留第五个 Replay 标签的项目参数（REQ-dashboard-002、REQ-dashboard-003、REQ-dashboard-004、REQ-dashboard-005、REQ-dashboard-056、REQ-dashboard-059）。
+地址参数 `view` 省略或为 `now` 时显示 Now（默认）；`view=work` 显示 Work，`layout` 省略或为 `board` 显示 Board，`layout=plan` 显示 Plan；其他 `view` 值分别为 `audit` 和 `stats`。未知 `view` 回退 Now，未知 `layout` 回退 Board；规范化后只有非默认视图和非默认布局需要写入地址。`project` 写项目全名，表示只看这个项目，例如 `?project=example/app`；不写就显示全部；`project` 在所有视图、第五个 Replay 标签和页头链接之间保持。视图切换和项目切换用 `pushState` 写入浏览器历史，`popstate` 恢复对应视图、布局和项目；刷新页面和保存书签保持当前视图与布局。切换视图或布局只改变显示，不重新请求 `/api/v1/dashboard`；切换项目按新项目重新请求 `/api/v1/dashboard` 和 observe 数据；切换界面语言只更新页面文字、`html lang` 和 `devflow.dashboard.locale`，不改变地址、查询参数、`view`/`layout`/`project` 或请求。品牌、视图和项目链接写成相对当前页面的地址 `./` 或 `./?<查询参数>`，不写死入口路径。视图切换、项目切换和地址同步的链接都保留第五个 Replay 标签的项目参数（REQ-dashboard-002、REQ-dashboard-003、REQ-dashboard-004、REQ-dashboard-005、REQ-dashboard-056、REQ-dashboard-059）。
 
 `body` 的第一个可聚焦元素是跳到主内容的链接 `<a class="skip-link" href="#content" data-focus-key="skip-link">Skip to content</a>`；主内容是 `<main id="content" tabindex="-1">`。跳转链接平时视觉隐藏但仍在可访问树和 Tab 顺序中，获得焦点时显示在页头之上；用键盘激活后地址 hash 为 `#content`，焦点和滚动到主内容，不触发请求。吸顶页头和 `main#content` 带 `scroll-margin-top`，页面滚动到下方时页头状态仍在视口内（REQ-dashboard-032、REQ-dashboard-045、REQ-dashboard-046）。
 
@@ -48,7 +48,7 @@
 - 刷新控件组是 `<div class="refresh-controls" role="group" aria-label="Refresh controls">`，包含 `#refresh-toggle`（`type="button"`，图标加短标签：自动刷新时为暂停图标和 `Pause`，暂停后为播放图标和 `Resume`；`aria-label` 为完整说法 `Pause refresh` 或 `Resume refresh`；`aria-pressed` 表示当前是否暂停，焦点键 `refresh-toggle`）和 `#refresh-now`（`type="button"`，刷新图标加短标签 `Refresh`，`aria-label` 为 `Refresh now`，焦点键 `refresh-now`）。两个按钮在所有宽度下都显示图标和短标签。暂停/恢复只改本地暂停状态，不产生请求；`Refresh now` 按 REQ-dashboard-004 的请求合并和超时语义手动刷新一次（REQ-dashboard-004、REQ-dashboard-045）。
 - 语言切换是 `<span id="language" class="segmented language" role="group" aria-label="Language">`，包含 `EN` 和 `中文` 两个 `type="button"` 的按钮，`data-key="language:en|zh"`、焦点键 `language:en|zh`、`lang` 属性分别为 `en` 和 `zh-CN`，当前语言按钮带 `aria-pressed="true"`。点击后切换当前语言，更新 `<html lang>`（`en` 或 `zh-CN`）和页面自己生成的文字，手动选择写入 `localStorage` 的 `devflow.dashboard.locale`；不改变地址、查询参数、视图和接口，不重置 5 秒刷新周期，不丢失展开、分页位置、筛选、Plan 选择、焦点/滚动、选中文本、打开的 details/表格和回放播放位置。缺省、存储、资源、术语和格式规则见下文“语言切换与本地化”（REQ-dashboard-056、REQ-dashboard-059）。
 
-页头不提供旧首页的已变化标记或手动已查看按钮；上次访问时间由 Latest 面板使用本地存储键 `devflow.dashboard.last-seen` 处理，语言选择使用 `devflow.dashboard.locale`，均不带 prototype 前缀，见下文“Latest”和“只读”。
+页头不提供已变化标记或手动已查看按钮；上次访问时间由 Latest 面板使用本地存储键 `devflow.dashboard.last-seen` 处理，语言选择使用 `devflow.dashboard.locale`，均不带 prototype 前缀，见下文“Latest”和“只读”。
 
 #### 页面共同规则
 
@@ -209,7 +209,7 @@ observe 接口是公开的只读 `GET` 接口，不需要会话标识，与网�
 
 请求固定为 `GET`，`cache: "no-store"`，只设置 `Accept: application/vnd.devflow.observe+json; version=1` 请求头，不带 Cookie、Authorization 或自定义会话头，10 秒后由 `AbortController` 中止。HTTP 状态为 200 且 JSON 的 `schema` 正好是目标 schema 时才接受响应；其他状态下非 200 只把 `urn:devflow:` 开头的 problem `type` 和 `detail` 作为安全文字显示，没有时写 `Observe request failed (HTTP <状态码>)`；JSON 无法解析或 schema 不匹配写“Unexpected observe response”，不按错误结构渲染。404 单独作为不可用处理：显式关闭 observe 的部署（`observe.enabled=false`；观察面缺省启用）不装配 observe 模块，所有 `/api/v1/observe/*` 返回 404，面板显示安全不可用状态而不是错误细节（REQ-dashboard-051、REQ-dashboard-052）。
 
-与旧首页不同，有 `open_segments > 0` 或 `failed_segments > 0` 的 target，每轮刷新都请求该 target 的 TrainView，把队列直接显示在 target 行下；其他 target 不主动请求 TrainView，展开 target 时再按需请求详情。刷新时已经展开或已有详情的 target 按既有语义重新请求该 target 的 TrainView；每个 `project + target` 的进行中请求合并，单个 target 的详情失败不影响其他 target。面板不写数据库、不写本地存储，只读 GET；请求进行中不开始新的一轮 observe 请求；dashboard 请求失败或跳过时不刷新 observe（REQ-dashboard-050、REQ-dashboard-051、REQ-dashboard-052）。
+有 `open_segments > 0` 或 `failed_segments > 0` 的 target，每轮刷新都请求该 target 的 TrainView，把队列直接显示在 target 行下；其他 target 不主动请求 TrainView，展开 target 时再按需请求详情。刷新时已经展开或已有详情的 target 按既有语义重新请求该 target 的 TrainView；每个 `project + target` 的进行中请求合并，单个 target 的详情失败不影响其他 target。面板不写数据库、不写本地存储，只读 GET；请求进行中不开始新的一轮 observe 请求；dashboard 请求失败或跳过时不刷新 observe（REQ-dashboard-050、REQ-dashboard-051、REQ-dashboard-052）。
 
 ### 只读
 
@@ -217,7 +217,7 @@ observe 接口是公开的只读 `GET` 接口，不需要会话标识，与网�
 
 本地存储只使用两个约定的产品键，均不带 prototype 前缀，也不写标题、问题、会话名等展示内容：
 
-- `devflow.dashboard.last-seen`：页面在离开或隐藏（`pagehide`、`visibilitychange` 为 `hidden`）时写入当前时间的毫秒字符串，重新打开时读取它来标记 Latest 中更新的条目。存储 getter 抛错、`setItem` 抛错、值为畸形或非数字时不抛错、不写控制台错误、不阻止刷新，回退到当前页面的内存时间；读取失败不覆盖已保存的时间。旧首页的已变化标记和手动标记已查看控件不在四视图页面中保留（REQ-dashboard-045、REQ-dashboard-057）。
+- `devflow.dashboard.last-seen`：页面在离开或隐藏（`pagehide`、`visibilitychange` 为 `hidden`）时写入当前时间的毫秒字符串，重新打开时读取它来标记 Latest 中更新的条目。存储 getter 抛错、`setItem` 抛错、值为畸形或非数字时不抛错、不写控制台错误、不阻止刷新，回退到当前页面的内存时间；读取失败不覆盖已保存的时间。页面没有已变化标记和手动标记已查看控件（REQ-dashboard-045、REQ-dashboard-057）。
 - `devflow.dashboard.locale`：只在用户手动点击 EN/中文时写入 `en` 或 `zh`；缺省不写。读取失败、写入失败、值不是 `en` 或 `zh` 时不报错、不写控制台错误，本页继续使用当前选择或回退到浏览器语言（`navigator.language` 以 `zh` 开头用中文，否则英文）。切换语言只改本地状态、`html lang` 和页面文字，不产生请求、不改地址（REQ-dashboard-059）。
 
 页面只加载随页面提供的文件（共享/视图文件、语言资源和 `favicon.ico`），不从其他地址加载资源，也不执行页面文件之外的脚本；来自会话、observe 和外部系统的文字一律作为文字插入，不解析显示文字来推导分类、批次、依赖步数或历史（REQ-dashboard-034、REQ-dashboard-051）。页面自己生成的文字通过显式消息键取自随页面的中英文语言资源，账上内容和服务错误说明保持原文；合并任务计数和依赖步数只在浏览器内从现有结构化字段计算，不新增字段或请求；单项目 issue 文案、时间格式、语言切换和配色不新增请求、字段、路由或外部依赖；内容安全策略、`Host` 检查、不需登录和只读模型都不变（REQ-dashboard-001、REQ-dashboard-034、REQ-dashboard-041、REQ-dashboard-042、REQ-dashboard-043、REQ-dashboard-045、REQ-dashboard-059）。Merge train 面板只在浏览器里向同源 observe 只读接口发 GET，请求不外发，不新增 dashboard 服务端路由或字段，只增加嵌入的视图/共享文件；内容安全策略、`Host` 检查、不需登录和只读模型不变（REQ-dashboard-034、REQ-dashboard-051、REQ-dashboard-052）。
@@ -283,7 +283,7 @@ observe 接口是公开的只读 `GET` 接口，不需要会话标识，与网�
 
 ## UML 图
 
-网页和数据分开，网页只在打开时加载一次，之后每次刷新只取数据。四视图共用一份 `GET /api/v1/dashboard` 数据，页面按当前视图、当前语言和面板的规范化数据与显示文字签名局部更新；Merge train 面板由浏览器另外调用 observe 的只读接口。语言切换和列表分页只在浏览器内更新显示文字和页面状态，不发起新请求。临时 `/redesign/` 是 #758 前的过渡实现，最终切换到根路径 `/`；回放页面和 `/replay/` 不受影响。
+网页和数据分开，网页只在打开时加载一次，之后每次刷新只取数据。四视图共用一份 `GET /api/v1/dashboard` 数据，页面按当前视图、当前语言和面板的规范化数据与显示文字签名局部更新；Merge train 面板由浏览器另外调用 observe 的只读接口。语言切换和列表分页只在浏览器内更新显示文字和页面状态，不发起新请求。四视图页面的入口是根路径 `/`，回放页面在 `/replay/`。
 
 ```mermaid
 sequenceDiagram
@@ -292,8 +292,8 @@ sequenceDiagram
     participant D as dashboard
     participant M as ledger 等模块
     participant O as observe
-    Note over B,W: #758 前新页面只走 /redesign/，根 / 仍是旧首页；#758 后切到 /
-    B->>W: GET /redesign/（或 #758 后的 /），带 view、layout、project
+    Note over B,W: 四视图页面只有根路径 / 一个入口，入口文档带 Cache-Control: no-cache
+    B->>W: GET /，带 view、layout、project
     W-->>B: 四视图网页文件、共享样式、语言资源和分页组件（含 favicon）
     Note over B: 页头第五个 Replay 标签仍指向 /replay/，回放页面和文件不改；切换视图、语言或分页不请求接口
     loop 每 5 秒（可暂停，也可点 Refresh now 发一次 GET）
@@ -326,7 +326,7 @@ sequenceDiagram
 
 | 账上和别处的情况 | 出现在哪里 | 显示 |
 |---|---|---|
-| 打开 `/redesign/?project=example/app`（#758 后是 `/?project=example/app`） | 页头 | 宽度够时只有一行的页头：项目切换（选中 `example/app` 时显示 `All projects` 和 `example/app` 链接；地址未指定 `project` 且只登记该项目时显示 `example/app` 单项目标签；登记项目超过 4 个时改为下拉框）、四个标签 `Now`、`Work`、`Audit`、`Stats` 和第五个 `Replay` 标签（带 `project=example%2Fapp`）、读取状态 `Live` 和更新时间、图标加短标签的 `Pause` 和 `Refresh` 按钮（可访问名称 `Pause refresh`、`Refresh now`）和右侧语言切换 `EN`/`中文`；有待定事项时标签标题为 `(1) devflow Dashboard`；跳过链接 `Skip to content` 在第一个可聚焦位置（REQ-dashboard-056、REQ-dashboard-059） |
+| 打开 `/?project=example/app` | 页头 | 宽度够时只有一行的页头：项目切换（选中 `example/app` 时显示 `All projects` 和 `example/app` 链接；地址未指定 `project` 且只登记该项目时显示 `example/app` 单项目标签；登记项目超过 4 个时改为下拉框）、四个标签 `Now`、`Work`、`Audit`、`Stats` 和第五个 `Replay` 标签（带 `project=example%2Fapp`）、读取状态 `Live` 和更新时间、图标加短标签的 `Pause` 和 `Refresh` 按钮（可访问名称 `Pause refresh`、`Refresh now`）和右侧语言切换 `EN`/`中文`；有待定事项时标签标题为 `(1) devflow Dashboard`；跳过链接 `Skip to content` 在第一个可聚焦位置（REQ-dashboard-056、REQ-dashboard-059） |
 | 当前没有任何关注项 | Now 的状态横幅 | `Nothing needs you`，后面按序写非零的 `In progress`、`In review`、`Ready to land` 计数；三项都为零时写 `no unit is moving`；存在已落地条目时追加 `last landing <相对时间>`（REQ-dashboard-047） |
 | 单元 19 的待定事项；单元 18 被挡住不算关注项 | Now 的状态横幅 | 有严重待定事项，标题 `Waiting for you`，chip 按固定次序排列，每一类只占一项、不随项目或 target 数量增加，例如 `1 decision needs you`，以及若有超长单元时的 `N unit(s) running long`；点击 chip 跳到对应视图/面板并聚焦，不新增请求、不改地址。被依赖挡住的单元 18 不出现在关注项里（REQ-dashboard-047） |
 | 单元 19 已派发，有一个没有结果的待定事项“Deploy to the test environment?” | Now 的 Needs you，仅在存在待定事项时出现，位于状态横幅之后、流转条之前，最久等待的 3 条全文展开 | `Decision needed`、问题、`Context`、`Options`、`Recommendation`、`Raised by` 和正在等它的单元 19 以及已经等了多久；最久等待的 3 条全文展开，其余每条一行可展开，按每页 10 条分页；没有条数折叠标题，也不列出异常（REQ-dashboard-006、REQ-dashboard-060） |
@@ -530,6 +530,8 @@ Audit 的 Agent anomalies 完整面板（`<section class="panel" id="anomalies">
 | `origin-conflict` | Record the correct introduced-by units or explain the conflict. | The recorded origin matches the code trace. |
 | `origin-unrecorded` | Record which units introduced the bug. | The bug-fix unit has a recorded introduced-by. |
 | `origin-unknown` | Determine the introduced-by before submitting. | The introduced-by is recorded or resolved. |
+| `long-dependency-chain` | Break up the dependency chain or explain why it cannot be shortened. | The longest chain is within the allowed length or its explanation is recorded. |
+| `size-drift` | Review the unit size and split it, or explain why the unit stays as planned. | The unit is within the planned size or the anomaly is dismissed with a reason. |
 
 未知或未列出的种类两列分别写 `Have the responsible session inspect the anomaly.` 和 `The anomaly clears or is dismissed with a reason.`。服务读不到 GitHub 时产生的 `external-unreadable` 仍列在面板中并保持可见；`rules-invalid` 和 `notification-shelved` 同样显示；没有接收者的异常在卡片上显示指派会话的提示，明细的 `Handled by` 写 `None`；它不列入 Needs you 的待定事项，在状态横幅里仍算作关注项（REQ-dashboard-047）。所有外部字符串只用文本节点插入，不新增请求、表单、写操作、外链或依赖（REQ-dashboard-012、REQ-dashboard-042）。
 
@@ -677,12 +679,6 @@ Other 列使用灰暗中性色（演示令牌 `#8a929e` / `#6b7480`），仍须�
 - 跨项目显示 issue 时写 `repo#N`（不带 owner），仓库名超过 9 个字符时截短到 9 个字符并带省略号；完整 `owner/repo#N` 留在链接 `aria-label` 或文本引用 `title` 的悬停提示中。标题最多两行，会话名、target 名和项目名超长时截短并保留完整 `title`（`.project` 单行省略，不撑宽页面），Plan 节点上的会话名例外，放不下时整个折到下一行、不截短；缘由、说明等自由文本允许在任意位置断行，不产生页面横向溢出。
 - 单项目上下文（`project` 参数非空或只登记一个项目）使用 `#N`，不显示项目徽章；多项目视图里只有待定事项、异常分组和决策带项目徽章，单元和任务以 `repo#N` 写明项目。分页和截短不改变内部稳定键、链接地址或数据接口。
 
-### 临时入口与切换
-
-#753 在非默认入口 `/redesign/`（或等价非根静态入口）提供四视图页面，根路径 `/` 在 #758 前继续提供旧首页，旧首页不链接 `/redesign/`。临时入口接受与最终页面相同的 `view`、`layout` 和 `project` 参数；页面用当前 `pathname` 拼视图/项目链接，不把 `/redesign/` 写死。共享颜色 token、基础样式、共享组件、语言资源和分页组件放在中性可复用路径，供四视图页面引用，也供未来回放重设计复用；#753 至 #758 都不编辑 `web/replay/`，新页面 Replay 第五标签保持 `/replay/` 并按选中项目带 `project` 参数。
-
-#758 负责切换：把根路径 `/` 指向四视图页面（默认 Now），移除临时 `/redesign/` 入口、旧首页文件、过时的旧首页测试和旧实现状态行；四视图页面的共享 token/基础样式/共享组件/语言资源和分页组件仍留在中性位置，回放页面和 `web/replay/` 文件保持原样。#758 的最终预览使用根路径 `/`，同时确认 `/replay/` 未变；预览经 devflow-dashboard 同意并落地后才通知部署。临时入口和切换只影响静态入口与清理范围，不改变后端路由、数据接口、错误码、CSP、`Host` 检查或只读模型（REQ-dashboard-005、REQ-dashboard-032、REQ-dashboard-034、REQ-dashboard-056）。
-
 ### 刷新
 
 页面每 5 秒自动刷新一次（REQ-dashboard-004），上一次请求没有返回时不发下一次，一次读取 10 秒没有返回按失败处理。页头刷新控件组提供暂停/恢复和手动刷新：`#refresh-toggle` 在 `Pause refresh` 和 `Resume refresh` 之间切换，暂停只跳过自动刷新发出的新请求，已在进行的请求继续按原语义完成，恢复后不立即请求、等下一个周期；`#refresh-now` 在任何状态下都可用，没有进行中的请求时立即发一次带项目参数的 `GET /api/v1/dashboard`（`cache: "no-store"`、10 秒超时和 `AbortController` 与自动刷新相同），已有请求进行中时点击不叠加，不改变暂停状态和周期。暂停状态只保存在内存里，不写存储（REQ-dashboard-045）。切换视图或布局不重新请求 `/api/v1/dashboard`，只按当前视图重画/恢复已有模型；切换项目请求新项目的数据；切换界面语言不改变地址、查询参数和请求，也不重置刷新周期。
@@ -712,7 +708,7 @@ Merge train 不在 `/api/v1/dashboard` 的签名里：它在自身状态签名�
 
 页面把跳到主内容作为 `body` 的第一个可聚焦元素：`a.skip-link`（`Skip to content`，焦点键 `skip-link`）平时用 clip 和 1px 尺寸视觉隐藏但仍在可访问树和 Tab 顺序中，获得焦点时显示在页头之上；用键盘激活后移动到 `main#content`，地址 hash 为 `#content`，不触发请求，目标不被吸顶页头遮挡：页面根元素的 `scroll-padding-top` 等于页头当前高度加 8px，页头因折行、折回一行或读取状态折行而变高变矮时随之更新（REQ-dashboard-046）。
 
-主页面只有一个名为 Replay 的链接，即页头第五个 `Replay` 标签；只登记一个项目且地址未指定 `project` 时项目导航显示该项目名的单项目标签，其余情况登记项目不超过 4 个时保留 `All projects` 和各项目链接，超过 4 个时是带可访问名称 `Project` 的下拉框，不再有每项目重复的 Replay 链接；回放页面页头的四个视图标签带同一个项目回到主页面（REQ-dashboard-033、REQ-dashboard-056、REQ-replay-020）。
+主页面只有一个名为 Replay 的链接，即页头第五个 `Replay` 标签；只登记一个项目且地址未指定 `project` 时项目导航显示该项目名的单项目标签，其余情况登记项目不超过 4 个且链接放得下时保留 `All projects` 和各项目链接，登记项目超过 4 个、页面宽度不超过 760px 或链接放不下时是带可访问名称 `Project` 的下拉框（宽度规则见“页头”），不再有每项目重复的 Replay 链接；回放页面页头的四个视图标签带同一个项目回到主页面（REQ-dashboard-033、REQ-dashboard-056、REQ-replay-020）。
 
 所有链接、按钮、`summary`、下拉框、分页控件、图表和带 `tabindex` 的控件都有统一的 `:focus-visible` 轮廓（2px 实线、2px 偏移，与相邻背景对比度至少 3:1），包括视图标签、项目切换、语言切换、刷新控件、行首展开按钮、任务/单元/决策/异常/Plan/图表/Data table 的切换控件、分页按钮、跳转链接和图表图形。所有原生按钮、链接、`summary` 和项目下拉框可用 Tab 到达并用 Enter、Space（下拉框用键盘选择）操作，不覆盖原生键盘行为，不设置键盘陷阱；方向键、Home、End、Escape 只用于可聚焦图表读数，不拦截其他控件的键盘操作。页头 EN/中文语言切换按钮可键盘到达和操作，当前语言用 `aria-pressed` 表示，两个按钮的可访问名称可区分。
 
@@ -867,7 +863,7 @@ Merge train 不在这个事务里读取：浏览器在 Now 的 Merge train 面�
 | 没有收到遥测的会话 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go` |
 | 开着的等待记录 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go` |
 | 决定的来源和更正 | 已实现 | `internal/dashboard/wire.go`、`internal/dashboard/data.go` |
-| 回放页面（现行页面，保留到 #838 替换页面为止） | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/app.js`、`internal/dashboard/web/replay/`，入口由 speed webui 提供 |
+| 回放页面（现行页面，保留到 #838 替换页面为止） | 已实现 | `internal/dashboard/web/replay/index.html`、`internal/dashboard/web/replay/app.js`、`internal/dashboard/web/replay/state.js`、`internal/dashboard/web/replay/timeline.js`、`internal/dashboard/web/replay/events.js`、`internal/dashboard/web/replay/sessions.js`、`internal/dashboard/web/replay/style.css`，入口由 speed webui 提供 |
 | 回放的数据接口和遥测明细接口 | 已实现 | `internal/dashboard/module.go`、`internal/dashboard/replay.go`、`internal/dashboard/replay_wire.go`、`internal/dashboard/replay_telemetry.go` |
 | 播放器布局的回放页面（页头、时间段和播放工具栏、共用时间轴的时间线、经过和遥测明细面板、数据量大时的限制和语言切换；#838） | 未实现 | 计划替换 `internal/dashboard/web/replay/` 的页面文件，界面文字取自 `internal/dashboard/web/shared/i18n.js` 和 `internal/dashboard/web/shared/locale-zh.js`；计划 `internal/dashboard/replay_shell_test.go`、`internal/dashboard/replay_app_test.go`、`internal/dashboard/replay_controls_test.go`、`internal/dashboard/replay_timeline_test.go`、`internal/dashboard/replay_model_test.go`、`internal/dashboard/replay_log_test.go`、`internal/dashboard/replay_player_test.go`、`internal/dashboard/replay_flow_test.go`、`internal/testkit/l2/dashboard/replay_page_test.go`，以及 `make perf` 运行的压测规模下的用时测量 `internal/dashboard/replay_perf_test.go` |
 | 会话卡片的最近一次查询时间和唤醒状态（API 由 #729 提供） | 未实现 | —（页面在字段存在时显示、缺失时省略，测试覆盖存在和缺失两种输入） |
@@ -875,11 +871,11 @@ Merge train 不在这个事务里读取：浏览器在 Now 的 Merge train 面�
 | 会话卡片的 `Unread:` 文字和未交出超过 10 分钟的关注条件 | 未实现 | 由 `dashboard-ui-now-unread`（U12）负责 |
 | 唤醒状态 `subscription` | 未实现 | — |
 | Agent anomalies 里认不出项目的搁置的变化（API 由 #729 提供） | 未实现 | —（页面在字段存在时显示、缺失时省略，测试覆盖存在和缺失两种输入） |
-| 四视图页头（第五个 Replay 标签、项目下拉框、语言切换入口）、共享内核、临时 `/redesign/` 入口和失败回滚基线（#753） | 未实现 | 计划 `internal/dashboard/web/` 共享与视图文件、`internal/dashboard/redesign_shell_test.go`、`internal/testkit/l2/dashboard/redesign_shell_test.go` |
-| 界面语言切换、显式消息键、完整中英文资源和按语言格式化（#753 基础，各视图补充，#758 最终核对） | 未实现 | 计划 `internal/dashboard/web/` 共享语言资源与视图文件、`internal/dashboard/redesign_i18n_test.go`、`internal/testkit/l2/dashboard/redesign_i18n_test.go` |
-| 数据量大时的各列表分页上限、排序、截短和共享分页器（#753 分页器，各视图补充，#758 最终核对） | 未实现 | 计划 `internal/dashboard/web/` 共享分页组件与视图文件、`internal/dashboard/redesign_limits_test.go`、`internal/testkit/l2/dashboard/redesign_limits_test.go` |
-| Now 视图（状态横幅每一类关注项一项、Needs you 最久 3 个全文其余行、流转条、In flight/Tasks/Up next/Sessions 分页、Merge train 空闲 target 折叠和跨项目最近落地 5 条、Agent anomalies 简表前 6 组、Latest；#754） | 已实现 | `internal/dashboard/web/redesign/views/now.js`、`internal/dashboard/web/redesign/views/units.js`、`internal/dashboard/web/redesign/views.js`、`internal/dashboard/web/redesign/model.js`、`internal/dashboard/web/redesign/kernel.js`、`internal/dashboard/web/redesign/trains-loader.js`、`internal/dashboard/web/redesign/style.css`、`internal/dashboard/web/shared/locale-zh.js`、`internal/dashboard/redesign_now_test.go`、`internal/dashboard/redesign_limits_test.go`、`internal/dashboard/redesign_i18n_test.go`、`internal/dashboard/redesign_kernel_test.go`、`internal/dashboard/redesign_model_test.go`、`internal/testkit/l2/dashboard/redesign_now_test.go` |
+| 四视图页头（第五个 Replay 标签、项目下拉框、语言切换入口）、共享内核和失败回滚基线（#753） | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/redesign/boot.js`、`internal/dashboard/web/redesign/app.js`、`internal/dashboard/web/redesign/kernel.js`、`internal/dashboard/web/redesign/patch.js`、`internal/dashboard/web/shared/`、`internal/dashboard/redesign_shell_test.go`、`internal/dashboard/redesign_kernel_test.go`、`internal/dashboard/redesign_kernel_render_test.go`、`internal/dashboard/redesign_patch_test.go`、`internal/dashboard/redesign_reuse_test.go`、`internal/dashboard/redesign_ui_test.go`、`internal/dashboard/redesign_integration_test.go`、`internal/testkit/l2/dashboard/redesign_now_test.go` |
+| 界面语言切换、显式消息键、完整中英文资源和按语言格式化（#753 基础，各视图补充） | 已实现 | `internal/dashboard/web/shared/i18n.js`、`internal/dashboard/web/shared/locale-zh.js`、`internal/dashboard/redesign_i18n_test.go`；各视图的语言测试见各视图一行 |
+| 数据量大时的各列表分页上限、排序、截短和共享分页器（#753 分页器，各视图补充） | 已实现 | `internal/dashboard/web/shared/ui.js` 的 `pager`、`internal/dashboard/redesign_limits_test.go`；各视图的分页测试见各视图一行 |
+| Now 视图（状态横幅每一类关注项一项、Needs you 最久 3 个全文其余行、流转条、In flight/Tasks/Up next/Sessions 分页、Merge train 空闲 target 折叠和跨项目最近落地 5 条、Agent anomalies 简表前 6 组、Latest；#754） | 已实现 | `internal/dashboard/web/redesign/views/now.js`、`internal/dashboard/web/redesign/views/units.js`、`internal/dashboard/web/redesign/views.js`、`internal/dashboard/web/redesign/model.js`、`internal/dashboard/web/redesign/kernel.js`、`internal/dashboard/web/redesign/trains-loader.js`、`internal/dashboard/web/redesign/style.css`、`internal/dashboard/web/shared/locale-zh.js`、`internal/dashboard/redesign_now_test.go`、`internal/dashboard/redesign_now_layout_test.go`、`internal/dashboard/redesign_now_reveal_test.go`、`internal/dashboard/redesign_limits_test.go`、`internal/dashboard/redesign_i18n_test.go`、`internal/dashboard/redesign_kernel_test.go`、`internal/dashboard/redesign_model_test.go`、`internal/testkit/l2/dashboard/redesign_now_test.go` |
 | Work 视图（Board 五列和 Other 全部展开、每列 8/24 分页、38px 单元行、Plan 缺省一个任务和 10/10、步骤列 10/20、依赖步数和选择；#755） | 已实现 | `internal/dashboard/web/redesign/views/work.js`、`internal/dashboard/web/redesign/views.js`、`internal/dashboard/web/redesign/views/units.js`、`internal/dashboard/web/redesign/style.css`、`internal/dashboard/web/shared/locale-zh.js`、`internal/dashboard/redesign_work_test.go`、`internal/dashboard/redesign_work_layout_test.go`、`internal/dashboard/redesign_work_refresh_test.go`、`internal/dashboard/redesign_work_stress_test.go`、`internal/dashboard/redesign_work_stress_perf_test.go`、`internal/dashboard/redesign_integration_test.go`、`internal/dashboard/redesign_limits_test.go`、`internal/dashboard/redesign_shell_test.go`、`internal/testkit/l2/dashboard/redesign_work_test.go` |
 | Audit 视图（Decisions 筛选/批次/15/30 分页/明细、Agent anomalies 分组排序和 12/24、组内 10/20、Top reasons 3/20、signals 4/20、保留字段、可选搁置变化；#756） | 已实现 | `internal/dashboard/web/redesign/views/audit.js`、`internal/dashboard/web/redesign/views.js`、`internal/dashboard/web/redesign/style.css`、`internal/dashboard/web/shared/locale-zh.js`、`internal/dashboard/redesign_audit_test.go`、`internal/dashboard/redesign_audit_stress_test.go`（`TestRedesignAuditStress`）、`internal/dashboard/redesign_audit_stress_perf_test.go`（`TestRedesignAuditStressPerf`）、`internal/testkit/l2/dashboard/redesign_audit_test.go` |
 | Stats 视图（多项目对比表和选中项目、六个关键数字、Cycle time、Flow and quality、Token usage、Reported content、Data table；#757） | 已实现 | `internal/dashboard/web/redesign/views.js`、`internal/dashboard/web/redesign/views/stats.js`、`internal/dashboard/web/redesign/style.css`、`internal/dashboard/web/shared/charts.js`、`internal/dashboard/web/shared/components.css`、`internal/dashboard/web/shared/locale-zh.js`、`internal/dashboard/redesign_stats_test.go`、`internal/dashboard/redesign_stats_integration_test.go`、`internal/dashboard/redesign_stats_stress_perf_test.go` |
-| 四视图切换、最终无障碍/增量刷新/stale/语言/大数据核对和临时入口清理（#758） | 未实现 | 计划 `internal/dashboard/redesign_cutover_test.go`、`internal/testkit/l2/dashboard/redesign_cutover_test.go`、`internal/dashboard/web/` 清理 |
+| 根路径 `/` 提供四视图页面，异常种类 `long-dependency-chain` 和 `size-drift` 的名称、`Next step` 和 `Close when`（#758） | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/redesign/model.js`、`internal/dashboard/web/redesign/views/audit.js`、`internal/dashboard/web/shared/locale-zh.js`、`internal/host/dashboard_test.go`（`TestDashboardPage`）、`internal/dashboard/redesign_i18n_test.go`（`TestRedesignI18n`）、`internal/testkit/l2/dashboard/redesign_now_test.go`（`TestRedesignNowPage`） |

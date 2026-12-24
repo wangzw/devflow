@@ -24,13 +24,13 @@ func assertRedesignWorkStressBudget(t *testing.T, label string, got redesignWork
 // the demo's stress data; make perf runs it.
 func TestRedesignWorkStressPerf(t *testing.T) {
 	t.Run("Board", func(t *testing.T) {
-		ctx, _ := openRedesignWorkStressPage(t, "/redesign/?view=work", 1440)
+		ctx, _ := openRedesignWorkStressPage(t, "/?view=work", 1440)
 		got := observeRedesignWorkStress(t, ctx)
 		assertRedesignWorkStressBudget(t, "Board", got)
 	})
 
 	t.Run("Plan with and without a selection", func(t *testing.T) {
-		ctx, _ := openRedesignWorkStressPage(t, "/redesign/?view=work&layout=plan", 1440)
+		ctx, _ := openRedesignWorkStressPage(t, "/?view=work&layout=plan", 1440)
 		got := observeRedesignWorkStress(t, ctx)
 		assertRedesignWorkStressBudget(t, "Plan", got)
 		node := clickRedesignWorkStress(t, ctx, `#work .plan-node`, `(node) => node.getAttribute("aria-pressed")`)

@@ -1766,11 +1766,11 @@ func TestRedesignWorkPlan(t *testing.T) {
   };
   const dashCalls = () => calls.filter((call) => call.url === "/api/v1/dashboard" || call.url.startsWith("/api/v1/dashboard?"));
   const historyCalls = [];
-  const location = { search: "?view=work&layout=plan", pathname: "/redesign/", href: "http://local/redesign/?view=work&layout=plan" };
+  const location = { search: "?view=work&layout=plan", pathname: "/", href: "http://local/?view=work&layout=plan" };
   const historyObj = {
     pushState(_state, _title, url) {
       historyCalls.push(String(url));
-      const resolved = new URL(String(url), "http://local/redesign/");
+      const resolved = new URL(String(url), "http://local/");
       location.pathname = resolved.pathname;
       location.search = resolved.search;
       location.href = resolved.href;
@@ -1839,7 +1839,7 @@ func TestRedesignWorkPlan(t *testing.T) {
   eq(dashCalls().length, 1, "plan switch adds no dashboard request");
 
   location.search = "?view=work";
-  location.href = "http://local/redesign/?view=work";
+  location.href = "http://local/?view=work";
   window.dispatchEvent(new Event("popstate"));
   await flush();
   eq(title(), "Board", "popstate restores board layout");
@@ -1847,7 +1847,7 @@ func TestRedesignWorkPlan(t *testing.T) {
   eq(dashCalls().length, 1, "popstate to board adds no dashboard request");
 
   location.search = "?view=work&layout=plan";
-  location.href = "http://local/redesign/?view=work&layout=plan";
+  location.href = "http://local/?view=work&layout=plan";
   window.dispatchEvent(new Event("popstate"));
   await flush();
   eq(title(), "Plan", "popstate restores plan layout");
@@ -1855,7 +1855,7 @@ func TestRedesignWorkPlan(t *testing.T) {
   eq(dashCalls().length, 1, "popstate to plan adds no dashboard request");
 
   location.search = "?view=work&layout=unexpected";
-  location.href = "http://local/redesign/?view=work&layout=unexpected";
+  location.href = "http://local/?view=work&layout=unexpected";
   window.dispatchEvent(new Event("popstate"));
   await flush();
   eq(title(), "Board", "unknown layout falls back to board");
@@ -2790,13 +2790,13 @@ func TestRedesignWorkState(t *testing.T) {
   const historyCalls = [];
   const location = {
     search: "?view=work&layout=plan",
-    pathname: "/redesign/",
-    href: "http://local/redesign/?view=work&layout=plan",
+    pathname: "/",
+    href: "http://local/?view=work&layout=plan",
   };
   const historyObj = {
     pushState(_state, _title, url) {
       historyCalls.push(String(url));
-      const resolved = new URL(String(url), "http://local/redesign/");
+      const resolved = new URL(String(url), "http://local/");
       location.pathname = resolved.pathname;
       location.search = resolved.search;
       location.href = resolved.href;
@@ -3159,7 +3159,7 @@ func TestRedesignWorkI18n(t *testing.T) {
     setTimeout(fn, ms) { return window.setTimeout(fn, ms); },
     clearTimeout(id) { window.clearTimeout(id); },
   };
-  const location = { search: "?view=work", pathname: "/redesign/", href: "http://local/redesign/?view=work" };
+  const location = { search: "?view=work", pathname: "/", href: "http://local/?view=work" };
   const historyObj = { pushState(_state, _title, url) { location.href = "http://local/" + String(url); } };
   const storage = { getItem() { return null; }, setItem() {} };
   const controller = kernel.createController({
@@ -3299,8 +3299,8 @@ func TestRedesignWorkI18n(t *testing.T) {
   };
   const location = {
     search: "?view=work&layout=plan",
-    pathname: "/redesign/",
-    href: "http://local/redesign/?view=work&layout=plan",
+    pathname: "/",
+    href: "http://local/?view=work&layout=plan",
   };
   const historyObj = { pushState(_state, _title, url) { location.href = "http://local/" + String(url); } };
   const storage = { getItem() { return null; }, setItem() {} };

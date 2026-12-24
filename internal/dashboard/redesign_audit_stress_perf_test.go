@@ -62,7 +62,7 @@ func assertRedesignAuditLongTasks(t *testing.T, label string, tasks []float64, t
 // and after 12 anomaly groups are open; make perf runs it.
 func TestRedesignAuditStressPerf(t *testing.T) {
 	raw := redesignAuditStressFixture(t)
-	ctx, requests := openRedesignAuditStressPage(t, raw, "/redesign/?view=audit", "en-US")
+	ctx, requests := openRedesignAuditStressPage(t, raw, "/?view=audit", "en-US")
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
 		t.Fatalf("setting 1440px viewport: %v", err)
 	}

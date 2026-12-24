@@ -784,7 +784,7 @@ const redesignWorkStressBoardColumns = `Array.from(document.querySelectorAll("#w
 // and that paging a column and expanding a card each build it once.
 func TestRedesignWorkStress(t *testing.T) {
 	t.Parallel()
-	ctx, requests := openRedesignWorkStressPage(t, "/redesign/?view=work", 1440)
+	ctx, requests := openRedesignWorkStressPage(t, "/?view=work", 1440)
 	counts := homepageEval[[]int](t, ctx, `Array.from(document.querySelectorAll("#work .board-column")).map((column) => Number(column.querySelector(".board-head .count").textContent.replace(/,/g, "")))`)
 	if fmt.Sprint(counts) != fmt.Sprint([]int{951, 387, 158, 388, 5000}) {
 		t.Fatalf("stress Board column counts = %v, want the demo stress data's 951, 387, 158, 388 and 5000", counts)
