@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/vislake/speed/pkg/changelog"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
@@ -289,4 +290,50 @@ func changelogRecordRecipients(raw []byte) ([]int64, error) {
 		return nil, err
 	}
 	return payload.Recipients, nil
+}
+
+func TestPublishNoTransaction(t *testing.T) {
+	t.Parallel()
+	notice := Notice{
+		Event:      recipients.EventDependencyMet,
+		Text:       "outside write transaction",
+		Recipients: []session.SessionID{7},
+	}
+	assertRejected := func(t *testing.T, f *publishFixture, before string, number int64, err error) {
+		t.Helper()
+		if !errors.Is(err, changelog.ErrNoTransaction) {
+			t.Fatalf("Publish error = %v, want %v", err, changelog.ErrNoTransaction)
+		}
+		if number != 0 {
+			t.Fatalf("Publish returned %d, want 0", number)
+		}
+		requireStreamLatest(t, f.assembly.Log, f.db, 0)
+		if after := dbtest.Dump(t, f.db); after != before {
+			t.Errorf("Publish changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+	}
+
+	t.Run("ordinary handle", func(t *testing.T) {
+		t.Parallel()
+		f := newPublishFixture(t)
+		before := dbtest.Dump(t, f.db)
+		number, err := f.svc.Publish(f.db, notice)
+		assertRejected(t, f, before, number, err)
+	})
+
+	t.Run("read-only transaction", func(t *testing.T) {
+		t.Parallel()
+		f := newPublishFixture(t)
+		before := dbtest.Dump(t, f.db)
+		var number int64
+		var publishErr error
+		err := dbtx.Read(t.Context(), f.db, func(tx *gorm.DB) error {
+			number, publishErr = f.svc.Publish(tx, notice)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read-only transaction: %v", err)
+		}
+		assertRejected(t, f, before, number, publishErr)
+	})
 }

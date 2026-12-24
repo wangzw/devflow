@@ -22,6 +22,9 @@ func (m *module) Publish(tx *gorm.DB, n Notice) (int64, error) {
 }
 
 func (m *module) publishWithMetadata(tx *gorm.DB, n Notice, meta storedMetadata) (int64, error) {
+	if err := requireWriteTransaction(tx); err != nil {
+		return 0, err
+	}
 	anomalies, err := validateNotice(n)
 	if err != nil {
 		return 0, err
@@ -96,6 +99,17 @@ func (m *module) publishWithMetadata(tx *gorm.DB, n Notice, meta storedMetadata)
 		return 0, err
 	}
 	return number, nil
+}
+
+func requireWriteTransaction(tx *gorm.DB) error {
+	if tx == nil || tx.Statement == nil {
+		return changelog.ErrNoTransaction
+	}
+	marker, ok := tx.Statement.ConnPool.(interface{ IsWriteTransaction() bool })
+	if !ok || !marker.IsWriteTransaction() {
+		return changelog.ErrNoTransaction
+	}
+	return nil
 }
 
 func validateStoredMetadata(meta storedMetadata) error {
