@@ -2,6 +2,7 @@
 // shared by the four views. It reads structured fields only, never the DOM,
 // storage, network or recorded text.
 
+import { ANOMALY_KIND_NAMES } from "/shared/anomaly-kinds.js";
 import { parseTime } from "/shared/time.js";
 import { collectRecentLandings, fleetStatus } from "./trains-loader.js";
 import { STAGES, WARN_STATUSES, stageOf, statusRank } from "/shared/ui.js";
@@ -20,42 +21,7 @@ const TRAIN_TONES = {
   unknown: "warn",
 };
 
-export const ANOMALY_KIND_NAMES = {
-  "issue-unrecorded": "issue not recorded",
-  "issue-closed-early": "issue closed early",
-  "issue-left-open": "issue left open",
-  "issue-reopened": "issue reopened",
-  "issue-state-mismatch": "issue state mismatch",
-  "ref-unrecorded": "branch or PR not recorded",
-  "ref-left-behind": "branch or PR still exists",
-  "commits-after-submit": "new commits after submission",
-  "branch-missing": "branch missing",
-  "landed-commit-missing": "landed commit not on target branch",
-  "target-commit-unrecorded": "unrecorded commit on target branch",
-  "dependency-never-met": "dependency can never be met",
-  "unit-start-dependency-gap": "unit start blocked by all work items",
-  "parallelism-imbalance": "low parallel throughput",
-  "shared-idle-prerequisite": "units waiting on idle prerequisite",
-  "task-closeout-gate": "units waiting on task closeout",
-  overdue: "overdue",
-  "previous-mismatch": "previous event mismatch",
-  "commit-mismatch": "commit mismatch",
-  "approval-content-changed": "approval content changed",
-  "condition-unmet": "condition not met",
-  "content-incorrect": "reported content incorrect",
-  "over-limit": "unit over the size limit",
-  "origin-conflict": "introduced-by conflicts with code trace",
-  "origin-unrecorded": "bug-fix unit has no introduced-by record",
-  "origin-unknown": "bug-fix unit submitted with unknown introduced-by",
-  "external-unreadable": "cannot read external system",
-  "rules-invalid": "invalid rules file",
-  "notification-shelved": "notification changes shelved",
-  "wait-conflict-ended": "waiting for a conflicting item that has ended",
-  "wait-load-idle": "waiting for machine load with nothing in progress",
-  "wait-overdue": "waiting longer than the time limit",
-  "long-dependency-chain": "long start-dependency chain",
-  "size-drift": "unit size drifted from plan",
-};
+export { ANOMALY_KIND_NAMES };
 
 // Most time strings of a refresh round repeat the previous round's, so their
 // parsed values are kept across builds, keyed by the string. The map is

@@ -108,12 +108,36 @@ export function t(source, params) {
       missing.add(source);
     }
   }
+  return fill(template, params);
+}
+
+function fill(template, params) {
   if (params === null || typeof params !== "object") {
     return template;
   }
   return template.replace(/\{(\w+)\}/g, (match, name) =>
     Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
   );
+}
+
+/**
+ * Translates an English message that has another meaning elsewhere on the
+ * pages. The catalog key is "context|source"; English shows source.
+ */
+export function tc(context, source, params) {
+  if (typeof source !== "string") {
+    return source;
+  }
+  const key = `${context}|${source}`;
+  let template = source;
+  if (current === "zh") {
+    if (Object.prototype.hasOwnProperty.call(ZH, key)) {
+      template = ZH[key];
+    } else {
+      missing.add(key);
+    }
+  }
+  return fill(template, params);
 }
 
 /**

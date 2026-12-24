@@ -1,0 +1,391 @@
+/* Log region: the tabs, the entries and their filters, the telemetry
+   details, corrections and day summaries past retention. Depends on the
+   shared tokens and components and on replay.css. */
+
+.rp-side {
+  position: relative;
+}
+
+.rp-tabs {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rp-tab {
+  padding: 9px 10px 7px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink-2);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rp-tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
+
+.rp-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px 14px 12px;
+  overflow-y: auto;
+}
+
+.rp-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  font-size: 12.5px;
+}
+
+.rp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* ---- entries ----------------------------------------------------------------- */
+
+.rp-entry {
+  position: relative;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.rp-entry-time {
+  align-self: start;
+  padding: 1px 0 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rp-entry-time:hover {
+  text-decoration: underline;
+}
+
+.rp-entry-body {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  cursor: default;
+}
+
+.rp-entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+  min-width: 0;
+}
+
+.rp-item {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rp-item > .muted {
+  white-space: nowrap;
+}
+
+.rp-item-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rp-text {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.rp-cause {
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+}
+
+/* Folded anomalies stay in the accessibility tree while the entry is closed;
+   opening it, or focusing it from the keyboard, shows them. */
+.rp-members {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.rp-entry[data-open="true"] .rp-text,
+.rp-entry:has(:focus-visible) .rp-text {
+  display: block;
+}
+
+.rp-entry[data-open="true"] .rp-members,
+.rp-entry:has(:focus-visible) .rp-members {
+  position: static;
+  display: grid;
+  gap: 4px;
+  width: auto;
+  height: auto;
+  padding-left: 14px;
+  overflow: visible;
+  clip-path: none;
+  list-style: disc;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 12.5px;
+}
+
+/* The corrections of a decision open from their own toggle only. */
+.rp-fold {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+}
+
+.rp-corrections-toggle {
+  font-size: 12.5px;
+}
+
+.rp-corrections-toggle .icon {
+  transition: transform 0.12s ease;
+}
+
+.rp-corrections-toggle[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.rp-corrections {
+  display: grid;
+  gap: 2px;
+  justify-self: stretch;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+}
+
+.rp-corrections li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+
+.rp-earlier {
+  align-self: start;
+  font-size: 13px;
+}
+
+/* ---- telemetry details ---------------------------------------------------------- */
+
+.rp-tele-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.rp-tele-note,
+.rp-day-tokens {
+  font-size: 12.5px;
+}
+
+.rp-tele-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rp-tele-kpis .kpi {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1px 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.rp-tele-kpis .kpi-label {
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rp-tele-kpis .kpi-value {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.rp-tele-kpis .kpi-note {
+  font-size: 12.5px;
+}
+
+.rp-tele-kpis .kpi[data-tone="warn"] .kpi-note {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+
+.rp-tools {
+  display: grid;
+  gap: 8px;
+  padding-top: 6px;
+  font-size: 13px;
+}
+
+.rp-tools .meter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 120px) minmax(30px, 1fr) 44px 64px;
+  align-items: center;
+  gap: 8px;
+}
+
+.rp-tools .bar {
+  display: block;
+  height: 8px;
+}
+
+.rp-tools .bar::before {
+  display: block;
+  width: var(--fill);
+  min-width: 2px;
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+  background: var(--series);
+  content: "";
+}
+
+.rp-tools .meter-row[data-rest="true"] .bar::before {
+  content: none;
+}
+
+.rp-tools .num,
+.rp-records .num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.rp-tool-name,
+.rp-record-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rp-records {
+  display: grid;
+  font-size: 12.5px;
+}
+
+.rp-records li {
+  border-top: 1px solid var(--line);
+}
+
+.rp-record {
+  display: grid;
+  grid-template-columns: 60px 16px minmax(0, 1fr) 56px minmax(34px, auto);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+button.rp-record {
+  cursor: pointer;
+}
+
+button.rp-record:hover {
+  background: var(--surface-2);
+}
+
+.rp-records li[data-failed="true"] .rp-record-name {
+  color: var(--critical-ink);
+  font-weight: 600;
+}
+
+.rp-record-result {
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-align: right;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rp-record-result .tag {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  vertical-align: middle;
+  text-overflow: ellipsis;
+}
+
+.rp-record-detail {
+  display: grid;
+  gap: 2px;
+  padding: 0 0 6px 92px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.rp-fact {
+  white-space: nowrap;
+}
+
+.rp-tele-more-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.rp-tele-more-failed {
+  color: var(--warn-ink);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.rp-record-error {
+  color: var(--critical-ink);
+}
+
+.rp-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .rp-record-detail {
+    padding-left: 0;
+  }
+}

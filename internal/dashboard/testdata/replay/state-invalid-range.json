@@ -1,7 +1,0 @@
-{
-  "type": "urn:devflow:invalid-argument",
-  "title": "Bad Request",
-  "status": 400,
-  "detail": "from and to must be at most 31 days apart",
-  "projects": ["example/app", "example/lib"]
-}

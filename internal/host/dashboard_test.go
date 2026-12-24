@@ -236,7 +236,9 @@ func TestReplayPage(t *testing.T) {
 		mediaType string
 	}{
 		{"/replay/app.js", "text/javascript"},
-		{"/replay/style.css", "text/css"},
+		{"/replay/replay.css", "text/css"},
+		{"/replay/timeline.css", "text/css"},
+		{"/replay/log.css", "text/css"},
 	}
 	for _, asset := range assets {
 		url := h.URL() + asset.path

@@ -16,6 +16,8 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
+const observePathPrefix = "/api/v1/observe/"
+
 func evalValue[T any](t *testing.T, ctx context.Context, expr string) T {
 	t.Helper()
 	evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -275,16 +277,6 @@ func disableAppSessionStorage() chromedp.Action[chromedp.Void] {
 		})
 		return err
 	})
-}
-
-func waitAppRequestSettled(t *testing.T, ctx context.Context, before int) appFetchState {
-	t.Helper()
-	expr := fmt.Sprintf(
-		`(() => { const state = globalThis.__devflowFetchCounter; return Boolean(state && state.settled > %d); })()`,
-		before,
-	)
-	waitAppCondition(t, ctx, expr)
-	return appFetch(t, ctx)
 }
 
 func settleAppFrames(t *testing.T, ctx context.Context) {
