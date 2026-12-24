@@ -2541,13 +2541,17 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 				if (rect.width < 24 || rect.height < 32) {
 					targetIssues.push(key + ":" + rect.width + "x" + rect.height);
 				}
-				controlRects.push({ key, left: rect.left, right: rect.right });
+				controlRects.push({ key, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
 			}
-			controlRects.sort((a, b) => a.left - b.left);
 			const overlapIssues = [];
-			for (let i = 1; i < controlRects.length; i += 1) {
-				if (controlRects[i - 1].right > controlRects[i].left + 0.75) {
-					overlapIssues.push(controlRects[i - 1].key + "->" + controlRects[i].key);
+			for (let i = 0; i < controlRects.length; i += 1) {
+				for (let j = i + 1; j < controlRects.length; j += 1) {
+					const first = controlRects[i];
+					const second = controlRects[j];
+					const sameRow = first.top < second.bottom - 0.75 && second.top < first.bottom - 0.75;
+					if (sameRow && (first.left < second.right - 0.75 && second.left < first.right - 0.75)) {
+						overlapIssues.push(first.key + "->" + second.key);
+					}
 				}
 			}
 			return {
@@ -2585,12 +2589,18 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 		if len(layout.TruncatedLinks) != 0 {
 			t.Errorf("width %d truncated project links: %v", width, layout.TruncatedLinks)
 		}
-		if layout.TopbarWrap != "nowrap" || layout.CenterSpread > 8 || layout.HeaderHeight > 64 {
-			t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
-				width, layout.TopbarWrap, layout.CenterSpread, layout.HeaderHeight)
-		}
-		if layout.ControlSpread > 4 {
-			t.Errorf("width %d header controls spread %.1f, want one row", width, layout.ControlSpread)
+		if width <= 520 {
+			if layout.TopbarWrap != "wrap" {
+				t.Errorf("width %d topbar wrap = %q, want wrap so header controls keep spacing", width, layout.TopbarWrap)
+			}
+		} else {
+			if layout.TopbarWrap != "nowrap" || layout.CenterSpread > 8 || layout.HeaderHeight > 64 {
+				t.Errorf("width %d topbar = wrap %q spread %.1f height %.1f, want single line",
+					width, layout.TopbarWrap, layout.CenterSpread, layout.HeaderHeight)
+			}
+			if layout.ControlSpread > 4 {
+				t.Errorf("width %d header controls spread %.1f, want one row", width, layout.ControlSpread)
+			}
 		}
 		if len(layout.FontIssues) != 0 {
 			t.Errorf("width %d header fonts below 12px: %v", width, layout.FontIssues)
@@ -2605,9 +2615,8 @@ func redesignAssertHeaderWidths(t *testing.T, ctx context.Context, expectedKeys 
 			t.Errorf("width %d status time missing text %q title %q",
 				width, layout.StatusTimeText, layout.StatusTimeTitle)
 		}
-		if !strings.HasPrefix(layout.StatusTimeText, "updated ") &&
-			!strings.HasPrefix(layout.StatusTimeText, "content from ") {
-			t.Errorf("width %d status time text = %q, want updated/content age", width, layout.StatusTimeText)
+		if !strings.HasSuffix(layout.StatusTimeText, " ago") || strings.Contains(strings.ToLower(layout.StatusTimeText), "updated") {
+			t.Errorf("width %d status time text = %q, want a single age phrase", width, layout.StatusTimeText)
 		}
 		if !layout.StatusTimeVisible {
 			t.Errorf("width %d status time visible %t clipped %t display %q width %.1f, want visibly shown",

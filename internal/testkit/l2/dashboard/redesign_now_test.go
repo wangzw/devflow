@@ -278,7 +278,7 @@ func TestRedesignNowPage(t *testing.T) {
 	pageWaitStatus(t, ctx, 10*time.Second, "ok")
 	pageWait(t, ctx, 10*time.Second, "Now blocks and unavailable trains", `(() => {
   const content = document.getElementById("content");
-  if (!content || content.querySelectorAll(":scope > [data-block-key]").length !== 10) return false;
+  if (!content || content.querySelectorAll("[data-block-key]").length !== 10) return false;
   const trains = document.getElementById("trains");
   return Boolean(trains && (trains.textContent || "").includes("Trains data unavailable."));
 })()`)
@@ -296,7 +296,7 @@ func TestRedesignNowPage(t *testing.T) {
     badgeText: badge ? (badge.textContent || "") : "",
     badgeLabel: badge ? (badge.getAttribute("aria-label") || "") : "",
     badgeTone: badge ? (badge.getAttribute("data-tone") || "") : "",
-    blockKeys: Array.from(content.querySelectorAll(":scope > [data-block-key]"))
+    blockKeys: Array.from(content.querySelectorAll("[data-block-key]"))
       .map((node) => node.getAttribute("data-block-key") || ""),
     attentionKeys: attention.map((node) => node.getAttribute("data-key") || ""),
     attentionLabels: attention.map((node) => (node.textContent || "").trim()),
@@ -852,8 +852,8 @@ func TestRedesignNowPage(t *testing.T) {
 		zhState.FocusKey != "disclosure:session:engineer-now" {
 		t.Errorf("redesign now: Chinese state = %+v", zhState)
 	}
-	if !strings.Contains(zhState.EngineerMeta, "最近查询") ||
-		!strings.Contains(zhState.EngineerMeta, "唤醒: peers") ||
+	if !strings.Contains(zhState.EngineerMeta, "最近查询：") ||
+		!strings.Contains(zhState.EngineerMeta, "唤醒：peers") ||
 		strings.Contains(zhState.QuietMeta, "最近查询") ||
 		strings.Contains(zhState.QuietMeta, "唤醒") {
 		t.Errorf("redesign now: Chinese optional session meta = %q / %q", zhState.EngineerMeta, zhState.QuietMeta)

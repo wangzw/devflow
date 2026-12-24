@@ -206,9 +206,19 @@ export function stageLabel(key) {
   return t(stage ? stage.label : "Other");
 }
 
+const STATUS_RANKS = new Map();
+for (const stage of STAGES) {
+  for (let index = 0; index < stage.statuses.length; index += 1) {
+    const status = stage.statuses[index];
+    if (!STATUS_RANKS.has(status)) {
+      STATUS_RANKS.set(status, index);
+    }
+  }
+}
+
 export function statusRank(status) {
-  const stage = STAGES.find((entry) => entry.statuses.includes(status));
-  return stage ? stage.statuses.indexOf(status) : 99;
+  const rank = STATUS_RANKS.get(status);
+  return rank === undefined ? 99 : rank;
 }
 
 export function pill(status, extraClass) {
@@ -234,8 +244,16 @@ export function tag(text, tone, iconName) {
 
 // ---- numbers and time -------------------------------------------------------
 
+const NUMBER_FORMATS = new Map();
+
 function numberFormat() {
-  return new Intl.NumberFormat(locale() === "zh" ? "zh-CN" : "en-US");
+  const language = locale() === "zh" ? "zh-CN" : "en-US";
+  let format = NUMBER_FORMATS.get(language);
+  if (!format) {
+    format = new Intl.NumberFormat(language);
+    NUMBER_FORMATS.set(language, format);
+  }
+  return format;
 }
 
 export function num(value) {
@@ -508,7 +526,7 @@ export function breakdownText(counts) {
   const parts = BREAKDOWN
     .filter(([key]) => tally[key])
     .map(([key, message]) => t(message, { n: num(tally[key]) }));
-  return parts.length ? parts.join(" · ") : t("No units");
+  return parts.length ? parts.join(t(" · ")) : t("No units");
 }
 
 function uiGet(ui, key, fallback) {

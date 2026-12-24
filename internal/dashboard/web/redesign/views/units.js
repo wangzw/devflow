@@ -169,7 +169,7 @@ export function waitLine(wait, ctx) {
     h(
       "span",
       null,
-      title ? [raw(title), " · "] : null,
+      title ? [raw(title), t(" · ")] : null,
       t("{what}: {reason}", { what: waitPhrase(entry, view), reason }),
     ),
     h("span", { class: "muted nowrap" }, elapsed),
@@ -584,7 +584,7 @@ function blockedExplanation(unit) {
   const children = [];
   texts.forEach((entry, index) => {
     if (index > 0) {
-      children.push(" · ");
+      children.push(t(" · "));
     }
     children.push(raw(entry));
   });

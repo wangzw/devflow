@@ -1290,7 +1290,7 @@ func TestRedesignUI(t *testing.T) {
 				got.ElapsedMeterRole, got.ElapsedFill, got.ElapsedLong, got.ElapsedMeterKids)
 		}
 		if got.NoUsualTitle != "没有平时用时：这一阶段的记录不满 5 次" ||
-			!strings.Contains(got.NoUsualText, "还没有平时用时") || got.NoUsualMeter {
+			!strings.Contains(got.NoUsualText, "无平时用时") || got.NoUsualMeter {
 			t.Errorf("no usual meter = title %q text %q meter %t", got.NoUsualTitle, got.NoUsualText, got.NoUsualMeter)
 		}
 		if got.NullElapsedText != "—" || got.NullElapsedClass != "muted" {
@@ -1888,12 +1888,15 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			}
 			const sorted = controlInfo.slice().sort((a, b) => a.left - b.left);
 			const overlapIssues = [];
-			for (let i = 1; i < sorted.length; i += 1) {
-				const previous = sorted[i - 1];
-				const current = sorted[i];
-				if (previous.right > current.left + 0.75) {
-					overlapIssues.push(previous.key + "->" + current.key + ":" +
-						previous.right + ">" + current.left);
+			for (let i = 0; i < sorted.length; i += 1) {
+				for (let j = i + 1; j < sorted.length; j += 1) {
+					const first = sorted[i];
+					const second = sorted[j];
+					const sameRow = first.top < second.bottom - 0.75 && second.top < first.bottom - 0.75;
+					if (sameRow && first.right > second.left + 0.75) {
+						overlapIssues.push(first.key + "->" + second.key + ":" +
+							first.right + ">" + second.left);
+					}
 				}
 			}
 			const truncatedLinks = [];
@@ -1972,7 +1975,11 @@ func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []
 			t.Errorf("width %d long unknown project overflow: document %t header %t",
 				width, got.UnknownDocumentOverflow, got.UnknownHeaderOverflow)
 		}
-		if got.TopbarWrap != "nowrap" || got.RowSpread > 4 || got.HeaderHeight > 64 {
+		if width <= 520 {
+			if got.TopbarWrap != "wrap" {
+				t.Errorf("width %d topbar wrap = %q, want wrap so header controls keep spacing", width, got.TopbarWrap)
+			}
+		} else if got.TopbarWrap != "nowrap" || got.RowSpread > 4 || got.HeaderHeight > 64 {
 			t.Errorf("width %d topbar = wrap %q control row spread %.1f height %.1f, want one row <=64px",
 				width, got.TopbarWrap, got.RowSpread, got.HeaderHeight)
 		}

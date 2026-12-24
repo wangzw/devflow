@@ -67,10 +67,86 @@ export function formatLocalTime(value, fallback = "Time unknown") {
   return formatLocalDateTime(date);
 }
 
+function fastParseTime(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const text = value;
+  const length = text.length;
+  if (length < 20 || length > 35) {
+    return null;
+  }
+  if (
+    text.charCodeAt(4) !== 45 ||
+    text.charCodeAt(7) !== 45 ||
+    text.charCodeAt(10) !== 84 && text.charCodeAt(10) !== 116 ||
+    text.charCodeAt(13) !== 58 ||
+    text.charCodeAt(16) !== 58
+  ) {
+    return null;
+  }
+  const year = Number(text.slice(0, 4));
+  const month = Number(text.slice(5, 7));
+  const day = Number(text.slice(8, 10));
+  const hour = Number(text.slice(11, 13));
+  const minute = Number(text.slice(14, 16));
+  const second = Number(text.slice(17, 19));
+  if (
+    year < 100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth(year, month) ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+  let index = 19;
+  if (text.charCodeAt(index) === 46) {
+    const start = index + 1;
+    index = start;
+    while (index < length) {
+      const code = text.charCodeAt(index);
+      if (code < 48 || code > 57) {
+        break;
+      }
+      index += 1;
+    }
+    if (index === start || index - start > 9) {
+      return null;
+    }
+  }
+  const zone = text.charAt(index);
+  if (zone === "Z" || zone === "z") {
+    if (index !== length - 1) {
+      return null;
+    }
+  } else if (zone === "+" || zone === "-") {
+    if (length - index !== 6 || text.charCodeAt(index + 3) !== 58) {
+      return null;
+    }
+    const zoneHour = Number(text.slice(index + 1, index + 3));
+    const zoneMinute = Number(text.slice(index + 4, index + 6));
+    if (zoneHour > 23 || zoneMinute > 59) {
+      return null;
+    }
+  } else {
+    return null;
+  }
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /**
  * Parses an RFC 3339 timestamp into milliseconds, returning NaN when invalid.
  */
 export function parseTime(value) {
+  const fast = fastParseTime(value);
+  if (fast !== null) {
+    return fast;
+  }
   const parsed = parseRfc3339(value);
   return parsed === null ? Number.NaN : parsed.ms;
 }

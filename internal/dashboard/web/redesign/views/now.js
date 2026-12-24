@@ -25,7 +25,7 @@ import {
   tag,
   truncate,
 } from "/shared/ui.js";
-import { formatTrainDuration, trainViewStatus } from "../trains-loader.js";
+import { trainViewStatus } from "../trains-loader.js";
 import { stableSignature } from "../patch.js";
 import { anomalyKindName } from "../model.js";
 import {
@@ -127,6 +127,40 @@ function pageState(ctx, key) {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+function pagerShown(ctx, key, total, initial) {
+  const stored = pageState(ctx, key);
+  return Math.min(total, Math.max(initial, stored));
+}
+
+function joinPhrase(parts) {
+  return parts.join(t(" · "));
+}
+
+function durationText(seconds) {
+  return typeof seconds === "number" && Number.isFinite(seconds)
+    ? dur(seconds)
+    : "—";
+}
+
+function appendMessageNode(parent, key, params, name, node) {
+  const marker = "\u0000";
+  const formatted = t(key, { ...(params || {}), [name]: marker });
+  const parts = formatted.split(marker);
+  if (parts.length < 2) {
+    appendText(parent, formatted);
+    if (node) {
+      appendText(parent, " ");
+      parent.appendChild(node);
+    }
+    return;
+  }
+  appendText(parent, parts[0]);
+  if (node) {
+    parent.appendChild(node);
+  }
+  appendText(parent, parts.slice(1).join(marker));
+}
+
 function compareText(left, right) {
   return left === right ? 0 : left < right ? -1 : 1;
 }
@@ -176,7 +210,7 @@ function bannerSnapshot(model, ctx) {
     add("in-progress", "{n} in progress");
     add("in-review", "{n} in review");
     add("ready", "{n} ready to land");
-    const noteText = parts.length > 0 ? parts.join(" · ") : t("no unit is moving");
+    const noteText = parts.length > 0 ? joinPhrase(parts) : t("no unit is moving");
     let last = null;
     for (const entry of objectList(root.finishedUnits)) {
       if (isObject(entry.item) && entry.item.status === "Landed") {
@@ -237,7 +271,7 @@ function buildBanner(snapshot, model, ctx) {
   if (snapshot.mode === "none") {
     const note = h("span", { class: "banner-note" }, snapshot.noteText);
     if (snapshot.last) {
-      note.appendChild(h("span", null, " · ", t("last landing"), " "));
+      note.appendChild(h("span", null, t(" · "), t("last landing"), " "));
       note.appendChild(
         snapshot.last.at === null
           ? h("span", { class: "muted" }, "—")
@@ -259,7 +293,7 @@ function buildBanner(snapshot, model, ctx) {
           "data-focus-key": `attention:${item.key}`,
           onclick: () => {
             if (item.target.view !== "" && view && typeof view.navigate === "function") {
-              view.navigate(item.target.view, item.target.anchor, { keepUrl: true });
+              view.navigate(item.target.view, item.target.anchor);
             }
           },
         },
@@ -359,7 +393,7 @@ function needBody(pending, rctx, key) {
   const raisedChildren = [raw(pending.raised_by) || t("unknown")];
   if (isObject(pending.item)) {
     raisedChildren.push(
-      " · ",
+      t(" · "),
       t("blocks"),
       " ",
       addFocusKey(ref(pending.item, rctx), `need-blocks:${key}`),
@@ -574,7 +608,7 @@ function flowSnapshot(model, ctx) {
         if (decisions > 0) {
           parts.push(t("{n} on a decision", { n: num(decisions) }));
         }
-        note = parts.join(" · ");
+        note = joinPhrase(parts);
       }
     } else if (stage.key === "in-progress") {
       const returned = stageUnits.filter((unit) => unit.status === "Returned").length;
@@ -587,7 +621,7 @@ function flowSnapshot(model, ctx) {
         if (long > 0) {
           parts.push(t("{n} running long", { n: num(long) }));
         }
-        note = parts.join(" · ");
+        note = joinPhrase(parts);
       } else if (stageUnits.length > 0) {
         note = t("longest {d}", { d: dur(oldestElapsed(stageUnits)) });
       } else {
@@ -612,7 +646,7 @@ function flowSnapshot(model, ctx) {
         if (by("Unboarded") > 0) {
           parts.push(t("{n} unboarded", { n: num(by("Unboarded")) }));
         }
-        note = parts.length > 0 ? parts.join(" · ") : t("Nothing ready");
+        note = parts.length > 0 ? joinPhrase(parts) : t("Nothing ready");
       }
     }
     cells.push({
@@ -758,41 +792,6 @@ function progressCountsFor(units) {
     counts[key] = (counts[key] || 0) + 1;
   }
   return counts;
-}
-
-const UNIT_STATUS_ORDER = [
-  ["done", "Done"],
-  ["ready", "Ready to land"],
-  ["in-review", "In review"],
-  ["in-progress", "In progress"],
-  ["queued", "Queued"],
-  ["other", "Other"],
-];
-
-function unitStatusText(units) {
-  if (!Array.isArray(units) || units.length === 0) {
-    return "";
-  }
-  const tally = {};
-  for (const unit of units) {
-    let key = unitStageKey(unit);
-    if (key === "withdrawn") {
-      key = "done";
-    }
-    if (!UNIT_STATUS_ORDER.some(([entryKey]) => entryKey === key)) {
-      key = "other";
-    }
-    tally[key] = (tally[key] || 0) + 1;
-  }
-  const parts = [];
-  for (const [key, label] of UNIT_STATUS_ORDER) {
-    if (tally[key]) {
-      parts.push(`${num(tally[key])} ${t(label)}`);
-    }
-  }
-  return parts.length > 0
-    ? t("Unit status: {summary}", { summary: parts.join(", ") })
-    : "";
 }
 
 function blockedUnitCount(units) {
@@ -985,13 +984,14 @@ function flightSnapshot(model, ctx) {
   const view = isObject(ctx) ? ctx : {};
   const rctx = displayContext(root, view);
   const units = flightUnits(root);
+  const shown = pagerShown(view, "flight", units.length, FLIGHT_INITIAL);
   return {
     locale: currentLocale(view),
     single: Boolean(root.ctx && root.ctx.single),
     count: units.length,
     pager: pageState(view, "flight"),
     showLink: units.length > FLIGHT_INITIAL,
-    rows: units.map((unit) => unitDisplaySignature(unit, rctx, view, true)),
+    rows: units.slice(0, shown).map((unit) => unitDisplaySignature(unit, rctx, view, true)),
   };
 }
 
@@ -1126,7 +1126,6 @@ function taskDisplay(task, rctx, view) {
     landed: num(landed),
     total: num(total),
   })}`;
-  const statusText = unitStatusText(all);
   const blocked = blockedUnitCount(all);
   const blockedText = blocked > 0 ? t("{n} blocked", { n: num(blocked) }) : "";
   const stepsLeft = numberValue(entry.stepsLeft);
@@ -1146,7 +1145,6 @@ function taskDisplay(task, rctx, view) {
     total,
     landedText,
     progressLabel,
-    statusText,
     blocked,
     blockedText,
     stepsLeft,
@@ -1161,7 +1159,6 @@ function rootDisplay(model, view) {
   const rootUnits = objectList(root.rootUnits);
   const counts = progressCountsFor(rootUnits);
   const breakdown = breakdownText(counts);
-  const statusText = unitStatusText(rootUnits);
   const blocked = blockedUnitCount(rootUnits);
   const blockedText = blocked > 0 ? t("{n} blocked", { n: num(blocked) }) : "";
   const openCount = rootUnits.length;
@@ -1171,7 +1168,6 @@ function rootDisplay(model, view) {
     all: mergeRootUnits(root),
     counts,
     breakdown,
-    statusText,
     blocked,
     blockedText,
     openCount,
@@ -1190,13 +1186,14 @@ function taskRowSnapshot(display, rctx, view) {
     breakdown: display.breakdown,
     progressLabel: display.progressLabel,
     landedText: display.landedText,
-    statusText: display.statusText,
     blocked: display.blocked,
     blockedText: display.blockedText,
     stepsLeft: display.stepsLeft,
     stepsText: display.stepsText,
     waits: display.waits.map((wait) => waitSignature(wait, rctx)),
-    all: display.all.map((unit) => unitDisplaySignature(unit, rctx, view, false)),
+    all: display.open
+      ? display.all.map((unit) => unitDisplaySignature(unit, rctx, view, false))
+      : [],
     allCount: display.all.length,
   };
 }
@@ -1208,10 +1205,11 @@ function rootRowSnapshot(display, rctx, view) {
     openCount: display.openCount,
     openText: display.openText,
     breakdown: display.breakdown,
-    statusText: display.statusText,
     blocked: display.blocked,
     blockedText: display.blockedText,
-    all: display.all.map((unit) => unitDisplaySignature(unit, rctx, view, false)),
+    all: display.open
+      ? display.all.map((unit) => unitDisplaySignature(unit, rctx, view, false))
+      : [],
     allCount: display.all.length,
   };
 }
@@ -1222,9 +1220,15 @@ function tasksSnapshot(model, ctx) {
   const rctx = displayContext(root, view);
   const tasks = sortTasks(objectList(root.tasks));
   const hasRoot = objectList(root.rootUnits).length > 0;
-  const rows = tasks.map((task) => taskRowSnapshot(taskDisplay(task, rctx, view), rctx, view));
-  if (hasRoot) {
-    rows.push(rootRowSnapshot(rootDisplay(root, view), rctx, view));
+  const totalRows = tasks.length + (hasRoot ? 1 : 0);
+  const shown = pagerShown(view, "tasks", totalRows, TASKS_INITIAL);
+  const rows = [];
+  for (let index = 0; index < shown; index += 1) {
+    if (index < tasks.length) {
+      rows.push(taskRowSnapshot(taskDisplay(tasks[index], rctx, view), rctx, view));
+    } else {
+      rows.push(rootRowSnapshot(rootDisplay(root, view), rctx, view));
+    }
   }
   return {
     locale: currentLocale(view),
@@ -1373,9 +1377,6 @@ function buildTaskRow(task, ctx, rctx) {
     "div",
     { class: "task-foot" },
     h("span", { class: "task-breakdown muted" }, display.breakdown),
-    display.statusText !== ""
-      ? h("span", { class: "task-status-breakdown" }, display.statusText)
-      : null,
     display.blockedText !== ""
       ? h("span", { class: "badge blocked-count" }, display.blockedText)
       : null,
@@ -1435,9 +1436,6 @@ function buildRootRow(model, ctx, rctx) {
     "div",
     { class: "task-foot" },
     h("span", { class: "task-breakdown muted" }, display.breakdown),
-    display.statusText !== ""
-      ? h("span", { class: "task-status-breakdown" }, display.statusText)
-      : null,
     display.blockedText !== ""
       ? h("span", { class: "badge blocked-count" }, display.blockedText)
       : null,
@@ -1549,23 +1547,32 @@ function queueSnapshot(model, ctx) {
   const rctx = displayContext(root, view);
   const groups = partitionQueue(root);
   const row = (unit) => unitDisplaySignature(unit, rctx, view, true);
+  const readyShown = pagerShown(view, "queue:ready", groups.ready.length, QUEUE_INITIAL);
+  const nextShown = pagerShown(view, "queue:next", groups.next.length, QUEUE_INITIAL);
+  const laterOpen = Boolean(uiGet(view, "queue:later", false));
+  const laterShown = laterOpen
+    ? pagerShown(view, "queue:later", groups.later.length, LATER_INITIAL)
+    : 0;
   return {
     locale: currentLocale(view),
     single: Boolean(root.ctx && root.ctx.single),
     count: groups.queued.length,
     aside: t("Queued units, in the order their dependencies allow"),
     ready: {
-      rows: groups.ready.map(row),
+      count: groups.ready.length,
+      rows: groups.ready.slice(0, readyShown).map(row),
       pager: pageState(view, "queue:ready"),
     },
     next: {
-      rows: groups.next.map(row),
+      count: groups.next.length,
+      rows: groups.next.slice(0, nextShown).map(row),
       pager: pageState(view, "queue:next"),
     },
     later: {
-      rows: groups.later.map(row),
+      count: groups.later.length,
+      rows: laterOpen ? groups.later.slice(0, laterShown).map(row) : [],
       pager: pageState(view, "queue:later"),
-      open: Boolean(uiGet(view, "queue:later", false)),
+      open: laterOpen,
       maxRank: groups.maxRank,
       note: groups.later.length > 0 ? laterNote(groups.maxRank) : "",
     },
@@ -1917,7 +1924,7 @@ function sessionItemSnapshot(session, key, now, labels) {
   if (telemetry !== null) {
     metaItems.push({
       key: "telemetry",
-      label: `${labels.telemetry} `,
+      message: "telemetry {value}",
       time: telemetry,
     });
   }
@@ -1925,13 +1932,13 @@ function sessionItemSnapshot(session, key, now, labels) {
     if (lastQueried.kind === "never") {
       metaItems.push({
         key: "queried",
-        label: `${labels.lastQueried}: `,
+        message: "Last queried: {value}",
         text: lastQueried.text,
       });
     } else {
       metaItems.push({
         key: "queried",
-        label: `${labels.lastQueried}: `,
+        message: "Last queried: {value}",
         time: {
           ms: lastQueried.ms,
           text: lastQueried.text,
@@ -1944,7 +1951,7 @@ function sessionItemSnapshot(session, key, now, labels) {
   if (wake !== null) {
     metaItems.push({
       key: "wake",
-      label: `${labels.wake}: `,
+      message: "Wake: {value}",
       text: wake,
     });
   }
@@ -2006,6 +2013,14 @@ function sessionsSnapshot(model, ctx) {
 }
 
 function buildSessionHead(item, labels) {
+  const recorded = h("span", { class: "muted nowrap" });
+  appendMessageNode(
+    recorded,
+    "recorded {value}",
+    {},
+    "value",
+    timeNode(item.recorded, labels.never),
+  );
   return h(
     "div",
     { class: "session-head" },
@@ -2013,13 +2028,7 @@ function buildSessionHead(item, labels) {
       ? icon("alert", labels.attention)
       : h("i", { class: "dot live", "aria-hidden": "true" }),
     h("strong", { class: "session-name", title: item.name }, raw(item.name)),
-    h(
-      "span",
-      { class: "muted nowrap" },
-      labels.recorded,
-      " ",
-      timeNode(item.recorded, labels.never),
-    ),
+    recorded,
   );
 }
 
@@ -2028,7 +2037,7 @@ function buildSessionLoad(item, labels) {
   if (item.loadParts.length > 0) {
     item.loadParts.forEach((part, index) => {
       if (index > 0) {
-        appendText(load, " · ");
+        appendText(load, t(" · "));
       }
       appendText(load, part);
     });
@@ -2051,13 +2060,12 @@ function buildSessionMeta(item, labels) {
   const meta = h("p", { class: "session-meta muted" });
   item.metaItems.forEach((entry, index) => {
     if (index > 0) {
-      appendText(meta, " · ");
+      appendText(meta, t(" · "));
     }
-    appendText(meta, entry.label);
     if (entry.time) {
-      meta.appendChild(timeNode(entry.time, labels.never));
+      appendMessageNode(meta, entry.message, {}, "value", timeNode(entry.time, labels.never));
     } else {
-      appendText(meta, entry.text);
+      appendText(meta, t(entry.message, { value: entry.text }));
     }
   });
   return meta;
@@ -2210,19 +2218,16 @@ function groupSortKey(group) {
 
 function segmentDetailFields(segment) {
   const entry = isObject(segment) ? segment : {};
-  const age =
-    typeof entry.age_seconds === "number" && Number.isFinite(entry.age_seconds)
-      ? formatTrainDuration(entry.age_seconds)
-      : "—";
+  const state = text(entry.state);
   return [
-    { label: t("Position"), value: textOrDash(entry.position) },
-    { label: t("ID"), value: textOrDash(entry.id) },
-    { label: t("Kind"), value: textOrDash(entry.kind) },
-    { label: t("State"), value: textOrDash(entry.state) },
-    { label: t("Phase"), value: textOrDash(entry.phase) },
-    { label: t("Tag"), value: textOrDash(entry.tag) },
-    { label: t("Requested by"), value: textOrDash(entry.requested_by) },
-    { label: t("Age"), value: age },
+    { label: "Position", value: textOrDash(entry.position) },
+    { label: "ID", value: textOrDash(entry.id) },
+    { label: "Kind", value: textOrDash(entry.kind) },
+    { label: "State", value: state !== "" ? t(state) : "—" },
+    { label: "Phase", value: textOrDash(entry.phase) },
+    { label: "Tag", value: textOrDash(entry.tag) },
+    { label: "Requested by", value: textOrDash(entry.requested_by) },
+    { label: "Age", value: durationText(entry.age_seconds) },
   ];
 }
 
@@ -2262,14 +2267,14 @@ function resourceDetailFields(resource) {
       ? t("unlimited")
       : numberOrDash(entry.max_concurrent_jobs);
   return [
-    { label: t("Pool"), value: textOrDash(entry.pool) },
-    { label: t("Kind"), value: textOrDash(entry.kind) },
-    { label: t("Online"), value: numberOrDash(entry.online) },
-    { label: t("Busy"), value: numberOrDash(entry.busy) },
-    { label: t("Pending"), value: numberOrDash(entry.pending) },
-    { label: t("In progress"), value: numberOrDash(entry.in_progress) },
-    { label: t("Max concurrent jobs"), value: maxJobs },
-    { label: t("Available"), value: numberOrDash(entry.available) },
+    { label: "Pool", value: textOrDash(entry.pool) },
+    { label: "Kind", value: textOrDash(entry.kind) },
+    { label: "Online", value: numberOrDash(entry.online) },
+    { label: "Busy", value: numberOrDash(entry.busy) },
+    { label: "Pending", value: numberOrDash(entry.pending) },
+    { label: "In progress", value: numberOrDash(entry.in_progress) },
+    { label: "Max concurrent jobs", value: maxJobs },
+    { label: "Available", value: numberOrDash(entry.available) },
   ];
 }
 
@@ -2343,14 +2348,11 @@ function queueSegmentSnapshot(segment, single, index) {
     detailValue !== undefined &&
     !(typeof detailValue === "string" && detailValue.trim() === "");
   const blockerFull = hasBlocker ? rawText(detailValue) : "";
-  const age =
-    typeof entry.age_seconds === "number" && Number.isFinite(entry.age_seconds)
-      ? dur(entry.age_seconds)
-      : "—";
+  const age = durationText(entry.age_seconds);
   return {
     key: `queue-segment:${idText}:${index}`,
     label: tag !== "" ? tag : t("segment {id}", { id: idText }),
-    stateLabel: text(entry.state) || text(entry.phase) || "queued",
+    stateLabel: t(text(entry.state) || text(entry.phase) || "queued"),
     tone: failurePresent ? "critical" : "info",
     hasFailure: failurePresent,
     ageText: age,
@@ -2413,12 +2415,10 @@ function targetSnapshot(project, target, single, view, now) {
       open: num(openSegments),
       failed: num(failedSegments),
     }),
-    sourceLabel: t("Source"),
     sourceText: source,
-    headLabel: t("Head"),
     headText: head || "—",
+    headSummary: head !== "" ? head.slice(0, 7) : "—",
     headTitle: head,
-    observedLabel: t("Observed"),
     observed: timeInfo(entry.observed_at, now, "—"),
     busy,
     idle: isIdleTarget(entry),
@@ -2454,7 +2454,7 @@ function groupSnapshot(group, single, view, now) {
     : sortedTargets;
   const idleNames = idleTargets
     .map((target) => text(target && target.target) || "—")
-    .join(", ");
+    .join(t(", "));
   const idleText =
     idleTargets.length === 0
       ? ""
@@ -2519,24 +2519,26 @@ function landingSnapshot(landing, group, single, now, index) {
   const project = text(group && group.project);
   const target = text(entry.target);
   const repo = project.split("/").pop() || project;
-  const whereText = single ? target || "—" : `${repo} · ${target || "—"}`;
+  const whereText = single
+    ? target || "—"
+    : `${repo}${t(" · ")}${target || "—"}`;
   const whereTitle = single ? target : `${project} ${target}`;
   const segmentIdText = textOrDash(entry.segment_id);
   const tag = text(entry.tag);
-  const durationSeconds =
-    typeof entry.duration_seconds === "number" &&
-    Number.isFinite(entry.duration_seconds)
-      ? formatTrainDuration(entry.duration_seconds)
-      : "—";
   return {
     key: `landing:${project}:${target}:${segmentIdText}:${index}`,
+    tagText: tag || "—",
     whereText,
     whereTitle,
-    segmentText: t("Segment: {id}", { id: segmentIdText }),
-    tagText: t("Tag: {tag}", { tag: tag || "—" }),
-    landedLabel: t("Landed"),
+    segmentText: segmentIdText === "—" ? "—" : `#${segmentIdText}`,
+    segmentTitle: t("segment {id}", { id: segmentIdText }),
     landed: timeInfo(entry.landed_at, now, "—"),
-    durationText: t("Duration: {duration}", { duration: durationSeconds }),
+    durationText: durationText(entry.duration_seconds),
+    durationTitle:
+      typeof entry.duration_seconds === "number" &&
+      Number.isFinite(entry.duration_seconds)
+        ? t("{n}s on the train", { n: num(Math.max(0, Math.floor(entry.duration_seconds))) })
+        : "",
   };
 }
 
@@ -2628,10 +2630,12 @@ function trainsSnapshot(model, ctx) {
 function appendDetailFields(parent, fields) {
   fields.forEach((field, index) => {
     if (index > 0) {
-      appendText(parent, " · ");
+      appendText(parent, t(" · "));
     }
-    appendText(parent, `${field.label}: `);
-    appendText(parent, field.value);
+    appendText(
+      parent,
+      t("{label}: {value}", { label: t(field.label), value: field.value }),
+    );
   });
 }
 
@@ -2656,29 +2660,31 @@ function buildTrainHead(target) {
 
 function buildTrainMeta(target) {
   const meta = h("div", { class: "train-meta muted" });
-  const parts = [];
+  let first = true;
+  const separate = () => {
+    if (!first) {
+      appendText(meta, t(" · "));
+    }
+    first = false;
+  };
   if (target.sourceText !== "") {
-    parts.push({ label: target.sourceLabel, value: target.sourceText });
+    separate();
+    appendText(meta, t("Source: {value}", { value: target.sourceText }));
   }
-  parts.push({
-    label: target.headLabel,
-    value: target.headText,
-    title: target.headTitle,
-  });
-  parts.push({ label: target.observedLabel, time: target.observed });
-  parts.forEach((part, index) => {
-    if (index > 0) {
-      appendText(meta, " · ");
-    }
-    appendText(meta, `${part.label}: `);
-    if (part.time) {
-      meta.appendChild(timeNode(part.time, "—"));
-    } else if (part.title !== undefined && part.title !== "") {
-      meta.appendChild(h("span", { class: "mono", title: part.title }, raw(part.value)));
-    } else {
-      appendText(meta, part.value);
-    }
-  });
+  separate();
+  appendMessageNode(
+    meta,
+    "Head: {value}",
+    {},
+    "value",
+    h(
+      "span",
+      { class: "mono", title: target.headTitle },
+      raw(target.headSummary || "—"),
+    ),
+  );
+  separate();
+  appendMessageNode(meta, "Observed: {value}", {}, "value", timeNode(target.observed, "—"));
   return meta;
 }
 
@@ -2728,14 +2734,17 @@ function buildTrainDetail(target) {
       "div",
       { class: "train-detail-meta" },
       buildDetailStatus(detail.statusKey, detail.statusText, detail.statusTone),
-      h("span", { class: "trains-head" }, `${detail.headLabel}: `, raw(detail.headText)),
+      h("span", { class: "trains-head" }, t("Head: {value}", { value: detail.headText })),
       h(
         "span",
         { class: "trains-next-base" },
-        `${detail.nextBaseLabel}: `,
-        raw(detail.nextBaseText),
+        t("Next base: {value}", { value: detail.nextBaseText }),
       ),
-      h("span", { class: "trains-observed" }, `${detail.observedLabel}: `, detail.observedText),
+      h(
+        "span",
+        { class: "trains-observed" },
+        t("Observed: {value}", { value: detail.observedText }),
+      ),
     ),
   );
   if (detail.pausedText !== "") {
@@ -2984,18 +2993,25 @@ function buildRecentLandings(snapshot) {
           { class: "train-landing", "data-render-key": item.key },
           h(
             "span",
+            { class: "train-landing-tag mono", title: item.tagText },
+            raw(item.tagText),
+          ),
+          h(
+            "span",
             { class: "landing-where muted", title: item.whereTitle },
             raw(item.whereText),
           ),
-          h("span", { class: "train-landing-segment" }, item.segmentText),
-          h("span", { class: "train-landing-tag" }, item.tagText),
           h(
             "span",
-            { class: "train-landing-time" },
-            `${item.landedLabel}: `,
-            timeNode(item.landed, "—"),
+            { class: "train-landing-segment mono", title: item.segmentTitle },
+            raw(item.segmentText),
           ),
-          h("span", { class: "train-landing-duration" }, item.durationText),
+          h("span", { class: "train-landing-time" }, timeNode(item.landed, "—")),
+          h(
+            "span",
+            { class: "train-landing-duration muted nowrap", title: item.durationTitle || null },
+            item.durationText,
+          ),
         ),
       );
     }
@@ -3115,7 +3131,9 @@ function anomaliesSnapshot(model, ctx) {
       projectBadge: !single && group.project !== "" ? group.project : "",
       handledText:
         group.recipients.length > 0
-          ? t("handled by {names}", { names: group.recipients.join(", ") })
+          ? t("handled by {names}", {
+              names: group.recipients.join(t(", ")),
+            })
           : "",
       unassignedText: group.recipients.length === 0 ? t("unassigned") : "",
       ageText: t(group.age),
@@ -3135,7 +3153,7 @@ function auditLinkButton(key, label, view) {
       "data-focus-key": key,
       onclick: () => {
         if (view && typeof view.navigate === "function") {
-          view.navigate("audit", "anomalies", { keepUrl: true });
+          view.navigate("audit", "anomalies");
         }
       },
     },
@@ -3508,36 +3526,43 @@ export const nowView = {
       },
       {
         key: "flight",
+        group: "main",
         signature: stableSignature(flight),
         build: () => buildFlight(flight, model, view),
       },
       {
         key: "tasks",
+        group: "main",
         signature: stableSignature(tasks),
         build: () => buildTasks(tasks, model, view),
       },
       {
         key: "queue",
+        group: "main",
         signature: stableSignature(queue),
         build: () => buildQueue(queue, model, view),
       },
       {
         key: "sessions",
+        group: "side",
         signature: stableSignature(sessions),
         build: () => buildSessions(sessions, model, view),
       },
       {
         key: "trains",
+        group: "side",
         signature: stableSignature(trains),
         build: () => buildTrains(trains, view),
       },
       {
         key: "anomalies",
+        group: "side",
         signature: stableSignature(anomalies),
         build: () => buildAnomalies(anomalies, view),
       },
       {
         key: "activity",
+        group: "side",
         signature: stableSignature(activity),
         build: () => buildActivity(activity, model, view),
       },

@@ -2,7 +2,7 @@
 // shared by the four views. It reads structured fields only, never the DOM,
 // storage, network or recorded text.
 
-import { localDate, parseTime } from "/shared/time.js";
+import { parseTime } from "/shared/time.js";
 import { collectRecentLandings, fleetStatus } from "./trains-loader.js";
 import { STAGES, WARN_STATUSES, stageOf, statusRank } from "/shared/ui.js";
 
@@ -119,9 +119,11 @@ function compareItemId(left, right) {
   return itemId(left) - itemId(right);
 }
 
+const STAGE_ORDER = new Map(STAGES.map((entry, index) => [entry.key, index]));
+
 function stageIndex(stage) {
-  const index = STAGES.findIndex((entry) => entry.key === stage);
-  return index === -1 ? STAGES.length : index;
+  const index = STAGE_ORDER.get(stage);
+  return index === undefined ? STAGES.length : index;
 }
 
 export function compareUnits(a, b) {
@@ -303,7 +305,7 @@ function countStages(entries) {
   const counts = {};
   for (const entry of entries) {
     const status = text(entry.status);
-    const key = status === "Withdrawn" ? "withdrawn" : stageOf(status);
+    const key = status === "Withdrawn" ? "withdrawn" : (text(entry.stage) || stageOf(status));
     counts[key] = (counts[key] || 0) + 1;
   }
   return counts;
@@ -690,33 +692,54 @@ function buildAttention(model) {
 
 function buildActivity(model) {
   const events = [];
+  const insert = (event) => {
+    let low = 0;
+    let high = events.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (events[middle].at >= event.at) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    if (low >= ACTIVITY_LIMIT) {
+      return;
+    }
+    if (events.length < ACTIVITY_LIMIT) {
+      events.push(event);
+    }
+    for (let index = events.length - 1; index > low; index -= 1) {
+      events[index] = events[index - 1];
+    }
+    events[low] = event;
+  };
   for (const unit of model.units) {
     if (unit.stage !== "done" && Number.isFinite(unit.at)) {
-      events.push({ at: unit.at, kind: "unit", unit });
+      insert({ at: unit.at, kind: "unit", unit });
     }
   }
   for (const entry of model.finished) {
     if (Number.isFinite(entry.at)) {
-      events.push({ at: entry.at, kind: "finished", entry });
+      insert({ at: entry.at, kind: "finished", entry });
     }
   }
   for (const decision of model.decisions) {
     if (decision.category !== "anomaly_dismissal" && Number.isFinite(decision.atMs)) {
-      events.push({ at: decision.atMs, kind: "decision", decision });
+      insert({ at: decision.atMs, kind: "decision", decision });
     }
   }
   for (const pending of model.needs) {
     if (Number.isFinite(pending.atMs)) {
-      events.push({ at: pending.atMs, kind: "needs", pending });
+      insert({ at: pending.atMs, kind: "needs", pending });
     }
   }
   for (const anomaly of model.anomalies) {
     if (Number.isFinite(anomaly.sinceMs)) {
-      events.push({ at: anomaly.sinceMs, kind: "anomaly", anomaly });
+      insert({ at: anomaly.sinceMs, kind: "anomaly", anomaly });
     }
   }
-  events.sort((left, right) => right.at - left.at);
-  return events.slice(0, ACTIVITY_LIMIT);
+  return events;
 }
 
 export function buildModel(raw, selectedProject, observeState = {}, options = {}) {
@@ -740,14 +763,32 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
       const taskItem = isObject(task.item) ? task.item : {};
       const ref = { project: taskProject, item: taskItem };
       const allRaw = list(task.all_units);
-      const all = allRaw.map((unit) => normUnit(unit, ref, now));
+      const units = list(task.units).map((unit) => normUnit(unit, ref, now));
+      const activeByKey = new Map();
+      for (const unit of units) {
+        if (isObject(unit.item) && unit.item.id !== undefined && unit.item.id !== null) {
+          activeByKey.set(unit.key, unit);
+        }
+      }
+      const all = allRaw.map((unit) => {
+        const entry = isObject(unit) ? unit : {};
+        const item = isObject(entry.item) ? entry.item : {};
+        if (item.id !== undefined && item.id !== null) {
+          const project = text(entry.project) || taskProject;
+          const active = activeByKey.get(`${project}:${item.id}`);
+          if (active !== undefined) {
+            return active;
+          }
+        }
+        return normUnit(unit, ref, now);
+      });
       return {
         key: `task:${taskProject}:${taskItem.id}`,
         project: taskProject,
         item: taskItem,
         owner: task.owner || null,
         waits: list(task.waits),
-        units: list(task.units).map((unit) => normUnit(unit, ref, now)),
+        units,
         all,
         counts: countStages(all),
         total: Number.isFinite(task.total_units) ? task.total_units : all.length,
@@ -770,32 +811,54 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
     stageCounts[unit.stage] = (stageCounts[unit.stage] || 0) + 1;
   }
 
-  const finished = list(root.finished)
-    .filter(matchesProject)
-    .map((entry) => {
-      const item = isObject(entry.item) ? entry.item : {};
-      const entryProject = text(entry.project);
-      const session =
-        typeof entry.session === "string" && entry.session !== "" ? entry.session : null;
-      return {
-        ...entry,
-        key: `${entryProject}:${item.id}`,
-        project: entryProject,
-        item,
-        at: parseTime(entry.ended_at),
-        task: isObject(entry.task) ? entry.task : null,
-        session,
-      };
-    })
-    .sort(compareFinished);
-  const today = localDate(now);
-  const finishedUnits = finished.filter((entry) => entry.item.kind === "unit");
-  const landedToday = finishedUnits.filter(
-    (entry) =>
+  const finished = [];
+  for (const entry of Array.isArray(root.finished) ? root.finished : []) {
+    if (!isObject(entry) || !matchesProject(entry)) {
+      continue;
+    }
+    const item = isObject(entry.item) ? entry.item : {};
+    const entryProject = text(entry.project);
+    const session =
+      typeof entry.session === "string" && entry.session !== "" ? entry.session : null;
+    finished.push({
+      ...entry,
+      key: `${entryProject}:${item.id}`,
+      project: entryProject,
+      item,
+      at: parseTime(entry.ended_at),
+      task: isObject(entry.task) ? entry.task : null,
+      session,
+    });
+  }
+  let finishedSorted = true;
+  for (let index = 1; index < finished.length; index += 1) {
+    if (compareFinished(finished[index - 1], finished[index]) > 0) {
+      finishedSorted = false;
+      break;
+    }
+  }
+  if (!finishedSorted) {
+    finished.sort(compareFinished);
+  }
+  const local = new Date(now);
+  const todayStart = new Date(local.getFullYear(), local.getMonth(), local.getDate()).getTime();
+  const tomorrowStart = new Date(local.getFullYear(), local.getMonth(), local.getDate() + 1).getTime();
+  const finishedUnits = [];
+  let landedToday = 0;
+  for (const entry of finished) {
+    if (entry.item.kind !== "unit") {
+      continue;
+    }
+    finishedUnits.push(entry);
+    if (
       entry.item.status === "Landed" &&
       Number.isFinite(entry.at) &&
-      localDate(entry.at) === today,
-  ).length;
+      entry.at >= todayStart &&
+      entry.at < tomorrowStart
+    ) {
+      landedToday += 1;
+    }
+  }
 
   const needs = list(root.waiting)
     .filter(matchesProject)
@@ -819,19 +882,21 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
       }
     }
   }
-  const anomalies = list(root.anomalies)
-    .filter(matchesProject)
-    .map((anomaly) => {
-      const sinceMs = parseTime(anomaly.since);
-      const idKey = anomaly.id === undefined || anomaly.id === null ? "" : String(anomaly.id);
-      return {
-        ...anomaly,
-        recipients: strings(anomaly.recipients).slice().sort(),
-        sinceMs,
-        age: ageGrade(sinceMs, now),
-        detail: anomalyDetails.has(idKey) ? anomalyDetails.get(idKey) : null,
-      };
+  const anomalies = [];
+  for (const anomaly of Array.isArray(root.anomalies) ? root.anomalies : []) {
+    if (!isObject(anomaly) || !matchesProject(anomaly)) {
+      continue;
+    }
+    const sinceMs = parseTime(anomaly.since);
+    const idKey = anomaly.id === undefined || anomaly.id === null ? "" : String(anomaly.id);
+    anomalies.push({
+      ...anomaly,
+      recipients: strings(anomaly.recipients).slice().sort(),
+      sinceMs,
+      age: ageGrade(sinceMs, now),
+      detail: anomalyDetails.has(idKey) ? anomalyDetails.get(idKey) : null,
     });
+  }
   const groups = new Map();
   for (const anomaly of anomalies) {
     const kind = text(anomaly.kind);
@@ -858,16 +923,18 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
   }
   anomalyGroups.sort(compareAnomalyGroups);
 
-  const decisions = list(root.decisions)
-    .filter(matchesProject)
-    .map((decision) => {
-      const category = DECISION_CATEGORIES.has(decision.category)
-        ? decision.category
-        : decision.source === "user"
-          ? "user"
-          : "agent";
-      return { ...decision, category, atMs: parseTime(decision.at) };
-    });
+  const decisions = [];
+  for (const decision of Array.isArray(root.decisions) ? root.decisions : []) {
+    if (!isObject(decision) || !matchesProject(decision)) {
+      continue;
+    }
+    const category = DECISION_CATEGORIES.has(decision.category)
+      ? decision.category
+      : decision.source === "user"
+        ? "user"
+        : "agent";
+    decisions.push({ ...decision, category, atMs: parseTime(decision.at) });
+  }
 
   const stats = list(root.stats).filter(matchesProject);
   const trains = buildTrainGroups(projects, project, observeState);

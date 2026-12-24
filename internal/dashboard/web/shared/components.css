@@ -116,11 +116,16 @@
 }
 
 .project {
+  display: inline-block;
+  max-width: min(22ch, 100%);
   padding: 0 6px;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 4px;
   color: var(--ink-2);
   font-size: 12px;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
   white-space: nowrap;
 }
 

@@ -172,8 +172,12 @@ export function createController(options = {}) {
   let dashboardInFlight = null;
   let dashboardRequest = null;
   let requestEpoch = 0;
+  let lastDashboardText = null;
+  let lastDashboardProject = "";
+  let lastDashboardRaw = null;
   let observeInFlight = null;
   let observeEpoch = 0;
+  let activeRenderBatch = null;
   let unsubscribeLocale = null;
   const detailInFlight = new Map();
   const observeControllers = new Set();
@@ -919,6 +923,18 @@ export function createController(options = {}) {
     }
   }
 
+  function syncHeaderOffset() {
+    const header = typeof doc.querySelector === "function" ? doc.querySelector("header") : null;
+    const root = doc.documentElement;
+    if (!header || !root || !root.style || typeof header.getBoundingClientRect !== "function") {
+      return;
+    }
+    const height = header.getBoundingClientRect().height;
+    if (Number.isFinite(height) && height > 0) {
+      root.style.setProperty("--header-offset", `${Math.ceil(height) + 8}px`);
+    }
+  }
+
   function renderHeader() {
     const header = typeof doc.querySelector === "function" ? doc.querySelector("header") : null;
     const active = doc.activeElement;
@@ -970,6 +986,7 @@ export function createController(options = {}) {
     doc.title = needs > 0
       ? `(${needs}) ${t("devflow Dashboard")}`
       : t("devflow Dashboard");
+    syncHeaderOffset();
 
     if (hadHeaderFocus && activeKey) {
       const next = findFocusKey(activeKey);
@@ -1069,7 +1086,7 @@ export function createController(options = {}) {
       const shown = dur(age);
       text = kind === "stale"
         ? t("content from {d} ago", { d: shown })
-        : t("updated {d} ago", { d: shown });
+        : t("{d} ago", { d: shown });
       title = absTime(state.contentAt);
     }
     if (time.textContent !== text) {
@@ -1092,6 +1109,52 @@ export function createController(options = {}) {
       return;
     }
     renderer.render(EMPTY_VIEW, null, makeCtx(null));
+  }
+
+  function requestRender({ header = false } = {}) {
+    if (stopped) {
+      return;
+    }
+    if (activeRenderBatch !== null) {
+      activeRenderBatch.pending = true;
+      if (header) {
+        activeRenderBatch.header = true;
+      }
+      return;
+    }
+    renderViews({ header });
+  }
+
+  function beginRenderBatch() {
+    const batch = { pending: false, header: false };
+    activeRenderBatch = batch;
+    return batch;
+  }
+
+  function flushRenderBatch(batch) {
+    if (stopped || batch === null || activeRenderBatch !== batch || !batch.pending) {
+      return;
+    }
+    const header = batch.header;
+    batch.pending = false;
+    batch.header = false;
+    renderViews({ header });
+  }
+
+  function endRenderBatch(batch) {
+    if (batch === null || activeRenderBatch !== batch) {
+      return;
+    }
+    flushRenderBatch(batch);
+    activeRenderBatch = null;
+  }
+
+  function setSingleMarker(model) {
+    const single = Boolean(model && model.ctx && model.ctx.single);
+    const value = single ? "true" : "false";
+    if (contentRoot.getAttribute("data-single") !== value) {
+      contentRoot.setAttribute("data-single", value);
+    }
   }
 
   function renderViews({ header = false } = {}) {
@@ -1136,6 +1199,7 @@ export function createController(options = {}) {
       updateStatusTime();
       return false;
     }
+    setSingleMarker(model);
     const result = renderer.render(view, model, makeCtx(model));
     if (!result.ok) {
       state.statusIssue = "render";
@@ -1161,7 +1225,7 @@ export function createController(options = {}) {
     const epoch = observeEpoch;
     const entry = ensureObserveEntry(project);
     entry.loading[target] = true;
-    renderViews({ header: false });
+    requestRender({ header: false });
     const work = (async () => {
       const trains = await loadTrains();
       if (stopped || epoch !== observeEpoch) {
@@ -1171,7 +1235,7 @@ export function createController(options = {}) {
         delete entry.loading[target];
         entry.detailErrors[target] = TRAINS_UNAVAILABLE_MESSAGE;
         recomputeObserveStale(entry);
-        renderViews({ header: true });
+        requestRender({ header: true });
         return hasOwn(entry.details, target) ? entry.details[target] : null;
       }
       const result = await trains.requestObserveTrain(project, target, observeTransport);
@@ -1184,14 +1248,14 @@ export function createController(options = {}) {
         entry.details[target] = detail;
         delete entry.detailErrors[target];
         recomputeObserveStale(entry);
-        renderViews({ header: true });
+        requestRender({ header: true });
         return detail;
       }
       entry.detailErrors[target] = result.kind === "unavailable"
         ? TRAINS_UNAVAILABLE_MESSAGE
         : result.message;
       recomputeObserveStale(entry);
-      renderViews({ header: true });
+      requestRender({ header: true });
       return hasOwn(entry.details, target) ? entry.details[target] : null;
     })().catch(() => {
       if (stopped || epoch !== observeEpoch) {
@@ -1298,32 +1362,32 @@ export function createController(options = {}) {
     entry.stale = entry.fleetError !== "" || entry.reportError !== "" || hasDetailErrors(entry);
   }
 
-  async function refreshObserveProject(project) {
+  async function refreshObserveStreams(project) {
     const epoch = observeEpoch;
     const entry = ensureObserveEntry(project);
     const trains = await loadTrains();
     if (stopped || epoch !== observeEpoch) {
-      return;
+      return null;
     }
     if (trains === null) {
       entry.fleetError = "";
       entry.reportError = "";
       entry.unavailable = true;
       entry.stale = entry.fleet !== null || entry.report !== null;
-      renderViews({ header: true });
-      return;
+      requestRender({ header: true });
+      return { project, targets: [] };
     }
     const [fleetResult, reportResult] = await Promise.all([
       trains.requestObserveFleet(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
       trains.requestObserveReport(project, observeTransport).catch(() => ({ kind: "error", message: "Request failed" })),
     ]);
     if (stopped || epoch !== observeEpoch) {
-      return;
+      return null;
     }
     applyObserveStreams(entry, fleetResult, reportResult, project, trains);
-    renderViews({ header: true });
+    requestRender({ header: true });
     if (entry.unavailable || !entry.fleet || !Array.isArray(entry.fleet.targets)) {
-      return;
+      return { project, targets: [] };
     }
     const targets = new Set();
     for (const target of entry.fleet.targets) {
@@ -1338,14 +1402,22 @@ export function createController(options = {}) {
         targets.add(name);
       }
     }
-    await Promise.all(
-      Array.from(targets).map((target) => startDetailRequest(project, target)),
-    );
+    return { project, targets: Array.from(targets) };
+  }
+
+  function detailSettledForRefresh(project, target) {
+    const entry = ensureObserveEntry(project);
+    const hasDetail =
+      hasOwn(entry.details, target) && entry.details[target] !== null && entry.details[target] !== undefined;
+    const hasError = hasOwn(entry.detailErrors, target) && entry.detailErrors[target] !== "";
+    const expanded = ui.get(`train:${project}:${target}`, false) === true;
+    return (hasDetail || hasError) && !expanded;
   }
 
   function cancelObserve() {
     observeEpoch += 1;
     observeInFlight = null;
+    activeRenderBatch = null;
     for (const controller of Array.from(observeControllers)) {
       try {
         controller.abort();
@@ -1373,13 +1445,38 @@ export function createController(options = {}) {
     if (projects.length === 0) {
       return null;
     }
+    const epoch = observeEpoch;
+    const batch = beginRenderBatch();
     let round;
-    round = Promise.all(projects.map((project) => refreshObserveProject(project)))
+    round = (async () => {
+      const prepared = await Promise.all(projects.map((project) => refreshObserveStreams(project)));
+      if (stopped || epoch !== observeEpoch || activeRenderBatch !== batch) {
+        return;
+      }
+      const detailWork = [];
+      let needsLoadingRender = false;
+      for (const item of prepared) {
+        if (!item) {
+          continue;
+        }
+        for (const target of item.targets) {
+          if (!detailSettledForRefresh(item.project, target)) {
+            needsLoadingRender = true;
+          }
+          detailWork.push(startDetailRequest(item.project, target));
+        }
+      }
+      if (needsLoadingRender) {
+        flushRenderBatch(batch);
+      }
+      await Promise.all(detailWork);
+    })()
       .catch(() => undefined)
       .finally(() => {
         if (observeInFlight === round) {
           observeInFlight = null;
         }
+        endRenderBatch(batch);
       });
     observeInFlight = round;
     return round;
@@ -1438,15 +1535,56 @@ export function createController(options = {}) {
     if (response.status !== 200) {
       return { kind: "error" };
     }
+    let text;
+    try {
+      text = await response.text();
+    } catch (_) {
+      return { kind: "error" };
+    }
+    const reusableCache =
+      lastDashboardRaw !== null &&
+      project === lastDashboardProject &&
+      state.statusIssue === "" &&
+      !state.unknownProject &&
+      !state.noProjects;
+    if (reusableCache && text === lastDashboardText) {
+      return { kind: "unchanged" };
+    }
+    if (reusableCache) {
+      const previousNow = /^\s*\{\s*"now"\s*:\s*"([^"]*)"/.exec(lastDashboardText || "");
+      const currentNow = /^\s*\{\s*"now"\s*:\s*"([^"]*)"/.exec(text);
+      if (
+        previousNow !== null &&
+        currentNow !== null &&
+        (lastDashboardText || "").slice(previousNow[0].length) === text.slice(currentNow[0].length)
+      ) {
+        const previousMs = Date.parse(previousNow[1]);
+        const currentMs = Date.parse(currentNow[1]);
+        lastDashboardText = text;
+        if (
+          Number.isFinite(previousMs) &&
+          Number.isFinite(currentMs) &&
+          Math.floor(previousMs / 60000) === Math.floor(currentMs / 60000)
+        ) {
+          return { kind: "unchanged" };
+        }
+        const raw = { ...lastDashboardRaw, now: currentNow[1] };
+        lastDashboardRaw = raw;
+        return { kind: "ok", raw };
+      }
+    }
     let body;
     try {
-      body = await response.json();
+      body = JSON.parse(text);
     } catch (_) {
       return { kind: "error" };
     }
     if (!isValidDashboard(body)) {
       return { kind: "error" };
     }
+    lastDashboardText = text;
+    lastDashboardProject = project;
+    lastDashboardRaw = body;
     return { kind: "ok", raw: body };
   }
 
@@ -1503,6 +1641,17 @@ export function createController(options = {}) {
   }
 
   function handleDashboardResult(outcome) {
+    if (outcome.kind === "unchanged") {
+      state.statusIssue = "";
+      state.unknownProject = false;
+      state.noProjects = false;
+      state.contentAt = now();
+      renderHeader();
+      updateStatus();
+      updateStatusTime();
+      triggerObserveRound(state.raw, state.project);
+      return;
+    }
     if (outcome.kind === "unknown") {
       cancelObserve();
       state.unknownProject = true;
@@ -1814,6 +1963,7 @@ export function createController(options = {}) {
     if (stopped) {
       return;
     }
+    syncHeaderOffset();
     if (currentProjectControl() === renderedProjectControl) {
       return;
     }
@@ -1832,9 +1982,6 @@ export function createController(options = {}) {
       return;
     }
     updateStatusTime();
-    if (state.raw && !state.unknownProject && !state.noProjects) {
-      renderViews({ header: false });
-    }
   }
 
   function attachListeners() {

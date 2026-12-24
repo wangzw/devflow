@@ -767,9 +767,9 @@ func TestRedesignNowBanner(t *testing.T) {
   const spyStorage = storageSnapshot(h);
   const spyRequests = h.calls.length;
   spyBanner.querySelector('[data-key="attention:unassigned"]').click();
-  eq(spyCalls[0], ["audit", "anomalies", { keepUrl: true }], "cross-view navigate call");
+  eq(spyCalls[0], ["audit", "anomalies", null], "cross-view navigate call");
   spyBanner.querySelector('[data-key="attention:needs"]').click();
-  eq(spyCalls[1], ["now", "needs", { keepUrl: true }], "same-view navigate call");
+  eq(spyCalls[1], ["now", "needs", null], "same-view navigate call");
   eq(window.location.href, pageHref, "spy navigation keeps page URL");
   eq(storageSnapshot(h), spyStorage, "spy navigation keeps storage");
   eq(h.calls.length, spyRequests, "spy navigation makes no request");
@@ -1695,9 +1695,8 @@ func TestRedesignNowTasks(t *testing.T) {
     "2 / 10 landed", "task landed text");
   eq(specialRow.querySelector(".task-progress .task-landed strong").textContent,
     "2", "task landed strong");
-  eq(specialRow.querySelector(".task-status-breakdown").textContent,
-    "Unit status: 3 Done, 2 Ready to land, 1 In review, 1 In progress, 2 Queued, 1 Other",
-    "unit status order");
+  eq(specialRow.querySelector(".task-status-breakdown"), null,
+    "task row omits duplicate status line");
   eq(specialRow.querySelector(".blocked-count").textContent, "3 blocked", "task blocked count");
   const steps = specialRow.querySelector(".task-steps");
   check(Boolean(steps), "task steps node");
@@ -1736,8 +1735,8 @@ func TestRedesignNowTasks(t *testing.T) {
   eq(rootBar.getAttribute("title"), "1 in progress · 1 queued", "root progress title");
   eq(rootRow.querySelector(".task-breakdown").textContent, "1 in progress · 1 queued",
     "root breakdown");
-  eq(rootRow.querySelector(".task-status-breakdown").textContent,
-    "Unit status: 1 In progress, 1 Queued", "root unit status");
+  eq(rootRow.querySelector(".task-status-breakdown"), null,
+    "root row omits duplicate status line");
   eq(rootRow.querySelector(".blocked-count").textContent, "1 blocked", "root blocked count");
   eq(rootRow.querySelector(".task-landed"), null, "root row has no landed text");
   eq(rootRow.querySelector('[data-state-key="task:root"]').getAttribute("aria-expanded"),
@@ -1837,8 +1836,8 @@ func TestRedesignNowTasks(t *testing.T) {
   eq(zhPanel.querySelector('[data-render-key="task:root"] .task-body').hidden,
     false, "Chinese root body visible");
   eq(h.nowCtx.ui.get("pager:tasks", 0), 16, "Chinese tasks pager kept");
-  check(zhPanel.querySelector('[data-render-key="task:example/app:9"] .task-status-breakdown')
-    .textContent.startsWith("单元状态："), "Chinese unit status");
+  check(zhPanel.querySelector('[data-render-key="task:example/app:9"] .task-breakdown')
+    .textContent.startsWith("2 已结束"), "Chinese task breakdown");
   check(zhPanel.querySelector('[data-render-key="task:example/app:9"] .wait-line')
     .textContent.includes("Special task"), "Chinese wait work title raw");
   eq(document.activeElement.getAttribute("data-focus-key"), "task:example/app:9",
@@ -2463,7 +2462,7 @@ func TestRedesignNowSessions(t *testing.T) {
   eq(Array.from(zhEngineer.querySelectorAll(".session-status .pill")).map((node) => node.textContent),
     ["已退回", "进行中"], "Chinese status pills");
   eq(zhEngineer.querySelector(".session-meta").textContent,
-    "遥测 1 分钟前 · 最近查询: 2 分钟前 · 唤醒: peers", "Chinese meta text");
+    "遥测 1 分钟前 · 最近查询：2 分钟前 · 唤醒：peers", "Chinese meta text");
   eq(Array.from(zhEngineer.querySelectorAll(".session-flags .tag")).map((node) => node.textContent),
     ["1 条等待未结束", "1 个已退回或已下车"], "Chinese reason tags");
   check(zhEngineer.querySelector(".session-waits .wait-line").textContent.includes(
@@ -2610,11 +2609,11 @@ func TestRedesignNowOptionalFields(t *testing.T) {
 
   i18n.setLocale("zh");
   await h.flush();
-  eq(metaText("valid"), "遥测 1 分钟前 · 最近查询: 2 分钟前 · 唤醒: peers",
+  eq(metaText("valid"), "遥测 1 分钟前 · 最近查询：2 分钟前 · 唤醒：peers",
     "Chinese optional fields preserve raw wake");
-  eq(metaText("null-query"), "遥测 1 分钟前 · 最近查询: 从未",
+  eq(metaText("null-query"), "遥测 1 分钟前 · 最近查询：从未",
     "Chinese null last queried");
-  eq(metaText("none-wake"), "遥测 1 分钟前 · 最近查询: 1 分钟前 · 唤醒: none",
+  eq(metaText("none-wake"), "遥测 1 分钟前 · 最近查询：1 分钟前 · 唤醒：none",
     "Chinese wake none stays raw");
   eq(shelved.textContent, "1 条搁置的通知变化", "Chinese shelved attention label");
   eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese optional keys");
@@ -2784,8 +2783,10 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     "main queue counts");
   const mainMeta = main.querySelector(".train-meta");
   check(mainMeta.textContent.includes("Source: configured"), "main source shown");
-  check(mainMeta.querySelector(".mono").textContent === "abcdef1234567890", "main head full text");
-  check(mainMeta.textContent.includes("Head: abcdef1234567890"), "main head label");
+  check(mainMeta.querySelector(".mono").textContent === "abcdef1", "main head summary short text");
+  check(mainMeta.querySelector(".mono").getAttribute("title") === "abcdef1234567890",
+    "main head full title");
+  check(mainMeta.textContent.includes("Head: abcdef1"), "main head label");
   const mainObserved = mainMeta.querySelector("time");
   check(Boolean(mainObserved), "main observed time element");
   eq(mainObserved.textContent, "30s ago", "main observed relative");
@@ -2795,7 +2796,10 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 
   eq(quiet.querySelector(".state").textContent, "Running", "quiet fleet status");
   check(!quiet.querySelector(".train-meta").textContent.includes("Source"), "empty source omitted");
-  check(quiet.querySelector(".train-meta").textContent.includes("Head: head-quiet"), "quiet head");
+  check(quiet.querySelector(".train-meta").textContent.includes("Head: head-qu"),
+    "quiet head summary");
+  check(quiet.querySelector(".train-meta .mono").getAttribute("title") === "head-quiet",
+    "quiet head full title");
   eq(emptyTarget.querySelector(".state").textContent, "Idle", "empty target idle status");
   eq(emptyTarget.querySelector(".state").getAttribute("data-tone"), "idle", "idle tone");
   eq(emptyTarget.querySelector(".train-meta time").textContent, "1m ago", "empty observed relative");
@@ -2900,12 +2904,12 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const quietSegments = Array.from(quietBody.querySelectorAll(".train-segments .train-segment"));
   eq(quietSegments.length, 2, "detail segment count");
   eq(quietSegments[0].querySelector(".train-segment-meta").textContent,
-    "Position: 2 · ID: 7 · Kind: fix · State: checking · Phase: waiting · Tag: v2 · Requested by: engineer-2 · Age: 1m 30s (90s)",
+    "Position: 2 · ID: 7 · Kind: fix · State: checking · Phase: waiting · Tag: v2 · Requested by: engineer-2 · Age: 1m",
     "detail segment fields");
   eq(quietSegments[0].querySelector(".train-segment-blocker").textContent,
     'Blocker reason: conflict; Detail: {"files":["a.go"]}', "detail segment blocker");
   eq(quietSegments[1].querySelector(".train-segment-meta").textContent,
-    "Position: 3 · ID: 8 · Kind: docs · State: passed · Phase: — · Tag: — · Requested by: — · Age: 1h (3600s)",
+    "Position: 3 · ID: 8 · Kind: docs · State: passed · Phase: — · Tag: — · Requested by: — · Age: 1h",
     "detail segment empty values");
   eq(quietSegments[1].querySelector(".train-segment-blocker"), null, "detail blocker omitted");
   eq(quietSegments[1].querySelector(".train-segment-failure").textContent,
@@ -3257,21 +3261,20 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(singlePanel.querySelector(".trains-report-heading").textContent,
     "Recent landings7 in the report window", "single project window total");
   eq(singleRows.map((row) => row.querySelector(".train-landing-segment").textContent),
-    ["Segment: 11", "Segment: 12", "Segment: 13", "Segment: 14", "Segment: 15"],
+    ["#11", "#12", "#13", "#14", "#15"],
     "single landings newest first");
   eq(singleRows.map((row) => row.querySelector(".train-landing-tag").textContent),
-    ["Tag: v1.1", "Tag: —", "Tag: v3", "Tag: t4", "Tag: t5"], "landing tags");
+    ["v1.1", "—", "v3", "t4", "t5"], "landing tags");
   eq(singleRows.map((row) => row.querySelector(".train-landing-duration").textContent),
-    ["Duration: 1m 30s (90s)", "Duration: 30s", "Duration: 1h (3600s)",
-      "Duration: 5s", "Duration: 1m (60s)"], "landing durations");
+    ["1m", "30s", "1h", "5s", "1m"], "landing durations");
   eq(singleRows[0].querySelector(".landing-where").textContent, "main", "single landing target");
   const landedTime = singleRows[0].querySelector(".train-landing-time time");
   check(Boolean(landedTime), "landing landed time element");
   eq(landedTime.textContent, "1m ago", "landing landed relative");
   eq(landedTime.getAttribute("datetime"), at(-60), "landing landed datetime");
   eq(landedTime.getAttribute("title"), ui.absTime(Date.parse(at(-60))), "landing landed title");
-  eq(singleRows[0].querySelector(".train-landing-time").textContent, "Landed: 1m ago",
-    "landing landed label");
+  eq(singleRows[0].querySelector(".train-landing-time").textContent, "1m ago",
+    "landing landed compact time");
   await single.cleanup();
 
   const appReport = reportBody([{
@@ -3314,7 +3317,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const multiRows = Array.from(multiPanel.querySelectorAll(".landings .train-landing"));
   eq(multiRows.length, 5, "cross project landings show five");
   eq(multiRows.map((row) => row.querySelector(".train-landing-segment").textContent),
-    ["Segment: 31", "Segment: 21", "Segment: 32", "Segment: 33", "Segment: 22"],
+    ["#31", "#21", "#32", "#33", "#22"],
     "cross project landings newest first");
   eq(multiRows.map((row) => row.querySelector(".landing-where").textContent),
     ["web · main", "app · main", "web · main", "web · main", "app · main"],
@@ -3322,7 +3325,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(multiRows[0].querySelector(".landing-where").getAttribute("title"),
     "example/web main", "cross project landing full title");
   eq(multiRows.map((row) => row.querySelector(".train-landing-tag").textContent),
-    ["Tag: web1", "Tag: app1", "Tag: web2", "Tag: web3", "Tag: —"], "cross project tags");
+    ["web1", "app1", "web2", "web3", "—"], "cross project tags");
   const appGroup = multiPanel.querySelector('.train-group[data-render-key="train-group:example/app"]');
   eq(Array.from(appGroup.querySelectorAll(".trains-report-error")).map((node) => node.textContent),
     ["main: recent landings unavailable", "unknown target: recent landings unavailable"],
@@ -3348,8 +3351,8 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const invalidRows = Array.from(document.querySelectorAll("#trains .landings .train-landing"));
   eq(invalidRows.length, 2, "invalid landing still shown when under limit");
   eq(invalidRows.map((row) => row.querySelector(".train-landing-segment").textContent),
-    ["Segment: 41", "Segment: 42"], "invalid landing sorts last");
-  eq(invalidRows[1].querySelector(".train-landing-time").textContent, "Landed: —",
+    ["#41", "#42"], "invalid landing sorts last");
+  eq(invalidRows[1].querySelector(".train-landing-time").textContent, "—",
     "invalid landing landed dash");
   await invalid.cleanup();
 `)
@@ -3415,7 +3418,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const bannerBefore = document.querySelector("#content .banner");
   const sessionsBefore = document.getElementById("sessions");
   check(panelText().includes("v1"), "initial queue segment rendered");
-  check(panelText().includes("Segment: 51"), "initial landing rendered");
+  check(panelText().includes("#51"), "initial landing rendered");
   check(!panelText().includes("Stale data"), "initial trains not stale");
   const mainDetails = document.querySelector('#trains article[data-key="train:example/app:main"] details');
   const mainSummary = mainDetails.querySelector("summary");
@@ -3439,7 +3442,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(panelText().includes("Stale data, last updated " + ui.absTime(h.fakeNow)),
     "fleet failure stale label with update time");
   check(panelText().includes("v1"), "fleet failure keeps old queue");
-  check(panelText().includes("Segment: 52"), "report update survives fleet failure");
+  check(panelText().includes("#52"), "report update survives fleet failure");
   check(h.nowModel.trains[0].stale === true, "fleet failure marks model stale");
   check(document.querySelector('#trains article[data-key="train:example/app:main"]') !== null,
     "old target kept on fleet failure");
@@ -3451,7 +3454,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(statusState(), "ok", "report failure keeps header ok");
   check(panelText().includes("Recent landings unavailable: Request failed"), "report failure error");
   check(panelText().includes("Stale data, last updated"), "report failure keeps stale label");
-  check(panelText().includes("Segment: 52"), "report failure keeps old landing");
+  check(panelText().includes("#52"), "report failure keeps old landing");
   check(panelText().includes("v1"), "report failure keeps fleet and detail");
   eq(statusText(), initialStatus, "report failure keeps header text");
 
@@ -3474,7 +3477,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(panelText().includes("Train details unavailable: Unexpected observe response"),
     "detail schema error");
   check(panelText().includes("v1"), "detail failure keeps old detail");
-  check(panelText().includes("Segment: 53"), "detail failure keeps fresh landings");
+  check(panelText().includes("#53"), "detail failure keeps fresh landings");
   check(document.querySelector('#trains article[data-key="train:example/app:main"] details').open,
     "detail failure keeps target open");
 
@@ -3523,7 +3526,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(panelText().includes("Train status unavailable: Trains data unavailable."),
     "fleet 404 error with report content");
   check(panelText().includes("v1"), "fleet 404 keeps old target");
-  check(panelText().includes("Segment: 53"), "report survives fleet 404");
+  check(panelText().includes("#53"), "report survives fleet 404");
   check(panelText().includes("Stale data"), "fleet 404 marks stale");
 
   modes.fleet = "ok";
@@ -3532,7 +3535,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   await h.flush();
   check(panelText().includes("Recent landings unavailable: Trains data unavailable."),
     "report 404 error with fleet content");
-  check(panelText().includes("Segment: 53"), "report 404 keeps old landing");
+  check(panelText().includes("#53"), "report 404 keeps old landing");
   check(panelText().includes("v1"), "fleet survives report 404");
 
   modes.fleet = "unavailable";
@@ -3542,7 +3545,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(panelText().includes("Trains data unavailable."), "both 404 with old content note");
   check(panelText().includes("Stale data, last updated"), "both 404 with old content stale");
   check(panelText().includes("v1"), "both 404 keeps old queue");
-  check(panelText().includes("Segment: 53"), "both 404 keeps old landing");
+  check(panelText().includes("#53"), "both 404 keeps old landing");
   eq(statusState(), "ok", "both 404 keeps header ok");
   check(!panelText().includes("HTTP 404") && !panelText().includes("urn:devflow"),
     "both 404 hides internal text");
@@ -3553,15 +3556,15 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   await h.flush();
   check(!panelText().includes("Stale data"), "recovery clears stale");
   check(!panelText().includes("Trains data unavailable."), "recovery clears unavailable note");
-  check(panelText().includes("Segment: 53"), "recovery keeps landing");
+  check(panelText().includes("#53"), "recovery keeps landing");
 
   i18n.setLocale("zh");
   await h.flush();
   const zhPanel = document.getElementById("trains");
   check(zhPanel.querySelector("h2").textContent.includes("合并列车"), "Chinese merge train heading");
   check(zhPanel.textContent.includes("运行中"), "Chinese target status");
-  check(zhPanel.textContent.includes("来源: src"), "Chinese source label");
-  check(zhPanel.textContent.includes("位置: 1"), "Chinese detail field label");
+  check(zhPanel.textContent.includes("来源：src"), "Chinese source label");
+  check(zhPanel.textContent.includes("位置：1"), "Chinese detail field label");
   check(zhPanel.textContent.includes("没有资源状态。"), "Chinese empty resources text");
   eq(Array.from(i18n.missingKeys()).sort(), [], "no missing Chinese train keys");
   i18n.setLocale("en");
@@ -3729,9 +3732,9 @@ func TestRedesignNowAnomalies(t *testing.T) {
   const spyPanel = spyBlocks.find((block) => block.key === "anomalies").build();
   eq(spyPanel.getAttribute("data-render-key"), "panel:anomalies-now", "direct panel render key");
   spyPanel.querySelector('[data-key="anomalies:open-audit"]').click();
-  eq(calls[0], ["audit", "anomalies", { keepUrl: true }], "audit navigation call");
+  eq(calls[0], ["audit", "anomalies"], "audit navigation call");
   spyPanel.querySelector('[data-key="anomalies:more-groups"]').click();
-  eq(calls[1], ["audit", "anomalies", { keepUrl: true }], "more groups navigation call");
+  eq(calls[1], ["audit", "anomalies"], "more groups navigation call");
   eq(calls.length, 2, "only the two anomaly links navigate");
 
   const beforeCalls = h.calls.length;
@@ -4283,7 +4286,7 @@ func TestRedesignNowView(t *testing.T) {
   const nowLink = document.querySelector('[data-view="now"]');
   eq(nowLink.getAttribute("aria-current"), "page", "Now is the default view");
   eq(nowLink.firstChild.textContent, "Now", "Now label");
-  eq(Array.from(document.querySelectorAll("#content > [data-block-key]"))
+  eq(Array.from(document.querySelectorAll("#content [data-block-key]"))
     .map((node) => node.getAttribute("data-block-key")), [
     "banner", "needs", "flow", "flight", "tasks", "queue",
     "sessions", "trains", "anomalies", "activity",
@@ -4328,8 +4331,8 @@ func TestRedesignNowView(t *testing.T) {
     "attention chip switches to Audit");
   eq(document.querySelector('[data-view="now"]').getAttribute("aria-current"), null,
     "Now no longer current after cross-view navigation");
-  eq(h.location.href, beforeClickUrl, "attention navigation keeps URL");
-  eq(h.history.calls.length, beforeClickHistory, "attention navigation keeps history");
+  check(h.location.href.includes("view=audit"), "attention navigation writes Audit URL");
+  eq(h.history.calls.length, beforeClickHistory + 1, "attention navigation adds history entry");
   eq(h.calls.length, beforeClickRequests, "attention navigation sends no requests");
   eq(Array.from(i18n.missingKeys()).sort(), [], "registered Now fixture has no missing Chinese keys");
   await h.cleanup();
@@ -4686,7 +4689,7 @@ func TestRedesignNowAccessibility(t *testing.T) {
   };
   const rects = {};
   for (const [key, selector] of Object.entries(selectors)) {
-    const node = content.querySelector(":scope > " + selector);
+    const node = content.querySelector(selector);
     check(Boolean(node), "block present: " + key);
     if (node) rects[key] = node.getBoundingClientRect();
   }

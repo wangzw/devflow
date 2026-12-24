@@ -1072,7 +1072,7 @@ func TestRedesignKernel(t *testing.T) {
   check(newSummary.includes("units=3"), "recovery updates model");
   const newTitle = document.getElementById("status-time").getAttribute("title");
   check(newTitle !== oldTitle, "recovery updates content time");
-  check(document.getElementById("status-time").textContent.startsWith("updated "), "recovery shows updated age");
+  check(document.getElementById("status-time").textContent.endsWith(" ago"), "recovery shows updated age");
   check(h.fakeNow > oldFakeNow, "fake clock advanced");
   await h.cleanup();
 `)
@@ -2260,7 +2260,7 @@ func TestRedesignKernel(t *testing.T) {
 
   eq(status.dataset.state, "ok", "status ok");
   eq(status.textContent, "Updated", "status updated text");
-  eq(statusTime.textContent, "updated 0s ago", "status time at zero");
+  eq(statusTime.textContent, "0s ago", "status time at zero");
   const contentTitle = ui.absTime(h.now());
   eq(statusTime.getAttribute("title"), contentTitle, "status time full title");
   eq(document.title, "(2) devflow Dashboard", "title needs prefix");
@@ -2281,8 +2281,8 @@ func TestRedesignKernel(t *testing.T) {
   observer.disconnect();
   eq(records.length + late.length, 0, "clock tick does not mutate live region");
   eq(status.textContent, "Updated", "clock tick keeps status text");
-  eq(statusTime.textContent, "updated 1s ago", "clock tick updates status age");
-  check(h.counts.blocks > blocksBefore, "clock tick recomputes signatures");
+  eq(statusTime.textContent, "1s ago", "clock tick updates status age");
+  eq(h.counts.blocks, blocksBefore, "clock tick skips view signatures");
   eq(h.counts.builds, buildsBefore, "clock tick does not rebuild blocks");
   check(document.querySelector('[data-render-key="fixture-summary"]') === summaryNode, "clock tick keeps view node");
 
@@ -2307,7 +2307,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.querySelector("#views").getAttribute("aria-label"), "视图", "zh views label");
   eq(document.querySelector(".refresh-controls").getAttribute("aria-label"), "刷新控件", "zh refresh controls label");
   eq(document.querySelector("#language").getAttribute("aria-label"), "语言", "zh language label");
-  check(statusTime.textContent.includes("前更新"), "zh status age");
+  check(statusTime.textContent.includes("秒前"), "zh status age");
   eq(statusTime.getAttribute("title"), contentTitle, "zh status full title");
   eq(Array.from(i18n.missingKeys()).length, 0, "zh header has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
@@ -3052,7 +3052,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.querySelector('#language [data-focus-key="language:en"]').getAttribute("aria-pressed"), "false", "en unpressed while zh");
   eq(document.querySelector('#status').textContent, "已更新", "zh status text");
   eq(document.querySelector('#status').dataset.state, "ok", "zh status state");
-  check(document.querySelector('#status-time').textContent.includes("前更新"), "zh status age");
+  check(document.querySelector('#status-time').textContent.includes("秒前"), "zh status age");
   eq(document.querySelector('#refresh-toggle').textContent, "暂停刷新", "zh toggle text");
   eq(document.querySelector('#refresh-now').textContent, "立即刷新", "zh refresh now");
   eq(document.querySelector('.skip-link').textContent, "跳到主内容", "zh skip link");

@@ -1,5 +1,9 @@
 /* Redesign page shell styles. Depends on shared tokens and base reset. */
 
+html {
+  scroll-padding-top: var(--header-offset, 72px);
+}
+
 .topbar {
   position: sticky;
   top: 0;
@@ -613,20 +617,24 @@ main {
 
 @media (max-width: 520px) {
   .topbar {
-    gap: 0;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    min-height: 0;
+    max-height: none;
     padding: 4px 4px 28px;
   }
 
   .projects {
     position: relative;
-    flex: 1 1 auto;
+    order: 1;
+    flex: 1 1 100px;
     gap: 1px;
     min-width: 0;
-    max-width: 260px;
+    max-width: none;
   }
 
   .projects:has(.project-select) {
-    max-width: 260px;
+    max-width: none;
   }
 
   .projects .nav-link {
@@ -634,8 +642,19 @@ main {
     padding: 4px 2px;
   }
 
+  .views {
+    order: 3;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
   .views .nav-link {
-    letter-spacing: -0.06em;
+    gap: 4px;
+    min-width: 0;
+    min-height: 36px;
+    padding: 0 5px;
+    letter-spacing: normal;
   }
 
   .project-only {
@@ -665,49 +684,43 @@ main {
   }
 
   .topbar-tools {
+    order: 2;
     gap: 0;
+    margin-left: auto;
   }
 }
 
 /* ---- Now view ------------------------------------------------------------- */
 
-main#content:has(> .now-block) {
+main[data-single="false"] {
+  --ref-width: 116px;
+}
+
+main#content:has(> .block-group) {
   grid-template-columns: minmax(0, 1.9fr) minmax(320px, 1fr);
-  grid-auto-flow: row dense;
   align-items: start;
 }
 
-main#content:has(> .now-block) > .now-block {
+main#content > .now-block {
   grid-column: 1 / -1;
   min-width: 0;
 }
 
-main#content:has(> .now-block) > #flight,
-main#content:has(> .now-block) > #tasks,
-main#content:has(> .now-block) > #queue {
-  grid-column: 1;
+main#content > .block-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  align-content: start;
 }
 
-main#content:has(> .now-block) > #sessions,
-main#content:has(> .now-block) > #trains,
-main#content:has(> .now-block) > #anomalies-now,
-main#content:has(> .now-block) > #activity {
-  grid-column: 2;
+main#content > .block-group > .now-block {
+  min-width: 0;
 }
 
 @media (max-width: 1080px) {
-  main#content:has(> .now-block) {
+  main#content:has(> .block-group) {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  main#content:has(> .now-block) > #flight,
-  main#content:has(> .now-block) > #tasks,
-  main#content:has(> .now-block) > #queue,
-  main#content:has(> .now-block) > #sessions,
-  main#content:has(> .now-block) > #trains,
-  main#content:has(> .now-block) > #anomalies-now,
-  main#content:has(> .now-block) > #activity {
-    grid-column: 1 / -1;
   }
 }
 
@@ -931,6 +944,17 @@ main#content:has(> .now-block) > #activity {
   }
 }
 
+@media (max-width: 520px) {
+  .now-block.flow {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .now-block .flow-cell {
+    min-width: 0;
+  }
+}
+
 /* ---- needs ---------------------------------------------------------------- */
 
 .now-block.panel-needs {
@@ -1093,6 +1117,11 @@ main#content:has(> .now-block) > #activity {
   min-width: 0;
 }
 
+.now-block .urow-title .tag {
+  max-width: 100%;
+  white-space: normal;
+}
+
 .now-block .urow-text {
   display: -webkit-box;
   flex: 1 1 60%;
@@ -1122,6 +1151,13 @@ main#content:has(> .now-block) > #activity {
 
 .now-block .urow-time {
   min-width: 0;
+}
+
+.now-block .urow-time .elapsed-usual {
+  overflow: visible;
+  line-height: 1.25;
+  text-overflow: clip;
+  white-space: normal;
 }
 
 .now-block .urow-unblocks {
@@ -1397,6 +1433,11 @@ main#content:has(> .now-block) > #activity {
   min-width: 0;
 }
 
+.now-block .train-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .now-block .session-head,
 .now-block .train-head {
   display: flex;
@@ -1406,6 +1447,10 @@ main#content:has(> .now-block) > #activity {
   min-width: 0;
 }
 
+.now-block .session-head {
+  flex-wrap: nowrap;
+}
+
 .now-block .session-head .icon,
 .now-block .session-head .dot,
 .now-block .train-head .state {
@@ -1413,6 +1458,7 @@ main#content:has(> .now-block) > #activity {
 }
 
 .now-block .session-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1677,32 +1723,42 @@ main#content:has(> .now-block) > #activity {
 }
 
 .now-block .train-landing {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 64px) minmax(0, 1fr) 52px 72px 68px;
   align-items: baseline;
-  gap: 4px 10px;
+  gap: 8px;
   min-width: 0;
   padding: 4px 0;
   border-top: 1px solid var(--line);
+}
+
+.now-block .train-landing > * {
+  min-width: 0;
 }
 
 .now-block .train-landing:first-child {
   border-top: 0;
 }
 
+.now-block .train-landing-tag,
+.now-block .train-landing-segment,
 .now-block .landing-where {
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.now-block .train-landing-time {
-  margin-left: auto;
+.now-block .train-landing-time,
+.now-block .train-landing-duration {
+  text-align: right;
+  white-space: nowrap;
 }
 
-.now-block .train-landing-duration {
-  white-space: nowrap;
+@media (max-width: 520px) {
+  .now-block .train-landing {
+    grid-template-columns: minmax(0, 38px) minmax(0, 1fr) 38px 58px 52px;
+    gap: 4px;
+  }
 }
 
 /* ---- anomalies and latest ------------------------------------------------- */

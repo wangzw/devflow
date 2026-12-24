@@ -866,7 +866,7 @@ func TestRedesignI18n(t *testing.T) {
   h.create({ views: nowViews(h) }).start();
   await h.flush();
   await h.flush();
-  eq(Array.from(document.querySelectorAll("#content > [data-block-key]"))
+  eq(Array.from(document.querySelectorAll("#content [data-block-key]"))
     .map((node) => node.getAttribute("data-block-key")), [
     "banner", "needs", "flow", "flight", "tasks", "queue",
     "sessions", "trains", "anomalies", "activity",
