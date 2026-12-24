@@ -31,7 +31,7 @@ Never add Co-Authored-By trailers to commit messages.
 - `reconcile`: `internal/reconcile`
 - `dashboard`: `internal/dashboard`
 - `telemetry`: `internal/telemetry`
-- `metrics`: `internal/metrics`, the metric catalog, recorder and OTel bridge shared by observe, train and github
+- `metrics`: `internal/metrics`, the metric catalog, recorder and OTel bridge shared by observe, train, notify and github
 - `stats`: `internal/stats`
 - `testing`: `internal/testkit`, `internal/clock`
 - `base`: `internal/apperr`, `internal/dbtx`, `internal/worker`, the packages shared by the modules

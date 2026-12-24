@@ -130,7 +130,7 @@ observe 与遥测对外使用下列名称，旧名称不再保留：
 | 内容协商 | `Accept: application/vnd.devflow.observe+json; version=1`；省略 `Accept` 或版本参数时取 1，版本不是 1 时以 `invalid-argument` 拒绝并附支持的 schema |
 | 事件 schema key | `devflow.observe.event/v` 加主版本号，当前为 `devflow.observe.event/v1`，由事件外封装的 `schema` 表达；payload 另带正整数 `schema_version`，当前为 1 |
 | 应答头 | `X-Devflow-Observe-Schema`、`X-Devflow-Observe-Cursor`；`ETag`、`Cache-Control`、`Retry-After`、`Content-Type` 和 `Accept` 的原有语义保持不变 |
-| 指标名 | `devflow_*`（报告直方图与进程直方图）和 `devflow_observe_*`（observe 计数器），共 29 项，统一带 `project`（`owner/repo`）标签 |
+| 指标名 | `devflow_*`（报告直方图与进程直方图）和 `devflow_observe_*`（observe 计数器），共 30 项，统一带 `project`（`owner/repo`）标签 |
 | OpenTelemetry | 仪器作用域为 `devflow`，`service.name` 缺省为 `devflow`，可在可选 `observability.otel.service-name` 中配置 |
 
 observe OpenAPI fragment 延后到 phase 4。当前 Task 3 的 `/openapi.json` 不包含 observe 路径，也不新增 observe MCP 工具；将来加入的 fragment 使用上面的新 schema、Accept 和应答头名称，仍然不暴露 MCP 工具。

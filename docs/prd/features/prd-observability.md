@@ -114,8 +114,8 @@
 系统必须记录每条通知从保存到第一次交给每个接收会话的时延，按交付途径区分：订阅推送、会话因唤醒消息或推送的事件而来的查询、其余查询。每个接收会话对每条通知至多记一次，不论经哪条途径、以什么次序交出；不属于任何项目的通知不记。
 
 - **验收**：`observe.metrics` 开启时，engineer-1 查询取到单元 12 落地的通知，`devflow_notification_delivery_seconds` 在 `channel="poll"` 下多一个样本，带这条通知所属项目的 `project`；再次取到同一条，样本数不变。engineer-2 带唤醒编号的查询取到的通知记在 `channel="poll_after_wake"` 下。订阅推送给 engineer-3 的通知记在 `channel="subscription"` 下，engineer-3 随后因这次推送查询取到同一条，不再记。不属于任何项目的通知被取到之后，没有样本。服务升级之前已经产生的通知，升级之后被取到时不记样本。查询以错误结束、没有返回通知时，不记样本，之后成功取到这条通知时照常记一次。`observe.metrics` 关闭时，查询通知照常。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l2/notices/delivery_metrics_test.go` `TestNotificationDeliveryMetricsPollAndNoRepeat`、`TestNotificationDeliveryMetricsWokenChannel`、`TestNotificationDeliveryMetricsDisabledStillDelivers`、`TestNotificationDeliveryMetricsCatalogOutput`，`internal/notify/delivery_test.go` `TestEventsDeliveryFirstQueryWritesDeliveredAtAndPollSample`、`TestEventsDeliveryWokenQueryUsesPollAfterWakeChannel`、`TestEventsDeliveryDoesNotSampleRepeatedOrAlreadyDeliveredRows`、`TestEventsDeliverySampleOnlyAfterCommitRollsBackOnProjectionError`、`TestEventsDeliverySkipsZeroProjectAndResolvesCurrentProjectName`、`TestEventsDeliveryChannelConstants`、`TestEventsDeliveryWithoutRecorderStillWritesDeliveredAt`、`TestEventsDeliverySkipsRowsBackfilledByMigration`、`TestEventsDeliveryClampsNegativeLatencyToZero`、`TestEventsDeliveryProjectLookupFailure`，`internal/metrics/catalog_test.go` `TestCatalogHas29MetricsWithExactTypesUnitsAndMetadata`，`internal/observe/metrics_collect_test.go` `TestMetricsCollectProcessHistogramsFromReader`，`internal/observe/metrics_endpoint_test.go` `TestObserveMetricsEndpointNotificationDeliveryHistogram`，`internal/notify/module_test.go` `TestNotifyModuleOptionalMetricsRecorder`
 
 ## 数据需求
 
