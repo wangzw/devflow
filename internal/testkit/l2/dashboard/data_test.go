@@ -1985,9 +1985,36 @@ func TestDataAnomalies(t *testing.T) {
 	if !reflect.DeepEqual(afterOutage.Decisions, beforeOutage.Decisions) {
 		t.Fatalf("decisions during outage = %+v, want unchanged %+v", afterOutage.Decisions, beforeOutage.Decisions)
 	}
-	if !reflect.DeepEqual(afterOutage.Sessions, beforeOutage.Sessions) {
-		t.Fatalf("sessions during outage = %+v, want unchanged %+v", afterOutage.Sessions, beforeOutage.Sessions)
+	withoutUnread := func(entries []dataSessionEntry) []dataSessionEntry {
+		out := make([]dataSessionEntry, len(entries))
+		for i, entry := range entries {
+			entry.Unread = 0
+			entry.OldestUnreadAt = nil
+			entry.OldestUnofferedAt = nil
+			out[i] = entry
+		}
+		return out
 	}
+	if !reflect.DeepEqual(withoutUnread(afterOutage.Sessions), withoutUnread(beforeOutage.Sessions)) {
+		t.Fatalf("sessions during outage = %+v, want unchanged non-notification session data from %+v",
+			afterOutage.Sessions, beforeOutage.Sessions)
+	}
+	beforeArchitect := dataFindSession(t, beforeOutage.Sessions, "architect-a")
+	afterArchitect := dataFindSession(t, afterOutage.Sessions, "architect-a")
+	if beforeArchitect.Unread != 2 || afterArchitect.Unread != 3 {
+		t.Fatalf("architect-a unread during outage = %d (before %d), want 3 (before 2)",
+			afterArchitect.Unread, beforeArchitect.Unread)
+	}
+	unreadRequireTime(t, "architect-a oldest_unread_at during outage", afterArchitect.OldestUnreadAt, beforeArchitect.OldestUnreadAt)
+	unreadRequireTime(t, "architect-a oldest_unoffered_at during outage", afterArchitect.OldestUnofferedAt, beforeArchitect.OldestUnofferedAt)
+	beforeEngineer := dataFindSession(t, beforeOutage.Sessions, "engineer-1")
+	afterEngineer := dataFindSession(t, afterOutage.Sessions, "engineer-1")
+	if beforeEngineer.Unread != 0 || afterEngineer.Unread != 0 {
+		t.Fatalf("engineer-1 unread during outage = %d (before %d), want 0 (before 0)",
+			afterEngineer.Unread, beforeEngineer.Unread)
+	}
+	unreadRequireTime(t, "engineer-1 oldest_unread_at during outage", afterEngineer.OldestUnreadAt, beforeEngineer.OldestUnreadAt)
+	unreadRequireTime(t, "engineer-1 oldest_unoffered_at during outage", afterEngineer.OldestUnofferedAt, beforeEngineer.OldestUnofferedAt)
 	if len(afterOutage.Stats) != 1 || len(beforeOutage.Stats) != 1 ||
 		afterOutage.Stats[0].Project != beforeOutage.Stats[0].Project ||
 		afterOutage.Stats[0].Returned.Count != beforeOutage.Stats[0].Returned.Count ||
