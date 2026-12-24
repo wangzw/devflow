@@ -346,5 +346,5 @@ sequenceDiagram
 | `peers.enabled`、`peers.topic` 与 peers 的条件装配 | 已实现 | `internal/host/config.go`、`internal/host/datadir.go`、`internal/host/doc.go`、`internal/host/modules.go` |
 | 向 notify 注入 `AnomalyStates` 和 peers 的 `Service` | 已实现 | `internal/host/assembly.go`、`internal/host/latebind.go`、`internal/host/modules.go`、`internal/notify/module.go`、`internal/notify/service.go` |
 | 装配 speed 的 `changelog.db`，迁移、指纹和数据库检查包含它 | 已实现 | `internal/host/modules.go`、`internal/host/start.go`、`internal/host/migrate.go`、`internal/host/fingerprint.go`、`internal/host/dbcheck.go` |
-| notify 的 Migrate 阶段：流 `notify.notifications` 的接续，已读位置和交出位置的补建 | 未实现 | — |
+| notify 的 Migrate 阶段：流 `notify.notifications` 的接续，已读位置和交出位置的补建 | 已实现 | `internal/notify/migrate.go`、`internal/notify/migrate_reads.go`、`internal/notify/module.go`、`internal/notify/migrate_test.go`、`internal/notify/module_test.go`、`internal/testkit/notify_read_positions_test.go`、`internal/host/l3/upgrade_external_shelving_test.go` |
 | 向 notify 注入 `metrics.Recorder` | 未实现 | — |

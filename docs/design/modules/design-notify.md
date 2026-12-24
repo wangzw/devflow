@@ -950,12 +950,12 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 通知表的保留期 | 已实现 | `internal/notify/retention.go` |
 | 流 `notify.notifications` 的保留期 | 已实现 | `internal/notify/module.go` |
 | 升级的迁移：重建 `notify_positions`，`notify_reads`、`notify_shelved` 和 `notify_issue_marks`，Migrate 阶段补建每个 issue 的评论位置 | 已实现 | `internal/notify/migrate.go`、`internal/notify/module.go`、`internal/notify/migrations/sqlite/0002_notify_positions_shelved.sql`、`0003_notify_issue_marks.sql`、`0004_notify_reads.sql` |
-| 建立 `notify_reads` 的迁移之后新增的迁移：`notify_reads` 加列 `acked`、`offered` 并写入升级的记号，`notification_recipients` 加列 `delivered_at`，Migrate 阶段补建每个会话的 `notify_reads` 行 | 未实现 | — |
+| 建立 `notify_reads` 的迁移之后新增的迁移：`notify_reads` 加列 `acked`、`offered` 并写入升级的记号，`notification_recipients` 加列 `delivered_at`，Migrate 阶段补建每个会话的 `notify_reads` 行 | 已实现 | `internal/notify/migrations/sqlite/0005_notify_read_positions.sql`、`internal/notify/migrate_reads.go`、`internal/notify/module.go`、`internal/notify/migrate_test.go`、`internal/notify/module_test.go` |
 | train 事件作为第三个来源和 train 通知 | 已实现 | `internal/notify/processor.go`、`internal/notify/handle_train.go`、`internal/notify/train_source.go`、`internal/notify/recipients/train.go`、`internal/notify/recipients/train_text.go` |
 | 按处理次序判断评论的条目是否已经登记，`issue-comments-before` | 已实现 | `internal/notify/comments.go`、`internal/notify/handle.go`、`internal/notify/migrate.go`、`internal/notify/recipients`、`internal/notify/publish.go`、`internal/notify/migrations/sqlite/0003_notify_issue_marks.sql` |
 | 搁置 | 已实现 | `internal/notify/processor.go`、`internal/notify/shelve.go`、`internal/notify/publish.go` |
 | `notify.events` 和最近一次查询的时间 | 已实现 | `internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go`、`internal/notify/migrations/sqlite/0004_notify_reads.sql` |
-| 已读位置、交出位置和 `reset` | 未实现 | — |
+| 已读位置、交出位置和 `reset` | 已实现 | `internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/page.go`、`internal/notify/readstate.go`、`internal/notify/read_positions_test.go`、`internal/testkit/notify_read_positions_test.go` |
 | 提交之后的信号和经 peers 唤醒 | 已实现 | `internal/notify/wake.go`、`internal/notify/wake_send.go`、`internal/notify/wake_state.go`、`internal/notify/wake_address.go`、`internal/notify/wake_registration.go`、`internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go` |
 | 交付时延：`delivered_at` 和 `devflow_notification_delivery_seconds` | 未实现 | — |
 | 守卫 `notify.state` 的路由、只读检查和 OpenAPI 片段 | 已实现 | `internal/notify/state.go`、`internal/notify/module.go`、`internal/notify/openapi/notify_state.json` |
