@@ -10,11 +10,13 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 type handler interface {
 	ledgerChange(tx *gorm.DB, c ledger.Change) error
 	externalChange(tx *gorm.DB, c external.Change) error
+	trainChange(tx *gorm.DB, ev train.SourceEvent) error
 }
 
 type changeHandler struct {

@@ -175,6 +175,16 @@ func validNotificationEvent(event string) bool {
 		recipients.EventPendingResolved,
 		recipients.EventTargetCIFailed,
 		recipients.EventTargetCIRecovered,
+		recipients.EventSegmentFailed,
+		recipients.EventSegmentVoided,
+		recipients.EventSegmentBlocked,
+		recipients.EventTargetBreakageOpened,
+		recipients.EventTargetBreakageClosed,
+		recipients.EventTargetPaused,
+		recipients.EventTargetResumed,
+		recipients.EventTargetChangedExternally,
+		recipients.EventTargetMissing,
+		recipients.EventTargetCapacityAvailable,
 		recipients.EventAnomaly:
 		return true
 	default:

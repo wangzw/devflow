@@ -489,6 +489,12 @@ type unitOfResult struct {
 	ok bool
 }
 
+type segmentKey struct {
+	project external.ProjectID
+	branch  string
+	commit  string
+}
+
 type fakeLedger struct {
 	ledger.Service
 
@@ -521,6 +527,17 @@ type fakeLedger struct {
 	unitOfs     map[unitOfKey]unitOfResult
 	unitOfErr   error
 	unitOfCalls []unitOfKey
+
+	segmentUnits      map[segmentKey][]ledger.ItemID
+	segmentUnitsErr   error
+	segmentUnitsCalls []segmentKey
+
+	openAssignees      map[external.ProjectID][]session.SessionID
+	openAssigneesErr   error
+	openAssigneesCalls []external.ProjectID
+
+	getManyErr   error
+	getManyCalls [][]ledger.ItemID
 
 	changes      []ledger.Change
 	changesErr   error
@@ -660,6 +677,64 @@ func (f *fakeLedger) setUnitOfErr(err error) {
 	f.unitOfErr = err
 }
 
+func (f *fakeLedger) putSegmentUnits(project external.ProjectID, branch, commit string, ids ...ledger.ItemID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.segmentUnits == nil {
+		f.segmentUnits = make(map[segmentKey][]ledger.ItemID)
+	}
+	f.segmentUnits[segmentKey{project: project, branch: branch, commit: commit}] = append([]ledger.ItemID(nil), ids...)
+}
+
+func (f *fakeLedger) setSegmentUnitsErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.segmentUnitsErr = err
+}
+
+func (f *fakeLedger) segmentUnitsQueries() []segmentKey {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]segmentKey(nil), f.segmentUnitsCalls...)
+}
+
+func (f *fakeLedger) putOpenAssignees(project external.ProjectID, ids ...session.SessionID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.openAssignees == nil {
+		f.openAssignees = make(map[external.ProjectID][]session.SessionID)
+	}
+	f.openAssignees[project] = append([]session.SessionID(nil), ids...)
+}
+
+func (f *fakeLedger) setOpenAssigneesErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.openAssigneesErr = err
+}
+
+func (f *fakeLedger) openAssigneesCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.openAssigneesCalls)
+}
+
+func (f *fakeLedger) setGetManyErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getManyErr = err
+}
+
+func (f *fakeLedger) getManyKeys() [][]ledger.ItemID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]ledger.ItemID, len(f.getManyCalls))
+	for i, ids := range f.getManyCalls {
+		out[i] = append([]ledger.ItemID(nil), ids...)
+	}
+	return out
+}
+
 func (f *fakeLedger) setAllErrors(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -670,6 +745,9 @@ func (f *fakeLedger) setAllErrors(err error) {
 	f.byIssueErr = err
 	f.ownersErr = err
 	f.unitOfErr = err
+	f.segmentUnitsErr = err
+	f.openAssigneesErr = err
+	f.getManyErr = err
 }
 
 func (f *fakeLedger) getCount() int {
@@ -845,6 +923,55 @@ func (f *fakeLedger) UnitOf(handle *gorm.DB, project external.ProjectID, commit 
 		return 0, false, nil
 	}
 	return result.id, result.ok, nil
+}
+
+func (f *fakeLedger) UnitsOfSegment(handle *gorm.DB, project external.ProjectID, branch, commit string) ([]ledger.ItemID, error) {
+	f.mu.Lock()
+	f.recordHandleLocked("UnitsOfSegment", handle)
+	key := segmentKey{project: project, branch: branch, commit: commit}
+	ids := append([]ledger.ItemID(nil), f.segmentUnits[key]...)
+	err := f.segmentUnitsErr
+	f.segmentUnitsCalls = append(f.segmentUnitsCalls, key)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return append([]ledger.ItemID{}, ids...), nil
+}
+
+func (f *fakeLedger) OpenUnitAssignees(handle *gorm.DB, project external.ProjectID) ([]session.SessionID, error) {
+	f.mu.Lock()
+	f.recordHandleLocked("OpenUnitAssignees", handle)
+	ids := append([]session.SessionID(nil), f.openAssignees[project]...)
+	err := f.openAssigneesErr
+	f.openAssigneesCalls = append(f.openAssigneesCalls, project)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return append([]session.SessionID{}, ids...), nil
+}
+
+func (f *fakeLedger) GetMany(handle *gorm.DB, ids []ledger.ItemID) (map[ledger.ItemID]ledger.Item, error) {
+	f.mu.Lock()
+	f.recordHandleLocked("GetMany", handle)
+	f.getManyCalls = append(f.getManyCalls, append([]ledger.ItemID(nil), ids...))
+	err := f.getManyErr
+	if err != nil {
+		f.mu.Unlock()
+		return nil, err
+	}
+	out := make(map[ledger.ItemID]ledger.Item, len(ids))
+	for _, id := range ids {
+		item, ok := f.items[id]
+		if !ok {
+			f.mu.Unlock()
+			return nil, fmt.Errorf("fakeLedger: item %d not found", id)
+		}
+		out[id] = item
+	}
+	f.mu.Unlock()
+	return out, nil
 }
 
 func (f *fakeLedger) putChange(c ledger.Change) {

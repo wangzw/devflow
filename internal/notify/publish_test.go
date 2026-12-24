@@ -739,6 +739,118 @@ func TestIssueCommentsBeforePublish(t *testing.T) {
 	}
 }
 
+// TestPublishAcceptsTrainNotifications checks the ten train event names are
+// accepted by public Publish without writing train metadata and unknown events
+// are still rejected.
+func TestPublishAcceptsTrainNotifications(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+	f.external.putProject(external.Project{ID: 2, Name: "example/app"})
+	events := []string{
+		recipients.EventSegmentFailed,
+		recipients.EventSegmentVoided,
+		recipients.EventSegmentBlocked,
+		recipients.EventTargetBreakageOpened,
+		recipients.EventTargetBreakageClosed,
+		recipients.EventTargetPaused,
+		recipients.EventTargetResumed,
+		recipients.EventTargetChangedExternally,
+		recipients.EventTargetMissing,
+		recipients.EventTargetCapacityAvailable,
+	}
+	for i, event := range events {
+		if !validNotificationEvent(event) {
+			t.Errorf("validNotificationEvent(%q) = false, want true", event)
+		}
+		number, err := f.publish(t, Notice{
+			Project:    2,
+			Event:      event,
+			Text:       "event " + event,
+			Recipients: []session.SessionID{7},
+		})
+		if err != nil {
+			t.Fatalf("Publish(%s): %v", event, err)
+		}
+		if number != int64(i+1) {
+			t.Errorf("Publish(%s) returned number %d, want %d", event, number, i+1)
+		}
+		row := f.noticeRow(t, number)
+		if row.Event != event {
+			t.Errorf("stored event = %q, want %q", row.Event, event)
+		}
+		if want := `{"project":"example/app"}`; row.Data != want {
+			t.Errorf("public Publish data = %s, want %s without train metadata", row.Data, want)
+		}
+	}
+
+	if validNotificationEvent("segment_unknown") {
+		t.Error("validNotificationEvent(segment_unknown) = true, want false")
+	}
+	before := dbtest.Dump(t, f.db)
+	number, err := f.publishAnyway(t, Notice{
+		Event:      "segment_unknown",
+		Text:       "unknown",
+		Recipients: []session.SessionID{7},
+	})
+	if err == nil {
+		t.Fatal("Publish(segment_unknown) succeeded, want an error")
+	}
+	if number != 0 {
+		t.Errorf("Publish(segment_unknown) returned number %d, want 0", number)
+	}
+	if after := dbtest.Dump(t, f.db); after != before {
+		t.Errorf("unknown event changed the database:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// TestPublishTrainRejectsDataMetadata checks public Publish still rejects Data
+// on train events, including attempts to pass train or delayed metadata.
+func TestPublishTrainRejectsDataMetadata(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+	f.external.putProject(external.Project{ID: 2, Name: "example/app"})
+	events := []string{
+		recipients.EventSegmentFailed,
+		recipients.EventSegmentVoided,
+		recipients.EventSegmentBlocked,
+		recipients.EventTargetBreakageOpened,
+		recipients.EventTargetBreakageClosed,
+		recipients.EventTargetPaused,
+		recipients.EventTargetResumed,
+		recipients.EventTargetChangedExternally,
+		recipients.EventTargetMissing,
+		recipients.EventTargetCapacityAvailable,
+	}
+	payloads := []json.RawMessage{
+		json.RawMessage(`{"train":{"target":"main","event_id":1}}`),
+		json.RawMessage(`{"delayed":true}`),
+	}
+	before := dbtest.Dump(t, f.db)
+	for _, event := range events {
+		for _, data := range payloads {
+			number, err := f.publishAnyway(t, Notice{
+				Project:    2,
+				Event:      event,
+				Text:       "with data",
+				Data:       data,
+				Recipients: []session.SessionID{7},
+			})
+			if err == nil {
+				t.Errorf("Publish(%s) with data %s succeeded, want an error", event, data)
+			}
+			if number != 0 {
+				t.Errorf("Publish(%s) with data returned number %d, want 0", event, number)
+			}
+			if _, ok := apperr.CodeOf(err); ok {
+				t.Errorf("Publish(%s) error %v is an apperr, want a plain error", event, err)
+			}
+		}
+	}
+	if after := dbtest.Dump(t, f.db); after != before {
+		t.Errorf("rejected train data changed the database:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 // TestPublishMetadataValidation checks malformed internal metadata is rejected
 // before any notification is saved.
 func TestPublishMetadataValidation(t *testing.T) {

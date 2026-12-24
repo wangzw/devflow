@@ -26,6 +26,7 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 type processorCall struct {
@@ -40,6 +41,7 @@ type testHandler struct {
 	events     chan processorCall
 	ledgerFn   func(ledger.Change) error
 	externalFn func(external.Change) error
+	trainFn    func(train.SourceEvent) error
 }
 
 func newTestHandler() *testHandler {
@@ -67,6 +69,18 @@ func (h *testHandler) externalChange(_ *gorm.DB, c external.Change) error {
 		return h.externalFn(c)
 	}
 	return nil
+}
+
+func (h *testHandler) trainChange(_ *gorm.DB, ev train.SourceEvent) error {
+	h.record(processorCall{stream: "train", seq: ev.ID, at: ev.At})
+	if h.trainFn != nil {
+		return h.trainFn(ev)
+	}
+	return nil
+}
+
+func (h *failByKeyHandler) trainChange(tx *gorm.DB, ev train.SourceEvent) error {
+	return h.inner.trainChange(tx, ev)
 }
 
 func (h *testHandler) recorded() []processorCall {
@@ -2177,6 +2191,10 @@ func (h *publishThenFailHandler) externalChange(*gorm.DB, external.Change) error
 	return nil
 }
 
+func (h *publishThenFailHandler) trainChange(*gorm.DB, train.SourceEvent) error {
+	return nil
+}
+
 // TestShelvedRetryFailureAndPanic checks a failed or panicking retry rolls back
 // its transaction, then increments attempts and updates the error and last
 // failure time in a separate transaction while keeping first_failed_at.
@@ -3029,6 +3047,10 @@ func (h *delayedThenFailHandler) ledgerChange(tx *gorm.DB, c ledger.Change) erro
 }
 
 func (h *delayedThenFailHandler) externalChange(*gorm.DB, external.Change) error {
+	return nil
+}
+
+func (h *delayedThenFailHandler) trainChange(*gorm.DB, train.SourceEvent) error {
 	return nil
 }
 
