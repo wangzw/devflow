@@ -300,8 +300,8 @@
         "summary": "Query new notifications for this session",
         "x-speed-mcp": {
           "destructive": false,
-          "idempotent": true,
-          "read_only": true,
+          "idempotent": false,
+          "read_only": false,
           "servers": [
             "devflow"
           ]

@@ -8,19 +8,14 @@ import (
 )
 
 // validateEventsInput checks the query parameters inside the query's write
-// transaction, after the caller has been identified.
-//
-// Until speed S-68 provides optional integer query binding, woken=0 cannot be
-// told apart from an omitted woken. Under ledger decision 578 woken=0 is
-// therefore treated as omitted here (no confirmation and no error); only
-// negative values are rejected. Once S-68 is available, woken=0 must also be
-// rejected as invalid-argument.
+// transaction, after the caller has been identified. woken is optional, but
+// when present it must be positive.
 func validateEventsInput(in notifyEventsInput) error {
 	if in.After < 0 {
 		return apperr.New(apperr.InvalidArgument, "after cannot be negative, got %d", in.After)
 	}
-	if in.Woken < 0 {
-		return apperr.New(apperr.InvalidArgument, "woken must be positive, got %d", in.Woken)
+	if in.Woken != nil && *in.Woken <= 0 {
+		return apperr.New(apperr.InvalidArgument, "woken must be positive, got %d", *in.Woken)
 	}
 	return nil
 }
@@ -45,7 +40,6 @@ func (m *module) updateQueriedAt(tx *gorm.DB, id session.SessionID, result page)
 
 // confirmWake performs the wake confirmation step of the query. Until wake
 // tracking lands it accepts a positive woken number without changing state.
-// woken=0 is treated as omitted and does not reach this call (decision 578).
 func (m *module) confirmWake(_ *gorm.DB, _ session.Caller, _ int64) error {
 	return nil
 }

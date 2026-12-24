@@ -29,8 +29,8 @@ const (
 var notifyEventsDocument []byte
 
 type notifyEventsInput struct {
-	After int64 `query:"after" description:"Notification number; returns notifications with a greater number. When omitted or greater than the highest existing number, returns all notifications within the retention period"`
-	Woken int64 `query:"woken" description:"Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"`
+	After int64  `query:"after" description:"Notification number; returns notifications with a greater number. When omitted or greater than the highest existing number, returns all notifications within the retention period"`
+	Woken *int64 `query:"woken" description:"Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"`
 }
 
 type notifyEventsOutput struct {
@@ -54,8 +54,10 @@ var notifyEventsOperation = speedhttp.NewOperation[notifyEventsInput, notifyEven
 		Body:        &speedhttp.Body{MediaType: "application/json"},
 	}),
 	speedhttp.Public(),
-	speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}}),
+	speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}, ReadOnly: boolPtr(false), Idempotent: boolPtr(false)}),
 )
+
+func boolPtr(value bool) *bool { return &value }
 
 func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEventsOutput, error) {
 	var out notifyEventsOutput
@@ -82,8 +84,8 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		if err = m.updateQueriedAt(tx, caller.Session.ID, result); err != nil {
 			return err
 		}
-		if in.Woken > 0 {
-			if err = m.confirmWake(tx, caller, in.Woken); err != nil {
+		if in.Woken != nil {
+			if err = m.confirmWake(tx, caller, *in.Woken); err != nil {
 				return err
 			}
 		}

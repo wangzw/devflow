@@ -242,6 +242,11 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	if !slices.Equal(servers, []any{"devflow"}) {
 		t.Errorf("tool servers = %v, want [devflow]", servers)
 	}
+	for _, hint := range []string{"read_only", "idempotent"} {
+		if value, ok := toolExtension[hint].(bool); !ok || value {
+			t.Errorf("x-speed-mcp.%s = %v, want false", hint, toolExtension[hint])
+		}
+	}
 
 	responses := eventsOpenAPIObject(t, get["responses"], "responses")
 	ok := eventsOpenAPIObject(t, responses["200"], "200 response")

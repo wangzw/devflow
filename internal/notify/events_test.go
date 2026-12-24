@@ -152,6 +152,8 @@ func eventsToolMarshal(t *testing.T, out notifyEventsOutput) []byte {
 	return body
 }
 
+func wokenPtr(value int64) *int64 { return &value }
+
 func eventsToolNumbers(out notifyEventsOutput) []int64 {
 	numbers := make([]int64, len(out.Notifications))
 	for i, notification := range out.Notifications {
@@ -493,9 +495,9 @@ func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 			for _, in := range []notifyEventsInput{
 				{},
 				{After: -1},
-				{Woken: -1},
-				{Woken: 0},
-				{After: 0, Woken: 1},
+				{Woken: wokenPtr(-1)},
+				{Woken: wokenPtr(0)},
+				{After: 0, Woken: wokenPtr(1)},
 			} {
 				out, err := f.mod.events(t.Context(), in)
 				if !errors.Is(err, want) {
@@ -546,7 +548,7 @@ func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 		f := newEventsToolFixture(t)
 		f.setCaller(1, "engineer-1")
 		f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
-		out, err := f.mod.events(t.Context(), notifyEventsInput{Woken: -1})
+		out, err := f.mod.events(t.Context(), notifyEventsInput{Woken: wokenPtr(-1)})
 		if err == nil {
 			t.Fatal("notify.events with negative woken returned no error")
 		}
@@ -572,7 +574,7 @@ func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 		t.Parallel()
 		f := newEventsToolFixture(t)
 		f.setCaller(1, "engineer-1")
-		_, err := f.mod.events(t.Context(), notifyEventsInput{After: -1, Woken: -1})
+		_, err := f.mod.events(t.Context(), notifyEventsInput{After: -1, Woken: wokenPtr(-1)})
 		var problem *apperr.Error
 		if !errors.As(err, &problem) || problem.Code != apperr.InvalidArgument {
 			t.Fatalf("error = %v, want invalid-argument", err)
@@ -693,8 +695,7 @@ func TestEventsReadsRowsInsertedInRequireTransaction(t *testing.T) {
 }
 
 // TestEventsWoken checks that positive woken values do not change the
-// notification set, that woken=0 is treated as omitted under decision 578,
-// and that woken combines with after.
+// notification set and that woken combines with after.
 func TestEventsWoken(t *testing.T) {
 	t.Parallel()
 	f := newEventsToolFixture(t)
@@ -704,7 +705,7 @@ func TestEventsWoken(t *testing.T) {
 	third := f.seed(t, eventsToolSeed{Text: "three", Recipients: []session.SessionID{1}})
 
 	baseline := eventsToolMarshal(t, f.query(t, notifyEventsInput{After: 1}))
-	withPositive := f.query(t, notifyEventsInput{After: 1, Woken: 7})
+	withPositive := f.query(t, notifyEventsInput{After: 1, Woken: wokenPtr(7)})
 	if got := eventsToolNumbers(withPositive); !slices.Equal(got, []int64{second, third}) {
 		t.Fatalf("After=1 Woken=7 numbers = %v, want [%d %d]", got, second, third)
 	}
@@ -716,25 +717,17 @@ func TestEventsWoken(t *testing.T) {
 	}
 
 	allBaseline := eventsToolMarshal(t, f.query(t, notifyEventsInput{}))
-	allWithWoken := eventsToolMarshal(t, f.query(t, notifyEventsInput{Woken: 1}))
+	allWithWoken := eventsToolMarshal(t, f.query(t, notifyEventsInput{Woken: wokenPtr(1)}))
 	if !bytes.Equal(allWithWoken, allBaseline) {
 		t.Errorf("woken without after changed the response body")
 	}
 
-	zero := f.query(t, notifyEventsInput{After: 1, Woken: 0})
-	if !bytes.Equal(eventsToolMarshal(t, zero), baseline) {
-		t.Errorf("woken=0 changed the response body; decision 578 treats it as omitted")
-	}
-	if zero.Wake {
-		t.Errorf("woken=0 unexpectedly confirmed or changed wake state")
-	}
-
-	emptyWithWoken := f.query(t, notifyEventsInput{After: third, Woken: 9})
+	emptyWithWoken := f.query(t, notifyEventsInput{After: third, Woken: wokenPtr(9)})
 	if got := string(eventsToolMarshal(t, emptyWithWoken)); got != `{"notifications":[],"wake":false}` {
 		t.Errorf("empty response with woken = %s, want exact empty", got)
 	}
 
-	combined := f.query(t, notifyEventsInput{After: first, Woken: 99})
+	combined := f.query(t, notifyEventsInput{After: first, Woken: wokenPtr(99)})
 	if got := eventsToolNumbers(combined); !slices.Equal(got, []int64{second, third}) {
 		t.Errorf("After=%d Woken=99 numbers = %v, want [%d %d]", first, got, second, third)
 	}
@@ -743,12 +736,48 @@ func TestEventsWoken(t *testing.T) {
 	}
 }
 
-// TestEventsRejectsZeroWokenUnimplemented records the full woken contract that
-// rejects woken=0 as invalid-argument. It remains unimplemented because the
-// pinned speed version lacks S-68 optional integer query binding (ledger
-// decision 578); the test is skipped rather than asserting a false pass.
-func TestEventsRejectsZeroWokenUnimplemented(t *testing.T) {
-	t.Skip("unimplemented: pending speed S-68 optional integer query binding (ledger decision 578)")
+// TestEventsRejectsNonPositiveWoken checks that an explicit woken whose value
+// is not positive is invalid-argument while an omitted woken remains valid.
+func TestEventsRejectsNonPositiveWoken(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		woken int64
+	}{
+		{name: "zero", woken: 0},
+		{name: "negative", woken: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newEventsToolFixture(t)
+			f.setCaller(1, "engineer-1")
+			f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
+
+			out, err := f.mod.events(t.Context(), notifyEventsInput{Woken: wokenPtr(tc.woken)})
+			if err == nil {
+				t.Fatalf("notify.events with woken=%d returned no error", tc.woken)
+			}
+			var problem *apperr.Error
+			if !errors.As(err, &problem) || problem.Code != apperr.InvalidArgument {
+				t.Fatalf("error = %v, want invalid-argument", err)
+			}
+			if !strings.Contains(problem.Detail, "woken") {
+				t.Errorf("detail = %q, want it to name woken", problem.Detail)
+			}
+			if out.Notifications != nil {
+				t.Errorf("response has %d notifications on invalid woken", len(out.Notifications))
+			}
+			if f.session.namesCallCount() != 0 {
+				t.Errorf("Names was called %d times on invalid woken", f.session.namesCallCount())
+			}
+			if count := eventsReadCount(t, f.db); count != 0 {
+				t.Errorf("notify_reads rows after invalid woken = %d, want 0", count)
+			}
+			if _, err := f.mod.events(t.Context(), notifyEventsInput{}); err != nil {
+				t.Errorf("notify.events with omitted woken failed: %v", err)
+			}
+		})
+	}
 }
 
 // TestEventsQueriedAtRules checks first-query row creation, current time when
@@ -1348,6 +1377,7 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 				Name        string         `json:"name"`
 				Description string         `json:"description"`
 				InputSchema map[string]any `json:"inputSchema"`
+				Annotations map[string]any `json:"annotations"`
 			} `json:"tools"`
 		}
 		if err := json.Unmarshal(listResponse.Result, &listed); err != nil {
@@ -1357,6 +1387,7 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 			Name        string         `json:"name"`
 			Description string         `json:"description"`
 			InputSchema map[string]any `json:"inputSchema"`
+			Annotations map[string]any `json:"annotations"`
 		}
 		for i := range listed.Tools {
 			if listed.Tools[i].Name == "notify.list" {
@@ -1397,6 +1428,12 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 		}
 		if _, ok := properties["body"]; ok {
 			t.Errorf("tool input properties include body: %v", properties)
+		}
+		for _, hint := range []string{"readOnlyHint", "idempotentHint"} {
+			value, ok := tool.Annotations[hint].(bool)
+			if !ok || value {
+				t.Errorf("tool %s = %v, want false", hint, tool.Annotations[hint])
+			}
 		}
 
 		status, httpBody := eventsToolDispatch(t, dispatcher, http.MethodGet, "/api/v1/notify/events?after=0", nil, nil)
@@ -1475,18 +1512,40 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 
 		status, zeroHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet,
 			"/api/v1/notify/events?after=0&woken=0", nil, nil)
-		if status != http.StatusOK {
+		if status != http.StatusBadRequest {
 			t.Fatalf("GET with woken=0 answered %d; body %s", status, zeroHTTP)
 		}
-		if !bytes.Equal(zeroHTTP, httpBody) {
-			t.Errorf("HTTP body with woken=0 = %s, want same as omitted under decision 578 %s", zeroHTTP, httpBody)
+		var zeroProblem struct {
+			Type   string `json:"type"`
+			Status int    `json:"status"`
+			Detail string `json:"detail"`
+		}
+		if err := json.Unmarshal(zeroHTTP, &zeroProblem); err != nil {
+			t.Fatalf("decode HTTP woken=0 problem %s: %v", zeroHTTP, err)
+		}
+		if zeroProblem.Type != "urn:devflow:invalid-argument" || zeroProblem.Status != http.StatusBadRequest {
+			t.Errorf("GET woken=0 problem = %+v, want invalid-argument 400", zeroProblem)
+		}
+		if !strings.Contains(zeroProblem.Detail, "woken") {
+			t.Errorf("GET woken=0 detail = %q, want it to name woken", zeroProblem.Detail)
 		}
 		isError, zeroMCP := eventsToolMCPCall(t, dispatcher, 6, map[string]any{"after": 0, "woken": 0})
-		if isError {
-			t.Fatalf("MCP notify.events with woken=0 reported error under decision 578: %s", zeroMCP)
+		if !isError {
+			t.Fatalf("MCP notify.events with woken=0 reported success: %s", zeroMCP)
 		}
-		if zeroMCP != string(httpBody) {
-			t.Errorf("MCP body with woken=0 = %s, want same as omitted under decision 578 %s", zeroMCP, httpBody)
+		var zeroMCPProblem struct {
+			Type   string `json:"type"`
+			Status int    `json:"status"`
+			Detail string `json:"detail"`
+		}
+		if err := json.Unmarshal([]byte(zeroMCP), &zeroMCPProblem); err != nil {
+			t.Fatalf("decode MCP woken=0 problem %q: %v", zeroMCP, err)
+		}
+		if zeroMCPProblem.Type != "urn:devflow:invalid-argument" || zeroMCPProblem.Status != http.StatusBadRequest {
+			t.Errorf("MCP woken=0 problem = %+v, want invalid-argument 400", zeroMCPProblem)
+		}
+		if !strings.Contains(zeroMCPProblem.Detail, "woken") {
+			t.Errorf("MCP woken=0 detail = %q, want it to name woken", zeroMCPProblem.Detail)
 		}
 
 		status, emptyHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet,
@@ -1607,6 +1666,7 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 		}{
 			{path: "/api/v1/notify/events?after=-1", wantWord: "after"},
 			{path: "/api/v1/notify/events?woken=-1", wantWord: "woken"},
+			{path: "/api/v1/notify/events?woken=0", wantWord: "woken"},
 		} {
 			status, httpBody := eventsToolDispatch(t, dispatcher, http.MethodGet, tc.path, nil, nil)
 			if status != http.StatusBadRequest {
@@ -1628,23 +1688,25 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 			}
 		}
 
-		isError, negativeWokenMCP := eventsToolMCPCall(t, dispatcher, 3, map[string]any{"woken": -1})
-		if !isError {
-			t.Fatalf("MCP notify.events with negative woken reported success: %s", negativeWokenMCP)
-		}
-		var negativeProblem struct {
-			Type   string `json:"type"`
-			Status int    `json:"status"`
-			Detail string `json:"detail"`
-		}
-		if err := json.Unmarshal([]byte(negativeWokenMCP), &negativeProblem); err != nil {
-			t.Fatalf("decode MCP problem %q: %v", negativeWokenMCP, err)
-		}
-		if negativeProblem.Type != "urn:devflow:invalid-argument" || negativeProblem.Status != http.StatusBadRequest {
-			t.Errorf("MCP negative woken problem = %+v, want invalid-argument 400", negativeProblem)
-		}
-		if !strings.Contains(negativeProblem.Detail, "woken") {
-			t.Errorf("MCP negative woken detail = %q, want it to name woken", negativeProblem.Detail)
+		for _, woken := range []int{0, -1} {
+			isError, invalidWokenMCP := eventsToolMCPCall(t, dispatcher, 3, map[string]any{"woken": woken})
+			if !isError {
+				t.Fatalf("MCP notify.events with woken=%d reported success: %s", woken, invalidWokenMCP)
+			}
+			var invalidProblem struct {
+				Type   string `json:"type"`
+				Status int    `json:"status"`
+				Detail string `json:"detail"`
+			}
+			if err := json.Unmarshal([]byte(invalidWokenMCP), &invalidProblem); err != nil {
+				t.Fatalf("decode MCP problem %q: %v", invalidWokenMCP, err)
+			}
+			if invalidProblem.Type != "urn:devflow:invalid-argument" || invalidProblem.Status != http.StatusBadRequest {
+				t.Errorf("MCP invalid woken problem = %+v, want invalid-argument 400", invalidProblem)
+			}
+			if !strings.Contains(invalidProblem.Detail, "woken") {
+				t.Errorf("MCP invalid woken detail = %q, want it to name woken", invalidProblem.Detail)
+			}
 		}
 		if count := eventsReadCount(t, f.db); count != 0 {
 			t.Errorf("notify_reads rows after invalid arguments = %d, want 0", count)
