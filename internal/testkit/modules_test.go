@@ -71,6 +71,40 @@ func TestHarnessDefaultExcludesObserve(t *testing.T) {
 	h.Stop()
 }
 
+// TestHarnessDefaultExcludesPeers checks the baseline-off Harness assembles no
+// peers provider, omits peers_topic from session responses and creates no
+// peers.topic file; WithPeers(nil) explicitly keeps peers closed.
+func TestHarnessDefaultExcludesPeers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []Option
+	}{
+		{name: "default"},
+		{name: "WithPeers nil", opts: []Option{WithPeers(nil)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t, tc.opts...)
+			h.Start()
+			if svc, err := harnessResolvePeers(h); err == nil {
+				h.Stop()
+				t.Fatalf("default Harness resolved peers service %T, want no provider", svc)
+			}
+			modules := h.modulesFor(h.Config(), h.currentClock(), h.opts, nil)
+			if providers := peersProviders(modules); len(providers) != 0 {
+				h.Stop()
+				t.Fatalf("default Harness modules provide peers: %v", providers)
+			}
+			raw := peersRegisterSession(t, h, "default-peers-register-key", "architect")
+			if _, ok := peersTopicFromResponse(t, raw); ok {
+				h.Stop()
+				t.Fatal("default session.register returned peers_topic")
+			}
+			assertNoPeersTopicFile(t, h)
+			h.Stop()
+		})
+	}
+}
+
 // TestHarnessWithTrainIncludesTrain checks WithTrain enables the production
 // train configuration gate, includes its tools, and survives Restart.
 func TestHarnessWithTrainIncludesTrain(t *testing.T) {

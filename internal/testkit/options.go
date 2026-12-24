@@ -26,6 +26,8 @@ type options struct {
 	realClock        bool
 	clockStart       time.Time
 	train            bool
+	peers            *FakePeers
+	peersSet         bool
 	modules          func(host.Config, clock.Clock) []core.Module
 	timeout          time.Duration
 	writableProjects map[string]struct{}
@@ -113,6 +115,18 @@ func WithWritableProjects(projects ...string) Option {
 		for _, project := range projects {
 			o.writableProjects[project] = struct{}{}
 		}
+	}
+}
+
+// WithPeers injects p as the peers.Service provided to the modules assembled
+// by the Harness and enables peers semantics without touching the real Broker.
+// The Harness baseline has peers disabled. WithPeers(nil) explicitly disables
+// peers and removes the fake, while Restart without WithPeers preserves the
+// previous fake and option.
+func WithPeers(p *FakePeers) Option {
+	return func(o *options) {
+		o.peers = p
+		o.peersSet = true
 	}
 }
 

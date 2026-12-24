@@ -37,6 +37,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/metrics"
+	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -62,7 +63,8 @@ var harnessPollInterval = 5 * time.Millisecond
 // clock, a fake GitHub server and a sandbox git environment. One test creates
 // at most one Harness. The Harness configuration is explicitly baseline-off
 // for train and observe unless WithTrain or WithConfig enables them; production
-// LoadConfig defaults both switches to true.
+// LoadConfig defaults both switches to true. Peers is baseline-off unless
+// WithPeers injects a FakePeers provider.
 type Harness struct {
 	t      testing.TB
 	env    *sandbox.Env
@@ -282,6 +284,12 @@ func (h *Harness) start() {
 		h.selectPort(cfg.Address)
 	}
 	clk := h.currentClock()
+	if o.peersSet && o.peers != nil {
+		o.peers.bindClock(clk)
+		if started {
+			o.peers.resetRegistration()
+		}
+	}
 	inst, err := host.Start(context.Background(), host.StartOptions{
 		DataDir: h.dataDir,
 		Load:    func() (host.Config, error) { return cfg, nil },
@@ -328,6 +336,7 @@ func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options, provider
 		modules = o.modules(c, clk)
 	}
 	modules = wrapTrainModule(modules, c, clk, o)
+	modules = withPeersProvider(modules, o)
 	if o.upTo != "" {
 		modules = h.truncateModules(modules, o.upTo)
 	}
@@ -375,6 +384,30 @@ func (h *Harness) prepareMetricsProvider(o options) (observability.MeterProvider
 		}
 	}
 	return provider, nil
+}
+
+func withPeersProvider(modules []core.Module, o options) []core.Module {
+	out := make([]core.Module, 0, len(modules)+1)
+	if o.peersSet && o.peers != nil {
+		out = append(out, peersProviderModule(o.peers))
+	}
+	for _, module := range modules {
+		if module.Name == peers.ModuleName {
+			continue
+		}
+		out = append(out, module)
+	}
+	return out
+}
+
+func peersProviderModule(p *FakePeers) core.Module {
+	return core.Module{
+		Name:     peers.ModuleName,
+		Provides: []core.Provision{{Token: (*peers.Service)(nil)}},
+		New: func(context.Context, *core.Registry) (any, error) {
+			return p, nil
+		},
+	}
 }
 
 func metricsProviderModule(provider observability.MeterProvider) core.Module {
