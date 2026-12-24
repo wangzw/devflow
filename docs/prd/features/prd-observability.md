@@ -59,7 +59,7 @@
 
 - **验收**：上述每一类变化都产生一个可读事件，事件带 target 与相关合并段的定位信息；事件类型至少包括 `segment_accepted`、`segment_retry_requested`、`run_started`、`run_finished`、`segment_failed`、`segment_passed`、`segment_voided`、`segment_landed`、`target_breakage_opened`、`target_breakage_closed`、`target_paused`、`target_resumed`、`target_changed_externally`、`target_missing`。`observe.changes` 输出固定外封装字段（`cursor`、`schema`、`type`、`at`、`target`、`segment_id`、`known`、`payload`），`payload` 保留已知稳定字段和未知字段。每种已知类型的 `payload` 带这种事件的全部字段，值为零或空的字段也带上，例如 `segment_voided` 带被作废合并段的 `branch` 与 `head`，`segment_passed` 的 `accepted_failure` 为假时带 `false`；提交合并段的会话和引起事件的会话不出现在 `payload` 里。
 - **状态**：已实现
-- **端到端测试**：`internal/testkit/l2/observe/observe_report_changes_test.go` `TestObserveChangesContract`、`internal/host/l3/train_normal_journey_test.go` `TestNormalJourney`、`internal/host/l3/train_cancel_concurrency_test.go` `TestCancelCascade`、`internal/host/l3/train_cancel_concurrency_test.go` `TestPauseResumePauseIntakeSchedulingAndLanding`、`internal/host/l3/train_external_urgent_test.go` `TestUrgentInsertionAndBreakageLifecycle`、`internal/host/l3/train_external_urgent_test.go` `TestExternalChangeVoidsOpenSegments`、`internal/host/l3/train_external_urgent_test.go` `TestNonFastForwardLandingConflictReconciles`、`internal/testkit/l2/train/run_after_test.go` `TestRunEndingAfterDecision`、`internal/testkit/l2/train/run_after_test.go` `TestRunAppearingAfterVoid`、`internal/observe/handlers_test.go` `TestObserveChangesMinimalContractAndParsing`、`internal/host/l3/train_targets_followup_test.go` `TestReportPerformance`、`internal/train/event_test.go` `TestEventDocumentedZeroValues`；逐类型核对 `observe.changes` 输出的 `payload` 字段集合、零值字段也在的测试未实现
+- **端到端测试**：`internal/testkit/l2/observe/observe_report_changes_test.go` `TestObserveChangesContract`、`internal/host/l3/train_normal_journey_test.go` `TestNormalJourney`、`internal/host/l3/train_cancel_concurrency_test.go` `TestCancelCascade`、`internal/host/l3/train_cancel_concurrency_test.go` `TestPauseResumePauseIntakeSchedulingAndLanding`、`internal/host/l3/train_external_urgent_test.go` `TestUrgentInsertionAndBreakageLifecycle`、`internal/host/l3/train_external_urgent_test.go` `TestExternalChangeVoidsOpenSegments`、`internal/host/l3/train_external_urgent_test.go` `TestNonFastForwardLandingConflictReconciles`、`internal/testkit/l2/train/run_after_test.go` `TestRunEndingAfterDecision`、`internal/testkit/l2/train/run_after_test.go` `TestRunAppearingAfterVoid`、`internal/observe/handlers_test.go` `TestObserveChangesMinimalContractAndParsing`、`internal/host/l3/train_targets_followup_test.go` `TestReportPerformance`、`internal/train/event_test.go` `TestEventDocumentedZeroValues`、`internal/observe/changes_payload_test.go` `TestChangesProjectedPayloadFieldsMatchStableTable`
 
 ### REQ-observability-005
 
@@ -83,7 +83,7 @@
 
 - **验收**：触发后系统重新读取 GitHub 与远端分支状态，并返回这次对账后的观测时间；`train.sync` 等待当前 tick 并在结束后返回 tick 之后的观测时间，到期或断开时立即应答且未开始的 tick 不再执行，已经开始的 tick 继续执行并可能已写入部分结果，调用方用 `train.status` 确认；同步超时返回 504 `timeout` 并保留状态，tick 结果先于超时到达时返回成功。observe 不触发对账，继续只读 `train.status` 与事件。
 - **状态**：已实现
-- **端到端测试**：`internal/train/sync_test.go` `TestSyncWaitsForTickAndReturnsPostTickCursorAndObservedAt`、`internal/train/sync_test.go` `TestSyncTimeoutReturns504AndKeepsState`、`internal/train/sync_test.go` `TestSyncResultWinsOverTimeout`、`internal/train/sync_test.go` `TestSyncRecoversInvalidTarget`、`internal/train/sync_test.go` `TestSyncValidationAndUnregisteredTarget`、`internal/train/sync_test.go` `TestSyncProjectIsolation`、`internal/testkit/l2/train/unknown_landing_test.go` `TestUnknownLandingEndToEnd`、`internal/testkit/l2/train/caller_actions_test.go` `TestCancelReturnsWhileSyncTargetHeadReadIsSlow`、`internal/testkit/l2/train/status_availability_test.go` `TestStatusAvailabilityWhileGitHubRequestIsSlow`
+- **端到端测试**：`internal/train/sync_test.go` `TestSyncWaitsForTickAndReturnsPostTickObservedAt`、`internal/train/sync_test.go` `TestSyncTimeoutReturns504AndKeepsState`、`internal/train/sync_test.go` `TestSyncResultWinsOverTimeout`、`internal/train/sync_test.go` `TestSyncRecoversInvalidTarget`、`internal/train/sync_test.go` `TestSyncValidationAndUnregisteredTarget`、`internal/train/sync_test.go` `TestSyncProjectIsolation`、`internal/testkit/l2/train/unknown_landing_test.go` `TestUnknownLandingEndToEnd`、`internal/testkit/l2/train/caller_actions_test.go` `TestCancelReturnsWhileSyncTargetHeadReadIsSlow`、`internal/testkit/l2/train/status_availability_test.go` `TestStatusAvailabilityWhileGitHubRequestIsSlow`
 
 ### REQ-observability-008
 
@@ -106,8 +106,8 @@
 已通过的合并段落地时被目标分支的保护规则拒绝，以及目标分支上未结束的合并段从满员降到容量以下时，系统产生的事件必须同样经 `observe.changes` 按位置回读，事件类型分别是 `segment_blocked` 和 `target_capacity_available`。
 
 - **验收**：已通过的合并段落地时被目标分支的保护规则拒绝，`observe.changes` 返回一条 `segment_blocked`，带 target 和合并段编号，`known` 为真，`payload` 带 `blocked_by` 和 `detail`；满员的目标分支上一个合并段落地，未结束的合并段降到容量以下，`observe.changes` 返回一条 `target_capacity_available`，带 target，合并段编号为空，`known` 为真，`payload` 带 `open` 和 `capacity`；两条事件都在保留期内按位置读得到，读取不改变合并段和目标分支的状态。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l2/observe/observability_changes_events_test.go` `TestObservabilityChangesNewEventTypes`
 
 ### REQ-observability-011
 
