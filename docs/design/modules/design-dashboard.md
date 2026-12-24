@@ -871,7 +871,8 @@ Merge train 不在这个事务里读取：浏览器在 Now 的 Merge train 面�
 | 回放的数据接口和遥测明细接口 | 已实现 | `internal/dashboard/module.go`、`internal/dashboard/replay.go`、`internal/dashboard/replay_wire.go`、`internal/dashboard/replay_telemetry.go` |
 | 播放器布局的回放页面（页头、时间段和播放工具栏、共用时间轴的时间线、经过和遥测明细面板、数据量大时的限制和语言切换；#838） | 未实现 | 计划替换 `internal/dashboard/web/replay/` 的页面文件，界面文字取自 `internal/dashboard/web/shared/i18n.js` 和 `internal/dashboard/web/shared/locale-zh.js`；计划 `internal/dashboard/replay_shell_test.go`、`internal/dashboard/replay_app_test.go`、`internal/dashboard/replay_controls_test.go`、`internal/dashboard/replay_timeline_test.go`、`internal/dashboard/replay_model_test.go`、`internal/dashboard/replay_log_test.go`、`internal/dashboard/replay_player_test.go`、`internal/dashboard/replay_flow_test.go`、`internal/testkit/l2/dashboard/replay_page_test.go`，以及 `make perf` 运行的压测规模下的用时测量 `internal/dashboard/replay_perf_test.go` |
 | 会话卡片的最近一次查询时间和唤醒状态（API 由 #729 提供） | 未实现 | —（页面在字段存在时显示、缺失时省略，测试覆盖存在和缺失两种输入） |
-| 会话的未读条数、最早未读时间和最早未交出时间，卡片的 `Unread:` 和未交出超过 10 分钟的关注条件 | 未实现 | — |
+| 后端会话的未读条数、最早未读时间和最早未交出时间（`sessions[].unread`、`sessions[].oldest_unread_at`、`sessions[].oldest_unoffered_at`） | 已实现 | `internal/notify/readstate.go`、`internal/dashboard/wire.go`、`internal/dashboard/data.go`、`internal/notify/readstate_test.go`、`internal/dashboard/data_test.go`、`internal/dashboard/wire_test.go`、`internal/dashboard/contract_test.go`、`internal/testkit/notify_harness_test.go`、`internal/testkit/l2/dashboard/readstates_test.go` |
+| 会话卡片的 `Unread:` 文字和未交出超过 10 分钟的关注条件 | 未实现 | 由 `dashboard-ui-now-unread`（U12）负责 |
 | 唤醒状态 `subscription` | 未实现 | — |
 | Agent anomalies 里认不出项目的搁置的变化（API 由 #729 提供） | 未实现 | —（页面在字段存在时显示、缺失时省略，测试覆盖存在和缺失两种输入） |
 | 四视图页头（第五个 Replay 标签、项目下拉框、语言切换入口）、共享内核、临时 `/redesign/` 入口和失败回滚基线（#753） | 未实现 | 计划 `internal/dashboard/web/` 共享与视图文件、`internal/dashboard/redesign_shell_test.go`、`internal/testkit/l2/dashboard/redesign_shell_test.go` |

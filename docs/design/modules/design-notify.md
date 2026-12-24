@@ -963,5 +963,5 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 订阅的确认和失效，按写出记录免发 peers 唤醒，订阅结束、接替和失效时的补发 | 未实现 | — |
 | `closed_anomalies` | 已实现 | `internal/notify/anomaly.go`、`internal/notify/service.go`、`internal/notify/page.go`、`internal/reconcile/closed.go`、`internal/host/latebind.go` |
 | `ReadStates` 的最近一次查询时间和 `Shelved` | 已实现 | `internal/notify/readstate.go`、`internal/notify/shelve.go`、`internal/notify/readstate_test.go`、`internal/notify/shelve_test.go` |
-| `ReadStates` 的未读和未交出 | 未实现 | — |
+| `ReadStates` 的未读和未交出 | 已实现 | `internal/notify/readstate.go`、`internal/notify/readstate_test.go`、`internal/testkit/notify_harness_test.go` |
 | `ReadStates` 的唤醒状态投影 | 未实现 | `internal/notify/readstate.go` 的 `wakeOf` 仍是 `WakeNone` 占位，待 N2 |
