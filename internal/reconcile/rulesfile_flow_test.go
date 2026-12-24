@@ -4323,7 +4323,7 @@ func TestRulesFileFlowAdvisoriesNoticeMerging(t *testing.T) {
 }
 
 // TestRulesFileFlowAdvisoriesRulesInvalidFreeze checks that invalid rules freeze
-// all four advisory kinds without raising or clearing their rows.
+// all five advisory kinds without raising or clearing their rows.
 func TestRulesFileFlowAdvisoriesRulesInvalidFreeze(t *testing.T) {
 	t.Parallel()
 	f := rfAdvisoryAllKindsFixture(t)
