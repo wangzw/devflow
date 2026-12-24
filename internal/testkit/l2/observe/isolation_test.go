@@ -860,7 +860,7 @@ var observeBehaviorHandoffEntries = []observeBehaviorHandoff{
 	{
 		ID:              "observe-events-long-poll",
 		WorkItem:        520,
-		Tests:           []string{"TestObservabilityEventsLongPoll"},
+		Tests:           []string{"TestObservabilityEventsLongPoll", "TestObservabilityEventsLongPollWaitsForOwnTimer"},
 		PRDRequirements: []string{"REQ-observability-003", "REQ-observability-004"},
 		ReferenceTests:  []string{"TestObservabilityEventsLongPoll"},
 		Notes:           "Manual-clock long poll wakes on a real submitted segment before 30s and returns an empty page only after the virtual 30s wait.",
