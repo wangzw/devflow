@@ -354,6 +354,7 @@ func TestJudgeFlowRulesNil(t *testing.T) {
 		{Kind: KindParallelismImbalance},
 		{Kind: KindPreviousMismatch},
 		{Kind: KindSharedIdlePrerequisite},
+		{Kind: KindSizeDrift},
 		{Kind: KindTaskCloseoutGate},
 		{Kind: KindWaitOverdue},
 	}

@@ -4347,6 +4347,7 @@ func TestRulesFileFlowAdvisoriesRulesInvalidFreeze(t *testing.T) {
 		{Kind: KindSharedIdlePrerequisite},
 		{Kind: KindTaskCloseoutGate},
 		{Kind: KindLongDependencyChain},
+		{Kind: KindSizeDrift},
 	}
 	for _, want := range wantFrozen {
 		if !slices.Contains(j.Flow.Frozen, want) {

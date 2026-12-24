@@ -75,6 +75,9 @@ const (
 	// units joined by unmet unit start dependencies exceeds the configured
 	// number of units.
 	KindLongDependencyChain Kind = "long-dependency-chain"
+	// KindSizeDrift is an unfinished unit whose submitted change exceeds the
+	// plan anchored by its latest dispatch or replan.
+	KindSizeDrift Kind = "size-drift"
 	// KindOverdue is an expected event that did not happen within its time
 	// limit.
 	KindOverdue Kind = "overdue"

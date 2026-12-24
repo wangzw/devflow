@@ -22,9 +22,11 @@ func judgeAdvisories(in judgeInput, x *judgeIndex) judgement {
 			{Kind: KindSharedIdlePrerequisite},
 			{Kind: KindTaskCloseoutGate},
 			{Kind: KindLongDependencyChain},
+			{Kind: KindSizeDrift},
 		}}
 	}
 	var found []candidate
+	var frozen []candidateKey
 	for _, advisory := range in.Rules.Advisories {
 		switch advisory.Check {
 		case rules.AdvisoryParallelism:
@@ -39,10 +41,15 @@ func judgeAdvisories(in judgeInput, x *judgeIndex) judgement {
 			if cand, ok := dependencyChainCandidate(in, x, advisory); ok {
 				found = append(found, cand)
 			}
+		case rules.AdvisorySizeDrift:
+			result := judgeSizeDrift(in, x, advisory)
+			found = append(found, result.Found...)
+			frozen = append(frozen, result.Frozen...)
 		}
 	}
 	flowSortCandidates(found)
-	return judgement{Found: found}
+	frozen = flowSortKeys(frozen)
+	return judgement{Found: found, Frozen: frozen}
 }
 
 func advisoryMinAgeMet(now, since time.Time, minAge time.Duration) bool {

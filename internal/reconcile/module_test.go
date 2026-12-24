@@ -769,6 +769,220 @@ func TestModuleDependencyChainRecipients(t *testing.T) {
 	})
 }
 
+// TestModuleSizeDriftRecipients checks that size-drift notices go only to the
+// current unit owner, change owner on replacement, and clear and reappear
+// without changing ledger or external state.
+func TestModuleSizeDriftRecipients(t *testing.T) {
+	t.Parallel()
+	now := checkBase
+	db := dbtest.Open(t, Module(Options{}), standInNoticeTableModule(t))
+	f := newCheckFixtureOnDB(t, db, now, Options{Interval: time.Minute, Grace: 0})
+	f.addProject(1, "example/app")
+	f.addProject(2, "example/other")
+	f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+	f.led.putOwners(1, 101, 102, 103, 104, 301)
+	f.led.putOwners(2, 202)
+
+	f.led.putItem(ledger.Item{
+		ID: 30, Project: 1, Kind: ledger.KindTask, Title: "Parent task",
+		Owner: 301, Status: ledger.EventCreated, StatusAt: now.Add(-3 * time.Hour),
+		StepStartedAt: now.Add(-3 * time.Hour),
+	})
+	f.led.putEvents(30, ledger.EventRecord{
+		ID: 1, Item: 30, Event: ledger.EventCreated, ChangesStatus: true, At: now.Add(-3 * time.Hour),
+	})
+	f.led.putItem(ledger.Item{
+		ID: 10, Parent: 30, Project: 1, Kind: ledger.KindUnit, Issue: 44, Title: "Export to CSV",
+		Owner: 101, Status: ledger.EventSubmitted, StatusAt: now.Add(-time.Hour), StepStartedAt: now.Add(-time.Hour),
+	})
+	f.led.putEvents(10,
+		ledger.EventRecord{ID: 10, Item: 10, Event: ledger.EventCreated, ChangesStatus: true, At: now.Add(-3 * time.Hour)},
+		ledger.EventRecord{ID: 11, Item: 10, Event: ledger.EventDispatched, ChangesStatus: true, At: now.Add(-2 * time.Hour), Metrics: sdPlanMetrics(100, 200, 2)},
+		ledger.EventRecord{ID: 12, Item: 10, Event: ledger.EventSubmitted, ChangesStatus: true, At: now.Add(-time.Hour)},
+	)
+	f.led.putSize(12, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 1}})
+
+	f.led.putItem(ledger.Item{
+		ID: 11, Project: 1, Kind: ledger.KindUnit, Title: "Below threshold",
+		Owner: 102, Status: ledger.EventSubmitted, StatusAt: now.Add(-time.Hour), StepStartedAt: now.Add(-time.Hour),
+	})
+	f.led.putEvents(11,
+		ledger.EventRecord{ID: 20, Item: 11, Event: ledger.EventCreated, ChangesStatus: true, At: now.Add(-3 * time.Hour)},
+		ledger.EventRecord{ID: 21, Item: 11, Event: ledger.EventDispatched, ChangesStatus: true, At: now.Add(-2 * time.Hour), Metrics: sdPlanMetrics(100, 200, 2)},
+		ledger.EventRecord{ID: 22, Item: 11, Event: ledger.EventSubmitted, ChangesStatus: true, At: now.Add(-time.Hour)},
+	)
+	f.led.putSize(22, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 300, Files: 1}})
+
+	f.led.putItem(ledger.Item{
+		ID: 20, Project: 2, Kind: ledger.KindUnit, Title: "Other project unit",
+		Owner: 202, Status: ledger.EventSubmitted, StatusAt: now.Add(-time.Hour), StepStartedAt: now.Add(-time.Hour),
+	})
+	f.led.putEvents(20,
+		ledger.EventRecord{ID: 30, Item: 20, Event: ledger.EventCreated, ChangesStatus: true, At: now.Add(-3 * time.Hour)},
+		ledger.EventRecord{ID: 31, Item: 20, Event: ledger.EventDispatched, ChangesStatus: true, At: now.Add(-2 * time.Hour), Metrics: sdPlanMetrics(100, 200, 2)},
+		ledger.EventRecord{ID: 32, Item: 20, Event: ledger.EventSubmitted, ChangesStatus: true, At: now.Add(-time.Hour)},
+	)
+	f.led.putSize(32, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 1}})
+
+	r := checkEmptyRules(t)
+	r.Advisories = []rules.Advisory{advSizeDriftDefault}
+	runCheck := func(at time.Time, label string) {
+		t.Helper()
+		wantLedger := sdLedgerState(f.led)
+		wantExt := sdExternalState(f.ext)
+		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: at, Rules: r}); err != nil {
+			t.Fatalf("%s: check: %v", label, err)
+		}
+		sdAssertLedgerUnchanged(t, f.led, wantLedger)
+		sdAssertExternalUnchanged(t, f.ext, wantExt)
+	}
+	setOwner := func(owner session.SessionID) {
+		f.led.mu.Lock()
+		item := f.led.items[10]
+		item.Owner = owner
+		f.led.items[10] = item
+		f.led.mu.Unlock()
+	}
+	current := func(t *testing.T) []Anomaly {
+		t.Helper()
+		anomalies, err := f.svc.Current(f.db, []external.ProjectID{1}, nil)
+		if err != nil {
+			t.Fatalf("Current: %v", err)
+		}
+		return anomalies
+	}
+	wantRecipients := func(t *testing.T, label string, anomalies []Anomaly, want session.SessionID) {
+		t.Helper()
+		if len(anomalies) != 1 {
+			t.Fatalf("%s: Current = %+v, want one anomaly", label, anomalies)
+		}
+		if !slices.Equal(anomalies[0].Recipients, []session.SessionID{want}) {
+			t.Errorf("%s: Current recipients = %v, want [%d]", label, anomalies[0].Recipients, want)
+		}
+	}
+	wantNotice := func(t *testing.T, label string, index int, want session.SessionID) {
+		t.Helper()
+		notices := loadStandInNotices(t, f.db)
+		if len(notices) <= index {
+			t.Fatalf("%s: notices = %+v, want index %d", label, notices, index)
+		}
+		if got := noticeRowRecipients(t, notices[index]); !slices.Equal(got, []session.SessionID{want}) {
+			t.Errorf("%s: notice %d recipients = %v, want [%d]", label, index, got, want)
+		}
+		if notices[index].ItemID != 10 || notices[index].Event != notify.EventAnomaly {
+			t.Errorf("%s: notice %d item=%d event=%q, want unit 10 anomaly", label, index, notices[index].ItemID, notices[index].Event)
+		}
+	}
+
+	runCheck(now, "initial")
+	rows := loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 || rows[0].Kind != KindSizeDrift || rows[0].Key != "item/10/size-drift" ||
+		rows[0].ItemID == nil || ledger.ItemID(*rows[0].ItemID) != 10 ||
+		rows[0].RaisedAt == nil || !rows[0].RaisedAt.Equal(now) ||
+		rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(now) {
+		t.Fatalf("rows after initial check = %+v, want raised and notified size-drift for unit 10", rows)
+	}
+	firstID := rows[0].ID
+	if got := loadStandInNotices(t, f.db); len(got) != 1 {
+		t.Fatalf("notices after initial check = %d, want 1", len(got))
+	}
+	wantNotice(t, "initial", 0, 101)
+	wantRecipients(t, "initial", current(t), 101)
+
+	runCheck(now.Add(5*time.Minute), "same basis")
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 || rows[0].ID != firstID {
+		t.Fatalf("rows after same basis = %+v, want original row", rows)
+	}
+	if got := loadStandInNotices(t, f.db); len(got) != 1 {
+		t.Errorf("notices after same basis = %d, want 1", len(got))
+	}
+
+	setOwner(103)
+	runCheck(now.Add(10*time.Minute), "owner changed same basis")
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 || rows[0].ID != firstID {
+		t.Fatalf("rows after owner change = %+v, want original row", rows)
+	}
+	wantRecipients(t, "owner changed same basis", current(t), 103)
+	if got := loadStandInNotices(t, f.db); len(got) != 1 {
+		t.Errorf("notices after owner change same basis = %d, want 1", len(got))
+	}
+
+	result := f.db.Model(&anomalyRow{}).Where("id = ?", firstID).Updates(map[string]any{
+		"dismissed_at":    now.Add(12 * time.Minute),
+		"dismissed_basis": rows[0].Basis,
+		"dismiss_reason":  "accepted drift",
+	})
+	if result.Error != nil || result.RowsAffected != 1 {
+		t.Fatalf("dismiss row %d: err=%v rows=%d", firstID, result.Error, result.RowsAffected)
+	}
+
+	events := slices.Clone(f.led.events[10])
+	events = append(events, ledger.EventRecord{
+		ID: 13, Item: 10, Event: ledger.EventSubmitted, ChangesStatus: true, At: now.Add(10 * time.Minute),
+	})
+	f.led.putEvents(10, events...)
+	f.led.putSize(13, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 700, Files: 1}})
+	runCheck(now.Add(15*time.Minute), "changed basis")
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 2 || rows[0].ID != firstID || rows[0].ClearedAt == nil ||
+		rows[1].ID == firstID || rows[1].ClearedAt != nil || rows[1].Key != "item/10/size-drift" {
+		t.Fatalf("rows after changed basis = %+v, want cleared old row and new active row", rows)
+	}
+	if got := loadStandInNotices(t, f.db); len(got) != 2 {
+		t.Fatalf("notices after changed basis = %d, want 2", len(got))
+	}
+	wantNotice(t, "changed basis", 1, 103)
+	wantRecipients(t, "changed basis", current(t), 103)
+
+	events = slices.Clone(f.led.events[10])
+	events = append(events, ledger.EventRecord{
+		ID: 14, Item: 10, Event: ledger.EventReplanned, At: now.Add(20 * time.Minute), Metrics: sdPlanMetrics(100, 200, 2),
+	})
+	f.led.putEvents(10, events...)
+	runCheck(now.Add(20*time.Minute), "cleared")
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 2 || rows[0].ClearedAt == nil || rows[1].ClearedAt == nil {
+		t.Fatalf("rows after clear = %+v, want both rows cleared", rows)
+	}
+	if anomalies := current(t); len(anomalies) != 0 {
+		t.Errorf("Current after clear = %+v, want none", anomalies)
+	}
+	if got := loadStandInNotices(t, f.db); len(got) != 2 {
+		t.Errorf("notices after clear = %d, want 2", len(got))
+	}
+
+	setOwner(104)
+	events = slices.Clone(f.led.events[10])
+	events = append(events, ledger.EventRecord{
+		ID: 15, Item: 10, Event: ledger.EventSubmitted, ChangesStatus: true, At: now.Add(25 * time.Minute),
+	})
+	f.led.putEvents(10, events...)
+	f.led.putSize(15, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 800, Files: 1}})
+	runCheck(now.Add(25*time.Minute), "reappeared")
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 3 || rows[0].ClearedAt == nil || rows[1].ClearedAt == nil || rows[2].ClearedAt != nil ||
+		rows[2].Kind != KindSizeDrift || rows[2].Key != "item/10/size-drift" {
+		t.Fatalf("rows after reappearance = %+v, want two cleared and one active row", rows)
+	}
+	if got := loadStandInNotices(t, f.db); len(got) != 3 {
+		t.Fatalf("notices after reappearance = %d, want 3", len(got))
+	}
+	wantNotice(t, "reappeared", 2, 104)
+	wantRecipients(t, "reappeared", current(t), 104)
+	for i, row := range loadStandInNotices(t, f.db) {
+		for _, excluded := range []session.SessionID{102, 202, 301} {
+			if slices.Contains(noticeRowRecipients(t, row), excluded) {
+				t.Errorf("notice %d recipients = %v, want unit owner only without %d", i, noticeRowRecipients(t, row), excluded)
+			}
+		}
+	}
+	if f.led.decisionCalls != 0 {
+		t.Errorf("decision calls = %d, want 0", f.led.decisionCalls)
+	}
+}
+
 // TestModuleRows checks the JSON column codecs and round trips of the three
 // row types through SQLite.
 func TestModuleRows(t *testing.T) {

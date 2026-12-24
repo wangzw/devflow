@@ -34,6 +34,13 @@ var (
 		Check:    rules.AdvisoryDependencyChain,
 		MaxUnits: 3,
 	}
+	advSizeDriftDefault = rules.Advisory{
+		Check:          rules.AdvisorySizeDrift,
+		Ratio:          2,
+		MinCodeLines:   500,
+		MinReviewLines: 1000,
+		MinFiles:       10,
+	}
 )
 
 func advisoryRules(advisories ...rules.Advisory) *rules.Rules {
@@ -1694,6 +1701,7 @@ func TestJudgeAdvisoryRulesFreezeAndMissing(t *testing.T) {
 		{Kind: KindSharedIdlePrerequisite},
 		{Kind: KindTaskCloseoutGate},
 		{Kind: KindLongDependencyChain},
+		{Kind: KindSizeDrift},
 	}
 	if !reflect.DeepEqual(j.Frozen, wantFrozen) {
 		t.Fatalf("Frozen = %+v, want %+v", j.Frozen, wantFrozen)
