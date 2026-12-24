@@ -93,6 +93,9 @@ func homepageLowerSession(
 		"no_telemetry_received": noTelemetry,
 		"last_queried_at":       nil,
 		"wake":                  "none",
+		"unread":                0,
+		"oldest_unread_at":      nil,
+		"oldest_unoffered_at":   nil,
 	}
 }
 

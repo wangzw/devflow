@@ -3383,6 +3383,10 @@ func TestDataSessions(t *testing.T) {
 			t.Errorf("architect units = %+v", architect)
 		}
 		dataAssertPtrTime(t, "architect last_recorded", architect.LastRecorded, dataNow.Add(-20*24*time.Hour))
+		if architect.Unread != 0 || architect.OldestUnreadAt != nil || architect.OldestUnofferedAt != nil {
+			t.Errorf("architect unread fields = %d/%v/%v, want 0/nil/nil",
+				architect.Unread, architect.OldestUnreadAt, architect.OldestUnofferedAt)
+		}
 
 		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
 		if got := dataProjectItemIDs(engineerA.AssigneeUnits); !reflect.DeepEqual(got, []ledger.ItemID{20}) {
@@ -3390,6 +3394,10 @@ func TestDataSessions(t *testing.T) {
 		}
 		if len(engineerA.OwnerUnits) != 0 {
 			t.Errorf("engineer-a owner_units = %+v", engineerA.OwnerUnits)
+		}
+		if engineerA.Unread != 0 || engineerA.OldestUnreadAt != nil || engineerA.OldestUnofferedAt != nil {
+			t.Errorf("engineer-a unread fields = %d/%v/%v, want 0/nil/nil",
+				engineerA.Unread, engineerA.OldestUnreadAt, engineerA.OldestUnofferedAt)
 		}
 
 		engineerB := dataFindSession(t, resp.Sessions, "engineer-b")
@@ -3437,6 +3445,10 @@ func TestDataSessions(t *testing.T) {
 		architect := dataFindSession(t, resp.Sessions, "architect")
 		if len(architect.OwnerUnits) != 0 || len(architect.AssigneeUnits) != 0 {
 			t.Errorf("architect = %+v", architect)
+		}
+		if architect.Unread != 0 || architect.OldestUnreadAt != nil || architect.OldestUnofferedAt != nil {
+			t.Errorf("architect unread fields = %d/%v/%v, want 0/nil/nil",
+				architect.Unread, architect.OldestUnreadAt, architect.OldestUnofferedAt)
 		}
 		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
 		if got := dataProjectItemIDs(engineerA.AssigneeUnits); !reflect.DeepEqual(got, []ledger.ItemID{20}) {
@@ -3581,10 +3593,19 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 			{ID: 4, Name: "engineer-c", Project: other.ID, RegisteredAt: dataNow.Add(-time.Hour)},
 		}
 		queriedAt := dataNow.Add(-30 * time.Minute)
+		oldestUnreadAt := dataNow.Add(-50 * time.Minute)
+		oldestUnofferedAt := dataNow.Add(-45 * time.Minute)
 		f.notif.readStates = []notify.ReadState{
 			{Session: 3, LastQueriedAt: nil, Wake: notify.WakeIneffective},
-			{Session: 2, LastQueriedAt: &queriedAt, Wake: notify.WakePeers},
-			{Session: 4, LastQueriedAt: nil, Wake: notify.Wake("unknown")},
+			{
+				Session: 2, Acked: 3, Offered: 2, Unread: 2,
+				OldestUnreadAt: &oldestUnreadAt, OldestUnofferedAt: &oldestUnofferedAt,
+				LastQueriedAt: &queriedAt, Wake: notify.WakePeers,
+			},
+			{
+				Session: 4, LastQueriedAt: nil, Wake: notify.Wake("unknown"),
+				Unread: 1, OldestUnreadAt: &oldestUnreadAt,
+			},
 		}
 		return f
 	}
@@ -3593,6 +3614,8 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		queriedAt := dataNow.Add(-30 * time.Minute)
+		oldestUnreadAt := dataNow.Add(-50 * time.Minute)
+		oldestUnofferedAt := dataNow.Add(-45 * time.Minute)
 		resp := f.readOK(t, "")
 
 		if got := f.log.count("notify.ReadStates"); got != 1 {
@@ -3611,10 +3634,37 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 		if architect.Wake != "none" {
 			t.Errorf("architect wake = %q, want none", architect.Wake)
 		}
+		if architect.Unread != 0 || architect.OldestUnreadAt != nil || architect.OldestUnofferedAt != nil {
+			t.Errorf("architect unread fields = %d/%v/%v, want 0/nil/nil without read state",
+				architect.Unread, architect.OldestUnreadAt, architect.OldestUnofferedAt)
+		}
 		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
 		dataAssertPtrTime(t, "engineer-a last_queried_at", engineerA.LastQueriedAt, queriedAt)
 		if engineerA.Wake != "peers" {
 			t.Errorf("engineer-a wake = %q, want peers", engineerA.Wake)
+		}
+		if engineerA.Unread != 2 {
+			t.Errorf("engineer-a unread = %d, want 2", engineerA.Unread)
+		}
+		dataAssertPtrTime(t, "engineer-a oldest_unread_at", engineerA.OldestUnreadAt, oldestUnreadAt)
+		dataAssertPtrTime(t, "engineer-a oldest_unoffered_at", engineerA.OldestUnofferedAt, oldestUnofferedAt)
+		encoded, err := json.Marshal(engineerA)
+		if err != nil {
+			t.Fatalf("marshal engineer-a: %v", err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(encoded, &raw); err != nil {
+			t.Fatalf("unmarshal engineer-a: %v", err)
+		}
+		for _, key := range []string{"unread", "oldest_unread_at", "oldest_unoffered_at"} {
+			if _, ok := raw[key]; !ok {
+				t.Errorf("engineer-a JSON missing %q: %s", key, encoded)
+			}
+		}
+		for _, key := range []string{"acked", "offered"} {
+			if _, ok := raw[key]; ok {
+				t.Errorf("engineer-a JSON unexpectedly includes %q: %s", key, encoded)
+			}
 		}
 		engineerB := dataFindSession(t, resp.Sessions, "engineer-b")
 		if engineerB.LastQueriedAt != nil {
@@ -3623,12 +3673,23 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 		if engineerB.Wake != "ineffective" {
 			t.Errorf("engineer-b wake = %q, want ineffective", engineerB.Wake)
 		}
+		if engineerB.Unread != 0 || engineerB.OldestUnreadAt != nil || engineerB.OldestUnofferedAt != nil {
+			t.Errorf("engineer-b unread fields = %d/%v/%v, want 0/nil/nil",
+				engineerB.Unread, engineerB.OldestUnreadAt, engineerB.OldestUnofferedAt)
+		}
 		engineerC := dataFindSession(t, resp.Sessions, "engineer-c")
 		if engineerC.LastQueriedAt != nil {
 			t.Errorf("engineer-c last_queried_at = %v, want nil", engineerC.LastQueriedAt)
 		}
 		if engineerC.Wake != "none" {
 			t.Errorf("engineer-c wake = %q, want none for unknown value", engineerC.Wake)
+		}
+		if engineerC.Unread != 1 {
+			t.Errorf("engineer-c unread = %d, want 1", engineerC.Unread)
+		}
+		dataAssertPtrTime(t, "engineer-c oldest_unread_at", engineerC.OldestUnreadAt, oldestUnreadAt)
+		if engineerC.OldestUnofferedAt != nil {
+			t.Errorf("engineer-c oldest_unoffered_at = %v, want nil", engineerC.OldestUnofferedAt)
 		}
 		if resp.ShelvedChanges == nil || len(resp.ShelvedChanges) != 0 {
 			t.Errorf("shelved_changes = %#v, want empty non-nil", resp.ShelvedChanges)
@@ -3639,7 +3700,12 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		queriedAt := dataNow.Add(-30 * time.Minute)
+		oldestUnreadAt := dataNow.Add(-50 * time.Minute)
+		oldestUnofferedAt := dataNow.Add(-45 * time.Minute)
 		resp := f.readOK(t, "example/app")
+		if got := f.log.count("notify.ReadStates"); got != 1 {
+			t.Errorf("notify.ReadStates calls = %d, want 1", got)
+		}
 		if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, []string{"architect", "engineer-a"}) {
 			t.Fatalf("sessions = %v, want scoped names", got)
 		}
@@ -3647,11 +3713,20 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 		if architect.LastQueriedAt != nil || architect.Wake != "none" {
 			t.Errorf("architect state = %v/%q, want nil/none", architect.LastQueriedAt, architect.Wake)
 		}
+		if architect.Unread != 0 || architect.OldestUnreadAt != nil || architect.OldestUnofferedAt != nil {
+			t.Errorf("architect unread fields = %d/%v/%v, want 0/nil/nil",
+				architect.Unread, architect.OldestUnreadAt, architect.OldestUnofferedAt)
+		}
 		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
 		dataAssertPtrTime(t, "engineer-a last_queried_at", engineerA.LastQueriedAt, queriedAt)
 		if engineerA.Wake != "peers" {
 			t.Errorf("engineer-a wake = %q, want peers", engineerA.Wake)
 		}
+		if engineerA.Unread != 2 {
+			t.Errorf("engineer-a unread = %d, want 2", engineerA.Unread)
+		}
+		dataAssertPtrTime(t, "engineer-a oldest_unread_at", engineerA.OldestUnreadAt, oldestUnreadAt)
+		dataAssertPtrTime(t, "engineer-a oldest_unoffered_at", engineerA.OldestUnofferedAt, oldestUnofferedAt)
 	})
 
 	t.Run("no cache between reads", func(t *testing.T) {
@@ -3666,14 +3741,22 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 		if firstA.LastQueriedAt == nil || firstA.Wake != "peers" {
 			t.Fatalf("first engineer-a state = %v/%q", firstA.LastQueriedAt, firstA.Wake)
 		}
+		if firstA.Unread != 2 || firstA.OldestUnreadAt == nil || firstA.OldestUnofferedAt == nil {
+			t.Fatalf("first engineer-a unread fields = %d/%v/%v, want 2 and both times",
+				firstA.Unread, firstA.OldestUnreadAt, firstA.OldestUnofferedAt)
+		}
 		if len(first.ShelvedChanges) != 1 || first.ShelvedChanges[0].Source != "ledger" ||
 			first.ShelvedChanges[0].Sequence != 4 || first.ShelvedChanges[0].Failures != 2 ||
 			first.ShelvedChanges[0].LastError != "first shelved" {
 			t.Fatalf("first shelved_changes = %+v, want ledger/4/2/first shelved", first.ShelvedChanges)
 		}
 		newAt := dataNow.Add(-time.Minute)
+		newOldest := dataNow.Add(-10 * time.Minute)
 		f.notif.readStates = []notify.ReadState{
-			{Session: 2, LastQueriedAt: &newAt, Wake: notify.WakeNone},
+			{
+				Session: 2, Unread: 1, OldestUnreadAt: &newOldest,
+				LastQueriedAt: &newAt, Wake: notify.WakeNone,
+			},
 		}
 		f.notif.shelved = []notify.ShelvedChange{{
 			Project: 0, Source: "ledger", Seq: 4, Attempts: 5, LastError: "second shelved",
@@ -3686,6 +3769,18 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 		}
 		if secondA.Wake != "none" {
 			t.Errorf("second engineer-a wake = %q, want none", secondA.Wake)
+		}
+		if secondA.Unread != 1 {
+			t.Errorf("second engineer-a unread = %d, want 1", secondA.Unread)
+		}
+		dataAssertPtrTime(t, "second engineer-a oldest_unread_at", secondA.OldestUnreadAt, newOldest)
+		if secondA.OldestUnofferedAt != nil {
+			t.Errorf("second engineer-a oldest_unoffered_at = %v, want nil", secondA.OldestUnofferedAt)
+		}
+		secondB := dataFindSession(t, second.Sessions, "engineer-b")
+		if secondB.Unread != 0 || secondB.OldestUnreadAt != nil || secondB.OldestUnofferedAt != nil {
+			t.Errorf("second engineer-b unread fields = %d/%v/%v, want 0/nil/nil",
+				secondB.Unread, secondB.OldestUnreadAt, secondB.OldestUnofferedAt)
 		}
 		if len(second.ShelvedChanges) != 1 || second.ShelvedChanges[0].Source != "ledger" ||
 			second.ShelvedChanges[0].Sequence != 4 || second.ShelvedChanges[0].Failures != 5 ||

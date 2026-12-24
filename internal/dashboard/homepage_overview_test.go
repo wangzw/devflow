@@ -121,6 +121,9 @@ func homepageOverviewSession(name string, owned, assigned, waits []any, noTeleme
 		"last_recorded":         "2026-12-17T09:55:00+08:00",
 		"registered_at":         "2026-12-16T09:00:00+08:00",
 		"no_telemetry_received": noTelemetry,
+		"unread":                0,
+		"oldest_unread_at":      nil,
+		"oldest_unoffered_at":   nil,
 	}
 }
 

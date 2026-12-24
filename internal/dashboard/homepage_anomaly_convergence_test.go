@@ -65,6 +65,9 @@ func homepageAnomalyTestSession(name string, lastRecorded any) map[string]any {
 		"registered_at":         "2026-12-16T09:00:00+08:00",
 		"last_received":         nil,
 		"no_telemetry_received": false,
+		"unread":                0,
+		"oldest_unread_at":      nil,
+		"oldest_unoffered_at":   nil,
 	}
 }
 

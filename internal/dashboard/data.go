@@ -1499,12 +1499,23 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 			(!hasReceived || !receivedAt.After(s.RegisteredAt))
 		var lastQueriedAt *time.Time
 		wake := string(notify.WakeNone)
+		unread := 0
+		var oldestUnreadAt, oldestUnofferedAt *time.Time
 		if state, ok := d.readStates[s.ID]; ok {
 			if state.LastQueriedAt != nil {
 				local := clock.Local(*state.LastQueriedAt)
 				lastQueriedAt = &local
 			}
 			wake = dataWake(state.Wake)
+			unread = state.Unread
+			if state.OldestUnreadAt != nil {
+				local := clock.Local(*state.OldestUnreadAt)
+				oldestUnreadAt = &local
+			}
+			if state.OldestUnofferedAt != nil {
+				local := clock.Local(*state.OldestUnofferedAt)
+				oldestUnofferedAt = &local
+			}
 		}
 		entries = append(entries, sessionEntry{
 			Name:                s.Name,
@@ -1517,6 +1528,9 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 			NoTelemetryReceived: noTelemetry,
 			LastQueriedAt:       lastQueriedAt,
 			Wake:                wake,
+			Unread:              unread,
+			OldestUnreadAt:      oldestUnreadAt,
+			OldestUnofferedAt:   oldestUnofferedAt,
 		})
 	}
 	return entries, nil

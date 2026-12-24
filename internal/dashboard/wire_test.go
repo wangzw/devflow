@@ -64,6 +64,7 @@ func TestWireFilledResponse(t *testing.T) {
 	registeredAt := time.Date(2026, 12, 16, 9, 0, 0, 0, loc)
 	lastReceived := time.Date(2026, 12, 17, 9, 56, 0, 0, loc)
 	lastQueriedAt := time.Date(2026, 12, 17, 9, 57, 0, 0, loc)
+	oldestUnreadAt := time.Date(2026, 12, 17, 9, 50, 0, 0, loc)
 	firstFailedAt := time.Date(2026, 12, 17, 8, 0, 0, 0, loc)
 	lastFailedAt := time.Date(2026, 12, 17, 9, 0, 0, 0, loc)
 	waitTaskAt := time.Date(2026, 12, 17, 9, 30, 0, 0, loc)
@@ -360,6 +361,8 @@ func TestWireFilledResponse(t *testing.T) {
 			NoTelemetryReceived: false,
 			LastQueriedAt:       wirePtr(lastQueriedAt),
 			Wake:                "peers",
+			Unread:              2,
+			OldestUnreadAt:      wirePtr(oldestUnreadAt),
 		}},
 		ShelvedChanges: wireSlice[shelvedChange]{{
 			Source:        "ledger",
@@ -469,7 +472,8 @@ func TestWireFilledResponse(t *testing.T) {
     }],
     "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00",
     "last_received": "2026-12-17T09:56:00+08:00", "no_telemetry_received": false,
-    "last_queried_at": "2026-12-17T09:57:00+08:00", "wake": "peers"
+    "last_queried_at": "2026-12-17T09:57:00+08:00", "wake": "peers",
+    "unread": 2, "oldest_unread_at": "2026-12-17T09:50:00+08:00", "oldest_unoffered_at": null
   }],
   "shelved_changes": [{
     "source": "ledger", "sequence": 42, "failures": 3, "last_error": "could not read ledger",
@@ -717,7 +721,8 @@ func TestWireZeroValues(t *testing.T) {
   "name": "", "owner_units": [], "assignee_units": [], "waits": [],
   "last_recorded": null, "registered_at": "` + zeroTime + `",
   "last_received": null, "no_telemetry_received": false,
-  "last_queried_at": null, "wake": ""
+  "last_queried_at": null, "wake": "",
+  "unread": 0, "oldest_unread_at": null, "oldest_unoffered_at": null
 }`,
 		},
 		{
@@ -854,7 +859,7 @@ func TestWireLocalTimes(t *testing.T) {
 		},
 		Finished:       wireSlice[finishedEntry]{{EndedAt: local}},
 		Decisions:      wireSlice[decisionEntry]{{At: local, CorrectedAt: &local}},
-		Sessions:       wireSlice[sessionEntry]{{LastRecorded: &local, RegisteredAt: local, LastReceived: &local, LastQueriedAt: &local}},
+		Sessions:       wireSlice[sessionEntry]{{LastRecorded: &local, RegisteredAt: local, LastReceived: &local, LastQueriedAt: &local, OldestUnreadAt: &local, OldestUnofferedAt: &local}},
 		ShelvedChanges: wireSlice[shelvedChange]{{FirstFailedAt: local, LastFailedAt: local}},
 	}
 
@@ -883,7 +888,7 @@ func TestWireLocalTimes(t *testing.T) {
 	}
 	walk(wireDecodeJSON(t, got))
 
-	const wantCount = 16
+	const wantCount = 18
 	if len(times) != wantCount {
 		t.Fatalf("found %d RFC 3339 strings, want %d: %v", len(times), wantCount, times)
 	}
