@@ -3599,7 +3599,7 @@ func TestRulesFileFlowUnitStartBoundaries(t *testing.T) {
 }
 
 // rfAdvisoryKinds lists the project-wide owner advisories configured in the shipped rules file.
-var rfAdvisoryKinds = []Kind{KindParallelismImbalance, KindSharedIdlePrerequisite, KindTaskCloseoutGate}
+var rfAdvisoryKinds = []Kind{KindParallelismImbalance, KindSharedIdlePrerequisite, KindTaskCloseoutGate, KindLongDependencyChain}
 
 func rfSeedCreatedDispatchUsual(f *judgeFixture) {
 	f.in.Usual[usualKey{
@@ -4152,6 +4152,14 @@ func rfAdvisoryAllKindsFixture(t *testing.T) *judgeFixture {
 			rfAddStartDep(f, waiter, task, ledger.EventCompleted, old)
 		}
 	}
+	chain := make([]ledger.ItemID, 0, 4)
+	for i := 1; i <= 4; i++ {
+		unit := rfOldItem(f, ledger.KindUnit, 0, fmt.Sprintf("Chain unit %d", i), old)
+		if i > 1 {
+			rfAddStartDep(f, unit, chain[i-2], ledger.EventLanded, old)
+		}
+		chain = append(chain, unit)
+	}
 	return f
 }
 
@@ -4165,13 +4173,14 @@ func TestRulesFileFlowAdvisoriesNoticeMerging(t *testing.T) {
 		t.Fatalf("judgement frozen or external = %+v", j)
 	}
 	advisories := rfAdvisoryFound(j)
-	if len(advisories) != 5 {
-		t.Fatalf("advisory Found = %+v, want 5 candidates", advisories)
+	if len(advisories) != 6 {
+		t.Fatalf("advisory Found = %+v, want 6 candidates", advisories)
 	}
 	wantCounts := map[Kind]int{
 		KindParallelismImbalance:   1,
 		KindSharedIdlePrerequisite: 2,
 		KindTaskCloseoutGate:       2,
+		KindLongDependencyChain:    1,
 	}
 	for kind, want := range wantCounts {
 		if got := len(rfAdvisoryKindFound(j, kind)); got != want {
@@ -4201,8 +4210,8 @@ func TestRulesFileFlowAdvisoriesNoticeMerging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareNotices: %v", err)
 	}
-	if len(notices) != 3 {
-		t.Fatalf("notices = %d, want 3 merged by kind: %+v", len(notices), notices)
+	if len(notices) != 4 {
+		t.Fatalf("notices = %d, want 4 merged by kind: %+v", len(notices), notices)
 	}
 	seen := make(map[Kind]int)
 	for _, notice := range notices {
@@ -4244,14 +4253,14 @@ func TestRulesFileFlowAdvisoriesNoticeMerging(t *testing.T) {
 }
 
 // TestRulesFileFlowAdvisoriesRulesInvalidFreeze checks that invalid rules freeze
-// all three advisory kinds without raising or clearing their rows.
+// all four advisory kinds without raising or clearing their rows.
 func TestRulesFileFlowAdvisoriesRulesInvalidFreeze(t *testing.T) {
 	t.Parallel()
 	f := rfAdvisoryAllKindsFixture(t)
 	j := rfJudgeAtCurrent(f, nil)
 	initial := rfAdvisoryFound(j)
-	if len(initial) != 5 {
-		t.Fatalf("advisory Found = %+v, want 5 candidates before rules become invalid", initial)
+	if len(initial) != 6 {
+		t.Fatalf("advisory Found = %+v, want 6 candidates before rules become invalid", initial)
 	}
 	rows := make([]anomalyRow, 0, len(initial))
 	for i, cand := range initial {
@@ -4267,6 +4276,7 @@ func TestRulesFileFlowAdvisoriesRulesInvalidFreeze(t *testing.T) {
 		{Kind: KindParallelismImbalance},
 		{Kind: KindSharedIdlePrerequisite},
 		{Kind: KindTaskCloseoutGate},
+		{Kind: KindLongDependencyChain},
 	}
 	for _, want := range wantFrozen {
 		if !slices.Contains(j.Flow.Frozen, want) {
