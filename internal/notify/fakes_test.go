@@ -323,6 +323,15 @@ type fakeSession struct {
 	allErr    error
 	allCalls  int
 	allHandle *gorm.DB
+
+	addresses            map[session.SessionID]string
+	peersAddressErr      error
+	peersAddressesErr    error
+	peersAddressCalls    int
+	peersAddressHandle   *gorm.DB
+	peersAddressesCalls  int
+	peersAddressesHandle *gorm.DB
+	peersAddressesHook   func(*gorm.DB)
 }
 
 func (f *fakeSession) setCaller(c session.Caller) {
@@ -371,6 +380,72 @@ func (f *fakeSession) setAllErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.allErr = err
+}
+
+func (f *fakeSession) setAddress(id session.SessionID, address string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.addresses == nil {
+		f.addresses = make(map[session.SessionID]string)
+	}
+	f.addresses[id] = address
+}
+
+func (f *fakeSession) setAddresses(addresses map[session.SessionID]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.addresses = make(map[session.SessionID]string, len(addresses))
+	for id, address := range addresses {
+		f.addresses[id] = address
+	}
+}
+
+func (f *fakeSession) removeAddress(id session.SessionID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.addresses, id)
+}
+
+func (f *fakeSession) setPeersAddressErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.peersAddressErr = err
+}
+
+func (f *fakeSession) setPeersAddressesErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.peersAddressesErr = err
+}
+
+func (f *fakeSession) setPeersAddressesHook(hook func(*gorm.DB)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.peersAddressesHook = hook
+}
+
+func (f *fakeSession) peersAddressCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.peersAddressCalls
+}
+
+func (f *fakeSession) peersAddressesCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.peersAddressesCalls
+}
+
+func (f *fakeSession) lastPeersAddressHandle() *gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.peersAddressHandle
+}
+
+func (f *fakeSession) lastPeersAddressesHandle() *gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.peersAddressesHandle
 }
 
 func (f *fakeSession) allCallCount() int {
@@ -453,7 +528,68 @@ func (f *fakeSession) All(tx *gorm.DB) ([]session.Session, error) {
 	if f.allErr != nil {
 		return nil, f.allErr
 	}
-	return append([]session.Session(nil), f.sessions...), nil
+	out := append([]session.Session(nil), f.sessions...)
+	for i := range out {
+		if address, ok := f.addresses[out[i].ID]; ok {
+			out[i].PeersAddress = address
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSession) PeersAddress(tx *gorm.DB, id session.SessionID) (string, error) {
+	f.mu.Lock()
+	f.peersAddressCalls++
+	f.peersAddressHandle = tx
+	err := f.peersAddressErr
+	address, known := f.addresses[id]
+	if !known {
+		for _, s := range f.sessions {
+			if s.ID == id {
+				address = s.PeersAddress
+				known = true
+				break
+			}
+		}
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if !known {
+		return "", apperr.New(apperr.UnknownSession, "fakeSession: no session with ID %d", id)
+	}
+	return address, nil
+}
+
+func (f *fakeSession) PeersAddresses(tx *gorm.DB) (map[session.SessionID]string, error) {
+	f.mu.Lock()
+	f.peersAddressesCalls++
+	f.peersAddressesHandle = tx
+	hook := f.peersAddressesHook
+	err := f.peersAddressesErr
+	out := make(map[session.SessionID]string)
+	for id, address := range f.addresses {
+		if address != "" {
+			out[id] = address
+		}
+	}
+	for _, s := range f.sessions {
+		if _, inTable := f.addresses[s.ID]; inTable {
+			continue
+		}
+		if s.PeersAddress != "" {
+			out[s.ID] = s.PeersAddress
+		}
+	}
+	f.mu.Unlock()
+	if hook != nil {
+		hook(tx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (f *fakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
