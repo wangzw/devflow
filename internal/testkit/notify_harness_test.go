@@ -84,9 +84,25 @@ func TestHarnessReadStates(t *testing.T) {
 			h.Stop()
 			t.Fatalf("registered sessions = %d, want 2", len(ids))
 		}
+		var startupMarkers int64
+		if err := h.DB().Raw(`SELECT COUNT(*) FROM notify_reads WHERE session_id = 0`).Scan(&startupMarkers).Error; err != nil {
+			h.Stop()
+			t.Fatalf("counting startup notify_reads marker: %v", err)
+		}
+		if startupMarkers != 0 {
+			h.Stop()
+			t.Fatalf("notify_reads marker rows after startup = %d, want 0", startupMarkers)
+		}
 		if err := h.DB().Exec(`INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)`, int64(ids["solo"])).Error; err != nil {
 			h.Stop()
 			t.Fatalf("inserting NULL notify_reads row: %v", err)
+		}
+		if err := h.DB().Exec(
+			`INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (0, 0, 99, ?)`,
+			h.Clock().Now().UTC(),
+		).Error; err != nil {
+			h.Stop()
+			t.Fatalf("inserting marker notify_reads row: %v", err)
 		}
 
 		states := h.ReadStates()
@@ -95,6 +111,10 @@ func TestHarnessReadStates(t *testing.T) {
 			t.Fatalf("ReadStates returned %d states, want 2", len(states))
 		}
 		bySession := notifyStatesBySession(t, states)
+		if _, ok := bySession[0]; ok {
+			h.Stop()
+			t.Fatal("ReadStates exposed the session_id=0 marker row")
+		}
 		for _, id := range ids {
 			state, ok := bySession[id]
 			if !ok {
@@ -109,6 +129,10 @@ func TestHarnessReadStates(t *testing.T) {
 				h.Stop()
 				t.Fatalf("baseline peers-off session %d Wake = %q, want %q", id, state.Wake, notify.WakeNone)
 			}
+		}
+		if err := h.DB().Exec(`DELETE FROM notify_reads WHERE session_id = 0`).Error; err != nil {
+			h.Stop()
+			t.Fatalf("deleting marker notify_reads row: %v", err)
 		}
 
 		first.Notifications(0)

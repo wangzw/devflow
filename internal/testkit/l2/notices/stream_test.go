@@ -154,7 +154,10 @@ func TestNoticeStream(t *testing.T) {
 	newIDs := createAndLand(t, architect, recipient, []string{"stream cleanup d"}, commit)
 	h.Settle()
 
-	allRaw, allBody, all := notifyRaw(t, engineer, nil)
+	// The tail query adopted after=first, so an omitted after now resumes from
+	// that acknowledged position; explicit 0 still returns all retained rows.
+	zero := int64(0)
+	allRaw, allBody, all := notifyRaw(t, engineer, &zero)
 	requireNoticeBody(t, allBody)
 	if len(all.Notifications) != 4 {
 		t.Fatalf("notifications after new publish = %d, want 4; body %s", len(all.Notifications), allRaw.Body)

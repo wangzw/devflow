@@ -93,19 +93,25 @@ func TestNoticeEvents(t *testing.T) {
 
 		afterMax := first + 99
 		beyond := listNotifications(t, engineer, &afterMax)
-		if len(beyond.Notifications) != 3 {
-			t.Fatalf("notify.events after %d returned %d notifications, want all 3", afterMax, len(beyond.Notifications))
+		if len(beyond.Notifications) != 2 {
+			t.Fatalf("notify.events after %d returned %d notifications, want 2 from acked %d",
+				afterMax, len(beyond.Notifications), first)
 		}
 		for i, notice := range beyond.Notifications {
-			if notice.Number != first+int64(i) {
+			want := first + 1 + int64(i)
+			if notice.Number != want {
 				t.Fatalf("notify.events after %d notification %d number = %d, want %d",
-					afterMax, i, notice.Number, first+int64(i))
+					afterMax, i, notice.Number, want)
 			}
+		}
+		if beyond.Reset == nil || !*beyond.Reset {
+			t.Fatalf("notify.events after %d reset = %v, want true", afterMax, beyond.Reset)
 		}
 		if beyond.Last == nil || *beyond.Last != first+2 || beyond.More != nil {
 			t.Fatalf("notify.events after %d last=%v more=%v, want %d and no more",
 				afterMax, beyond.Last, beyond.More, first+2)
 		}
+		requireNoticeReadPositions(t, h, recipient, first, first+2)
 
 		afterLast := first + 2
 		_, body, empty := notifyRaw(t, engineer, &afterLast)
@@ -318,6 +324,248 @@ func TestNoticeEvents(t *testing.T) {
 			t.Fatalf("notify.events after %d after restart last=%v more=%v, want %d and no more",
 				oldLast, afterOld.Last, afterOld.More, added.Number)
 		}
+	})
+
+	t.Run("omitted after resumes from acked and explicit zero reads all", func(t *testing.T) {
+		const recipient = "engineer-1-read-omitted"
+		engineer := h.Session(project, recipient)
+		createAndLand(t, architect, recipient, []string{"read omitted a", "read omitted b", "read omitted c"}, commit)
+		h.Settle()
+
+		all := listNotifications(t, engineer, nil)
+		if len(all.Notifications) != 3 || all.Reset != nil {
+			t.Fatalf("omitted query = %d notifications reset %v, want 3 and no reset", len(all.Notifications), all.Reset)
+		}
+		first := all.Notifications[0].Number
+		last := all.Notifications[2].Number
+		requireNoticeReadPositions(t, h, recipient, 0, last)
+
+		afterFirst := first
+		tail := listNotifications(t, engineer, &afterFirst)
+		if len(tail.Notifications) != 2 || tail.Reset != nil {
+			t.Fatalf("adopted after %d = %d notifications reset %v, want 2 and no reset",
+				first, len(tail.Notifications), tail.Reset)
+		}
+		requireNoticeReadPositions(t, h, recipient, first, last)
+
+		resumed := listNotifications(t, engineer, nil)
+		if len(resumed.Notifications) != 2 ||
+			resumed.Notifications[0].Number != first+1 ||
+			resumed.Notifications[1].Number != last ||
+			resumed.Reset != nil {
+			t.Fatalf("omitted after from acked %d = %+v reset %v, want numbers %d and %d",
+				first, resumed.Notifications, resumed.Reset, first+1, last)
+		}
+		requireNoticeReadPositions(t, h, recipient, first, last)
+
+		zero := int64(0)
+		zeroPage := listNotifications(t, engineer, &zero)
+		if len(zeroPage.Notifications) != 3 || zeroPage.Reset != nil {
+			t.Fatalf("explicit after=0 = %d notifications reset %v, want all 3 adopted",
+				len(zeroPage.Notifications), zeroPage.Reset)
+		}
+		requireNoticeReadPositions(t, h, recipient, first, last)
+	})
+
+	t.Run("adopted after boundaries", func(t *testing.T) {
+		const recipient = "engineer-1-read-adopted"
+		engineer := h.Session(project, recipient)
+		createAndLand(t, architect, recipient, []string{"read adopted a", "read adopted b"}, commit)
+		h.Settle()
+
+		all := listNotifications(t, engineer, nil)
+		if len(all.Notifications) != 2 || all.Reset != nil {
+			t.Fatalf("omitted query = %d notifications reset %v, want 2 and no reset", len(all.Notifications), all.Reset)
+		}
+		first := all.Notifications[0].Number
+		last := all.Notifications[1].Number
+		requireNoticeReadPositions(t, h, recipient, 0, last)
+
+		afterFirst := first
+		tail := listNotifications(t, engineer, &afterFirst)
+		if len(tail.Notifications) != 1 || tail.Notifications[0].Number != last || tail.Reset != nil {
+			t.Fatalf("adopted after %d = %+v reset %v, want [%d] without reset",
+				first, tail.Notifications, tail.Reset, last)
+		}
+		requireNoticeReadPositions(t, h, recipient, first, last)
+
+		atOffered := last
+		empty := listNotifications(t, engineer, &atOffered)
+		if len(empty.Notifications) != 0 || empty.Reset != nil || empty.Last != nil || empty.More != nil {
+			t.Fatalf("after=offered %d = %+v, want adopted empty without last or more", last, empty)
+		}
+		requireNoticeReadPositions(t, h, recipient, last, last)
+	})
+
+	t.Run("non-adopted after with candidates returns only below after from acked", func(t *testing.T) {
+		const recipient = "engineer-1-read-reset-candidate"
+		engineer := h.Session(project, recipient)
+		createAndLand(t, architect, recipient, []string{"read reset a", "read reset b", "read reset c"}, commit)
+		h.Settle()
+
+		all := listNotifications(t, engineer, nil)
+		if len(all.Notifications) != 3 {
+			t.Fatalf("initial query returned %d notifications, want 3", len(all.Notifications))
+		}
+		first := all.Notifications[0].Number
+		last := all.Notifications[2].Number
+		afterFirst := first
+		_ = listNotifications(t, engineer, &afterFirst)
+		requireNoticeReadPositions(t, h, recipient, first, last)
+
+		beyond := last + 50
+		page := listNotifications(t, engineer, &beyond)
+		if len(page.Notifications) != 2 ||
+			page.Notifications[0].Number != first+1 ||
+			page.Notifications[1].Number != last {
+			t.Fatalf("non-adopted after %d returned %+v, want numbers %d and %d from acked %d",
+				beyond, page.Notifications, first+1, last, first)
+		}
+		if page.Reset == nil || !*page.Reset {
+			t.Fatalf("non-adopted after %d reset = %v, want true", beyond, page.Reset)
+		}
+		if page.Last == nil || *page.Last != last || page.More != nil {
+			t.Fatalf("non-adopted after %d last=%v more=%v, want %d and no more",
+				beyond, page.Last, page.More, last)
+		}
+		requireNoticeReadPositions(t, h, recipient, first, last)
+	})
+
+	t.Run("non-adopted after without candidates crosses after and is then adopted", func(t *testing.T) {
+		const recipient = "engineer-1-read-reset-cross"
+		engineer := h.Session(project, recipient)
+		createAndLand(t, architect, recipient, []string{"read cross a"}, commit)
+		h.Settle()
+
+		firstPage := listNotifications(t, engineer, nil)
+		if len(firstPage.Notifications) != 1 {
+			t.Fatalf("initial query returned %d notifications, want 1", len(firstPage.Notifications))
+		}
+		first := firstPage.Notifications[0].Number
+		afterFirst := first
+		_ = listNotifications(t, engineer, &afterFirst)
+		requireNoticeReadPositions(t, h, recipient, first, first)
+
+		createAndLand(t, architect, recipient, []string{"read cross b"}, commit)
+		h.Settle()
+		second := latestNoticeNumberForSession(t, h, recipient)
+		if second <= first {
+			t.Fatalf("second notification number = %d, want greater than %d", second, first)
+		}
+		page := listNotifications(t, engineer, &second)
+		if len(page.Notifications) != 1 || page.Notifications[0].Number != second {
+			t.Fatalf("non-adopted after %d without candidates returned %+v, want [%d]",
+				second, page.Notifications, second)
+		}
+		if page.Reset == nil || !*page.Reset {
+			t.Fatalf("non-adopted after %d without candidates reset = %v, want true", second, page.Reset)
+		}
+		if page.Last == nil || *page.Last != second || page.More != nil {
+			t.Fatalf("non-adopted after %d without candidates last=%v more=%v, want %d and no more",
+				second, page.Last, page.More, second)
+		}
+		requireNoticeReadPositions(t, h, recipient, first, second)
+
+		retry := listNotifications(t, engineer, &second)
+		if len(retry.Notifications) != 0 || retry.Reset != nil || retry.Last != nil || retry.More != nil {
+			t.Fatalf("retried after %d = %+v, want adopted empty response", second, retry)
+		}
+		requireNoticeReadPositions(t, h, recipient, second, second)
+	})
+
+	t.Run("empty reset", func(t *testing.T) {
+		const recipient = "engineer-1-read-empty-reset"
+		engineer := h.Session(project, recipient)
+		after := int64(50)
+		_, body, page := notifyRaw(t, engineer, &after)
+		requireEmptyNoticeBody(t, body)
+		if len(page.Notifications) != 0 || page.Last != nil || page.More != nil ||
+			page.Reset == nil || !*page.Reset {
+			t.Fatalf("empty reset = %+v reset %v, want empty with reset true", page, page.Reset)
+		}
+		if got := strings.TrimSpace(string(body["reset"])); got != "true" {
+			t.Fatalf("empty reset body reset = %q, want true", got)
+		}
+		requireNoticeReadPositions(t, h, recipient, 0, 0)
+	})
+
+	t.Run("reset pagination reports more and second page is adopted", func(t *testing.T) {
+		const recipient = "engineer-1-read-reset-pages"
+		const units = 51
+		engineer := h.Session(project, recipient)
+		createOwnedAndLand(t, engineer, architect, recipient, unitTitles("read reset pages", units), commit)
+		h.Settle()
+
+		after := int64(1_000_000)
+		_, body, first := notifyRaw(t, engineer, &after)
+		requireNoticeBody(t, body)
+		if len(first.Notifications) != 100 {
+			t.Fatalf("first reset page has %d notifications, want 100", len(first.Notifications))
+		}
+		firstNumber := first.Notifications[0].Number
+		lastFirst := first.Notifications[99].Number
+		if firstNumber <= 0 || lastFirst != firstNumber+99 {
+			t.Fatalf("first reset page numbers = %d..%d, want 100 consecutive numbers",
+				firstNumber, lastFirst)
+		}
+		if first.Reset == nil || !*first.Reset {
+			t.Fatalf("first reset page reset = %v, want true", first.Reset)
+		}
+		if first.Last == nil || *first.Last != lastFirst || first.More == nil || !*first.More {
+			t.Fatalf("first reset page last=%v more=%v, want %d and true",
+				first.Last, first.More, lastFirst)
+		}
+		requireNoticeReadPositions(t, h, recipient, 0, lastFirst)
+
+		next := *first.Last
+		_, body, second := notifyRaw(t, engineer, &next)
+		requireNoticeBody(t, body)
+		if len(second.Notifications) != 2 ||
+			second.Notifications[0].Number != lastFirst+1 ||
+			second.Notifications[1].Number != lastFirst+2 {
+			t.Fatalf("second reset page = %+v, want numbers %d and %d",
+				second.Notifications, lastFirst+1, lastFirst+2)
+		}
+		if second.Reset != nil || second.Last == nil || *second.Last != lastFirst+2 || second.More != nil {
+			t.Fatalf("second reset page reset=%v last=%v more=%v, want adopted/%d/absent",
+				second.Reset, second.Last, second.More, lastFirst+2)
+		}
+		requireNoticeReadPositions(t, h, recipient, lastFirst, lastFirst+2)
+	})
+
+	t.Run("retention deletion does not cause reset", func(t *testing.T) {
+		const recipient = "engineer-1-read-retention"
+		engineer := h.Session(project, recipient)
+		createAndLand(t, architect, recipient, []string{"retention a", "retention b", "retention c"}, commit)
+		h.Settle()
+
+		all := listNotifications(t, engineer, nil)
+		if len(all.Notifications) != 3 {
+			t.Fatalf("initial query returned %d notifications, want 3", len(all.Notifications))
+		}
+		first := all.Notifications[0].Number
+		last := all.Notifications[2].Number
+		requireNoticeReadPositions(t, h, recipient, 0, last)
+
+		if err := h.DB().Exec(`DELETE FROM notifications WHERE number = ?`, first).Error; err != nil {
+			t.Fatalf("delete old notification %d: %v", first, err)
+		}
+		after := first
+		page := listNotifications(t, engineer, &after)
+		if len(page.Notifications) != 2 ||
+			page.Notifications[0].Number != first+1 ||
+			page.Notifications[1].Number != last {
+			t.Fatalf("after deleted number %d returned %+v, want numbers %d and %d",
+				first, page.Notifications, first+1, last)
+		}
+		if page.Reset != nil {
+			t.Fatalf("after deleted number %d reset = %v, want omitted", first, page.Reset)
+		}
+		if page.Last == nil || *page.Last != last || page.More != nil {
+			t.Fatalf("after deleted number %d last=%v more=%v, want %d and no more",
+				first, page.Last, page.More, last)
+		}
+		requireNoticeReadPositions(t, h, recipient, first, last)
 	})
 }
 
@@ -599,4 +847,50 @@ func TestNoticeDeliveryFields(t *testing.T) {
 			t.Fatalf("raw closed_anomalies after dismissal = %s, want %v; body %s", raw[0]["closed_anomalies"], wantAnomalies, r.Body)
 		}
 	})
+}
+
+func noticeSessionID(t *testing.T, h *testkit.Harness, name string) int64 {
+	t.Helper()
+	var id int64
+	if err := h.DB().Raw(`SELECT id FROM sessions WHERE name = ?`, name).Scan(&id).Error; err != nil || id == 0 {
+		t.Fatalf("reading session ID for %q = %d (err %v), want registered session", name, id, err)
+	}
+	return id
+}
+
+func requireNoticeReadPositions(t *testing.T, h *testkit.Harness, name string, wantAcked, wantOffered int64) {
+	t.Helper()
+	var rows []struct {
+		Acked   int64 `gorm:"column:acked"`
+		Offered int64 `gorm:"column:offered"`
+	}
+	if err := h.DB().Raw(
+		`SELECT acked, offered FROM notify_reads WHERE session_id = ?`,
+		noticeSessionID(t, h, name),
+	).Scan(&rows).Error; err != nil {
+		t.Fatalf("reading notify_reads for %q: %v", name, err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("notify_reads rows for %q = %d, want 1", name, len(rows))
+	}
+	if rows[0].Acked != wantAcked || rows[0].Offered != wantOffered {
+		t.Fatalf("notify_reads for %q = acked %d offered %d, want acked %d offered %d",
+			name, rows[0].Acked, rows[0].Offered, wantAcked, wantOffered)
+	}
+}
+
+func latestNoticeNumberForSession(t *testing.T, h *testkit.Harness, name string) int64 {
+	t.Helper()
+	var number int64
+	if err := h.DB().Raw(
+		`SELECT COALESCE(MAX(n.number), 0)
+		FROM notifications n
+		JOIN notification_recipients r ON r.number = n.number
+		JOIN sessions s ON s.id = r.session_id
+		WHERE s.name = ?`,
+		name,
+	).Scan(&number).Error; err != nil {
+		t.Fatalf("reading latest notification number for %q: %v", name, err)
+	}
+	return number
 }

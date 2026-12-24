@@ -507,6 +507,21 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	u22Exec(t, writeDB, `ALTER TABLE notify_positions_old RENAME TO notify_positions`)
 	u22Exec(t, writeDB, `DELETE FROM db_migrations WHERE module = 'notify' AND file IN (?, ?, ?, ?)`,
 		"0002_notify_positions_shelved.sql", "0003_notify_issue_marks.sql", "0004_notify_reads.sql", "0005_notify_read_positions.sql")
+	var readPositionMigrationRows int64
+	if err := writeDB.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = 'notify' AND file = ?`,
+		"0005_notify_read_positions.sql").Scan(&readPositionMigrationRows).Error; err != nil {
+		t.Fatalf("count downgraded read-position migration rows: %v", err)
+	}
+	if readPositionMigrationRows != 0 {
+		t.Fatalf("downgraded read-position migration rows = %d, want 0", readPositionMigrationRows)
+	}
+	var deliveredAtColumns int64
+	if err := writeDB.Raw(`SELECT COUNT(*) FROM pragma_table_info('notification_recipients') WHERE name = 'delivered_at'`).Scan(&deliveredAtColumns).Error; err != nil {
+		t.Fatalf("count downgraded delivered_at columns: %v", err)
+	}
+	if deliveredAtColumns != 0 {
+		t.Fatalf("downgraded delivered_at columns = %d, want 0", deliveredAtColumns)
+	}
 
 	// Reset notifications to a legacy maximum of 100.
 	u22Exec(t, writeDB, `DELETE FROM notification_recipients`)
@@ -746,6 +761,13 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 		}
 		return u22NotifyReadsEqual(u22ReadNotifyReads(t, readDB), want)
 	})
+	var readPositionMarkerRows int64
+	if err := readDB.Raw(`SELECT COUNT(*) FROM notify_reads WHERE session_id = 0`).Scan(&readPositionMarkerRows).Error; err != nil {
+		t.Fatalf("count notify_reads marker rows after startup: %v", err)
+	}
+	if readPositionMarkerRows != 0 {
+		t.Errorf("notify_reads marker rows after startup = %d, want 0", readPositionMarkerRows)
+	}
 	u22Wait(t, "project A and B initial CI baselines and comments baseline", func() bool {
 		a, aOK := u22ReadGithubPosition(t, readDB, projectAID)
 		b, bOK := u22ReadGithubPosition(t, readDB, projectBID)
