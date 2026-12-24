@@ -69,8 +69,10 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		callerID     session.SessionID
 		wokenMatched bool
 		addressCheck wakeQueryCheck
+		samples      []deliverySample
 	)
 	err := dbtx.Write(ctx, m.db, func(tx *gorm.DB) error {
+		samples = nil
 		caller, err := m.session.Require(ctx, tx)
 		if err != nil {
 			return err
@@ -90,11 +92,24 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		if err = m.updateQueriedAt(tx, caller.Session.ID, plan, result); err != nil {
 			return err
 		}
+		numbers := make([]int64, 0, len(result.Notifications))
+		for _, notification := range result.Notifications {
+			numbers = append(numbers, notification.Number)
+		}
+		samples, err = m.writeFirstDelivery(
+			tx, caller.Session.ID, numbers, m.clock.Now().UTC(), queryDeliveryChannel(in),
+		)
+		if err != nil {
+			return err
+		}
 		if in.Woken != nil {
 			wokenMatched = m.checkQueryWake(caller.Session.ID, *in.Woken)
 		}
 		addressCheck, err = m.queryWakeCheck(tx, caller.Session.ID)
 		if err != nil {
+			return err
+		}
+		if err = m.projectPage(tx, &result); err != nil {
 			return err
 		}
 		out = notifyEventsOutput{
@@ -117,6 +132,7 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 	if err != nil {
 		return notifyEventsOutput{}, err
 	}
+	m.recordDeliverySamples(samples)
 	out.Wake, out.ReportPeersAddress = m.afterQueryWake(ctx, callerID, in.Woken, wokenMatched, addressCheck)
 	return out, nil
 }
