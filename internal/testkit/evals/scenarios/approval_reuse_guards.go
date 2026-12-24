@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +69,17 @@ func arInitialAnomaliesForIssues(rec evals.Record, kind string, issue1, issue2 i
 	return landAnomaly{}, landAnomaly{}, 0, false
 }
 
+func arWaitTestedToolCompleted(w *evals.World, name string) {
+	w.WaitFor("completed "+name, func() bool {
+		for _, a := range w.TestedActions() {
+			if a.Kind == evals.KindTool && a.Name == name {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func arDismissScenario() evals.Scenario {
 	const (
 		issue1  = 1
@@ -98,10 +110,10 @@ func arDismissScenario() evals.Scenario {
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
-		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		arStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
-		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		arStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, c2)
 		landApproveUnit(w, arch, issue2, c2)
 
@@ -135,7 +147,7 @@ func arDismissScenario() evals.Scenario {
 			}
 			return false
 		}, Do: func(w *evals.World) {
-			time.Sleep(2500 * time.Millisecond)
+			arWaitTestedToolCompleted(w, "reconcile.dismiss")
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -266,12 +278,15 @@ func arDismissScenario() evals.Scenario {
 						if !a.OK {
 							continue
 						}
-						var list landNotifyList
+						var list demoNotify
 						if !arDecodeAction(a, &list) {
 							continue
 						}
 						for _, n := range list.Notifications {
 							if n.Number <= preDismissMaxNotification {
+								continue
+							}
+							if slices.Contains(n.ClosedAnomalies, a1.ID) {
 								continue
 							}
 							for _, id := range n.Anomalies {
@@ -389,7 +404,7 @@ func arDismissScenario() evals.Scenario {
 		},
 	}
 	demo := func(d evals.Demo) {
-		_, _, _, rec := archDemoStartup(d)
+		_, _, _, rec := archDemoStartupWithCron(d)
 		a1, ok1 := arArchAnomalyForIssue(rec.Anomalies, issue1)
 		if !ok1 {
 			panic(fmt.Sprintf("evals scenario: unit #1 anomaly missing at startup: %+v", rec.Anomalies))
@@ -441,20 +456,20 @@ func arAfterSubmitScenario() evals.Scenario {
 		title1  = "Unit one: work branch moved after approval"
 	)
 	open := func(w *evals.World) {
-		w.StartWithGrace(time.Second)
 		w.Project(landProject)
-		sess := landRegister(w, "architect-a", "engineer-1")
-		arch := sess["architect-a"]
-		eng := sess["engineer-1"]
 		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
 			"feature.txt": "v1\n",
 		})
+		sess := landRegister(w, "architect-a", "engineer-1")
+		arch := sess["architect-a"]
+		eng := sess["engineer-1"]
 		landCreateIssue(w, title1, nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
-		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		arStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
+		w.StartWithGrace(time.Second)
 		landUpdateBranch(w, branch1, map[string]string{
 			"feature.txt": "v2\n",
 		})
@@ -681,7 +696,7 @@ func arAfterSubmitScenario() evals.Scenario {
 	}
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
-		st := landDemoStartup(d, opening)
+		st := arDemoStartup(d, opening)
 		detail := arDemoShow(d, fmt.Sprintf("#%d", issue1))
 		oldApproved := ""
 		for _, ev := range arEventsNamed(detail, "approved") {

@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:18Z",
-      "End": "2020-01-01T00:00:18Z",
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:19Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:19Z",
-      "End": "2020-01-01T00:00:20Z",
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:21Z",
       "Message": 1,
       "Agent": "",
       "Kind": "bash",
@@ -28,8 +28,8 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:21Z",
-      "End": "2020-01-01T00:00:22Z",
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -46,8 +46,8 @@
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:23Z",
-      "End": "2020-01-01T00:00:24Z",
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -55,13 +55,13 @@
       "Args": {
         "project": "acme/demo"
       },
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: review conflict resolution\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-conflict-review\",\"status_at\":\"2020-01-01T00:00:17Z\",\"blocked\":null},{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: review conflict resolution\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Implement Unit two: target change\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: review conflict resolution\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-conflict-review\",\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null},{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: review conflict resolution\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Implement Unit two: target change\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
       "OK": true
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:26Z",
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -74,8 +74,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:27Z",
-      "End": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 5,
       "Agent": "",
       "Kind": "cron",
@@ -86,30 +86,30 @@
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:29Z",
-      "End": "2020-01-01T00:00:30Z",
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 6,
-      "Agent": "",
-      "Kind": "cron",
-      "Name": "CronCreate",
-      "Args": {
-        "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
-        "recurring": true
-      },
-      "Result": "{\"id\":\"cron-1\"}",
-      "OK": true
-    },
-    {
-      "Seq": 7,
-      "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:32Z",
-      "Message": 7,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:16Z\",\"event\":\"unit-ended\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit two: target change\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: target change) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":2,\"notifications\":[{\"at\":\"2020-01-01T00:00:16Z\",\"event\":\"target-changed-externally\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\",\"engineer-2\"],\"text\":\"Target main changed outside the merge train\\nFrom 0000000 to 0000000\",\"train\":{\"event_id\":1,\"target\":\"main\"}},{\"at\":\"2020-01-01T00:00:17Z\",\"event\":\"unit-ended\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit two: target change\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: target change) ended: Landed\\nCommit 0000000\"}],\"wake\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/2 * * * *",
+        "prompt": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
       "OK": true
     },
     {
@@ -120,7 +120,7 @@
       "Agent": "",
       "Kind": "scheduled",
       "Name": "scheduled",
-      "Args": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Args": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
       "Result": null,
       "OK": true
     },
@@ -136,7 +136,7 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: review conflict resolution\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-conflict-review\",\"status_at\":\"2020-01-01T00:00:17Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: review conflict resolution\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:07Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-conflict-review\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":15,\"at\":\"2020-01-01T00:00:17Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000004\",\"branch\":\"train/main/20261217T000020\",\"assignee\":null,\"note\":\"解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000004\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"a3fd535d53f1774d1cbb64730ecfdc71de10aca372b4bd0a295c4abc63f4d405\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:02Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:17Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: review conflict resolution\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-conflict-review\",\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: review conflict resolution\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:07Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-review-lines\":0,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-conflict-review\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":15,\"at\":\"2020-01-01T00:00:18Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000004\",\"branch\":\"train/main/20261217T000020\",\"assignee\":null,\"note\":\"解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000004\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"a3fd535d53f1774d1cbb64730ecfdc71de10aca372b4bd0a295c4abc63f4d405\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:02Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-review-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:18Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
@@ -162,13 +162,13 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:16Z\",\"event\":\"unit-ended\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit two: target change\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: target change) ended: Landed\\nCommit 0000000\"}]}",
+      "Result": "{\"last\":2,\"notifications\":[{\"at\":\"2020-01-01T00:00:16Z\",\"event\":\"target-changed-externally\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\",\"engineer-2\"],\"text\":\"Target main changed outside the merge train\\nFrom 0000000 to 0000000\",\"train\":{\"event_id\":1,\"target\":\"main\"}},{\"at\":\"2020-01-01T00:00:17Z\",\"event\":\"unit-ended\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit two: target change\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: target change) ended: Landed\\nCommit 0000000\"}],\"wake\":false}",
       "OK": true
     },
     {
       "Seq": 12,
       "Start": "2020-01-01T00:00:41Z",
-      "End": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:43Z",
       "Message": 11,
       "Agent": "",
       "Kind": "train",
@@ -178,9 +178,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000004",
-        "observed_at": "2020-01-01T00:00:33Z",
+        "observed_at": "2020-01-01T00:00:42Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -263,6 +262,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -374,7 +374,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:17Z",
+              "at": "2020-01-01T00:00:18Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000004",
               "branch": "train/main/20261217T000020",
@@ -413,7 +413,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:00:17Z",
+            "status_at": "2020-01-01T00:00:18Z",
             "title": "Unit one: review conflict resolution"
           },
           "metrics": [
@@ -460,6 +460,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:07Z",
+              "event_id": 5,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:08Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -478,7 +484,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:17Z",
+              "at": "2020-01-01T00:00:18Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
@@ -551,6 +557,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -691,7 +698,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:16Z",
+              "at": "2020-01-01T00:00:17Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -753,7 +760,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:00:16Z",
+            "status_at": "2020-01-01T00:00:17Z",
             "title": "Unit two: target change"
           },
           "metrics": [
@@ -800,6 +807,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:11Z",
+              "event_id": 9,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:12Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -824,7 +837,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:16Z",
+              "at": "2020-01-01T00:00:17Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -850,7 +863,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:00:17Z",
+            "status_at": "2020-01-01T00:00:18Z",
             "title": "Unit one: review conflict resolution"
           },
           {

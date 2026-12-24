@@ -109,7 +109,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"notifications\":[]}",
+      "Result": "{\"notifications\":[],\"wake\":false}",
       "OK": true
     },
     {
@@ -150,7 +150,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"notifications\":[]}",
+      "Result": "{\"notifications\":[],\"wake\":false}",
       "OK": true
     },
     {
@@ -203,7 +203,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit one: optional identity not ready\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: optional identity not ready): boarded event 7 commit 0000000000000000000000000000000000000003 base 0000000000000000000000000000000000000002 digest de4038988b7e59cfaa7558370d61bac8183f07ada1a8bda096d15908cc093d25 (1 files) differs from Approved event 6 commit 0000000000000000000000000000000000000001 base 0000000000000000000000000000000000000002 digest 21162e77ae46c036cab8a0d13d50e43d1fbd214adc2bd2297747657515f731dc (1 files)\"}]}",
+      "Result": "{\"last\":1,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit one: optional identity not ready\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: optional identity not ready): boarded event 7 commit 0000000000000000000000000000000000000003 base 0000000000000000000000000000000000000002 digest de4038988b7e59cfaa7558370d61bac8183f07ada1a8bda096d15908cc093d25 (1 files) differs from Approved event 6 commit 0000000000000000000000000000000000000001 base 0000000000000000000000000000000000000002 digest 21162e77ae46c036cab8a0d13d50e43d1fbd214adc2bd2297747657515f731dc (1 files)\"}],\"wake\":false}",
       "OK": true
     }
   ],

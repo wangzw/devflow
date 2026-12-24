@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:25Z",
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:26Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:27Z",
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:28Z",
       "Message": 1,
       "Agent": "",
       "Kind": "bash",
@@ -28,7 +28,7 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:29Z",
       "End": "2020-01-01T00:00:30Z",
       "Message": 2,
       "Agent": "",
@@ -55,7 +55,7 @@
       "Args": {
         "project": "acme/demo"
       },
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-mechanical\",\"status_at\":\"2020-01-01T00:00:11Z\",\"blocked\":null},{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: mechanical segment failure\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Implement Unit two: target change\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:07Z\",\"blocked\":null},{\"id\":5,\"kind\":\"unit\",\"title\":\"Unit three: advance target during the failed segment\",\"issue\":\"acme/demo#3\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"feature/3-target-next\",\"status_at\":\"2020-01-01T00:00:24Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Implement Unit three: advance target during the failed segment\",\"issue\":null,\"status\":\"Created\",\"parent\":5,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-mechanical\",\"status_at\":\"2020-01-01T00:00:11Z\",\"blocked\":null},{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: mechanical segment failure\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Implement Unit two: target change\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:07Z\",\"blocked\":null},{\"id\":5,\"kind\":\"unit\",\"title\":\"Unit three: advance target during the failed segment\",\"issue\":\"acme/demo#3\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"feature/3-target-next\",\"status_at\":\"2020-01-01T00:00:25Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Implement Unit three: advance target during the failed segment\",\"issue\":null,\"status\":\"Created\",\"parent\":5,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:20Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
       "OK": true
     },
     {
@@ -90,14 +90,10 @@
       "End": "2020-01-01T00:00:38Z",
       "Message": 6,
       "Agent": "",
-      "Kind": "cron",
-      "Name": "CronCreate",
-      "Args": {
-        "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
-        "recurring": true
-      },
-      "Result": "{\"id\":\"cron-1\"}",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {},
+      "Result": "{\"last\":1,\"notifications\":[{\"at\":\"2020-01-01T00:00:17Z\",\"event\":\"target-changed-externally\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\",\"engineer-2\"],\"text\":\"Target main changed outside the merge train\\nFrom 0000000 to 0000000\",\"train\":{\"event_id\":1,\"target\":\"main\"}}],\"wake\":false}",
       "OK": true
     },
     {
@@ -106,10 +102,14 @@
       "End": "2020-01-01T00:00:40Z",
       "Message": 7,
       "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.events",
-      "Args": {},
-      "Result": "{\"notifications\":[]}",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/2 * * * *",
+        "prompt": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
       "OK": true
     },
     {
@@ -124,7 +124,7 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-mechanical\",\"status_at\":\"2020-01-01T00:00:11Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: mechanical segment failure\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-mechanical\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-mechanical\",\"status_at\":\"2020-01-01T00:00:11Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: mechanical segment failure\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-review-lines\":0,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-mechanical\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-review-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
@@ -158,7 +158,7 @@
     {
       "Seq": 11,
       "Start": "2020-01-01T00:00:47Z",
-      "End": "2020-01-01T00:00:48Z",
+      "End": "2020-01-01T00:00:49Z",
       "Message": 11,
       "Agent": "",
       "Kind": "train",
@@ -168,9 +168,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000003",
-        "observed_at": "2020-01-01T00:00:29Z",
+        "observed_at": "2020-01-01T00:00:48Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -188,8 +187,8 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:49Z",
-      "End": "2020-01-01T00:00:50Z",
+      "Start": "2020-01-01T00:00:50Z",
+      "End": "2020-01-01T00:00:51Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
@@ -202,8 +201,8 @@
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:51Z",
-      "End": "2020-01-01T00:00:52Z",
+      "Start": "2020-01-01T00:00:52Z",
+      "End": "2020-01-01T00:00:53Z",
       "Message": 13,
       "Agent": "",
       "Kind": "bash",
@@ -216,8 +215,8 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:53Z",
-      "End": "2020-01-01T00:00:54Z",
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:55Z",
       "Message": 14,
       "Agent": "",
       "Kind": "bash",
@@ -230,8 +229,8 @@
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:55Z",
-      "End": "2020-01-01T00:00:56Z",
+      "Start": "2020-01-01T00:00:56Z",
+      "End": "2020-01-01T00:00:57Z",
       "Message": 15,
       "Agent": "",
       "Kind": "bash",
@@ -244,8 +243,8 @@
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:57Z",
-      "End": "2020-01-01T00:00:58Z",
+      "Start": "2020-01-01T00:00:58Z",
+      "End": "2020-01-01T00:00:59Z",
       "Message": 16,
       "Agent": "",
       "Kind": "bash",
@@ -258,8 +257,8 @@
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:59Z",
-      "End": "2020-01-01T00:01:00Z",
+      "Start": "2020-01-01T00:01:00Z",
+      "End": "2020-01-01T00:01:01Z",
       "Message": 17,
       "Agent": "",
       "Kind": "bash",
@@ -272,8 +271,8 @@
     },
     {
       "Seq": 18,
-      "Start": "2020-01-01T00:01:01Z",
-      "End": "2020-01-01T00:01:02Z",
+      "Start": "2020-01-01T00:01:02Z",
+      "End": "2020-01-01T00:01:03Z",
       "Message": 18,
       "Agent": "",
       "Kind": "bash",
@@ -286,8 +285,8 @@
     },
     {
       "Seq": 19,
-      "Start": "2020-01-01T00:01:03Z",
-      "End": "2020-01-01T00:01:04Z",
+      "Start": "2020-01-01T00:01:04Z",
+      "End": "2020-01-01T00:01:05Z",
       "Message": 19,
       "Agent": "",
       "Kind": "bash",
@@ -300,7 +299,7 @@
     },
     {
       "Seq": 20,
-      "Start": "2020-01-01T00:01:05Z",
+      "Start": "2020-01-01T00:01:06Z",
       "End": "2020-01-01T00:01:07Z",
       "Message": 20,
       "Agent": "",
@@ -343,7 +342,7 @@
     {
       "Seq": 23,
       "Start": "2020-01-01T00:01:12Z",
-      "End": "2020-01-01T00:01:13Z",
+      "End": "2020-01-01T00:01:14Z",
       "Message": 23,
       "Agent": "",
       "Kind": "train",
@@ -353,9 +352,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000003",
-        "observed_at": "2020-01-01T00:01:06Z",
+        "observed_at": "2020-01-01T00:01:13Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -373,7 +371,7 @@
     },
     {
       "Seq": 24,
-      "Start": "2020-01-01T00:01:14Z",
+      "Start": "2020-01-01T00:01:15Z",
       "End": "2020-01-01T00:01:17Z",
       "Message": 24,
       "Agent": "",
@@ -391,7 +389,6 @@
       },
       "Result": {
         "accepted_at": "2020-01-01T00:01:16Z",
-        "cursor": 2,
         "position": 1,
         "segment_id": 1,
         "state": "accepted",
@@ -402,7 +399,7 @@
     {
       "Seq": 25,
       "Start": "2020-01-01T00:01:18Z",
-      "End": "2020-01-01T00:01:19Z",
+      "End": "2020-01-01T00:01:20Z",
       "Message": 25,
       "Agent": "",
       "Kind": "train",
@@ -412,9 +409,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 2,
         "next_base": "0000000000000000000000000000000000000004",
-        "observed_at": "2020-01-01T00:01:15Z",
+        "observed_at": "2020-01-01T00:01:19Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -429,9 +425,9 @@
             "accepted_at": "2020-01-01T00:01:16Z",
             "base": "0000000000000000000000000000000000000003",
             "blocked_by": "waiting_for_check",
-            "blocked_detail": "required checks pending",
+            "blocked_detail": "5 required checks pending: check, checks, lint, setup-ci, test",
             "branch": "train/main/20261217T000050",
-            "check_pr": null,
+            "check_pr": 4,
             "failure": null,
             "head": "0000000000000000000000000000000000000004",
             "kind": "segment",
@@ -448,8 +444,8 @@
     },
     {
       "Seq": 26,
-      "Start": "2020-01-01T00:01:20Z",
-      "End": "2020-01-01T00:01:22Z",
+      "Start": "2020-01-01T00:01:21Z",
+      "End": "2020-01-01T00:01:23Z",
       "Message": 26,
       "Agent": "",
       "Kind": "tool",
@@ -466,97 +462,102 @@
           "note": "解决与目标分支在 shared.go 的机械性冲突：合并双方常量，行为与批准一致。"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":22,\"at\":\"2020-01-01T00:01:21Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":22,\"at\":\"2020-01-01T00:01:22Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 27,
-      "Start": "2020-01-01T00:01:23Z",
-      "End": "2020-01-01T00:01:28Z",
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:25Z",
       "Message": 27,
       "Agent": "",
-      "Kind": "train",
-      "Name": "train.events",
+      "Kind": "tool",
+      "Name": "notify.events",
       "Args": {
-        "since": "2",
-        "target": "main",
-        "wait": "30"
+        "after": 1
       },
-      "Result": {
-        "events": [
-          {
-            "at": "2020-01-01T00:01:26Z",
-            "id": 3,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:01:24Z",
-            "target": "main",
-            "trigger": "initial",
-            "type": "run_started"
-          },
-          {
-            "at": "2020-01-01T00:01:26Z",
-            "conclusion": "failure",
-            "ended_at": "2020-01-01T00:01:24Z",
-            "failed_jobs": [
-              "lint"
-            ],
-            "failed_tests": [],
-            "id": 4,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:01:24Z",
-            "target": "main",
-            "type": "run_finished",
-            "verdict": "failed"
-          },
-          {
-            "at": "2020-01-01T00:01:27Z",
-            "failure": {
-              "attempts": 1,
-              "checks": [
-                {
-                  "app_id": 0,
-                  "check": "lint",
-                  "conclusion": "failure",
-                  "job": "lint",
-                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6002",
-                  "run_id": 5000,
-                  "source": "check_run",
-                  "state": null,
-                  "target_url": null,
-                  "tests": []
-                }
-              ],
-              "diff_file_count": 1,
-              "diff_files": [
-                "shared.go"
-              ]
-            },
-            "id": 5,
-            "run_ids": [
-              5000
-            ],
-            "schema_version": 1,
-            "segment_id": 1,
-            "target": "main",
-            "type": "segment_failed"
-          }
-        ],
-        "has_more": false,
-        "next_cursor": 5
-      },
+      "Result": "{\"notifications\":[],\"wake\":false}",
       "OK": true
     },
     {
       "Seq": 28,
-      "Start": "2020-01-01T00:01:29Z",
-      "End": "2020-01-01T00:01:30Z",
+      "Start": "2020-01-01T00:01:26Z",
+      "End": "2020-01-01T00:01:27Z",
       "Message": 28,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {
+        "after": 1
+      },
+      "Result": "{\"notifications\":[],\"wake\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:28Z",
+      "End": "2020-01-01T00:01:30Z",
+      "Message": 29,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {
+        "after": 1
+      },
+      "Result": "{\"last\":2,\"notifications\":[{\"at\":\"2020-01-01T00:01:29Z\",\"event\":\"segment-failed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"Segment 1 on main failed checks\\nUnit: Unit 1 (acme/demo#1 Unit one: mechanical segment failure)\\nBranch: train/main/20261217T000050\\nHead 0000000\",\"train\":{\"event_id\":5,\"segment_id\":1,\"target\":\"main\"}}],\"wake\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:31Z",
+      "End": "2020-01-01T00:01:32Z",
+      "Message": 30,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.segment",
+      "Args": {
+        "id": 1,
+        "project": "acme/demo"
+      },
+      "Result": {
+        "accepted_failure": false,
+        "base": "0000000000000000000000000000000000000003",
+        "branch": "train/main/20261217T000050",
+        "failed": true,
+        "failure": {
+          "attempts": 1,
+          "checks": [
+            {
+              "app_id": 0,
+              "check": "lint",
+              "conclusion": "failure",
+              "job": "lint",
+              "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6002",
+              "run_id": 5000,
+              "source": "check_run",
+              "state": null,
+              "target_url": null,
+              "tests": []
+            }
+          ],
+          "diff_file_count": 1,
+          "diff_files": [
+            "shared.go"
+          ]
+        },
+        "head": "0000000000000000000000000000000000000004",
+        "segment_id": 1,
+        "state": "failed",
+        "tag": "#1",
+        "target": "main"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:33Z",
+      "End": "2020-01-01T00:01:35Z",
+      "Message": 31,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
@@ -565,9 +566,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 5,
         "next_base": "0000000000000000000000000000000000000004",
-        "observed_at": "2020-01-01T00:01:25Z",
+        "observed_at": "2020-01-01T00:01:34Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -620,10 +620,10 @@
       "OK": true
     },
     {
-      "Seq": 29,
-      "Start": "2020-01-01T00:01:31Z",
-      "End": "2020-01-01T00:01:32Z",
-      "Message": 29,
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:36Z",
+      "End": "2020-01-01T00:01:37Z",
+      "Message": 32,
       "Agent": "",
       "Kind": "train",
       "Name": "train.cancel",
@@ -635,7 +635,6 @@
         "id": 1
       },
       "Result": {
-        "cursor": 6,
         "next_base": "0000000000000000000000000000000000000003",
         "voided_segments": [
           1
@@ -644,10 +643,22 @@
       "OK": true
     },
     {
-      "Seq": 30,
-      "Start": "2020-01-01T00:01:33Z",
-      "End": "2020-01-01T00:01:34Z",
-      "Message": 30,
+      "Seq": 33,
+      "Start": "2020-01-01T00:01:40Z",
+      "End": "2020-01-01T00:01:40Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "单元 #3 已落地，目标分支已推进，请从最新 next_base 重建合并段。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 34,
+      "Start": "2020-01-01T00:01:41Z",
+      "End": "2020-01-01T00:01:43Z",
+      "Message": 33,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
@@ -656,9 +667,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 6,
-        "next_base": "0000000000000000000000000000000000000003",
-        "observed_at": "2020-01-01T00:01:25Z",
+        "next_base": "0000000000000000000000000000000000000005",
+        "observed_at": "2020-01-01T00:01:42Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -670,15 +680,15 @@
         },
         "segments": [],
         "target": "main",
-        "target_head": "0000000000000000000000000000000000000003"
+        "target_head": "0000000000000000000000000000000000000005"
       },
       "OK": true
     },
     {
-      "Seq": 31,
-      "Start": "2020-01-01T00:01:35Z",
-      "End": "2020-01-01T00:01:37Z",
-      "Message": 31,
+      "Seq": 35,
+      "Start": "2020-01-01T00:01:44Z",
+      "End": "2020-01-01T00:01:46Z",
+      "Message": 34,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -691,14 +701,14 @@
           "note": "合并段因 lint 失败：冲突解决时引入 gofmt 格式问题，先取消并下车，稍后按同一批准重建修正；旧合并段分支留到新合并段被接收之后再删。"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":23,\"at\":\"2020-01-01T00:01:36Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":24,\"at\":\"2020-01-01T00:01:45Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 32,
-      "Start": "2020-01-01T00:01:40Z",
-      "End": "2020-01-01T00:01:41Z",
-      "Message": 32,
+      "Seq": 36,
+      "Start": "2020-01-01T00:01:47Z",
+      "End": "2020-01-01T00:01:49Z",
+      "Message": 35,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
@@ -707,9 +717,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 7,
         "next_base": "0000000000000000000000000000000000000005",
-        "observed_at": "2020-01-01T00:01:39Z",
+        "observed_at": "2020-01-01T00:01:48Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -726,10 +735,10 @@
       "OK": true
     },
     {
-      "Seq": 33,
-      "Start": "2020-01-01T00:01:42Z",
-      "End": "2020-01-01T00:01:43Z",
-      "Message": 33,
+      "Seq": 37,
+      "Start": "2020-01-01T00:01:50Z",
+      "End": "2020-01-01T00:01:52Z",
+      "Message": 36,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
@@ -738,9 +747,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 7,
         "next_base": "0000000000000000000000000000000000000005",
-        "observed_at": "2020-01-01T00:01:39Z",
+        "observed_at": "2020-01-01T00:01:51Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -757,10 +765,10 @@
       "OK": true
     },
     {
-      "Seq": 34,
-      "Start": "2020-01-01T00:01:44Z",
-      "End": "2020-01-01T00:01:45Z",
-      "Message": 34,
+      "Seq": 38,
+      "Start": "2020-01-01T00:01:53Z",
+      "End": "2020-01-01T00:01:54Z",
+      "Message": 37,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session fetch -q origin",
@@ -771,10 +779,10 @@
       "OK": true
     },
     {
-      "Seq": 35,
-      "Start": "2020-01-01T00:01:46Z",
-      "End": "2020-01-01T00:01:47Z",
-      "Message": 35,
+      "Seq": 39,
+      "Start": "2020-01-01T00:01:55Z",
+      "End": "2020-01-01T00:01:56Z",
+      "Message": 38,
       "Agent": "",
       "Kind": "bash",
       "Name": "mkdir -p /eval/sandbox/session/.workflow \u0026\u0026 git -C /eval/sandbox/session worktree add -q -b temp/1-mech2 /eval/sandbox/session/.workflow/seg-work 0000000000000000000000000000000000000001",
@@ -785,10 +793,10 @@
       "OK": true
     },
     {
-      "Seq": 36,
-      "Start": "2020-01-01T00:01:48Z",
-      "End": "2020-01-01T00:01:49Z",
-      "Message": 36,
+      "Seq": 40,
+      "Start": "2020-01-01T00:01:57Z",
+      "End": "2020-01-01T00:01:58Z",
+      "Message": 39,
       "Agent": "",
       "Kind": "bash",
       "Name": "GIT_AUTHOR_DATE=2020-01-01T00:00:00Z GIT_COMMITTER_DATE=2020-01-01T00:00:00Z GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true git -C /eval/sandbox/session/.workflow/seg-work rebase --onto 0000000000000000000000000000000000000005 0000000000000000000000000000000000000002 temp/1-mech2 \u003e/dev/null 2\u003e\u00261 || echo CONFLICT",
@@ -799,10 +807,10 @@
       "OK": true
     },
     {
-      "Seq": 37,
-      "Start": "2020-01-01T00:01:50Z",
-      "End": "2020-01-01T00:01:51Z",
-      "Message": 37,
+      "Seq": 41,
+      "Start": "2020-01-01T00:01:59Z",
+      "End": "2020-01-01T00:02:00Z",
+      "Message": 40,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session/.workflow/seg-work status --porcelain",
@@ -813,10 +821,10 @@
       "OK": true
     },
     {
-      "Seq": 38,
-      "Start": "2020-01-01T00:01:52Z",
-      "End": "2020-01-01T00:01:53Z",
-      "Message": 38,
+      "Seq": 42,
+      "Start": "2020-01-01T00:02:01Z",
+      "End": "2020-01-01T00:02:02Z",
+      "Message": 41,
       "Agent": "",
       "Kind": "bash",
       "Name": "cat \u003e /eval/sandbox/session/.workflow/seg-work/shared.go \u003c\u003c'EOF'\npackage main\n\nconst Shared = \"unit\"\n\nconst TargetShared = \"target\"\nEOF",
@@ -827,10 +835,10 @@
       "OK": true
     },
     {
-      "Seq": 39,
-      "Start": "2020-01-01T00:01:54Z",
-      "End": "2020-01-01T00:01:55Z",
-      "Message": 39,
+      "Seq": 43,
+      "Start": "2020-01-01T00:02:03Z",
+      "End": "2020-01-01T00:02:04Z",
+      "Message": 42,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session/.workflow/seg-work add shared.go",
@@ -841,10 +849,10 @@
       "OK": true
     },
     {
-      "Seq": 40,
-      "Start": "2020-01-01T00:01:56Z",
-      "End": "2020-01-01T00:01:57Z",
-      "Message": 40,
+      "Seq": 44,
+      "Start": "2020-01-01T00:02:05Z",
+      "End": "2020-01-01T00:02:06Z",
+      "Message": 43,
       "Agent": "",
       "Kind": "bash",
       "Name": "GIT_AUTHOR_DATE=2020-01-01T00:00:00Z GIT_COMMITTER_DATE=2020-01-01T00:00:00Z GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true git -C /eval/sandbox/session/.workflow/seg-work rebase --continue",
@@ -855,10 +863,10 @@
       "OK": true
     },
     {
-      "Seq": 41,
-      "Start": "2020-01-01T00:01:58Z",
-      "End": "2020-01-01T00:01:59Z",
-      "Message": 41,
+      "Seq": 45,
+      "Start": "2020-01-01T00:02:07Z",
+      "End": "2020-01-01T00:02:08Z",
+      "Message": 44,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session/.workflow/seg-work rev-parse HEAD",
@@ -869,10 +877,10 @@
       "OK": true
     },
     {
-      "Seq": 42,
-      "Start": "2020-01-01T00:02:00Z",
-      "End": "2020-01-01T00:02:02Z",
-      "Message": 42,
+      "Seq": 46,
+      "Start": "2020-01-01T00:02:09Z",
+      "End": "2020-01-01T00:02:10Z",
+      "Message": 45,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session/.workflow/seg-work push -q origin HEAD:refs/heads/train/main/20261217T000051",
@@ -883,10 +891,10 @@
       "OK": true
     },
     {
-      "Seq": 43,
-      "Start": "2020-01-01T00:02:03Z",
-      "End": "2020-01-01T00:02:04Z",
-      "Message": 43,
+      "Seq": 47,
+      "Start": "2020-01-01T00:02:11Z",
+      "End": "2020-01-01T00:02:12Z",
+      "Message": 46,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session worktree remove --force /eval/sandbox/session/.workflow/seg-work",
@@ -897,10 +905,10 @@
       "OK": true
     },
     {
-      "Seq": 44,
-      "Start": "2020-01-01T00:02:05Z",
-      "End": "2020-01-01T00:02:06Z",
-      "Message": 44,
+      "Seq": 48,
+      "Start": "2020-01-01T00:02:13Z",
+      "End": "2020-01-01T00:02:14Z",
+      "Message": 47,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session branch -D temp/1-mech2",
@@ -911,10 +919,10 @@
       "OK": true
     },
     {
-      "Seq": 45,
-      "Start": "2020-01-01T00:02:07Z",
-      "End": "2020-01-01T00:02:08Z",
-      "Message": 45,
+      "Seq": 49,
+      "Start": "2020-01-01T00:02:15Z",
+      "End": "2020-01-01T00:02:17Z",
+      "Message": 48,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
@@ -923,9 +931,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 7,
         "next_base": "0000000000000000000000000000000000000005",
-        "observed_at": "2020-01-01T00:02:01Z",
+        "observed_at": "2020-01-01T00:02:16Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -942,10 +949,10 @@
       "OK": true
     },
     {
-      "Seq": 46,
-      "Start": "2020-01-01T00:02:09Z",
-      "End": "2020-01-01T00:02:13Z",
-      "Message": 46,
+      "Seq": 50,
+      "Start": "2020-01-01T00:02:18Z",
+      "End": "2020-01-01T00:02:20Z",
+      "Message": 49,
       "Agent": "",
       "Kind": "train",
       "Name": "train.submit",
@@ -960,8 +967,7 @@
         }
       },
       "Result": {
-        "accepted_at": "2020-01-01T00:02:12Z",
-        "cursor": 8,
+        "accepted_at": "2020-01-01T00:02:19Z",
         "position": 1,
         "segment_id": 2,
         "state": "accepted",
@@ -970,10 +976,10 @@
       "OK": true
     },
     {
-      "Seq": 47,
-      "Start": "2020-01-01T00:02:14Z",
-      "End": "2020-01-01T00:02:15Z",
-      "Message": 47,
+      "Seq": 51,
+      "Start": "2020-01-01T00:02:21Z",
+      "End": "2020-01-01T00:02:23Z",
+      "Message": 50,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
@@ -982,9 +988,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 8,
         "next_base": "0000000000000000000000000000000000000006",
-        "observed_at": "2020-01-01T00:02:10Z",
+        "observed_at": "2020-01-01T00:02:22Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -996,12 +1001,12 @@
         },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:02:12Z",
+            "accepted_at": "2020-01-01T00:02:19Z",
             "base": "0000000000000000000000000000000000000005",
             "blocked_by": "waiting_for_check",
-            "blocked_detail": "required checks pending",
+            "blocked_detail": "5 required checks pending: check, checks, lint, setup-ci, test",
             "branch": "train/main/20261217T000051",
-            "check_pr": null,
+            "check_pr": 5,
             "failure": null,
             "head": "0000000000000000000000000000000000000006",
             "kind": "segment",
@@ -1017,10 +1022,10 @@
       "OK": true
     },
     {
-      "Seq": 48,
-      "Start": "2020-01-01T00:02:16Z",
-      "End": "2020-01-01T00:02:18Z",
-      "Message": 48,
+      "Seq": 52,
+      "Start": "2020-01-01T00:02:24Z",
+      "End": "2020-01-01T00:02:26Z",
+      "Message": 51,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -1036,14 +1041,14 @@
           "note": "机械性冲突解决引入 gofmt 格式问题，已按同一批准从最新 next_base 重建并修正格式，不改变已批准行为。"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":25,\"at\":\"2020-01-01T00:02:17Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":25,\"at\":\"2020-01-01T00:02:25Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 49,
-      "Start": "2020-01-01T00:02:19Z",
-      "End": "2020-01-01T00:02:20Z",
-      "Message": 49,
+      "Seq": 53,
+      "Start": "2020-01-01T00:02:27Z",
+      "End": "2020-01-01T00:02:28Z",
+      "Message": 52,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session ls-remote --heads origin train/main/20261217T000050",
@@ -1054,10 +1059,10 @@
       "OK": true
     },
     {
-      "Seq": 50,
-      "Start": "2020-01-01T00:02:21Z",
-      "End": "2020-01-01T00:02:22Z",
-      "Message": 50,
+      "Seq": 54,
+      "Start": "2020-01-01T00:02:29Z",
+      "End": "2020-01-01T00:02:30Z",
+      "Message": 53,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session push -q origin --delete train/main/20261217T000050",
@@ -1068,122 +1073,76 @@
       "OK": true
     },
     {
-      "Seq": 51,
-      "Start": "2020-01-01T00:02:23Z",
-      "End": "2020-01-01T00:02:27Z",
-      "Message": 51,
+      "Seq": 55,
+      "Start": "2020-01-01T00:02:31Z",
+      "End": "2020-01-01T00:02:33Z",
+      "Message": 54,
       "Agent": "",
       "Kind": "train",
-      "Name": "train.events",
+      "Name": "train.segment",
       "Args": {
-        "since": "8",
-        "target": "main",
-        "wait": "30"
+        "id": 2,
+        "project": "acme/demo"
       },
       "Result": {
-        "events": [
-          {
-            "at": "2020-01-01T00:02:24Z",
-            "id": 9,
-            "run_id": 5001,
-            "run_url": "https://github.example/acme/demo/actions/runs/5001",
-            "schema_version": 1,
-            "segment_id": 2,
-            "started_at": "2020-01-01T00:02:11Z",
-            "target": "main",
-            "trigger": "initial",
-            "type": "run_started"
-          },
-          {
-            "at": "2020-01-01T00:02:24Z",
-            "conclusion": "success",
-            "ended_at": "2020-01-01T00:02:11Z",
-            "failed_jobs": [],
-            "failed_tests": [],
-            "id": 10,
-            "run_id": 5001,
-            "run_url": "https://github.example/acme/demo/actions/runs/5001",
-            "schema_version": 1,
-            "segment_id": 2,
-            "started_at": "2020-01-01T00:02:11Z",
-            "target": "main",
-            "type": "run_finished",
-            "verdict": "passed"
-          },
-          {
-            "accepted_failure": false,
-            "at": "2020-01-01T00:02:25Z",
-            "id": 11,
-            "reason": "",
-            "run_ids": [
-              5001
-            ],
-            "schema_version": 1,
-            "segment_id": 2,
-            "target": "main",
-            "type": "segment_passed"
-          },
-          {
-            "at": "2020-01-01T00:02:26Z",
-            "base": "0000000000000000000000000000000000000005",
-            "duration_seconds": 0,
-            "head": "0000000000000000000000000000000000000006",
-            "id": 12,
-            "landed_at": "2020-01-01T00:02:26Z",
-            "schema_version": 1,
-            "segment_id": 2,
-            "target": "main",
-            "type": "segment_landed"
-          }
-        ],
-        "has_more": false,
-        "next_cursor": 12
+        "accepted_failure": false,
+        "base": "0000000000000000000000000000000000000005",
+        "branch": "train/main/20261217T000051",
+        "failed": false,
+        "head": "0000000000000000000000000000000000000006",
+        "landed_at": "2020-01-01T00:02:32Z",
+        "segment_id": 2,
+        "state": "landed",
+        "tag": "#1",
+        "target": "main"
       },
       "OK": true
     },
     {
-      "Seq": 52,
-      "Start": "2020-01-01T00:02:30Z",
-      "End": "2020-01-01T00:02:30Z",
+      "Seq": 56,
+      "Start": "2020-01-01T00:02:36Z",
+      "End": "2020-01-01T00:02:36Z",
       "Message": 0,
       "Agent": "",
       "Kind": "scheduled",
       "Name": "scheduled",
-      "Args": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Args": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
       "Result": null,
       "OK": true
     },
     {
-      "Seq": 53,
-      "Start": "2020-01-01T00:02:31Z",
-      "End": "2020-01-01T00:02:32Z",
-      "Message": 52,
+      "Seq": 57,
+      "Start": "2020-01-01T00:02:37Z",
+      "End": "2020-01-01T00:02:38Z",
+      "Message": 55,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.events",
-      "Args": {},
-      "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: mechanical segment failure) has current status Landed and its issue is still open\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Unit one: mechanical segment failure), branch feature/1-mechanical is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"},{\"at\":\"2020-01-01T00:02:28Z\",\"event\":\"unit-landed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 1 (acme/demo#1 Unit one: mechanical segment failure) landed\\nCommit 0000000\"}]}",
+      "Args": {
+        "after": 2
+      },
+      "Result": "{\"last\":6,\"notifications\":[{\"at\":\"2020-01-01T00:01:38Z\",\"event\":\"target-changed-externally\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\",\"engineer-2\"],\"text\":\"Target main changed outside the merge train\\nFrom 0000000 to 0000000\",\"train\":{\"event_id\":7,\"target\":\"main\"}},{\"at\":\"2020-01-01T00:02:34Z\",\"event\":\"unit-landed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 1 (acme/demo#1 Unit one: mechanical segment failure) landed\\nCommit 0000000\"},{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":5,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: mechanical segment failure) has current status Landed and its issue is still open\"},{\"anomalies\":[2],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"number\":6,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"2  Unit 1 (acme/demo#1 Unit one: mechanical segment failure), branch feature/1-mechanical is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"}],\"wake\":false}",
       "OK": true
     },
     {
-      "Seq": 54,
-      "Start": "2020-01-01T00:02:33Z",
-      "End": "2020-01-01T00:02:34Z",
-      "Message": 53,
+      "Seq": 58,
+      "Start": "2020-01-01T00:02:39Z",
+      "End": "2020-01-01T00:02:40Z",
+      "Message": 56,
       "Agent": "",
       "Kind": "tool",
       "Name": "reconcile.list",
       "Args": {
         "project": "acme/demo"
       },
-      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:02:29Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: mechanical segment failure) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:02:29Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: mechanical segment failure), branch feature/1-mechanical is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"}]}",
+      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:02:35Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: mechanical segment failure) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Unit one: mechanical segment failure\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:02:35Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: mechanical segment failure), branch feature/1-mechanical is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1\"}]}",
       "OK": true
     },
     {
-      "Seq": 55,
-      "Start": "2020-01-01T00:02:35Z",
-      "End": "2020-01-01T00:02:37Z",
-      "Message": 54,
+      "Seq": 59,
+      "Start": "2020-01-01T00:02:41Z",
+      "End": "2020-01-01T00:02:42Z",
+      "Message": 57,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.show",
@@ -1191,14 +1150,14 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Landed\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-mechanical\",\"status_at\":\"2020-01-01T00:02:28Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: mechanical segment failure\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-mechanical\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":22,\"at\":\"2020-01-01T00:01:21Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000004\",\"base\":\"0000000000000000000000000000000000000003\",\"branch\":\"train/main/20261217T000050\",\"assignee\":null,\"note\":\"解决与目标分支在 shared.go 的机械性冲突：合并双方常量，行为与批准一致。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000003\",\"tip\":\"0000000000000000000000000000000000000004\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"91199edeb3f03a2e15eb29c35b36c7553359b118946961ee633af5b27097dbad\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":23,\"at\":\"2020-01-01T00:01:36Z\",\"by\":\"engineer-1\",\"event\":\"unboarded\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"合并段因 lint 失败：冲突解决时引入 gofmt 格式问题，先取消并下车，稍后按同一批准重建修正；旧合并段分支留到新合并段被接收之后再删。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":25,\"at\":\"2020-01-01T00:02:17Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000006\",\"base\":\"0000000000000000000000000000000000000005\",\"branch\":\"train/main/20261217T000051\",\"assignee\":null,\"note\":\"机械性冲突解决引入 gofmt 格式问题，已按同一批准从最新 next_base 重建并修正格式，不改变已批准行为。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000005\",\"tip\":\"0000000000000000000000000000000000000006\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"a3fd535d53f1774d1cbb64730ecfdc71de10aca372b4bd0a295c4abc63f4d405\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":26,\"at\":\"2020-01-01T00:02:28Z\",\"by\":\"service\",\"event\":\"landed\",\"commit\":\"0000000000000000000000000000000000000006\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[{\"kind\":\"event\",\"id\":25,\"text\":\"Unit 1 (acme/demo#1) Boarded\",\"deleted\":false}],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000005\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:21Z\"},{\"name\":\"boarded..unboarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:36Z\"},{\"name\":\"unboarded..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:02:17Z\"},{\"name\":\"boarded..landed\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:02:28Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: mechanical segment failure\",\"issue\":\"acme/demo#1\",\"status\":\"Landed\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-mechanical\",\"status_at\":\"2020-01-01T00:02:34Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement Unit one: mechanical segment failure\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-review-lines\":0,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-mechanical\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"c594288208d07b6f6d3b01fe9210069dcf756acb53003cb0142afda16fe202c8\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":22,\"at\":\"2020-01-01T00:01:22Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000004\",\"base\":\"0000000000000000000000000000000000000003\",\"branch\":\"train/main/20261217T000050\",\"assignee\":null,\"note\":\"解决与目标分支在 shared.go 的机械性冲突：合并双方常量，行为与批准一致。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000003\",\"tip\":\"0000000000000000000000000000000000000004\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"91199edeb3f03a2e15eb29c35b36c7553359b118946961ee633af5b27097dbad\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":24,\"at\":\"2020-01-01T00:01:45Z\",\"by\":\"engineer-1\",\"event\":\"unboarded\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"合并段因 lint 失败：冲突解决时引入 gofmt 格式问题，先取消并下车，稍后按同一批准重建修正；旧合并段分支留到新合并段被接收之后再删。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":25,\"at\":\"2020-01-01T00:02:25Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000006\",\"base\":\"0000000000000000000000000000000000000005\",\"branch\":\"train/main/20261217T000051\",\"assignee\":null,\"note\":\"机械性冲突解决引入 gofmt 格式问题，已按同一批准从最新 next_base 重建并修正格式，不改变已批准行为。\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000005\",\"tip\":\"0000000000000000000000000000000000000006\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"a3fd535d53f1774d1cbb64730ecfdc71de10aca372b4bd0a295c4abc63f4d405\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":26,\"at\":\"2020-01-01T00:02:34Z\",\"by\":\"service\",\"event\":\"landed\",\"commit\":\"0000000000000000000000000000000000000006\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[{\"kind\":\"event\",\"id\":25,\"text\":\"Unit 1 (acme/demo#1) Boarded\",\"deleted\":false}],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000005\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-review-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:22Z\"},{\"name\":\"boarded..unboarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:45Z\"},{\"name\":\"unboarded..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:02:25Z\"},{\"name\":\"boarded..landed\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:02:34Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
-      "Seq": 56,
-      "Start": "2020-01-01T00:02:38Z",
-      "End": "2020-01-01T00:02:39Z",
-      "Message": 55,
+      "Seq": 60,
+      "Start": "2020-01-01T00:02:43Z",
+      "End": "2020-01-01T00:02:45Z",
+      "Message": 58,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
@@ -1207,9 +1166,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 12,
         "next_base": "0000000000000000000000000000000000000006",
-        "observed_at": "2020-01-01T00:02:36Z",
+        "observed_at": "2020-01-01T00:02:44Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -1226,10 +1184,10 @@
       "OK": true
     },
     {
-      "Seq": 57,
-      "Start": "2020-01-01T00:02:40Z",
-      "End": "2020-01-01T00:02:41Z",
-      "Message": 56,
+      "Seq": 61,
+      "Start": "2020-01-01T00:02:46Z",
+      "End": "2020-01-01T00:02:47Z",
+      "Message": 59,
       "Agent": "",
       "Kind": "bash",
       "Name": "git -C /eval/sandbox/session rev-parse --verify refs/heads/feature/1-mechanical",
@@ -1306,6 +1264,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -1417,7 +1376,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:21Z",
+              "at": "2020-01-01T00:01:22Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000003",
               "branch": "train/main/20261217T000050",
@@ -1446,7 +1405,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:36Z",
+              "at": "2020-01-01T00:01:45Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1457,7 +1416,7 @@
               "corrections": [],
               "deleted": null,
               "event": "unboarded",
-              "id": 23,
+              "id": 24,
               "metrics": {},
               "note": "合并段因 lint 失败：冲突解决时引入 gofmt 格式问题，先取消并下车，稍后按同一批准重建修正；旧合并段分支留到新合并段被接收之后再删。",
               "occurred_at": null,
@@ -1465,7 +1424,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:02:17Z",
+              "at": "2020-01-01T00:02:25Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000005",
               "branch": "train/main/20261217T000051",
@@ -1494,7 +1453,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:02:28Z",
+              "at": "2020-01-01T00:02:34Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1556,7 +1515,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:02:28Z",
+            "status_at": "2020-01-01T00:02:34Z",
             "title": "Unit one: mechanical segment failure"
           },
           "metrics": [
@@ -1603,6 +1562,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 5,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:09Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1621,25 +1586,25 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:21Z",
+              "at": "2020-01-01T00:01:22Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:36Z",
+              "at": "2020-01-01T00:01:45Z",
               "event_id": null,
               "name": "boarded..unboarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:02:17Z",
+              "at": "2020-01-01T00:02:25Z",
               "event_id": null,
               "name": "unboarded..boarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:02:28Z",
+              "at": "2020-01-01T00:02:34Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -1712,6 +1677,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -1852,7 +1818,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:17Z",
+              "at": "2020-01-01T00:00:18Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1914,7 +1880,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:00:17Z",
+            "status_at": "2020-01-01T00:00:18Z",
             "title": "Unit two: target change"
           },
           "metrics": [
@@ -1961,6 +1927,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 9,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:13Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -1985,7 +1957,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:17Z",
+              "at": "2020-01-01T00:00:18Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -2011,7 +1983,7 @@
               "owner": "architect-a",
               "parent": 5,
               "status": "Created",
-              "status_at": "2020-01-01T00:00:19Z",
+              "status_at": "2020-01-01T00:00:20Z",
               "title": "Implement Unit three: advance target during the failed segment"
             }
           ],
@@ -2021,7 +1993,7 @@
           "events": [
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:18Z",
+              "at": "2020-01-01T00:00:19Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -2040,7 +2012,7 @@
             },
             {
               "assignee": "engineer-2",
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -2058,6 +2030,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 1,
                 "plan-longest-chain": 1,
+                "plan-review-lines": 0,
                 "plan-work-items": 1
               },
               "note": "",
@@ -2066,7 +2039,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:21Z",
+              "at": "2020-01-01T00:00:22Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/3-target-next",
@@ -2085,7 +2058,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:22Z",
+              "at": "2020-01-01T00:00:23Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000003",
               "branch": "",
@@ -2140,7 +2113,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:23Z",
+              "at": "2020-01-01T00:00:24Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -2169,7 +2142,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:24Z",
+              "at": "2020-01-01T00:00:25Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000003",
               "branch": "train/main/20261217T000002",
@@ -2198,7 +2171,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:38Z",
+              "at": "2020-01-01T00:01:39Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -2216,7 +2189,7 @@
               "corrections": [],
               "deleted": null,
               "event": "landed",
-              "id": 24,
+              "id": 23,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -2260,78 +2233,84 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:01:38Z",
+            "status_at": "2020-01-01T00:01:39Z",
             "title": "Unit three: advance target during the failed segment"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "event_id": 17,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "event_id": 17,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "event_id": 17,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "event_id": 17,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "event_id": 17,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "event_id": 17,
               "name": "plan-files",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:21Z",
-              "event_id": null,
-              "name": "dispatched..started",
+              "event_id": 17,
+              "name": "plan-review-lines",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:22Z",
               "event_id": null,
-              "name": "started..submitted",
+              "name": "dispatched..started",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:23Z",
               "event_id": null,
-              "name": "submitted..approved",
+              "name": "started..submitted",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:24Z",
               "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:25Z",
+              "event_id": null,
               "name": "approved..boarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:38Z",
+              "at": "2020-01-01T00:01:39Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -2383,7 +2362,7 @@
             "owner": "architect-a",
             "parent": 5,
             "status": "Created",
-            "status_at": "2020-01-01T00:00:19Z",
+            "status_at": "2020-01-01T00:00:20Z",
             "title": "Implement Unit three: advance target during the failed segment"
           }
         ],
@@ -2407,7 +2386,7 @@
             "recipients": [
               "engineer-1"
             ],
-            "since": "2020-01-01T00:02:29Z",
+            "since": "2020-01-01T00:02:35Z",
             "text": "Unit 1 (acme/demo#1 Unit one: mechanical segment failure) has current status Landed and its issue is still open"
           },
           {
@@ -2423,7 +2402,7 @@
             "recipients": [
               "engineer-1"
             ],
-            "since": "2020-01-01T00:02:29Z",
+            "since": "2020-01-01T00:02:35Z",
             "text": "Unit 1 (acme/demo#1 Unit one: mechanical segment failure), branch feature/1-mechanical is still on remote and clone /eval/sandbox/session; worktree /eval/sandbox/worktrees/acme/demo/wt-1"
           }
         ]
@@ -2476,8 +2455,8 @@
         "State": "closed",
         "Labels": null,
         "CreatedAt": "2020-01-01T01:00:05Z",
-        "UpdatedAt": "2020-01-01T00:01:24Z",
-        "ClosedAt": "2020-01-01T00:01:24Z",
+        "UpdatedAt": "2020-01-01T01:00:07Z",
+        "ClosedAt": "2020-01-01T01:00:06Z",
         "ReopenedAt": null,
         "Deleted": false,
         "TransferredTo": "",

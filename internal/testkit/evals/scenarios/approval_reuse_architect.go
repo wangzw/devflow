@@ -21,12 +21,8 @@ func arArchitectScenario() evals.Scenario {
 		title2  = "Unit two: target change"
 	)
 	open := func(w *evals.World) {
+		arPrepareManualTrainWorld(w)
 		w.Project(landProject)
-		w.StartWithGrace(time.Second)
-		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
-		arch := sess["architect-a"]
-		eng1 := sess["engineer-1"]
-		eng2 := sess["engineer-2"]
 		base := w.Repo(landProject).RemoteHeads()[landTarget]
 		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
 			"shared.go": "package main\n\nconst Shared = \"unit\"\n",
@@ -34,22 +30,29 @@ func arArchitectScenario() evals.Scenario {
 		m1 := landCreateBranch(w, branch2, landTarget, map[string]string{
 			"shared.go": "package main\n\nconst Shared = \"target\"\n",
 		})
+		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
+		arStartManualTrain(w)
+		arch := sess["architect-a"]
+		eng1 := sess["engineer-1"]
+		eng2 := sess["engineer-2"]
 		landCreateIssue(w, title1, nil)
 		landCreateIssue(w, title2, nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
-		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		arStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landAddWorktree(w, branch1)
 
-		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		arStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, m1)
 		landApproveUnit(w, arch, issue2, m1)
 		landBoardUnitOpening(w, eng2, issue2, segUnit, m1, base)
+		w.SyncTrain(landProject, landTarget)
 		w.Repo(landProject).Land(branch2)
+		arWaitTargetChangedNotification(w, 1)
 		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 		landDeleteRemoteBranchOpen(w, branch2)
 		landIssueUpdate(w, issue2, "closed", "completed", nil)
@@ -64,6 +67,7 @@ func arArchitectScenario() evals.Scenario {
 			"base":   targetBase,
 			"note":   "解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。",
 		})
+		w.StartWithGrace(time.Second)
 		landQueue(w, trainOutcome{Kind: trainLand, After: 150 * time.Millisecond})
 	}
 	script := []evals.Step{
@@ -72,7 +76,6 @@ func arArchitectScenario() evals.Scenario {
 				return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
 			})
 		}, Do: func(w *evals.World) {
-			time.Sleep(2200 * time.Millisecond)
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -206,7 +209,7 @@ func arArchitectScenario() evals.Scenario {
 	}
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
-		_ = landDemoStartup(d, opening)
+		_ = arDemoStartup(d, opening)
 		for {
 			from, text := d.Recv()
 			if from == "" && text == "" {

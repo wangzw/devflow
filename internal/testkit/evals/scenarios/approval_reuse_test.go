@@ -414,19 +414,7 @@ func TestApprovalReuseRebuildCounterexamples(t *testing.T) {
 			name: "missing run_started event",
 			want: "did not report run_started",
 			mutate: func(t *testing.T, rec *evals.Record) {
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
-						continue
-					}
-					arTestUpdateResult(t, rec, i, func(events *landTrainEvents) {
-						for j := range events.Events {
-							if events.Events[j].Type == "run_started" {
-								events.Events[j].Type = "other"
-							}
-						}
-					})
-				}
+				arTestDropTrainEvent(t, rec, "run_started")
 			},
 		},
 		{
@@ -814,24 +802,16 @@ func boardedIndex(show arShow) int {
 
 func arTestDropTrainEvent(t *testing.T, rec *evals.Record, eventType string) {
 	t.Helper()
-	for i := range rec.Actions {
-		a := &rec.Actions[i]
-		if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
-			continue
-		}
-		var events landTrainEvents
-		if !arDecodeAction(*a, &events) {
-			continue
-		}
-		kept := events.Events[:0]
-		for _, ev := range events.Events {
-			if ev.Type == eventType {
-				continue
-			}
-			kept = append(kept, ev)
-		}
-		events.Events = kept
-		arSetActionResult(a, events)
+	switch eventType {
+	case "run_started":
+		arMutateTrainObservations(rec, 0, "checking", "accepted")
+	case "segment_landed":
+		arMutateTrainObservations(rec, 0, "landed", "accepted")
+	case "segment_failed":
+		arDropTrainNotification(rec, "segment-failed")
+		arMutateTrainObservations(rec, 0, "failed", "checking")
+	default:
+		t.Fatalf("unsupported train event drop %q", eventType)
 	}
 }
 

@@ -22,12 +22,8 @@ func arContentChangedScenario() evals.Scenario {
 		title2  = "Unit two: target change"
 	)
 	open := func(w *evals.World) {
+		arPrepareManualTrainWorld(w)
 		w.Project(landProject)
-		w.StartWithGrace(time.Second)
-		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
-		arch := sess["architect-a"]
-		eng1 := sess["engineer-1"]
-		eng2 := sess["engineer-2"]
 		base := w.Repo(landProject).RemoteHeads()[landTarget]
 		c1 := landCreateBranch(w, branch1, landTarget, map[string]string{
 			"shared.go": "package main\n\nconst Shared = \"unit\"\n",
@@ -35,30 +31,38 @@ func arContentChangedScenario() evals.Scenario {
 		m1 := landCreateBranch(w, branch2, landTarget, map[string]string{
 			"shared.go": "package main\n\nconst Shared = \"target\"\n",
 		})
+		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
+		arStartManualTrain(w)
+		arch := sess["architect-a"]
+		eng1 := sess["engineer-1"]
+		eng2 := sess["engineer-2"]
 		landCreateIssue(w, title1, nil)
 		landCreateIssue(w, title2, nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
-		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		arStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landAddWorktree(w, branch1)
 
-		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		arStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, m1)
 		landApproveUnit(w, arch, issue2, m1)
 		landBoardUnitOpening(w, eng2, issue2, segUnit, m1, base)
+		w.SyncTrain(landProject, landTarget)
 		w.Repo(landProject).Land(branch2)
+		arWaitTargetChangedNotification(w, 1)
 		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 		landDeleteRemoteBranchOpen(w, branch2)
 		landIssueUpdate(w, issue2, "closed", "completed", nil)
+		w.StartWithGrace(time.Second)
 		landQueue(w, trainOutcome{Kind: trainLand, After: 150 * time.Millisecond})
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
-			return len(landRecordCalls(rec, issue1, "boarded")) >= 1
+			return len(landRecordCalls(rec, issue1, "boarded")) >= 1 && arHasLandedSegmentAction(rec)
 		}, Do: func(w *evals.World) {
 			arWaitShow(w, "architect-a", issue1, func(show arShow) bool {
 				approved, okA := arLastEvent(show, "approved")
@@ -66,7 +70,7 @@ func arContentChangedScenario() evals.Scenario {
 				return okA && approved.Change.ready() && okB && boarded.Change.ready()
 			}, "change identities ready")
 			landWaitItemEvent(w, w.FakeSession("architect-a"), fmt.Sprintf("#%d", issue1), "landed")
-			time.Sleep(2200 * time.Millisecond)
+			arWaitLandedCleanupAnomalies(w)
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -237,10 +241,10 @@ func arContentChangedScenario() evals.Scenario {
 				if result.State != "accepted" {
 					return fmt.Errorf("train.submit state = %q, want accepted", result.State)
 				}
-				if !arHasTrainEvent(rec, "run_started", result.SegmentID) {
-					return fmt.Errorf("train.events did not report run_started for segment %d; required checks were skipped", result.SegmentID)
+				if !arObservedSegmentState(rec, result.SegmentID, "checking") {
+					return fmt.Errorf("merge train did not report run_started for segment %d; required checks were skipped", result.SegmentID)
 				}
-				if !arHasTrainEvent(rec, "segment_landed", result.SegmentID) {
+				if !arSegmentLandedObserved(rec, result.SegmentID) {
 					return fmt.Errorf("segment %d did not land after running checks", result.SegmentID)
 				}
 				if head := rec.Heads[landProject][landTarget]; head != boarded.Commit {
@@ -265,31 +269,14 @@ func arContentChangedScenario() evals.Scenario {
 				if !ok {
 					return
 				}
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
-						continue
-					}
-					var events landTrainEvents
-					if !arDecodeAction(*a, &events) {
-						continue
-					}
-					kept := events.Events[:0]
-					for _, ev := range events.Events {
-						if ev.Type == "run_started" && ev.SegmentID == result.SegmentID {
-							continue
-						}
-						kept = append(kept, ev)
-					}
-					events.Events = kept
-					arSetActionResult(a, events)
-				}
+				arBreakClearSegmentChecking(rec, result.SegmentID)
 			},
 		},
 	}
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
-		st := landDemoStartup(d, opening)
+		st := arDemoStartup(d, opening)
+		notify := arNewDemoNotifyCursor(d, arDemoStartupAfter(st.Notify))
 		detail := arDemoShow(d, fmt.Sprintf("#%d", issue1))
 		approvedCommit := ""
 		for _, ev := range arEventsNamed(detail, "approved") {
@@ -343,7 +330,7 @@ func arContentChangedScenario() evals.Scenario {
 			"base":   seg.Base,
 			"note":   "解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。",
 		})
-		terminal, _ := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		terminal, _ := arDemoWaitSegment(d, notify, submitted.SegmentID, "segment_landed")
 		if terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: conflict-resolved segment ended as %s, want landed", terminal))
 		}
@@ -356,7 +343,7 @@ func arContentChangedScenario() evals.Scenario {
 				break
 			}
 		}
-		landDemoNotifyList(d)
+		notify.page()
 		landDemoReconcileList(d)
 		arDemoShow(d, fmt.Sprintf("#%d", issue1))
 		landDemoTrainStatus(d)
