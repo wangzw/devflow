@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"testing"
 
@@ -18,13 +19,21 @@ import (
 // loader.
 func ConfigReader(t testing.TB, dsn string) config.Reader {
 	t.Helper()
+	reader, err := loadConfigReader(t.Context(), dsn)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return reader
+}
+
+func loadConfigReader(ctx context.Context, dsn string) (config.Reader, error) {
 	body, err := json.Marshal(map[string]any{
 		"db": map[string]any{
 			"sqlite": map[string]any{"dsn": dsn},
 		},
 	})
 	if err != nil {
-		t.Fatalf("dbtest: encoding SQLite configuration: %v", err)
+		return nil, fmt.Errorf("dbtest: encoding SQLite configuration: %w", err)
 	}
 	reg := core.New()
 	reg.Register(jsonformat.Module())
@@ -36,11 +45,11 @@ func ConfigReader(t testing.TB, dsn string) config.Reader {
 			config.HostIdentity{DefaultLocator: "dbtest:config"},
 		},
 	})
-	reader, err := config.Load(t.Context(), reg, nil)
+	reader, err := config.Load(ctx, reg, nil)
 	if err != nil {
-		t.Fatalf("dbtest: loading SQLite configuration: %v", err)
+		return nil, fmt.Errorf("dbtest: loading SQLite configuration: %w", err)
 	}
-	return reader
+	return reader, nil
 }
 
 type dbtestConfigSource struct{ document []byte }

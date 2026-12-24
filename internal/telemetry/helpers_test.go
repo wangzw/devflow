@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -29,11 +30,27 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
-func loadMigrationFiles(t testing.TB) map[string]string {
-	t.Helper()
+var telemetryTestDBTemplateDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "devflow-telemetry-test-db-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "telemetry tests: creating database template directory: %v\n", err)
+		os.Exit(1)
+	}
+	telemetryTestDBTemplateDir = dir
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil && code == 0 {
+		fmt.Fprintf(os.Stderr, "telemetry tests: removing database template directory: %v\n", err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func readMigrationFiles() (map[string]string, error) {
 	entries, err := os.ReadDir(filepath.Join("migrations", "sqlite"))
 	if err != nil {
-		t.Fatalf("read migration directory: %v", err)
+		return nil, fmt.Errorf("read migration directory: %w", err)
 	}
 	files := make(map[string]string, len(entries))
 	for _, entry := range entries {
@@ -42,19 +59,64 @@ func loadMigrationFiles(t testing.TB) map[string]string {
 		}
 		data, readErr := os.ReadFile(filepath.Join("migrations", "sqlite", entry.Name()))
 		if readErr != nil {
-			t.Fatalf("read migration %s: %v", entry.Name(), readErr)
+			return nil, fmt.Errorf("read migration %s: %w", entry.Name(), readErr)
 		}
 		files[entry.Name()] = string(data)
 	}
 	if len(files) == 0 {
-		t.Fatal("no migration files found")
+		return nil, fmt.Errorf("no migration files found")
+	}
+	return files, nil
+}
+
+func loadMigrationFiles(t testing.TB) map[string]string {
+	t.Helper()
+	files, err := readMigrationFiles()
+	if err != nil {
+		t.Fatal(err)
 	}
 	return files
 }
 
+func telemetryTestMigrationsModule(files map[string]string) core.Module {
+	fsys := make(fstest.MapFS, len(files))
+	for name, body := range files {
+		fsys["sqlite/"+name] = &fstest.MapFile{Data: []byte(body)}
+	}
+	return core.Module{
+		Name:      dbtest.MigrationsModule,
+		Resources: []any{speeddb.Migrations{FS: fsys}},
+	}
+}
+
+var (
+	telemetryTestDBTemplateOnce sync.Once
+	telemetryTestDBTemplate     *dbtest.Template
+	telemetryTestDBTemplateErr  error
+)
+
+func telemetryTestDB(t testing.TB) *dbtest.Template {
+	t.Helper()
+	telemetryTestDBTemplateOnce.Do(func() {
+		files, err := readMigrationFiles()
+		if err != nil {
+			telemetryTestDBTemplateErr = err
+			return
+		}
+		telemetryTestDBTemplate, telemetryTestDBTemplateErr = dbtest.NewTemplate(
+			telemetryTestDBTemplateDir,
+			telemetryTestMigrationsModule(files),
+		)
+	})
+	if telemetryTestDBTemplateErr != nil {
+		t.Fatalf("prepare telemetry test database template: %v", telemetryTestDBTemplateErr)
+	}
+	return telemetryTestDBTemplate
+}
+
 func openTelemetryTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	return dbtest.Open(t, dbtest.Migrations(t, loadMigrationFiles(t)))
+	return telemetryTestDB(t).Open(t, telemetryTestMigrationsModule(loadMigrationFiles(t)))
 }
 
 func openTelemetryTestDBWithFault(t *testing.T) (*gorm.DB, *dbtest.WriteFault) {
@@ -64,7 +126,7 @@ func openTelemetryTestDBWithFault(t *testing.T) (*gorm.DB, *dbtest.WriteFault) {
 		Name:      "test-telemetry-fault",
 		Resources: []any{fault.Plugin()},
 	}
-	return dbtest.Open(t, dbtest.Migrations(t, loadMigrationFiles(t)), module), fault
+	return telemetryTestDB(t).Open(t, telemetryTestMigrationsModule(loadMigrationFiles(t)), module), fault
 }
 
 func openTelemetryLedgerTestDB(t *testing.T) *gorm.DB {

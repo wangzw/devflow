@@ -430,6 +430,46 @@ func TestOpenParallelTestsAreIsolated(t *testing.T) {
 	}
 }
 
+// TestTemplateOpenCopiesMigratedDatabasePerTest checks that each Template.Open call gets an isolated copy of the migrated template with the requested plugins installed and the template's migration records recognized.
+func TestTemplateOpenCopiesMigratedDatabasePerTest(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"0001_items.sql": "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL);",
+	}
+	template, err := dbtest.NewTemplate(t.TempDir(), dbtest.Migrations(t, files))
+	if err != nil {
+		t.Fatalf("NewTemplate: %v", err)
+	}
+	plugin := &countingPlugin{}
+	pluginModule := core.Module{
+		Name:      "test-template-plugin",
+		Resources: []any{db.Plugin{Plugin: plugin}},
+	}
+	first := template.Open(t, dbtest.Migrations(t, files), pluginModule)
+	if !plugin.installed.Load() {
+		t.Fatal("declared plugin was not installed on the template copy")
+	}
+	second := template.Open(t, dbtest.Migrations(t, files))
+	if err := first.Exec("INSERT INTO items (label) VALUES (?)", "first").Error; err != nil {
+		t.Fatalf("insert item: %v", err)
+	}
+	var count int
+	if err := second.Raw("SELECT count(*) FROM items").Scan(&count).Error; err != nil {
+		t.Fatalf("count items in second copy: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("second template copy sees %d items, want 0", count)
+	}
+	var records int
+	if err := second.Raw("SELECT count(*) FROM db_migrations").Scan(&records).Error; err != nil {
+		t.Fatalf("count migrations in second copy: %v", err)
+	}
+	if records != 1 {
+		t.Fatalf("second template copy has %d migration records, want 1", records)
+	}
+}
+
 // TestOpenClosesHandleOnCleanup checks that the returned handle works until test cleanup runs and is closed afterwards.
 func TestOpenClosesHandleOnCleanup(t *testing.T) {
 	t.Parallel()
