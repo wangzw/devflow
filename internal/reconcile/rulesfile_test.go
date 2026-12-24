@@ -159,6 +159,7 @@ var advisoriesTable = []rules.Advisory{
 	{Check: rules.AdvisoryParallelism, MinReady: 4, MaxActive: 1, MinAge: time.Hour},
 	{Check: rules.AdvisorySharedPrerequisite, MinWaiters: 3, MinAge: 30 * time.Minute},
 	{Check: rules.AdvisoryTaskCloseout, MinWaiters: 2, MinAge: time.Hour},
+	{Check: rules.AdvisoryDependencyChain, MaxUnits: 3},
 }
 
 type rulesCheck struct {
@@ -878,7 +879,8 @@ func TestRulesFileContentRejectsInvalidAdvisories(t *testing.T) {
 	parallelLine := "  - {check: parallelism, min-ready: 4, max-active: 1, min-age: 1h}"
 	sharedLine := "  - {check: shared-prerequisite, min-waiters: 3, min-age: 30m}"
 	taskLine := "  - {check: task-closeout, min-waiters: 2, min-age: 1h}"
-	for _, line := range []string{parallelLine, sharedLine, taskLine} {
+	dependencyChainLine := "  - {check: dependency-chain, max-units: 3}"
+	for _, line := range []string{parallelLine, sharedLine, taskLine, dependencyChainLine} {
 		if !strings.Contains(base, line) {
 			t.Fatalf("%s has unexpected advisory rule %q", rulesFilePath, line)
 		}
@@ -1366,6 +1368,9 @@ func checkAdvisoriesTable(r *rules.Rules) []string {
 		if got.MinWaiters != want.MinWaiters {
 			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-waiters %d, want %d", want.Check, got.MinWaiters, want.MinWaiters))
 		}
+		if got.MaxUnits != want.MaxUnits {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has max-units %d, want %d", want.Check, got.MaxUnits, want.MaxUnits))
+		}
 		if got.MinAge != want.MinAge {
 			problems = append(problems, fmt.Sprintf("REQ-workflow-062 advisory check=%s has min-age %s, want %s", want.Check, got.MinAge, want.MinAge))
 		}
@@ -1408,7 +1413,7 @@ func checkNoUnaccountedRules(r *rules.Rules) []string {
 	}
 	for _, a := range r.Advisories {
 		if !accountedAdvisory(a) {
-			problems = append(problems, fmt.Sprintf("advisories rule check=%s min-ready=%d max-active=%d min-waiters=%d min-age=%s is not required", a.Check, a.MinReady, a.MaxActive, a.MinWaiters, a.MinAge))
+			problems = append(problems, fmt.Sprintf("advisories rule check=%s min-ready=%d max-active=%d min-waiters=%d max-units=%d min-age=%s is not required", a.Check, a.MinReady, a.MaxActive, a.MinWaiters, a.MaxUnits, a.MinAge))
 		}
 	}
 	return problems
