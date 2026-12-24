@@ -1407,6 +1407,7 @@ func TestRenderLocalTimes(t *testing.T) {
 			"last_recorded":   "2026-12-17T09:55:00+08:00",
 			"registered_at":   "2026-12-16T09:00:00+08:00",
 			"last_queried_at": "2026-12-17T09:50:00+08:00", "wake": "peers",
+			"unread": 2, "oldest_unread_at": "2026-12-17T09:45:00+08:00", "oldest_unoffered_at": nil,
 		}},
 	}
 	renderValue(t, ctx, data, "example/app")

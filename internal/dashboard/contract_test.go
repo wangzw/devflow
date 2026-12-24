@@ -94,6 +94,7 @@ func TestContractPageSamples(t *testing.T) {
 					t.Errorf("%s: session %q wake = %q, want peers, ineffective or none", path, session.Name, session.Wake)
 				}
 			}
+			contractCheckSessionReadStateKeys(t, path, data)
 			if got.ShelvedChanges == nil {
 				t.Errorf("%s: shelved_changes is null, want an array", path)
 			}
@@ -487,6 +488,23 @@ func contractCheckDecisions(t *testing.T, path string, decisions []decisionEntry
 				t.Errorf("%s: decision %d dismiss_anomaly_ids %v are not strictly ascending",
 					path, decision.ID, decision.DismissAnomalyIDs)
 				break
+			}
+		}
+	}
+}
+
+func contractCheckSessionReadStateKeys(t *testing.T, path string, data []byte) {
+	t.Helper()
+	var raw struct {
+		Sessions []map[string]json.RawMessage `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("%s: decoding raw sessions: %v", path, err)
+	}
+	for i, session := range raw.Sessions {
+		for _, key := range []string{"unread", "oldest_unread_at", "oldest_unoffered_at"} {
+			if _, ok := session[key]; !ok {
+				t.Errorf("%s: session %d missing required key %q", path, i, key)
 			}
 		}
 	}
