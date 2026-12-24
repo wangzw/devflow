@@ -466,10 +466,19 @@ func TestFixedLimitsState(t *testing.T) {
 		}
 		requireRecipients(t, initial.Recipients, ownerName)
 		notes, cursor := limitsStateFetchAnomalies(t, owner, 0)
-		if len(notes) != 1 || !containsID(notes[0].Anomalies, initial.ID) {
+		if len(notes) != 2 {
+			t.Fatalf("owner anomaly notices after first submission = %+v, want submitted over-limit and size-drift", notes)
+		}
+		sawInitial := false
+		for _, note := range notes {
+			if containsID(note.Anomalies, initial.ID) {
+				sawInitial = true
+			}
+			requireRecipients(t, note.Recipients, ownerName)
+		}
+		if !sawInitial {
 			t.Fatalf("owner anomaly notices after first submission = %+v, want one with %d", notes, initial.ID)
 		}
-		requireRecipients(t, notes[0].Recipients, ownerName)
 
 		u.To(ledger.EventReturned)
 		secondCommit := repo.Commit(repo.Path(), map[string]string{"second.go": limitsStateCode(3500)})

@@ -217,10 +217,22 @@ func TestFixedLimitsPlanChanges(t *testing.T) {
 		}
 		requireRecipients(t, submitted.Recipients, ownerName)
 		notes = ownerMail.anomalies(t, h)
-		if len(notes) != 1 || !containsID(notes[0].Anomalies, submitted.ID) || containsID(notes[0].Anomalies, first.ID) {
-			t.Fatalf("owner anomaly notices after submission = %+v, want one with %d only", notes, submitted.ID)
+		if len(notes) != 2 {
+			t.Fatalf("owner anomaly notices after submission = %+v, want submitted over-limit and size-drift", notes)
 		}
-		requireRecipients(t, notes[0].Recipients, ownerName)
+		sawSubmitted := false
+		for _, note := range notes {
+			if containsID(note.Anomalies, first.ID) {
+				t.Fatalf("owner anomaly notices after submission = %+v, want no notice for dismissed %d", notes, first.ID)
+			}
+			if containsID(note.Anomalies, submitted.ID) {
+				sawSubmitted = true
+			}
+			requireRecipients(t, note.Recipients, ownerName)
+		}
+		if !sawSubmitted {
+			t.Fatalf("owner anomaly notices after submission = %+v, want one with %d", notes, submitted.ID)
+		}
 
 		h.Elapse(5 * time.Minute)
 		after := limitsPlanOverLimits(listAnomalies(t, owner, p), u.ID)
