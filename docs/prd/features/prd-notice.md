@@ -76,7 +76,7 @@
 
 - **验收**：用户和 engineer-1 先后在单元的 issue 上写评论，architect-a 各收到一条通知。
 - **状态**：已实现
-- **端到端测试**：未实现
+- **端到端测试**：`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyExternalCommentsHistory`、`TestNotifyIssueCommentsBeforeShelving`
 
 ### REQ-notice-009
 
@@ -92,7 +92,7 @@
 
 - **验收**：项目的条目分属 architect-a 和 architect-b，最后一个单元落地后 CI 失败，两个会话各收到一条，内容写明提交和失败的检查；恢复时同样各收到一条。同时有部署在等人审批的，失败照样立即通知；恢复之后重跑又失败的，再通知一次。
 - **状态**：已实现
-- **端到端测试**：未实现
+- **端到端测试**：`internal/testkit/scenarios/notices/ci_history_test.go` `TestNotifyTargetCIHistoryRerun`、`TestNotifyTargetCIHistoryWriteFaultRollsBack`、`internal/testkit/scenarios/notices/ci_test.go` `TestNotifyTargetCIFailureWithWaitingDeployment`、`internal/testkit/scenarios/notices/outage_test.go` `TestNotifyOutageCIRecovery`、`TestNotifyOutageFailureAndRecoveryNoNotice`
 
 ### REQ-notice-011
 
@@ -339,48 +339,48 @@ issue 被关闭或重开，系统不得作为通知发出。
 会话读取异常的通知时，系统必须标出其中此刻已经不再开着的异常，包括已经消失的和已经说明原因的，通知原有的内容不得改变。
 
 - **验收**：一条通知包含异常 31 和 32，31 已经消失、32 仍开着，读取结果标出 31，内容和名单与产生时相同；32 说明了原因之后再读，两条都标出。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l2/notices/notices_test.go` `TestNoticeDeliveryFields`、`internal/notify/anomaly_test.go` `TestClosedAnomaliesChangesBetweenReads`、`TestClosedAnomaliesMappingAndDedupe`、`internal/reconcile/closed_test.go` `TestClosedReturnsClosedIDs`、`TestClosedSeesLaterClosure`、`internal/host/latebind_test.go` `TestHostAnomalyStatesBinding`
 
 ### REQ-notice-049
 
 一件事处理成通知反复失败时，系统必须继续为之后发生的事产生通知，不得被它挡住。
 
 - **验收**：注入一个故障，使单元 12 落地这件事每次处理都失败；之后单元 13 落地，它的 assignee 照常收到通知。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingDelayedAndAnomaly`、`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyIssueCommentsBeforeShelving`
 
 ### REQ-notice-050
 
 因反复失败而被[搁置](../../glossary.md)的事，系统必须定期并在每次服务启动时再处理一次，处理成功之后照常通知它的接收者。合并列车关闭期间，系统不得再处理来自合并列车的搁置的事，合并列车重新启用之后必须照常再处理。
 
 - **验收**：单元 12 落地这件事持续处理失败、搁置之后，去掉故障并重启服务，engineer-1 收到单元 12 落地的通知。合并段 31 检查失败这件事被搁置之后，关闭合并列车并去掉故障、重启服务，没有会话收到这条通知，它仍是搁置的；重新启用合并列车并重启服务之后，engineer-1 收到这条通知。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingTransitionsAndFaults`、`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyIssueCommentsBeforeShelving`、`internal/host/l3/upgrade_external_shelving_test.go` `TestRestartNotificationShelvingProjectZeroAndTrainDisabled`、`internal/notify/processor_test.go` `TestModuleShelvingStartupHourlyIdleAndStop`；`TestRestartNotificationShelvingProjectZeroAndTrainDisabled` 用预置来源为 `train` 的搁置行验证合并列车关闭期间不重试，自然 train 事件路径归 N3
 
 ### REQ-notice-051
 
 一件事被搁置之后重新处理成功而产生的通知，系统必须在通知里标明它是延后产生的，它说的事可能已经过时。
 
 - **验收**：单元 12 落地这件事被搁置，去掉故障之后重新处理成功，engineer-1 收到的单元 12 落地的通知标明延后产生；单元 13 落地这件事照常处理，它的通知没有这个标明。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingDelayedAndAnomaly`、`TestNotifyShelvingTransitionsAndFaults`、`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyIssueCommentsBeforeShelving`、`internal/testkit/l2/notices/notices_test.go` `TestNoticeDeliveryFields`、`internal/notify/page_test.go` `TestDelayedFieldProjection`
 
 ### REQ-notice-052
 
 系统处理到条目带上一个 issue 这件事时，这个 issue 上已经处理过、因为条目还没有登记而没有逐条通知的评论，必须汇总成一条通知发给条目的 owner，写明条数和最近一条的时间；之后才处理的评论必须逐条通知，不得计入汇总。每条评论必须计入汇总或者逐条通知，不得两种都没有。issue 从条目上去掉又写回来，或者换到另一个条目时，已经逐条通知或汇总过的评论不得再计入汇总，只有一种例外：一条评论的处理被搁置期间，这个 issue 上排在它之后、已经逐条通知或汇总过的评论，可以在之后的一次汇总里再计入。服务升级之前已经处理过的评论，升级之后不得计入汇总；其中处理时条目还没有带上这个 issue 的，可以两种都没有。
 
 - **验收**：系统已经读到 issue 上的三条评论之后，architect-a 登记对应的单元，收到一条通知，写明 3 条和最近一条的时间；通知没有积压时，一条在登记之前写下、系统在登记之后才读到的评论，architect-a 收到逐条的新评论通知，汇总里没有它；之后的新评论同样逐条通知；把 issue 从单元上去掉再写回来，没有再收到这些评论的汇总。单元带着 issue 时，一条新评论的处理被搁置，期间 issue 从单元上去掉，这条评论随后重新处理成功，没有逐条通知；把 issue 再写回单元，architect-a 收到的汇总计入了这条评论。服务升级之前，issue `example/app#41` 上的两条评论在单元带着它时已经逐条通知，之后 #41 从单元上去掉；issue `example/app#42` 上有一条评论，当时没有条目带着它。升级之后把 #41 写回单元、登记一个带着 #42 的单元，architect-a 没有收到这三条评论的汇总，#41 的两条评论也没有再逐条通知；升级之后才写下的评论照常逐条通知。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyExternalCommentsHistory`、`TestNotifyIssueCommentsBeforeShelving`、`internal/testkit/l2/notices/notices_test.go` `TestNoticeDeliveryFields`、`internal/host/l3/upgrade_external_shelving_test.go` `TestUpgradeExternalHistoryOfflineMigrate`、`internal/notify/migrate_test.go` `TestNotifyMigrateBackfillsIssueMarksAndKeepsExisting`、`TestNotifyMigrateSQLOnlyKeepsMarkerThenBackfills`
 
 ### REQ-notice-053
 
 目标分支的 CI 失败之后在服务两次读取之间重跑通过，系统必须先通知失败，再通知恢复。REQ-notice-010 所说的服务读不到的几种 CI 结果除外。
 
 - **验收**：目标分支的一次 CI 失败，在服务下一次读取 CI 之前重跑通过；服务读取之后，项目条目的 owner 先后收到失败和恢复两条通知。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/ci_history_test.go` `TestNotifyTargetCIHistoryRerun`、`TestNotifyTargetCIHistoryWriteFaultRollsBack`、`internal/testkit/scenarios/notices/outage_test.go` `TestNotifyOutageFailureAndRecoveryNoNotice`、`internal/external/ci_fold_test.go` `TestCIHistoryFoldRerunFailThenPass`
 
 ### REQ-notice-054
 
@@ -411,8 +411,8 @@ issue 被关闭或重开，系统不得作为通知发出。
 一件事被搁置之后重新处理成功而产生的通知，编号必须大于在它之前已经产生的全部通知，会话带着之前收到的编号查询时不得跳过它。
 
 - **验收**：单元 12 落地这件事被搁置，期间单元 13 落地，engineer-1 收到这条通知；之后单元 12 落地这件事重新处理成功，engineer-1 带上单元 13 落地那条通知的编号查询，收到单元 12 落地的通知，它的编号大于单元 13 落地的通知。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingDelayedAndAnomaly`、`TestNotifyShelvingTransitionsAndFaults`、`internal/testkit/l2/notices/notices_test.go` `TestNoticeDeliveryFields`
 
 ### REQ-notice-059
 
