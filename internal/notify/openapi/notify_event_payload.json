@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "notifyItem": {
+      "properties": {
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "issue": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "notifyTrainMetadata": {
+      "properties": {
+        "event_id": {
+          "description": "Train event id",
+          "format": "int64",
+          "type": "integer"
+        },
+        "segment_id": {
+          "description": "Merge segment id; omitted for target-level notifications",
+          "format": "int64",
+          "type": "integer"
+        },
+        "target": {
+          "description": "Train target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "event_id"
+      ],
+      "type": "object"
+    }
+  },
+  "properties": {
+    "anomalies": {
+      "items": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "closed_anomalies": {
+      "items": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "delayed": {
+      "type": "boolean"
+    },
+    "details_omitted": {
+      "type": "boolean"
+    },
+    "event": {
+      "type": "string"
+    },
+    "item": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/notifyItem"
+        }
+      ]
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "project": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "recipients": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": "string"
+    },
+    "train": {
+      "$ref": "#/$defs/notifyTrainMetadata"
+    }
+  },
+  "type": "object"
+}
