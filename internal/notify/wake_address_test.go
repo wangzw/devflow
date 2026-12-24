@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -615,7 +616,7 @@ func TestWakeUnboundRereport(t *testing.T) {
 // listed this minute, and report_peers_address is only true when invalid and
 // registered.
 func TestWakeQueryRecovery(t *testing.T) {
-	t.Run("changed address clears old invalid without listing", func(t *testing.T) {
+	t.Run("changed address clears session invalid without listing", func(t *testing.T) {
 		env := newWakeAddressEnv(t)
 		env.sess.setAddress(1, "old")
 		env.peer.SetMembers()
@@ -631,8 +632,8 @@ func TestWakeQueryRecovery(t *testing.T) {
 		if check.SavedAddress != "new" || check.Invalid || check.List {
 			t.Fatalf("check = %+v, want saved new, not invalid, no list", check)
 		}
-		if env.addr.invalid["old"] || env.addr.seen["old"] {
-			t.Fatal("changed address did not clear old address state")
+		if !env.addr.invalid["old"] {
+			t.Fatal("changed address cleared address-level invalid state")
 		}
 		if _, ok := env.addr.sessionInvalid[1]; ok {
 			t.Fatal("changed address left old session invalid record")
@@ -652,6 +653,51 @@ func TestWakeQueryRecovery(t *testing.T) {
 		}
 		if got := env.peer.MembersCalls(); got != calls {
 			t.Fatalf("Members calls = %d, want %d", got, calls)
+		}
+	})
+
+	t.Run("shared invalid address stays invalid for other session", func(t *testing.T) {
+		env := newWakeAddressEnv(t)
+		env.sess.setAddress(1, "shared")
+		env.sess.setAddress(2, "shared")
+		env.peer.SetMembers("shared")
+		if err := env.addr.listAfterRegistration(t.Context()); err != nil {
+			t.Fatalf("list present: %v", err)
+		}
+		env.peer.SetMembers()
+		if err := env.addr.listAfterRegistration(t.Context()); err != nil {
+			t.Fatalf("list absent: %v", err)
+		}
+		if env.addr.addressValid(2, "shared") || !env.addr.addressInvalid(2, "shared") {
+			t.Fatal("setup did not invalidate shared address")
+		}
+
+		env.sess.setAddress(1, "changed")
+		check := env.checkQuery(t, 1)
+		if check.SavedAddress != "changed" || check.Invalid || check.List {
+			t.Fatalf("session 1 check = %+v, want changed, not invalid, no list", check)
+		}
+		if _, ok := env.addr.sessionInvalid[1]; ok {
+			t.Fatal("changed session left session invalid record")
+		}
+		if env.addr.sessionInvalid[2] != "shared" {
+			t.Fatalf("session 2 invalid address = %q, want shared", env.addr.sessionInvalid[2])
+		}
+		if !env.addr.invalid["shared"] || !env.addr.seen["shared"] {
+			t.Fatal("changing one session cleared shared address state")
+		}
+		if env.addr.addressValid(2, "shared") || !env.addr.reportPeersAddress(2, "shared") {
+			t.Fatal("session 2 sharing invalid address became valid")
+		}
+		if !env.addr.addressValid(1, "changed") || env.addr.reportPeersAddress(1, "changed") {
+			t.Fatal("new address inherited invalid state")
+		}
+		env.clk.Advance(time.Minute)
+		if !env.addr.listBeforeSend(t.Context()) {
+			t.Fatal("restricted listing was skipped after a minute")
+		}
+		if !env.addr.invalid["shared"] || !env.addr.seen["shared"] {
+			t.Fatal("later listing dropped shared address state")
 		}
 	})
 
@@ -790,6 +836,61 @@ func TestWakeQueryRecovery(t *testing.T) {
 		if got := env.peer.MembersCalls(); got != 2 {
 			t.Fatalf("Members calls after minute = %d, want 2", got)
 		}
+	})
+
+	t.Run("listing and re-report errors hide address and message text", func(t *testing.T) {
+		const secret = "secret@broker#1"
+		const body = "private notification message"
+		env := newWakeAddressEnv(t)
+		env.sess.setAddress(1, "bound@broker")
+		env.peer.SetMembersErr(fmt.Errorf("members for %s: %s", secret, body))
+		if err := env.addr.listAfterRegistration(t.Context()); err == nil {
+			t.Fatal("members error = nil, want error")
+		}
+		if !strings.Contains(env.logs.String(), "notify: peers topic listing failed") {
+			t.Fatalf("logs missing listing failure: %s", env.logs.String())
+		}
+		requireLogsHide(t, env.logs, secret, body)
+
+		sendEnv := newWakeAddressEnv(t)
+		sendEnv.sess.setAddress(1, "bound@broker")
+		sendEnv.peer.SetMembers(secret)
+		sendEnv.peer.FailSend(secret, fmt.Errorf("send %s text %s failed", secret, body))
+		if err := sendEnv.addr.listAfterRegistration(t.Context()); err != nil {
+			t.Fatalf("listAfterRegistration: %v", err)
+		}
+		if !strings.Contains(sendEnv.logs.String(), "notify: peers re-report send failed") {
+			t.Fatalf("logs missing re-report failure: %s", sendEnv.logs.String())
+		}
+		requireLogsHide(t, sendEnv.logs, secret, body, wakeRereportMessage)
+
+		snapshotEnv := newWakeAddressEnv(t)
+		snapshotEnv.sess.setPeersAddressesErr(fmt.Errorf("addresses included %s %s", secret, body))
+		if err := snapshotEnv.addr.listAfterRegistration(t.Context()); err == nil {
+			t.Fatal("snapshot error = nil, want error")
+		}
+		if !strings.Contains(snapshotEnv.logs.String(), "notify: peers topic snapshot failed") {
+			t.Fatalf("logs missing snapshot failure: %s", snapshotEnv.logs.String())
+		}
+		requireLogsHide(t, snapshotEnv.logs, secret, body)
+
+		boundEnv := newWakeAddressEnv(t)
+		boundEnv.sess.setAddress(1, "bound@broker")
+		boundEnv.peer.SetMembers("bound@broker")
+		calls := 0
+		boundEnv.sess.setPeersAddressesHook(func(*gorm.DB) {
+			calls++
+			if calls == 1 {
+				boundEnv.sess.setPeersAddressesErr(fmt.Errorf("bound addresses %s %s", secret, body))
+			}
+		})
+		if err := boundEnv.addr.listAfterRegistration(t.Context()); err == nil {
+			t.Fatal("bound addresses error = nil, want error")
+		}
+		if !strings.Contains(boundEnv.logs.String(), "notify: peers topic bound addresses failed") {
+			t.Fatalf("logs missing bound addresses failure: %s", boundEnv.logs.String())
+		}
+		requireLogsHide(t, boundEnv.logs, secret, body)
 	})
 
 	t.Run("empty address and unknown session", func(t *testing.T) {

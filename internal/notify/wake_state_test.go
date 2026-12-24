@@ -3,10 +3,12 @@ package notify
 import (
 	"bytes"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
@@ -210,6 +212,47 @@ func TestWakeIneffective(t *testing.T) {
 		}
 	})
 
+	t.Run("expired timeout materializes on new success without read", func(t *testing.T) {
+		env := newWakeStateEnv(t)
+		env.state.recordSuccess(1, 61)
+		env.clk.Advance(6 * time.Minute)
+		env.state.recordSuccess(1, 62)
+		if !wakeIneffectiveState(env.state, 1) {
+			t.Fatal("new success after expired timeout did not materialize ineffective state")
+		}
+		if got := env.status(1, "addr-1"); got != WakeIneffective {
+			t.Fatalf("status after new success = %q, want %q", got, WakeIneffective)
+		}
+		if got := env.ineffectiveLogs(); got != 1 {
+			t.Fatalf("ineffective logs = %d, want 1", got)
+		}
+		if env.state.confirmWake(1, 61) {
+			t.Fatal("expired number 61 confirmed after new success")
+		}
+		if !env.state.confirmWake(1, 62) {
+			t.Fatal("confirmWake(62) = false, want true within five minutes")
+		}
+		if got := env.status(1, "addr-1"); got != WakePeers {
+			t.Fatalf("status after confirmation = %q, want %q", got, WakePeers)
+		}
+	})
+
+	t.Run("expiry materializes while address is invalid", func(t *testing.T) {
+		env := newWakeStateEnv(t)
+		env.state.recordSuccess(1, 61)
+		env.mod.wakeAddresses().markAddressInvalid(1, "old-addr")
+		env.clk.Advance(6 * time.Minute)
+		if got := env.status(1, "old-addr"); got != WakeNone {
+			t.Fatalf("invalid address status = %q, want %q", got, WakeNone)
+		}
+		if got := env.ineffectiveLogs(); got != 1 {
+			t.Fatalf("ineffective logs = %d, want 1", got)
+		}
+		if got := env.status(1, "new-addr"); got != WakeIneffective {
+			t.Fatalf("status after address change = %q, want %q", got, WakeIneffective)
+		}
+	})
+
 	t.Run("send error marks ineffective immediately once", func(t *testing.T) {
 		env := newWakeStateEnv(t)
 		env.state.recordSuccess(1, 61)
@@ -408,6 +451,73 @@ func TestWakeStatus(t *testing.T) {
 		}
 		wg.Wait()
 	})
+}
+
+func wakeIneffectiveState(state *wakeState, sid session.SessionID) bool {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	entry, ok := state.sessions[sid]
+	return ok && entry.ineffective
+}
+
+// TestWakeStateIsPerModuleAndReleasable checks wake state belongs to each
+// module instance, starts fresh after rebuild, and is collectable with it.
+func TestWakeStateIsPerModuleAndReleasable(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	newStateModule := func() *module {
+		return &module{clock: clk, logger: slog.Default()}
+	}
+	first := newStateModule()
+	firstState := first.wakeState()
+	firstState.recordSuccess(1, 61)
+	firstState.markIneffective(1, "send")
+
+	second := newStateModule()
+	secondState := second.wakeState()
+	if secondState == firstState {
+		t.Fatal("two modules share one wake state")
+	}
+	if got := secondState.lastSuccessNumber(1); got != 0 {
+		t.Fatalf("second module last success = %d, want 0", got)
+	}
+	if secondState.confirmWake(1, 61) {
+		t.Fatal("second module confirmed first module's wake")
+	}
+
+	weakFirst := weak.Make(first)
+	first = nil
+	firstState = nil
+	for range 20 {
+		runtime.GC()
+		runtime.Gosched()
+		if weakFirst.Value() == nil {
+			return
+		}
+	}
+	t.Fatal("stopped module retained by wake state")
+}
+
+// TestWakeStateResetsAfterStopAndRebuild checks a rebuilt module gets fresh
+// wake state after the previous module stopped.
+func TestWakeStateResetsAfterStopAndRebuild(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	peer := newFakePeers(clk)
+	first, _ := newWakeModule(t, clk, peer)
+	first.wakeState().recordSuccess(1, 61)
+	first.wakeState().markIneffective(1, "send")
+	first.Start(t.Context())
+	first.Stop()
+
+	rebuilt, _ := newWakeModule(t, clk, peer)
+	if rebuilt.wakeState() == first.wakeState() {
+		t.Fatal("rebuilt module reused stopped module wake state")
+	}
+	if got := rebuilt.wakeState().lastSuccessNumber(1); got != 0 {
+		t.Fatalf("rebuilt module last success = %d, want 0", got)
+	}
+	if rebuilt.wakeState().confirmWake(1, 61) {
+		t.Fatal("rebuilt module confirmed old wake")
+	}
 }
 
 func newWakeReadStateFixture(t *testing.T) (*readStateFixture, *testclock.Clock, *fakePeers, *bytes.Buffer) {

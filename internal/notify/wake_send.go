@@ -15,11 +15,13 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 )
 
-const wakeCoalesceWindow = 15 * time.Second
+const (
+	wakeCoalesceWindow = 15 * time.Second
+	// Ignoring small movements stops a real-clock read from re-arming forever.
+	wakeRearmMovement = time.Millisecond
+	wakeMaxRearms     = 3
+)
 
-// wakeMessage is the exact peers message that wakes a session for the
-// notifications up to number. It carries no notification content or session
-// name.
 func wakeMessage(number int64) string {
 	return fmt.Sprintf("New notifications up to %d. Call notify.events with woken=%d.", number, number)
 }
@@ -29,11 +31,6 @@ type wakeSendTarget struct {
 	Number  int64
 }
 
-// handleSignals is the executor's send-stage entry point for per-session
-// notification maxima. A session with no recent successful wake is attempted
-// immediately; a session whose last successful wake is less than fifteen
-// seconds old coalesces the signal until lastSuccess+15s, keeping the maximum
-// number seen during the window.
 func (e *wakeExecutor) handleSignals(ctx context.Context, signals map[session.SessionID]int64) {
 	if e == nil || e.m == nil || e.m.peers == nil || len(signals) == 0 {
 		return
@@ -78,9 +75,6 @@ func (e *wakeExecutor) handleSignals(ctx context.Context, signals map[session.Se
 	}
 }
 
-// processDuePending attempts the coalesced sends whose deadlines have been
-// reached at the current clock time. A pending entry is ended whether or not
-// the send attempt passes its pre-send checks or succeeds.
 func (e *wakeExecutor) processDuePending(ctx context.Context) {
 	if e == nil || e.m == nil || e.m.peers == nil {
 		return
@@ -97,8 +91,6 @@ func (e *wakeExecutor) processDuePending(ctx context.Context) {
 	}
 }
 
-// scheduleWakeTimer wakes the serial executor once at deadline using the
-// injected clock. The waiting goroutine ends on Stop when ctx is canceled.
 func (e *wakeExecutor) scheduleWakeTimer(ctx context.Context, deadline time.Time) {
 	if e == nil || e.clk == nil || ctx == nil {
 		return
@@ -113,6 +105,7 @@ func (e *wakeExecutor) scheduleWakeTimer(ctx context.Context, deadline time.Time
 
 	go func() {
 		defer e.timerWG.Done()
+		rearms := 0
 		for {
 			if ctx.Err() != nil {
 				return
@@ -128,9 +121,8 @@ func (e *wakeExecutor) scheduleWakeTimer(ctx context.Context, deadline time.Time
 				e.loop.Wake()
 				return
 			}
-			// A manual clock may advance between Now and After; arming again
-			// from the new time keeps the wake aligned with the deadline.
-			if !afterNow.Equal(now) {
+			if wakeAbsDuration(afterNow.Sub(now)) >= wakeRearmMovement && rearms < wakeMaxRearms {
+				rearms++
 				continue
 			}
 			select {
@@ -140,6 +132,13 @@ func (e *wakeExecutor) scheduleWakeTimer(ctx context.Context, deadline time.Time
 			}
 		}
 	}()
+}
+
+func wakeAbsDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
 }
 
 func (e *wakeExecutor) sendReady() bool {
@@ -152,9 +151,6 @@ func (e *wakeExecutor) sendReady() bool {
 	return e.sendsAllowed()
 }
 
-// attemptSend performs the single send attempt for sid: pre-send checks and
-// the optional restricted listing happen here, Send runs once outside any
-// transaction, and its result updates address and wake state.
 func (e *wakeExecutor) attemptSend(ctx context.Context, sid session.SessionID) {
 	if e == nil || e.m == nil || e.m.peers == nil || ctx.Err() != nil {
 		return
@@ -180,20 +176,8 @@ func (e *wakeExecutor) attemptSend(ctx context.Context, sid session.SessionID) {
 	state.recordSuccess(sid, target.Number)
 }
 
-// prepareSend checks the saved address and lists the dedicated topic once per
-// minute before an imminent send, then re-evaluates the send conditions in a
-// fresh short read-only transaction. Listing failures do not prevent the
-// current determination.
 func (e *wakeExecutor) prepareSend(ctx context.Context, sid session.SessionID) (wakeSendTarget, bool) {
-	saved, err := e.savedAddress(ctx, sid)
-	if err != nil {
-		code, coded := apperr.CodeOf(err)
-		if ctx.Err() == nil && (!coded || code != apperr.UnknownSession) {
-			e.loggerOrDefault().Error("notify: wake address read failed", "session", int64(sid), "error", err)
-		}
-		return wakeSendTarget{}, false
-	}
-	if saved == "" {
+	if _, ok := e.sendCandidate(ctx, sid, false); !ok || ctx.Err() != nil {
 		return wakeSendTarget{}, false
 	}
 	if !e.sendReady() {
@@ -209,22 +193,11 @@ func (e *wakeExecutor) prepareSend(ctx context.Context, sid session.SessionID) (
 	return e.evaluateSend(ctx, sid)
 }
 
-func (e *wakeExecutor) savedAddress(ctx context.Context, sid session.SessionID) (string, error) {
-	var saved string
-	err := dbtx.Read(ctx, e.db, func(tx *gorm.DB) error {
-		var err error
-		saved, err = e.m.session.PeersAddress(tx, sid)
-		return err
-	})
-	return saved, err
+func (e *wakeExecutor) evaluateSend(ctx context.Context, sid session.SessionID) (wakeSendTarget, bool) {
+	return e.sendCandidate(ctx, sid, true)
 }
 
-// evaluateSend reads the saved address, queried_at and candidate notifications
-// in one short read-only transaction, then checks address validity from
-// memory. It chooses the maximum eligible notification number greater than the
-// last successful wake number; a session that has never queried has no lower
-// time bound, and created_at equal to queried_at counts as new.
-func (e *wakeExecutor) evaluateSend(ctx context.Context, sid session.SessionID) (wakeSendTarget, bool) {
+func (e *wakeExecutor) sendCandidate(ctx context.Context, sid session.SessionID, requireValid bool) (wakeSendTarget, bool) {
 	last := e.m.wakeState().lastSuccessNumber(sid)
 	var (
 		address string
@@ -247,15 +220,16 @@ func (e *wakeExecutor) evaluateSend(ctx context.Context, sid session.SessionID) 
 		return err
 	})
 	if err != nil {
-		if ctx.Err() == nil {
+		code, coded := apperr.CodeOf(err)
+		if ctx.Err() == nil && (!coded || code != apperr.UnknownSession) {
 			e.loggerOrDefault().Error("notify: wake pre-send read failed", "session", int64(sid), "error", err)
 		}
 		return wakeSendTarget{}, false
 	}
-	if address == "" || !e.address.addressValid(sid, address) {
+	if address == "" || number <= last || number <= 0 {
 		return wakeSendTarget{}, false
 	}
-	if number <= last || number <= 0 {
+	if requireValid && !e.address.addressValid(sid, address) {
 		return wakeSendTarget{}, false
 	}
 	return wakeSendTarget{Address: address, Number: number}, true
@@ -314,9 +288,6 @@ func wakeSendErrorKind(err error) string {
 	}
 }
 
-// handleSendError logs the failure category without the address or message
-// text, applies the address or wake-confirmation consequence and triggers the
-// rate-limited post-error topic listing. The message is never retried here.
 func (e *wakeExecutor) handleSendError(ctx context.Context, sid session.SessionID, address string, err error) {
 	kind := wakeSendErrorKind(err)
 	e.loggerOrDefault().Error("notify: peers wake send failed", "session", int64(sid), "kind", kind)

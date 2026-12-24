@@ -39,6 +39,9 @@ type module struct {
 
 	anomalyMu   sync.RWMutex
 	anomalyImpl AnomalyStates
+
+	wakeStateOnce sync.Once
+	wakeStateVal  *wakeState
 }
 
 type storedNotice struct {
