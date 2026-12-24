@@ -109,7 +109,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit one: waiting for review\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: waiting for review): 0 minutes passed since Submitted without reaching Approved or Returned; limit 0 minutes\"}]}",
+      "Result": "{\"last\":1,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit one: waiting for review\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"1  Unit 1 (acme/demo#1 Unit one: waiting for review): 0 minutes passed since Submitted without reaching Approved or Returned; limit 0 minutes\"}],\"wake\":false}",
       "OK": true
     },
     {
@@ -153,6 +153,7 @@
     "acme/demo": {
       "item_shows": {
         "#1": {
+          "agents": [],
           "board_met": true,
           "children": [],
           "decisions": [],
@@ -198,6 +199,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 1,
                 "plan-work-items": 0
               },
               "note": "",
@@ -231,6 +233,16 @@
               "branch": "",
               "by": "engineer-1",
               "causes": [],
+              "change": {
+                "base": "0000000000000000000000000000000000000001",
+                "digest": "b91eade7df0289e1ebfccb975e342a17f570d6336f5c9cc7dc3e8b46093154a4",
+                "files": 1,
+                "object_format": "sha1",
+                "rules": "strict-tree-delta-v1",
+                "state": "ready",
+                "tip": "0000000000000000000000000000000000000002",
+                "version": 1
+              },
               "commit": "0000000000000000000000000000000000000002",
               "commit_at": "2020-01-01T00:00:01Z",
               "corrections": [],
@@ -269,6 +281,7 @@
               }
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -326,6 +339,12 @@
               "value": 0
             },
             {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 2,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
               "at": "2020-01-01T00:00:04Z",
               "event_id": null,
               "name": "dispatched..started",
@@ -338,6 +357,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [
             {
               "at": "2020-01-01T00:00:25Z",
