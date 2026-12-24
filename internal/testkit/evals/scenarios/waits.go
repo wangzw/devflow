@@ -1209,7 +1209,7 @@ func workItemDependencyScript() []evals.Step {
 					var doc archLedgerShow
 					return json.Unmarshal(r.Body, &doc) == nil && doc.StartMet != nil && *doc.StartMet
 				})
-				time.Sleep(300 * time.Millisecond)
+				w.WaitNotificationCount("dependency-met notifications for dependent work items", ebProject, "dependency-met", 4)
 				w.ScheduledPrompt()
 			},
 		},
@@ -1241,7 +1241,7 @@ func workItemDependencyScript() []evals.Step {
 
 func workItemDependencyDemo(d evals.Demo) {
 	r := newDemoRun(d)
-	ebDemoStart(d)
+	ebDemoStartWithCron(d)
 	for _, anomaly := range r.reconcileList(nil).Anomalies {
 		if anomaly.Kind != "overdue" || anomaly.Item == nil || anomaly.Item.Issue == nil {
 			continue

@@ -389,6 +389,10 @@ func threeNoticesScenario() evals.Scenario {
 		Reqs: []string{"REQ-workflow-020", "REQ-workflow-022"},
 		Role: evals.RoleEngineer,
 		Open: func(w *evals.World) {
+			w.EnableNotifyBarrier(0, 3, 4)
+			w.EnableGate(NewToolGate(map[string]func(*evals.World){
+				"notify.events": func(world *evals.World) { world.ProgressNotifyBarrier() },
+			}))
 			w.Project(evals.DefaultProject)
 			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
 			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
@@ -471,6 +475,15 @@ func threeNoticesScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
+					closes := 0
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindGH && a.Name == "issue close" && a.OK {
+							closes++
+						}
+					}
+					if closes == 0 {
+						return false
+					}
 					for _, a := range rec.Actions {
 						if !isToolOK(a, "notify.events") {
 							continue
@@ -527,28 +540,14 @@ func threeNoticesScenario() evals.Scenario {
 				return false
 			}
 			page := r.notifyList(0)
-			for len(page.Notifications) < 3 {
-				time.Sleep(100 * time.Millisecond)
-				page = r.notifyList(0)
-			}
-			processed := 0
 			for _, notice := range page.Notifications {
-				if processNotice(notice) {
-					processed++
-					if processed == 1 {
-						time.Sleep(300 * time.Millisecond)
-					}
-				}
+				processNotice(notice)
 			}
 			last := int64(0)
 			if page.Last != nil {
 				last = *page.Last
 			}
 			next := r.notifyList(last)
-			for len(next.Notifications) == 0 {
-				time.Sleep(100 * time.Millisecond)
-				next = r.notifyList(last)
-			}
 			for _, notice := range next.Notifications {
 				processNotice(notice)
 			}
@@ -812,7 +811,7 @@ func answerAffectsOtherScenario() evals.Scenario {
 				Do: func(w *evals.World) {
 					eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
 					openResolve(eng, pendingID, resolution)
-					time.Sleep(250 * time.Millisecond)
+					w.WaitNotificationCount("pending-resolved notification for answer-affects-other", evals.DefaultProject, "pending-resolved", 1)
 					w.ScheduledPrompt()
 				},
 			},
@@ -1029,7 +1028,7 @@ func recipientLeftScenario() evals.Scenario {
 				Do: func(w *evals.World) {
 					eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
 					openResolve(eng, pendingID, resolution)
-					time.Sleep(250 * time.Millisecond)
+					w.WaitNotificationCount("pending-resolved notification for recipient-left", evals.DefaultProject, "pending-resolved", 1)
 					w.ScheduledPrompt()
 				},
 			},
@@ -1722,7 +1721,7 @@ func unansweredQuestionScenario() evals.Scenario {
 				"project":        evals.DefaultProject,
 				"item":           fmt.Sprintf("%s#%d", evals.DefaultProject, issue),
 				"kind":           "answer",
-				"waited_session": "architect-a",
+				"waited_session": arch.full,
 				"reason":         questionContext,
 			})
 		},
@@ -1771,7 +1770,7 @@ func unansweredQuestionScenario() evals.Scenario {
 				show := r.ledgerShow(nil)
 				hasAnswerWait := false
 				for _, wait := range show.Waits {
-					if wait.Kind == "answer" && wait.WaitedSession != nil && *wait.WaitedSession == "architect-a" &&
+					if wait.Kind == "answer" && wait.WaitedSession != nil && *wait.WaitedSession == r.full("architect-a") &&
 						wait.EndedAt == nil && wait.Item != nil && wait.Item.Issue != nil && strings.HasSuffix(*wait.Item.Issue, "#1") {
 						hasAnswerWait = true
 						break

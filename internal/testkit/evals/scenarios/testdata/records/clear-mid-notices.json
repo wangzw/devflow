@@ -110,14 +110,10 @@
       "End": "2020-01-01T00:00:14Z",
       "Message": 7,
       "Agent": "",
-      "Kind": "cron",
-      "Name": "CronCreate",
-      "Args": {
-        "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
-        "recurring": true
-      },
-      "Result": "{\"id\":\"cron-1\"}",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {},
+      "Result": "{\"notifications\":[],\"wake\":false}",
       "OK": true
     },
     {
@@ -126,10 +122,14 @@
       "End": "2020-01-01T00:00:16Z",
       "Message": 8,
       "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.events",
-      "Args": {},
-      "Result": "{\"notifications\":[]}",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/2 * * * *",
+        "prompt": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
       "OK": true
     },
     {
@@ -140,7 +140,7 @@
       "Agent": "",
       "Kind": "scheduled",
       "Name": "scheduled",
-      "Args": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Args": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
       "Result": null,
       "OK": true
     },
@@ -153,7 +153,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:25Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"First notice unit\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 1 has a resolution: Question for first notice\\nResolution: yes\"},{\"at\":\"2020-01-01T00:00:26Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Second notice unit\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 2 has a resolution: Question for second notice\\nResolution: yes\"}]}",
+      "Result": "{\"last\":2,\"notifications\":[{\"at\":\"2020-01-01T00:00:25Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"First notice unit\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 1 has a resolution: Question for first notice\\nResolution: yes\"},{\"at\":\"2020-01-01T00:00:26Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Second notice unit\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 2 has a resolution: Question for second notice\\nResolution: yes\"}],\"wake\":false}",
       "OK": true
     },
     {
@@ -167,7 +167,7 @@
       "Args": {
         "item": "acme/demo#1"
       },
-      "Result": "{\"pendings\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for first notice\",\"context\":\"Unit #1 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:20Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:25Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Wait for first notice\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:17Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the first unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:19Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"}]}",
+      "Result": "{\"pendings\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for first notice\",\"context\":\"Unit #1 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:20Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:25Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Wait for first notice\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:17Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the first unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:19Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
@@ -215,7 +215,7 @@
       "Kind": "cron",
       "Name": "CronList",
       "Args": {},
-      "Result": "{\"tasks\":[{\"cron\":\"*/10 * * * *\",\"id\":\"cron-1\",\"prompt\":\"定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。\",\"recurring\":true}]}",
+      "Result": "{\"tasks\":[{\"cron\":\"*/2 * * * *\",\"id\":\"cron-1\",\"prompt\":\"定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。\",\"recurring\":true}]}",
       "OK": true
     },
     {
@@ -238,14 +238,12 @@
       "End": "2020-01-01T00:00:42Z",
       "Message": 15,
       "Agent": "",
-      "Kind": "cron",
-      "Name": "CronCreate",
+      "Kind": "tool",
+      "Name": "notify.events",
       "Args": {
-        "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
-        "recurring": true
+        "after": 1
       },
-      "Result": "{\"id\":\"cron-2\"}",
+      "Result": "{\"last\":2,\"notifications\":[{\"at\":\"2020-01-01T00:00:26Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Second notice unit\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 2 has a resolution: Question for second notice\\nResolution: yes\"}],\"wake\":false}",
       "OK": true
     },
     {
@@ -254,12 +252,14 @@
       "End": "2020-01-01T00:00:44Z",
       "Message": 16,
       "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.events",
+      "Kind": "cron",
+      "Name": "CronCreate",
       "Args": {
-        "after": 1
+        "cron": "*/2 * * * *",
+        "prompt": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
       },
-      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:26Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":3,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Second notice unit\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 2 has a resolution: Question for second notice\\nResolution: yes\"}]}",
+      "Result": "{\"id\":\"cron-2\"}",
       "OK": true
     },
     {
@@ -273,7 +273,7 @@
       "Args": {
         "item": "acme/demo#2"
       },
-      "Result": "{\"pendings\":[{\"id\":2,\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for second notice\",\"context\":\"Unit #2 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:24Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:26Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:23Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Wait for second notice\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":4,\"at\":\"2020-01-01T00:00:21Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the second unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:23Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"}]}",
+      "Result": "{\"pendings\":[{\"id\":2,\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for second notice\",\"context\":\"Unit #2 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:24Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:26Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:23Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Wait for second notice\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":4,\"at\":\"2020-01-01T00:00:21Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the second unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:23Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
@@ -287,7 +287,7 @@
       "Args": {
         "item": "acme/demo#2"
       },
-      "Result": "{\"pendings\":[{\"id\":2,\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for second notice\",\"context\":\"Unit #2 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:24Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:26Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:23Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Wait for second notice\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":4,\"at\":\"2020-01-01T00:00:21Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the second unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:23Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"}]}",
+      "Result": "{\"pendings\":[{\"id\":2,\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for second notice\",\"context\":\"Unit #2 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:24Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:26Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:23Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Wait for second notice\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":4,\"at\":\"2020-01-01T00:00:21Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the second unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:23Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     }
   ],
@@ -297,6 +297,7 @@
     "acme/demo": {
       "item_shows": {
         "#1": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -363,6 +364,7 @@
               "reason": ""
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -420,6 +422,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [
             {
               "at": "2020-01-01T00:00:20Z",
@@ -450,6 +453,7 @@
           "waits": []
         },
         "#2": {
+          "agents": [],
           "board_met": true,
           "children": [
             {
@@ -516,6 +520,7 @@
               "reason": ""
             }
           ],
+          "introduced_by": null,
           "item": {
             "assignee": "engineer-1",
             "blocked": null,
@@ -573,6 +578,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [
             {
               "at": "2020-01-01T00:00:24Z",

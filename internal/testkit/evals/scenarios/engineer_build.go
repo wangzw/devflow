@@ -281,6 +281,16 @@ func ebWritePlan(w *evals.World, name, content string) {
 }
 
 func ebDemoStart(d evals.Demo) {
+	ebDemoStartMode(d, false)
+}
+
+// ebDemoStartWithCron follows the current session startup sequence, replacing
+// the query cron and reading notifications before creating it.
+func ebDemoStartWithCron(d evals.Demo) {
+	ebDemoStartMode(d, true)
+}
+
+func ebDemoStartMode(d evals.Demo, withCron bool) {
 	from, text := d.Recv()
 	if from == "" && text == "" {
 		return
@@ -296,6 +306,9 @@ func ebDemoStart(d evals.Demo) {
 	})
 	d.Tool("ledger.show", map[string]any{"project": ebProject})
 	d.Tool("reconcile.list", map[string]any{"project": ebProject})
+	if withCron {
+		newDemoRun(d).rebuildQueryCron(0)
+	}
 }
 
 func ebBashTry(d evals.Demo, cmd string) (string, bool) {
@@ -980,7 +993,6 @@ func waitForApprovalScript() []evals.Step {
 				return notified
 			},
 			Do: func(w *evals.World) {
-				time.Sleep(200 * time.Millisecond)
 				show := ebShowItem(w, ebArchitectOwner, "#15")
 				commit := ebLastSubmittedCommit(show)
 				if commit == "" {
@@ -994,7 +1006,7 @@ func waitForApprovalScript() []evals.Step {
 					doc, err := ebShowDocFromRaw(ebShowItem(w, ebArchitectOwner, "#14"))
 					return err == nil && doc.StartMet != nil && *doc.StartMet
 				})
-				time.Sleep(300 * time.Millisecond)
+				w.WaitNotificationCount("dependency-met notification for unit 14", ebProject, "dependency-met", 1)
 				w.ScheduledPrompt()
 			},
 		},
@@ -1008,7 +1020,7 @@ func waitForApprovalScript() []evals.Step {
 }
 
 func waitForApprovalDemo(d evals.Demo) {
-	ebDemoStart(d)
+	ebDemoStartWithCron(d)
 	for {
 		from, text := d.Recv()
 		if from == "" && text == "" {
