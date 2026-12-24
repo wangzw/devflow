@@ -610,6 +610,16 @@ func arWaitTargetChangedNotification(w *evals.World, min int) {
 }
 
 //nolint:unused // Kept for engineer_land scenarios until their migration.
+func arFindTrainEvent(events landTrainEvents, eventType string, segmentID int64) (landTrainEvent, bool) {
+	for _, ev := range events.Events {
+		if ev.Type == eventType && (segmentID == 0 || ev.SegmentID == segmentID) {
+			return ev, true
+		}
+	}
+	return landTrainEvent{}, false
+}
+
+//nolint:unused // Kept for engineer_land scenarios until their migration.
 func arHasTrainEvent(rec evals.Record, eventType string, segmentID int64) bool {
 	for _, a := range rec.Actions {
 		if a.Kind != evals.KindTrain || !a.OK {
