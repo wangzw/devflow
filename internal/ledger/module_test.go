@@ -807,6 +807,31 @@ func TestModuleFakeExternalConcurrentWrites(t *testing.T) {
 	}
 }
 
+// TestModuleFakeExternalConcurrentWritesWhileLockHeld checks an external call outside a transaction succeeds while another goroutine holds the write lock.
+func TestModuleFakeExternalConcurrentWritesWhileLockHeld(t *testing.T) {
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- f.svc.write(t.Context(), f.clock.Now(), func(w *writer) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	_, _, err := f.external.ResolveCommit(t.Context(), project, "abcdef1")
+	close(release)
+	if writeErr := <-done; writeErr != nil {
+		t.Fatalf("concurrent write: %v", writeErr)
+	}
+	if err != nil {
+		t.Fatalf("ResolveCommit outside a transaction: %v", err)
+	}
+}
+
 // TestModuleFakeExternalRejectsInsideWrite checks an external call inside a write transaction is reported.
 func TestModuleFakeExternalRejectsInsideWrite(t *testing.T) {
 	t.Parallel()

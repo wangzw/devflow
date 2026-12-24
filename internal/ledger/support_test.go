@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
@@ -324,46 +326,37 @@ func (f *fakeExternal) callCount(method string) int {
 	return f.calls[method]
 }
 
+var dbtxWriteFunction = runtime.FuncForPC(reflect.ValueOf(dbtx.Write).Pointer()).Name()
+
+// checkOutsideTransaction reports whether the calling goroutine runs the call
+// outside a dbtx.Write transaction. Probing the SQLite write lock from another
+// connection would confuse a concurrent writer's lock with the caller's own.
 func (f *fakeExternal) checkOutsideTransaction(method string) bool {
 	if f.db == nil {
 		return true
 	}
-	pool, err := f.db.DB()
-	if err != nil {
+	if insideWriteTransaction() {
 		if f.t != nil {
-			f.t.Errorf("fakeExternal: opening the connection pool for %s: %v", method, err)
-		}
-		return false
-	}
-	ctx := context.Background()
-	conn, err := pool.Conn(ctx)
-	if err != nil {
-		if f.t != nil {
-			f.t.Errorf("fakeExternal: taking a connection for %s: %v", method, err)
-		}
-		return false
-	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 1500"); err != nil {
-		if f.t != nil {
-			f.t.Errorf("fakeExternal: setting the bounded lock wait for %s: %v", method, err)
-		}
-		return false
-	}
-	defer func() { _, _ = conn.ExecContext(ctx, "PRAGMA busy_timeout = 5000") }()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		if f.t != nil {
-			f.t.Errorf("fakeExternal: %s must run outside a write transaction: another connection could not take the write lock: %v", method, err)
-		}
-		return false
-	}
-	if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
-		if f.t != nil {
-			f.t.Errorf("fakeExternal: releasing the write lock for %s: %v", method, err)
+			f.t.Errorf("fakeExternal: %s must run outside a write transaction", method)
 		}
 		return false
 	}
 	return true
+}
+
+func insideWriteTransaction() bool {
+	var pcs [64]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if frame.Function == dbtxWriteFunction {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 func (f *fakeExternal) Register(ctx context.Context, path, target string) (external.Project, error) {
