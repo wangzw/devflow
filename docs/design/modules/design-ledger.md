@@ -26,7 +26,7 @@
 - 登记和修改 [Bug 修复单元](../../glossary.md)的引入于；Bug 修复单元落地之后做一次代码追溯，把结果连同证据保存下来（REQ-ledger-088 至 REQ-ledger-097）。
 - 观察到登记过的合并段进入目标分支时登记落地，写入 CI 的耗时（[ADR-landing-from-target](../../adr/adr-landing-from-target.md)）。
 - 在登记事件时写入各段用时，计算平时用时。
-- 送审和落地之后得出改动规模，派发和计划变更时得出计划规模，都记在这件事上。
+- 送审和落地之后得出改动规模，派发和计划变更时得出计划规模并记下会话上报的计划指标，都记在这件事上。
 - 异步保存 `submitted`、`approved` 和 `boarded` 事件的改动身份，作为可选的比较和审计能力，供对账在规则文件配置 `same-change` 时比较（REQ-ledger-098）。
 - 把条目编号和 issue 的写法换成条目。
 - 追加账的变化，供 `notify` 和 `reconcile` 按次序读取。
@@ -201,7 +201,8 @@
 | `tokens` | 全部 | 0 | token 用量。服务照收照存，统计和 Dashboard 不用它，单元的 token 由遥测按 agent 归属得出（[ADR-tokens-by-agent-link](../../adr/adr-tokens-by-agent-link.md)） |
 | `plan-declared-items` | `dispatched`、`replanned` | 1 | 计划里写了几个工作项 |
 | `plan-code-lines` | `dispatched`、`replanned` | 0 | 预计增加和删除的代码行数，不含测试、文档和生成的文件 |
-| `plan-files` | `dispatched`、`replanned` | 0 | 预计涉及几个文件 |
+| `plan-review-lines` | `dispatched`、`replanned` | 0 | 预计增加和删除的评审行数，即测试、文档和生成文件的增加行数加删除行数，不含生产代码 |
+| `plan-files` | `dispatched`、`replanned` | 0 | 预计涉及几个文件，测试、文档和生成的文件都计入 |
 | `returned-items` | `returned` | 1 | 这次指出了几个问题 |
 | `handled-items` | `submitted` | 0 | 处理了上一次退回的几个问题，说明理由而不改的也算 |
 
@@ -1179,6 +1180,8 @@ sequenceDiagram
 | `plan-first-batch` | 不依赖同一个单元里其他工作项的有几个 |
 
 只看同一个单元的工作项之间的依赖，等别的单元的不影响这三个数，没有工作项时都是零。依赖不会成环，计算的时间与工作项数和依赖数之和成正比。它们是那一刻账上的情况，写入之后不再改变，所以派发之后补上漏登记的工作项，派发上的数仍是当时的；计划里实际有几个，看会话报的 `plan-declared-items`。
+
+`plan-code-lines`、`plan-review-lines` 和 `plan-files` 是会话上报的固定指标，服务只校验和保存，不按计划内容补算或重算，读取时原样返回；统计接口暂不暴露 `plan-review-lines`。
 
 ### 更正
 
