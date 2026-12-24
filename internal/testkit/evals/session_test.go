@@ -668,4 +668,13 @@ func TestSessionGateEnvOptIn(t *testing.T) {
 	if got := launchTestEnvValues(env)[GateDirEnv]; got != gateDir {
 		t.Fatalf("session environment %s = %q, want %q", GateDirEnv, got, gateDir)
 	}
+
+	opts.Real = true
+	env, err = sessionEnvironment(opts)
+	if err != nil {
+		t.Fatalf("sessionEnvironment with real gate option: %v", err)
+	}
+	if value, exists := launchTestEnvValues(env)[GateDirEnv]; exists {
+		t.Fatalf("real session environment includes %s=%q, want it restricted to fake sessions", GateDirEnv, value)
+	}
 }

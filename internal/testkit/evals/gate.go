@@ -25,6 +25,8 @@ const (
 	gateTimeout      = 3 * time.Minute
 	gateDirPerm      = 0o700
 	gateFilePerm     = 0o600
+
+	gateShutdownTimeout = 2 * time.Second
 )
 
 // GateFunc handles one gate request from the fake claude runtime. The tool
@@ -39,6 +41,7 @@ type gateState struct {
 	dir               string
 	dirErr            error
 	svc               *gateService
+	stopped           bool
 	cleanupRegistered bool
 }
 
@@ -130,6 +133,16 @@ func (w *World) gateDir() string {
 	return st.dir
 }
 
+func (w *World) gateStopped() bool {
+	st := lookupGateState(w)
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.stopped
+}
+
 func (w *World) gateServiceRunning() bool {
 	st := lookupGateState(w)
 	if st == nil {
@@ -165,6 +178,7 @@ func (w *World) startGateService() error {
 		done: make(chan struct{}),
 	}
 	st.svc = svc
+	st.stopped = false
 	go svc.run(w, st)
 	return nil
 }
@@ -179,6 +193,9 @@ func (w *World) stopGateService() {
 	dir := st.dir
 	enabled := st.enabled
 	st.svc = nil
+	if svc != nil {
+		st.stopped = true
+	}
 	st.mu.Unlock()
 	if svc != nil {
 		svc.shutdown()
@@ -197,7 +214,12 @@ type gateService struct {
 
 func (s *gateService) shutdown() {
 	s.once.Do(func() { close(s.stop) })
-	<-s.done
+	timer := time.NewTimer(gateShutdownTimeout)
+	defer timer.Stop()
+	select {
+	case <-s.done:
+	case <-timer.C:
+	}
 }
 
 func (s *gateService) stopping() bool {
@@ -254,35 +276,59 @@ func (s *gateService) processRequests(w *World, st *gateState) bool {
 		}
 		processed = true
 		request := strings.TrimSpace(string(data))
-		response := runGateHandler(w, st, request)
-		if s.stopping() {
+		response, handled := runGateHandler(w, st, request, s.stop)
+		if !handled || s.stopping() {
 			_ = os.Remove(path)
 			return processed
 		}
-		if _, err := os.Stat(path); err != nil {
-			continue
-		}
 		ackPath := strings.TrimSuffix(path, gateRequestExt) + gateAckExt
-		writeGateAck(ackPath, response)
-		_ = os.Remove(path)
+		publishGateAck(path, ackPath, response)
 	}
 	return processed
 }
 
-func runGateHandler(w *World, st *gateState, request string) (response string) {
+// runGateHandler runs the handler on its own goroutine so a panic or a
+// runtime.Goexit from a failed test wait is reported as an error ack instead of
+// killing the gate service. It stops waiting when the service shuts down.
+func runGateHandler(w *World, st *gateState, request string, stop <-chan struct{}) (string, bool) {
 	st.mu.Lock()
 	fn := st.fn
 	st.mu.Unlock()
 	if fn == nil {
-		return ""
+		return "", true
 	}
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			response = fmt.Sprintf("evals: gate %q handler panic: %v", request, recovered)
-		}
+	response := make(chan string, 1)
+	go func() {
+		completed := false
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				response <- fmt.Sprintf("evals: gate %q handler panic: %v", request, recovered)
+				return
+			}
+			if !completed {
+				response <- fmt.Sprintf("evals: gate %q handler aborted: test failure", request)
+			}
+		}()
+		fn(w, request)
+		completed = true
+		response <- ""
 	}()
-	fn(w, request)
-	return ""
+	select {
+	case result := <-response:
+		return result, true
+	case <-stop:
+		return "", false
+	}
+}
+
+// publishGateAck writes the response and consumes the request. If the
+// requester already abandoned the request (timeout cleanup), the ack written
+// for it is removed again so no orphan response remains in the directory.
+func publishGateAck(reqPath, ackPath, response string) {
+	writeGateAck(ackPath, response)
+	if err := os.Remove(reqPath); errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(ackPath)
+	}
 }
 
 func writeGateAck(path, response string) {

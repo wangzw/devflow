@@ -121,6 +121,7 @@ type World struct {
 	notifyBarrier      []int
 	notifyBarrierCalls int
 	lastProgress       time.Time
+	waitTimeout        time.Duration
 }
 
 // RunConfig configures one scenario run in an evaluation process.
@@ -1380,24 +1381,54 @@ func (w *World) ensureGHHelper() string {
 	return dir
 }
 
-// WaitFor polls cond until it returns true, failing the test after 60 seconds.
-func (w *World) WaitFor(what string, cond func() bool) {
-	w.t.Helper()
-	if cond == nil {
-		w.t.Fatalf("evals: WaitFor requires a condition")
+var errWorldWaitAborted = errors.New("evals: wait aborted because the gate service stopped")
+
+func (w *World) waitForTimeout() time.Duration {
+	w.mu.Lock()
+	timeout := w.waitTimeout
+	w.mu.Unlock()
+	if timeout <= 0 {
+		return worldWaitTimeout
 	}
-	deadline := time.Now().Add(worldWaitTimeout)
+	return timeout
+}
+
+// waitForError polls cond until it returns true or the wait expires. Gate
+// handlers use it so a timeout returns an error instead of terminating the
+// service goroutine.
+func (w *World) waitForError(what string, cond func() bool) error {
+	if w == nil {
+		return errors.New("evals: WaitFor requires a world")
+	}
+	if cond == nil {
+		return errors.New("evals: WaitFor requires a condition")
+	}
+	timeout := w.waitForTimeout()
+	deadline := time.Now().Add(timeout)
 	for {
 		if cond() {
-			return
+			return nil
+		}
+		if w.gateStopped() {
+			return fmt.Errorf("%w while waiting for %s", errWorldWaitAborted, what)
 		}
 		w.ProgressExternal()
 		if !time.Now().Before(deadline) {
-			w.t.Fatalf("evals: timed out after %s waiting for %s", worldWaitTimeout, what)
-			return
+			return fmt.Errorf("evals: timed out after %s waiting for %s", timeout, what)
 		}
 		time.Sleep(worldPollStep)
 	}
+}
+
+// WaitFor polls cond until it returns true, failing the test after 60 seconds
+// or the world's configured wait timeout.
+func (w *World) WaitFor(what string, cond func() bool) {
+	w.t.Helper()
+	err := w.waitForError(what, cond)
+	if err == nil || errors.Is(err, errWorldWaitAborted) {
+		return
+	}
+	w.t.Fatalf("%v", err)
 }
 
 // Anomalies returns the current anomalies of project.

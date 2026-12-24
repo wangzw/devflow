@@ -931,7 +931,7 @@ func sessionEnvironment(opts *LaunchOptions) ([]string, error) {
 	if opts.GHToken != "" {
 		env[GHAuthEnv] = opts.GHToken
 	}
-	if strings.TrimSpace(opts.GateDir) != "" {
+	if !opts.Real && strings.TrimSpace(opts.GateDir) != "" {
 		env[GateDirEnv] = opts.GateDir
 	}
 	if opts.Real {

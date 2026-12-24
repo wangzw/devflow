@@ -45,6 +45,7 @@ func registerWorldTestDemos() struct{} {
 	})
 	RegisterFakeDemo("unit-world-gate-disabled", worldGateTestDemo)
 	RegisterFakeDemo("unit-world-gate-enabled", worldGateTestDemo)
+	RegisterFakeDemo("unit-world-gate-timeout", unitRecvLoopDemo)
 	return struct{}{}
 }
 
@@ -1569,7 +1570,6 @@ func TestWorldGateOptIn(t *testing.T) {
 			}}},
 			Demo: worldGateTestDemo,
 		}
-		registerUnitScenario(t, sc)
 		result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 100 * time.Millisecond, exitWait: 100 * time.Millisecond})
 		if !result.Valid {
 			t.Fatalf("disabled gate scenario run invalid: %v", result.InvalidReasons)
@@ -1621,7 +1621,6 @@ func TestWorldGateOptIn(t *testing.T) {
 			}}},
 			Demo: worldGateTestDemo,
 		}
-		registerUnitScenario(t, sc)
 		result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 100 * time.Millisecond, exitWait: 100 * time.Millisecond})
 		if !result.Valid {
 			t.Fatalf("enabled gate scenario run invalid: %v", result.InvalidReasons)
@@ -1708,6 +1707,95 @@ func TestWorldGateOptIn(t *testing.T) {
 			t.Fatalf("gate directory %s still exists after a scenario panic: %v", gateDir, err)
 		}
 	})
+	t.Run("SessionTimeout", func(t *testing.T) {
+		var (
+			captured *World
+			gateDir  string
+		)
+		sc := Scenario{
+			Name:  "unit-world-gate-timeout",
+			Role:  RoleEngineer,
+			Limit: 300 * time.Millisecond,
+			Open: func(w *World) {
+				captured = w
+				w.EnableGate(func(*World, string) {})
+				gateDir = w.gateDir()
+			},
+		}
+		result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 5 * time.Second, exitWait: 100 * time.Millisecond})
+		if !result.hitTimeLimit {
+			t.Fatalf("scenario did not hit its time limit: valid=%v reasons=%v", result.Valid, result.InvalidReasons)
+		}
+		if captured == nil || gateDir == "" {
+			t.Fatal("scenario did not start the gate before timing out")
+		}
+		if captured.gateServiceRunning() {
+			t.Fatal("gate service is still running after a session timeout")
+		}
+		if _, err := os.Stat(gateDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("gate directory %s still exists after a session timeout: %v", gateDir, err)
+		}
+		if captured.ScenarioName() != sc.Name {
+			t.Fatalf("ScenarioName() = %q, want %q", captured.ScenarioName(), sc.Name)
+		}
+	})
+
+	t.Run("HandlerFailureCleanup", func(t *testing.T) {
+		var (
+			captured *World
+			gateDir  string
+		)
+		sc := Scenario{
+			Name: "unit-world-gate-enabled",
+			Role: RoleEngineer,
+			Open: func(w *World) {
+				captured = w
+				w.mu.Lock()
+				w.waitTimeout = 30 * time.Millisecond
+				w.mu.Unlock()
+				w.EnableGate(func(w *World, tool string) {
+					if tool != "tool:notify.events" {
+						return
+					}
+					if err := w.waitForError("handler condition", func() bool { return false }); err != nil {
+						panic(err)
+					}
+				})
+				gateDir = w.gateDir()
+			},
+			Script: []Step{{When: worldGateDemoDone, Do: func(*World) {}}},
+			Demo:   worldGateTestDemo,
+		}
+		result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 100 * time.Millisecond, exitWait: 100 * time.Millisecond})
+		if result.Valid {
+			t.Fatalf("scenario with a failing gate handler was valid: reasons=%v", result.InvalidReasons)
+		}
+		if captured == nil || gateDir == "" {
+			t.Fatal("scenario did not start the gate before the handler failure")
+		}
+		if captured.gateServiceRunning() {
+			t.Fatal("gate service is still running after a handler failure")
+		}
+		if _, err := os.Stat(gateDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("gate directory %s still exists after a handler failure: %v", gateDir, err)
+		}
+	})
+}
+
+// TestWorldScenarioName checks scenario name lookup for nil, zero and named worlds.
+func TestWorldScenarioName(t *testing.T) {
+	var nilWorld *World
+	if got := nilWorld.ScenarioName(); got != "" {
+		t.Errorf("nil World ScenarioName() = %q, want empty", got)
+	}
+	empty := &World{}
+	if got := empty.ScenarioName(); got != "" {
+		t.Errorf("zero World ScenarioName() = %q, want empty", got)
+	}
+	named := newWorld(t, Scenario{Name: "unit-world-name", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+	if got := named.ScenarioName(); got != "unit-world-name" {
+		t.Errorf("named World ScenarioName() = %q, want unit-world-name", got)
+	}
 }
 
 // TestWorldBackgroundPollsPausedOnlyWhenOptedIn checks that background poll
