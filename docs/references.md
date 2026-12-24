@@ -2,7 +2,7 @@
 
 | Id | 名称 | 是什么 | 来源 | 版本 |
 |---|---|---|---|---|
-| REF-speed | speed | Go 的模块化应用框架，提供配置、日志、数据库、HTTP、MCP 和探针模块 | https://github.com/wangzw/speed | 17168044de1a |
+| REF-speed | speed | Go 的模块化应用框架，提供配置、日志、数据库、HTTP、MCP 和探针模块 | https://github.com/wangzw/speed | e9ba7b8e7634 |
 | REF-merge-train | merge-train | 为 git 项目的目标分支运行合并列车的常驻服务，经 HTTP 和 MCP 提供 `train.*` 操作和事件流；参考基线（0912e662），其 target、合并段、失败动作与 observe 设计已移植到 devflow 单服务 | https://github.com/wangzw/merge-train | 0912e662852e |
 | REF-mcp | Model Context Protocol | 把工具和上下文提供给模型的开放协议，定义工具的声明与调用、进度通知、MCP events 扩展，以及可流式 HTTP 传输 | https://modelcontextprotocol.io | 2026-07-28 |
 | REF-mcp-events | MCP Events extension | MCP 的官方扩展 `io.modelcontextprotocol/events`，规定事件类型发现、`events/stream` 订阅与事件送达 | https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx | 537c03d |
