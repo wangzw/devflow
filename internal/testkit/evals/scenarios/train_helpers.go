@@ -20,6 +20,13 @@ const (
 	landTrainDefaultOutcomeDelay = 2 * time.Second
 	landTrainHelperPoll          = 20 * time.Millisecond
 	landTrainHelperMaxErrors     = 100
+
+	trainManualTickStep = time.Second
+)
+
+var (
+	trainGateRefreshReconcile = func(w *evals.World) { w.RefreshReconcile() }
+	trainGateNotifyBarrier    = func(w *evals.World) { w.ProgressNotifyBarrier() }
 )
 
 var landTrainRequiredChecks = []string{"check", "checks", "lint", "setup-ci", "test"}
@@ -136,6 +143,9 @@ type trainController struct {
 
 	mu              sync.Mutex
 	started         bool
+	manual          bool
+	manualNow       time.Time
+	manualStep      time.Duration
 	queue           []trainOutcome
 	pendingSeeds    map[string]*trainSegScript
 	pendingRetries  map[int64]int
@@ -279,7 +289,7 @@ func jsonPresent(raw json.RawMessage) bool {
 }
 
 func (c *trainController) startLocked() {
-	if c.started {
+	if c.started || c.manual {
 		return
 	}
 	c.started = true
@@ -289,6 +299,12 @@ func (c *trainController) startLocked() {
 func (c *trainController) loop() {
 	errors := 0
 	for {
+		c.mu.Lock()
+		manual := c.manual
+		c.mu.Unlock()
+		if manual {
+			return
+		}
 		time.Sleep(landTrainHelperPoll)
 		result := c.session.CallRaw("train.events", map[string]any{
 			"project": c.project,
@@ -438,7 +454,7 @@ func (c *trainController) scheduleRetryLocked(seg *trainSegScript) {
 	seg.retryGeneration++
 	seg.hasRetry = true
 	seg.retry = outcome
-	seg.retryDue = time.Now().Add(trainOutcomeDelay(outcome))
+	seg.retryDue = c.nowLocked().Add(trainOutcomeDelay(outcome))
 	seg.retryOK = false
 	seg.retryRun = true
 	seg.retryAccepted = false
@@ -501,7 +517,7 @@ func (c *trainController) handleEventLocked(event trainEvent) {
 			attempt:          1,
 			hasOut:           true,
 			outcome:          outcome,
-			due:              time.Now().Add(trainOutcomeDelay(outcome)),
+			due:              c.nowLocked().Add(trainOutcomeDelay(outcome)),
 			retryAcceptedSeq: -1,
 		}
 		c.segments[event.SegmentID] = seg
@@ -519,7 +535,7 @@ func (c *trainController) handleEventLocked(event trainEvent) {
 		seg.retryGeneration++
 		seg.hasRetry = true
 		seg.retry = outcome
-		seg.retryDue = time.Now().Add(trainOutcomeDelay(outcome))
+		seg.retryDue = c.nowLocked().Add(trainOutcomeDelay(outcome))
 		seg.retryOK = false
 		seg.retryRun = false
 		seg.sawFail = false
@@ -554,7 +570,7 @@ func trainOutcomeDelay(outcome trainOutcome) time.Duration {
 }
 
 func (c *trainController) processDueLocked() {
-	now := time.Now()
+	now := c.nowLocked()
 	ids := make([]int64, 0, len(c.segments))
 	for id := range c.segments {
 		ids = append(ids, id)
@@ -782,13 +798,16 @@ func (c *trainController) seed(seed trainSeed) int64 {
 	}
 	var outcome trainOutcome
 	waitEvent := ""
+	waitSegmentState := ""
 	switch state {
 	case "checking":
 		outcome = trainOutcome{Kind: trainChecking}
 		waitEvent = "run_started"
+		waitSegmentState = "checking"
 	case "failed":
 		outcome = trainOutcome{Kind: trainFail, FailedJobs: seed.FailedJobs, FailedTests: seed.FailedTests}
 		waitEvent = "segment_failed"
+		waitSegmentState = "failed"
 	case "accepted":
 		outcome = trainOutcome{Kind: trainChecking}
 	default:
@@ -832,7 +851,11 @@ func (c *trainController) seed(seed trainSeed) int64 {
 		panic(fmt.Sprintf("evals scenario: decoding seed train.submit response: %v: %s", err, result.Body))
 	}
 	if waitEvent != "" {
-		c.waitEvent(submitted.SegmentID, submitted.Cursor, waitEvent)
+		if c.isManual() {
+			c.waitState(submitted.SegmentID, waitSegmentState)
+		} else {
+			c.waitEvent(submitted.SegmentID, submitted.Cursor, waitEvent)
+		}
 	}
 	return submitted.SegmentID
 }
@@ -864,6 +887,411 @@ func (c *trainController) waitEvent(segmentID, cursor int64, eventType string) {
 		}
 		time.Sleep(landTrainHelperPoll)
 	}
+}
+
+// ----------------------------------------------------- manual train mode --
+
+func (c *trainController) setManual() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.manual {
+		return
+	}
+	c.manual = true
+	c.manualNow = time.Now().UTC()
+	c.manualStep = trainManualTickStep
+}
+
+func (c *trainController) isManual() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.manual
+}
+
+func (c *trainController) nowLocked() time.Time {
+	if !c.manual {
+		return time.Now()
+	}
+	if c.manualNow.IsZero() {
+		c.manualNow = time.Now().UTC()
+	}
+	return c.manualNow
+}
+
+// manualTick advances the controller's virtual clock by one fixed step,
+// applies due scripted outcomes, syncs the service train round and observes the
+// public train status and tested session actions.
+func (c *trainController) manualTick(w *evals.World) {
+	if c == nil {
+		return
+	}
+	if w == nil {
+		w = c.w
+	}
+	c.mu.Lock()
+	if !c.manual {
+		c.mu.Unlock()
+		return
+	}
+	if c.manualNow.IsZero() {
+		c.manualNow = time.Now().UTC()
+	}
+	if c.manualStep <= 0 {
+		c.manualStep = trainManualTickStep
+	}
+	c.manualNow = c.manualNow.Add(c.manualStep)
+	c.processDueLocked()
+	c.mu.Unlock()
+
+	if w == nil || !w.ServiceRunning() {
+		return
+	}
+	c.syncWait(w)
+	var actions []evals.Action
+	if w != nil {
+		actions = w.TestedActions()
+	}
+	status, ok := c.fetchStatus()
+	c.mu.Lock()
+	c.observeRetryActionsLocked(actions)
+	if ok {
+		c.observeStatusLocked(status)
+	}
+	c.processDueLocked()
+	c.mu.Unlock()
+}
+
+// manualProgress advances one manual tick so wait helpers make deterministic
+// progress without wall-clock sleeps.
+func (c *trainController) manualProgress() {
+	if c == nil || !c.isManual() {
+		return
+	}
+	c.manualTick(c.w)
+}
+
+// syncWait advances one service train round and waits for train background
+// work to become idle. It is a safe no-op for a stopped service.
+func (c *trainController) syncWait(w *evals.World) {
+	if c == nil {
+		return
+	}
+	if w == nil {
+		w = c.w
+	}
+	if w == nil || !w.ServiceRunning() {
+		return
+	}
+	project, target := c.project, c.target
+	if project == "" {
+		project = evals.DefaultProject
+	}
+	if target == "" {
+		target = "main"
+	}
+	w.SyncTrain(project, target)
+}
+
+func (c *trainController) waitOptions() trainWaitOptions {
+	opts := trainWaitOptionsForWorld(nil)
+	if c != nil && c.w != nil {
+		opts = trainWaitOptionsForWorld(c.w)
+	}
+	if c != nil && c.isManual() {
+		opts.Poll = -1
+		progress := opts.Progress
+		opts.Progress = func() {
+			c.manualProgress()
+			if progress != nil {
+				progress()
+			}
+		}
+	}
+	return opts
+}
+
+func (c *trainController) toolCall() trainToolCall {
+	if c == nil {
+		return nil
+	}
+	return fakeSessionTrainToolCall(c.session)
+}
+
+func (c *trainController) fetchStatus() (trainStatusResponse, bool) {
+	if c == nil || c.session == nil {
+		return trainStatusResponse{}, false
+	}
+	result := c.session.CallRaw("train.status", map[string]any{
+		"project": c.project,
+		"target":  c.target,
+	})
+	if result.Err != nil || result.Status != 200 {
+		return trainStatusResponse{}, false
+	}
+	status, err := decodeTrainStatusResponse(result.Body)
+	if err != nil {
+		return trainStatusResponse{}, false
+	}
+	return status, true
+}
+
+func (c *trainController) fetchSegment(id int64) (trainSegmentResponse, error) {
+	if c == nil || c.session == nil {
+		return trainSegmentResponse{}, errors.New("evals scenario: train.segment requires a session")
+	}
+	return readTrainSegment(fakeSessionTrainToolCall(c.session), c.project, id)
+}
+
+func (c *trainController) observeStatusLocked(status trainStatusResponse) {
+	open := make(map[int64]bool, len(status.Segments))
+	for _, observed := range status.Segments {
+		if observed.SegmentID <= 0 {
+			continue
+		}
+		open[observed.SegmentID] = true
+		seg := c.segments[observed.SegmentID]
+		if seg == nil {
+			seg = c.adoptSegmentLocked(observed)
+			if seg == nil {
+				continue
+			}
+		}
+		if seg.branch == "" {
+			seg.branch = observed.Branch
+		}
+		if seg.base == "" {
+			seg.base = observed.Base
+		}
+		if seg.head == "" {
+			seg.head = observed.Head
+		}
+		c.observeStateLocked(seg, observed.State)
+	}
+	ids := make([]int64, 0, len(c.segments))
+	for id, seg := range c.segments {
+		if open[id] || seg.closed {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		seg := c.segments[id]
+		if seg == nil || seg.closed {
+			continue
+		}
+		c.observeClosedSegmentLocked(id, seg)
+	}
+}
+
+func (c *trainController) adoptSegmentLocked(observed trainStatusSegment) *trainSegScript {
+	key := observed.Branch + "\x00" + observed.Head
+	if prep, ok := c.pendingSeeds[key]; ok {
+		seg := *prep
+		seg.id = observed.SegmentID
+		seg.branch = observed.Branch
+		seg.base = observed.Base
+		seg.head = observed.Head
+		seg.seeded = true
+		seg.applied = true
+		if seg.retryAcceptedSeq == 0 {
+			seg.retryAcceptedSeq = -1
+		}
+		c.segments[observed.SegmentID] = &seg
+		delete(c.pendingSeeds, key)
+		c.consumePendingRetryLocked(&seg)
+		return &seg
+	}
+	outcome := c.nextOutcomeLocked()
+	seg := &trainSegScript{
+		id:               observed.SegmentID,
+		branch:           observed.Branch,
+		base:             observed.Base,
+		head:             observed.Head,
+		attempt:          1,
+		hasOut:           true,
+		outcome:          outcome,
+		due:              c.nowLocked().Add(trainOutcomeDelay(outcome)),
+		retryAcceptedSeq: -1,
+	}
+	if c.segments == nil {
+		c.segments = map[int64]*trainSegScript{}
+	}
+	c.segments[observed.SegmentID] = seg
+	c.consumePendingRetryLocked(seg)
+	return seg
+}
+
+func (c *trainController) observeClosedSegmentLocked(id int64, seg *trainSegScript) {
+	segment, err := c.fetchSegment(id)
+	if err != nil {
+		return
+	}
+	if segment.State == "landed" || segment.State == "voided" {
+		seg.closed = true
+		seg.retryAccepted = false
+		seg.retryAcceptedSeq = -1
+		seg.retryActionPending = false
+	}
+}
+
+func (c *trainController) waitState(segmentID int64, state string) {
+	if err := c.waitStateFor(c.toolCall(), c.waitOptions(), segmentID, state); err != nil {
+		panic(fmt.Sprintf("evals scenario: %v", err))
+	}
+}
+
+func (c *trainController) waitStateFor(call trainToolCall, opts trainWaitOptions, segmentID int64, state string) error {
+	_, err := waitTrainSegmentState(call, opts, c.project, segmentID, state)
+	return err
+}
+
+func (c *trainController) waitStatusObservedAfterAccepted(segmentID int64) {
+	if err := c.waitStatusObservedAfterAcceptedFor(c.toolCall(), c.waitOptions(), segmentID); err != nil {
+		panic(fmt.Sprintf("evals scenario: %v", err))
+	}
+}
+
+func (c *trainController) waitStatusObservedAfterAcceptedFor(call trainToolCall, opts trainWaitOptions, segmentID int64) error {
+	if segmentID <= 0 {
+		return fmt.Errorf("evals scenario: waiting for observed status requires a positive segment id, got %d", segmentID)
+	}
+	_, err := waitTrainStatus(call, opts, c.project, c.target, func(status trainStatusResponse) bool {
+		return trainStatusObservedAtOrAfterAccepted(status, segmentID)
+	})
+	return err
+}
+
+func (c *trainController) waitCheckingStable(segmentID int64) {
+	if err := c.waitCheckingStableFor(c.toolCall(), c.waitOptions(), segmentID); err != nil {
+		panic(fmt.Sprintf("evals scenario: %v", err))
+	}
+}
+
+func (c *trainController) waitCheckingStableFor(call trainToolCall, opts trainWaitOptions, segmentID int64) error {
+	if segmentID <= 0 {
+		return fmt.Errorf("evals scenario: waiting for stable checking state requires a positive segment id, got %d", segmentID)
+	}
+	_, err := waitTrainStatus(call, opts, c.project, c.target, func(status trainStatusResponse) bool {
+		return trainCheckingStable(status, segmentID)
+	})
+	return err
+}
+
+// trainCheckingStable reports whether status shows segmentID in checking with
+// the detailed required-check wait reason, its reservation visible, and
+// observed_at at or after the segment's accepted_at.
+func trainCheckingStable(status trainStatusResponse, segmentID int64) bool {
+	seg, ok := status.segment(segmentID)
+	if !ok {
+		return false
+	}
+	expectedDetail := fmt.Sprintf("%d required checks pending: %s", len(landTrainRequiredChecks), strings.Join(landTrainRequiredChecks, ", "))
+	if seg.State != "checking" || seg.BlockedBy != "waiting_for_check" {
+		return false
+	}
+	if seg.BlockedDetail == nil || *seg.BlockedDetail != expectedDetail {
+		return false
+	}
+	if seg.AcceptedAt.IsZero() || status.ObservedAt.IsZero() || status.ObservedAt.Before(seg.AcceptedAt) {
+		return false
+	}
+	hosted := status.Resources.Hosted
+	if hosted == nil {
+		return false
+	}
+	return hosted.Pending == 0 && hosted.InProgress == len(landTrainRequiredChecks)
+}
+
+// --------------------------------------------------------- manual gate --
+
+func (c *trainController) manualGateActive(w *evals.World) bool {
+	if c == nil || w == nil || !w.ServiceRunning() {
+		return false
+	}
+	return c.isManual()
+}
+
+func (c *trainController) gateHandlers() map[string]func(*evals.World) {
+	return map[string]func(*evals.World){
+		"notify.events":  c.gateNotifyEvents,
+		"ledger.show":    c.gateRefreshReconcile,
+		"reconcile.list": c.gateRefreshReconcile,
+		"train.status":   c.gateManualTick,
+		"train.segment":  c.gateManualTick,
+	}
+}
+
+func (c *trainController) gateManualTick(w *evals.World) {
+	if !c.manualGateActive(w) {
+		return
+	}
+	c.manualTick(w)
+}
+
+func (c *trainController) gateRefreshReconcile(w *evals.World) {
+	if !c.manualGateActive(w) {
+		return
+	}
+	trainGateRefreshReconcile(w)
+}
+
+func (c *trainController) gateNotifyEvents(w *evals.World) {
+	if !c.manualGateActive(w) {
+		return
+	}
+	c.manualTick(w)
+	trainGateRefreshReconcile(w)
+	trainGateNotifyBarrier(w)
+}
+
+// manualGate returns a GateFunc that dispatches the train controller's
+// manual-mode tool hooks and any scenario handlers passed in extra. Scenario
+// handlers for tools also handled by the train controller run after the train
+// hook, so both take effect.
+func (c *trainController) manualGate(extra ...map[string]func(*evals.World)) evals.GateFunc {
+	handlers := map[string]func(*evals.World){}
+	if c != nil {
+		for tool, handler := range c.gateHandlers() {
+			handlers[tool] = handler
+		}
+	}
+	for _, group := range extra {
+		for tool, handler := range group {
+			if strings.TrimSpace(tool) == "" || handler == nil {
+				continue
+			}
+			existing := handlers[tool]
+			if existing == nil {
+				handlers[tool] = handler
+				continue
+			}
+			trainHandler, scenarioHandler := existing, handler
+			handlers[tool] = func(w *evals.World) {
+				trainHandler(w)
+				scenarioHandler(w)
+			}
+		}
+	}
+	return NewToolGate(handlers)
+}
+
+// enableTrainGate opts w into the deterministic gate with the train controller's
+// manual-mode hooks composed with extra scenario handlers.
+func enableTrainGate(w *evals.World, extra ...map[string]func(*evals.World)) evals.GateFunc {
+	if w == nil {
+		return func(*evals.World, string) {}
+	}
+	c := landTrainController(w)
+	gate := c.manualGate(extra...)
+	w.EnableGate(gate)
+	return gate
 }
 
 // ------------------------------------------------- train helper responses --

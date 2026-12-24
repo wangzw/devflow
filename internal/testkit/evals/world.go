@@ -116,6 +116,7 @@ type World struct {
 	runStart         time.Time
 
 	pausedBackground   bool
+	pausedTrainTicker  bool
 	refreshMu          sync.Mutex
 	reconcileBarrier   bool
 	notifyBarrier      []int
@@ -236,6 +237,12 @@ func newWorld(t *testing.T, sc Scenario, cfg RunConfig) *World {
 		testkit.WithTrain(),
 		testkit.WithTrainConfig(func(c *train.Config) {
 			c.PollInterval = evalTrainPollInterval
+			w.mu.Lock()
+			trainPaused := w.pausedTrainTicker
+			w.mu.Unlock()
+			if trainPaused {
+				c.PollInterval = worldPausedPollInterval
+			}
 			if sc.TrainFailureTimeout > 0 {
 				c.FailureTimeout = sc.TrainFailureTimeout
 			}
@@ -467,6 +474,156 @@ func (w *World) backgroundPollsPaused() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.pausedBackground
+}
+
+// PauseTrainTicker lengthens the train module's background poll interval for
+// scenarios that explicitly drive train progress, restarting a running service
+// so the new interval takes effect. It is never called implicitly.
+func (w *World) PauseTrainTicker() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	wasPaused := w.pausedTrainTicker
+	w.pausedTrainTicker = true
+	started := w.started
+	running := w.running
+	w.mu.Unlock()
+	if !wasPaused && started && running {
+		w.Restart()
+	}
+}
+
+// TrainTickerPaused reports whether PauseTrainTicker was called.
+func (w *World) TrainTickerPaused() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pausedTrainTicker
+}
+
+// SyncTrain runs one train reconciliation tick for project's target through the
+// public service API and waits for train background work to become idle. It is
+// a safe no-op when the service is stopped or the train module is disabled.
+func (w *World) SyncTrain(project, target string) {
+	if w == nil || w.h == nil || !w.ServiceRunning() {
+		return
+	}
+	if !w.h.Config().TrainEnabled {
+		return
+	}
+	w.t.Helper()
+	if project == "" {
+		project = DefaultProject
+	}
+	w.h.SyncTrain(project, target)
+}
+
+type trainHostedSnapshot struct {
+	hasMax        bool
+	maxJobs       int
+	hasInProgress bool
+	inProgress    int
+	pending       int
+	hasAvailable  bool
+	available     int
+}
+
+func trainHostedSnapshotOf(status train.StatusResponse) (trainHostedSnapshot, bool) {
+	hosted, ok := status.Resources["hosted"]
+	if !ok {
+		return trainHostedSnapshot{}, false
+	}
+	snap := trainHostedSnapshot{pending: hosted.Pending}
+	if hosted.MaxConcurrentJobs != nil {
+		snap.hasMax = true
+		snap.maxJobs = *hosted.MaxConcurrentJobs
+	}
+	if hosted.InProgress != nil {
+		snap.hasInProgress = true
+		snap.inProgress = *hosted.InProgress
+	}
+	if hosted.Available != nil {
+		snap.hasAvailable = true
+		snap.available = *hosted.Available
+	}
+	return snap, true
+}
+
+// WaitTrainHostedSettled waits until every prepared project's hosted resource
+// snapshot stays unchanged across train rounds. It returns safely when the
+// service is stopped, the train module is disabled, or a project target is not
+// resolved.
+func (w *World) WaitTrainHostedSettled() {
+	if w == nil || w.h == nil || !w.ServiceRunning() {
+		return
+	}
+	err := w.waitTrainHostedSettled()
+	if err != nil {
+		w.t.Fatalf("%v", err)
+	}
+}
+
+func (w *World) waitTrainHostedSettled() error {
+	if w == nil || w.h == nil || !w.ServiceRunning() {
+		return nil
+	}
+	if !w.h.Config().TrainEnabled {
+		return nil
+	}
+	w.mu.Lock()
+	projects := append([]string(nil), w.projectOrder...)
+	w.mu.Unlock()
+	if len(projects) == 0 {
+		return nil
+	}
+	manager := testkit.Resolve[train.ManagerService](w.h)
+	timeout := w.waitForTimeout()
+	for _, project := range projects {
+		if err := w.waitTrainHostedSettledProject(manager, project, timeout); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *World) waitTrainHostedSettledProject(manager train.ManagerService, project string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var (
+		previous trainHostedSnapshot
+		havePrev bool
+	)
+	for {
+		if !w.ServiceRunning() {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		svc, err := manager.Resolve(ctx, project)
+		if err != nil {
+			cancel()
+			return nil
+		}
+		status, err := svc.Status(ctx, train.StatusRequest{})
+		cancel()
+		if err != nil {
+			return nil
+		}
+		snapshot, ok := trainHostedSnapshotOf(status)
+		if !ok {
+			return nil
+		}
+		if havePrev && snapshot == previous {
+			return nil
+		}
+		previous = snapshot
+		havePrev = true
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("evals: timed out after %s waiting for hosted resources of %s to settle", timeout, project)
+		}
+		w.SyncTrain(project, status.Target)
+	}
 }
 
 // RefreshExternal performs an external observation round for every prepared

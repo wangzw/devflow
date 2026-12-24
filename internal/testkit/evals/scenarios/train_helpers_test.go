@@ -12,6 +12,19 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
+const trainHelperScenarioName = "unit-train-helper"
+
+func init() {
+	evals.RegisterFakeDemo(trainHelperScenarioName, func(d evals.Demo) {
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	})
+}
+
 func trainHelperMarshal(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(value)
@@ -1634,6 +1647,525 @@ func TestTrainControllerRetryAttemptBinding(t *testing.T) {
 		c.applyLocked(initial, trainOutcome{Kind: trainFail}, 1)
 		if !initial.retryAccepted || initial.retryAcceptedSeq != 6 {
 			t.Fatalf("initial applyLocked dropped pending retry acceptance: accepted=%v seq=%d", initial.retryAccepted, initial.retryAcceptedSeq)
+		}
+	})
+}
+
+func trainManualController(t *testing.T, segments map[int64]*trainSegScript, queue []trainOutcome) *trainController {
+	t.Helper()
+	gh := fakegithub.New(t, time.Now)
+	gh.SetRepo("acme/demo", fakegithub.Repo{})
+	if segments == nil {
+		segments = map[int64]*trainSegScript{}
+	}
+	return &trainController{
+		w:        &evals.World{},
+		project:  "acme/demo",
+		target:   "main",
+		github:   gh,
+		segments: segments,
+		queue:    queue,
+		runs:     map[int64]fakegithub.WorkflowRun{},
+	}
+}
+
+func TestTrainControllerManualTick(t *testing.T) {
+	t.Run("not opted in is a no-op", func(t *testing.T) {
+		seg := &trainSegScript{
+			id: 7, branch: "train/seg", head: "abc", attempt: 1,
+			hasOut: true, outcome: trainOutcome{Kind: trainLand},
+			due: time.Now().Add(-time.Second),
+		}
+		c := trainManualController(t, map[int64]*trainSegScript{7: seg}, nil)
+		c.manualTick(&evals.World{})
+		if seg.applied || !c.manualNow.IsZero() || len(c.runs) != 0 {
+			t.Fatalf("manualTick ran without manual mode: applied=%v manualNow=%s runs=%d", seg.applied, c.manualNow, len(c.runs))
+		}
+	})
+
+	t.Run("fixed clock step applies due outcome", func(t *testing.T) {
+		seg := &trainSegScript{
+			id: 9, branch: "train/seg", head: "abc", attempt: 1,
+			hasOut: true, outcome: trainOutcome{Kind: trainLand},
+		}
+		c := trainManualController(t, map[int64]*trainSegScript{9: seg}, nil)
+		c.setManual()
+		start := c.manualNow
+		if c.manualStep != trainManualTickStep {
+			t.Fatalf("manual step = %s, want %s", c.manualStep, trainManualTickStep)
+		}
+		seg.due = start.Add(2 * trainManualTickStep)
+		c.manualTick(&evals.World{})
+		if seg.applied {
+			t.Fatal("outcome applied before its virtual due time")
+		}
+		if want := start.Add(trainManualTickStep); !c.manualNow.Equal(want) {
+			t.Fatalf("manualNow after one tick = %s, want %s", c.manualNow, want)
+		}
+		c.manualTick(&evals.World{})
+		if !seg.applied || seg.attempt != 1 {
+			t.Fatalf("outcome not applied on second tick: applied=%v attempt=%d", seg.applied, seg.attempt)
+		}
+		want := start.Add(2 * trainManualTickStep)
+		if !c.manualNow.Equal(want) {
+			t.Fatalf("manualNow after two ticks = %s, want %s", c.manualNow, want)
+		}
+		run, ok := c.runs[seg.runID]
+		if !ok || run.Status != "completed" || run.Conclusion != "success" || run.Attempt != 1 {
+			t.Fatalf("workflow run after manual tick = %+v, ok=%v", run, ok)
+		}
+		c.setManual()
+		if !c.manualNow.Equal(want) {
+			t.Fatalf("setManual reset the virtual clock to %s, want %s", c.manualNow, want)
+		}
+	})
+
+	t.Run("retry due applies on manual tick", func(t *testing.T) {
+		c := trainManualController(t, nil, nil)
+		c.setManual()
+		seg := &trainSegScript{
+			id: 11, branch: "train/retry", head: "def", attempt: 1, applied: true,
+			hasRetry: true, retry: trainOutcome{Kind: trainLand}, retryRun: true,
+			retryAcceptedSeq: -1,
+		}
+		seg.retryDue = c.manualNow.Add(trainManualTickStep)
+		c.segments[11] = seg
+		c.manualTick(&evals.World{})
+		if seg.attempt != 2 || !seg.retryOK {
+			t.Fatalf("retry not applied: attempt=%d retryOK=%v", seg.attempt, seg.retryOK)
+		}
+		run, ok := c.runs[seg.runID]
+		if !ok || run.Attempt != 2 || run.Conclusion != "success" {
+			t.Fatalf("retry workflow run = %+v, ok=%v", run, ok)
+		}
+	})
+
+	t.Run("observed status adopts segment and applies queued outcome", func(t *testing.T) {
+		c := trainManualController(t, nil, []trainOutcome{{Kind: trainFail, FailedJobs: []string{"checks"}}})
+		c.setManual()
+		status := trainStatusResponse{Segments: []trainStatusSegment{{
+			SegmentID: 42,
+			Branch:    "train/seg",
+			Base:      "base",
+			Head:      "head",
+			State:     "accepted",
+		}}}
+		c.mu.Lock()
+		c.observeStatusLocked(status)
+		c.mu.Unlock()
+		seg := c.segments[42]
+		if seg == nil || len(c.queue) != 0 || !seg.hasOut || seg.outcome.Kind != trainFail {
+			t.Fatalf("adopted segment = %+v, queue=%d, want one queued failure outcome", seg, len(c.queue))
+		}
+		c.manualTick(&evals.World{})
+		if seg.applied {
+			t.Fatal("adopted outcome applied on the adoption tick")
+		}
+		c.manualTick(&evals.World{})
+		if !seg.applied || seg.attempt != 1 {
+			t.Fatalf("adopted outcome not applied: applied=%v attempt=%d", seg.applied, seg.attempt)
+		}
+		run, ok := c.runs[seg.runID]
+		if !ok || run.Conclusion != "failure" {
+			t.Fatalf("adopted workflow run = %+v, ok=%v, want failure", run, ok)
+		}
+	})
+
+	t.Run("seeded segment adoption keeps applied state", func(t *testing.T) {
+		prep := &trainSegScript{
+			branch: "train/seed", base: "base", head: "head", seeded: true,
+			attempt: 1, retryAcceptedSeq: -1,
+		}
+		c := trainManualController(t, nil, []trainOutcome{{Kind: trainLand}})
+		c.pendingSeeds = map[string]*trainSegScript{"train/seed\x00head": prep}
+		c.pendingRetries = map[int64]int{77: 5}
+		c.setManual()
+		c.observeStatusLocked(trainStatusResponse{Segments: []trainStatusSegment{{
+			SegmentID: 77, Branch: "train/seed", Base: "base", Head: "head", State: "checking",
+		}}})
+		seg := c.segments[77]
+		if seg == nil || !seg.seeded || !seg.applied || seg.id != 77 {
+			t.Fatalf("seed adoption = %+v", seg)
+		}
+		if seg.retryAccepted || seg.retryAcceptedSeq != -1 || len(c.pendingRetries) != 0 || len(c.queue) != 1 {
+			t.Fatalf("seed adoption retry/queue = accepted %v seq %d retries %v queue %d",
+				seg.retryAccepted, seg.retryAcceptedSeq, c.pendingRetries, len(c.queue))
+		}
+	})
+}
+
+func TestTrainControllerSyncWait(t *testing.T) {
+	t.Run("stopped and nil worlds are no-ops", func(t *testing.T) {
+		seg := &trainSegScript{
+			id: 7, branch: "train/seg", head: "abc", attempt: 1,
+			hasOut: true, outcome: trainOutcome{Kind: trainLand},
+		}
+		c := trainManualController(t, map[int64]*trainSegScript{7: seg}, nil)
+		c.setManual()
+		seg.due = c.manualNow.Add(time.Hour)
+		start := c.manualNow
+		c.syncWait(nil)
+		c.syncWait(&evals.World{})
+		c.mu.Lock()
+		now := c.manualNow
+		c.mu.Unlock()
+		if !now.Equal(start) || seg.applied {
+			t.Fatalf("syncWait changed manual state: manualNow=%s want %s applied=%v", now, start, seg.applied)
+		}
+		var nilController *trainController
+		nilController.syncWait(&evals.World{})
+	})
+
+	t.Run("running service syncs target head", func(t *testing.T) {
+		runTrainHelperScenario(t, func(w *evals.World) {
+			repo := w.Project(evals.DefaultProject)
+			c := landTrainController(w)
+			c.setManual()
+			c.mu.Lock()
+			before := c.manualNow
+			c.mu.Unlock()
+			newHead := repo.Commit(repo.Path(), map[string]string{"sync-train.txt": "synced through syncWait\n"})
+			repo.Push(repo.Path(), "main")
+			if got := repo.RemoteHeads()["main"]; got != newHead {
+				t.Fatalf("remote main = %q, want %q", got, newHead)
+			}
+			c.syncWait(nil)
+			status, ok := c.fetchStatus()
+			if !ok {
+				t.Fatal("fetchStatus after syncWait failed")
+			}
+			if status.TargetHead != newHead {
+				t.Fatalf("target_head after syncWait = %q, want %q", status.TargetHead, newHead)
+			}
+			c.mu.Lock()
+			after := c.manualNow
+			c.mu.Unlock()
+			if !after.Equal(before) {
+				t.Fatalf("syncWait advanced virtual clock from %s to %s", before, after)
+			}
+		})
+	})
+}
+
+func runTrainHelperScenario(t *testing.T, open func(*evals.World)) {
+	t.Helper()
+	sc := evals.Scenario{Name: trainHelperScenarioName, Role: evals.RoleEngineer, Open: open}
+	result := evals.RunScenario(t, sc, evals.RunConfig{Suffix: "k7f2", Quiet: 100 * time.Millisecond})
+	if !result.Valid {
+		t.Fatalf("helper scenario invalid: %v", result.InvalidReasons)
+	}
+}
+
+func TestTrainControllerManualGate(t *testing.T) {
+	t.Run("not opted in preserves generic handlers", func(t *testing.T) {
+		c := trainManualController(t, nil, nil)
+		var custom, notify int
+		gate := c.manualGate(map[string]func(*evals.World){
+			"notify.events": func(*evals.World) { notify++ },
+			"custom.tool":   func(*evals.World) { custom++ },
+		})
+		gate(&evals.World{}, "tool:notify.events")
+		gate(&evals.World{}, "tool:custom.tool")
+		gate(&evals.World{}, "tool:unlisted")
+		if notify != 1 || custom != 1 {
+			t.Fatalf("generic handlers = notify %d custom %d, want 1/1", notify, custom)
+		}
+		if !c.manualNow.IsZero() {
+			t.Fatalf("manual hook ran without opt-in: manualNow=%s", c.manualNow)
+		}
+	})
+
+	t.Run("stopped service does not advance train hooks", func(t *testing.T) {
+		c := trainManualController(t, nil, nil)
+		c.setManual()
+		start := c.manualNow
+		var custom int
+		gate := c.manualGate(map[string]func(*evals.World){
+			"train.status": func(*evals.World) { custom++ },
+			"custom.tool":  func(*evals.World) { custom++ },
+		})
+		gate(&evals.World{}, "tool:train.status")
+		gate(&evals.World{}, "tool:notify.events")
+		gate(&evals.World{}, "tool:ledger.show")
+		gate(&evals.World{}, "tool:reconcile.list")
+		gate(&evals.World{}, "tool:train.segment")
+		gate(&evals.World{}, "tool:custom.tool")
+		c.mu.Lock()
+		now := c.manualNow
+		c.mu.Unlock()
+		if !now.Equal(start) {
+			t.Fatalf("stopped World advanced manual clock from %s to %s", start, now)
+		}
+		if custom != 2 {
+			t.Fatalf("generic handlers = %d, want 2", custom)
+		}
+	})
+
+	t.Run("manual hook order and generic handler composition", func(t *testing.T) {
+		runTrainHelperScenario(t, func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			c := landTrainController(w)
+			oldRefresh := trainGateRefreshReconcile
+			oldBarrier := trainGateNotifyBarrier
+			defer func() {
+				trainGateRefreshReconcile = oldRefresh
+				trainGateNotifyBarrier = oldBarrier
+			}()
+			var (
+				steps           []string
+				manualAtExtra   time.Time
+				extraHasVirtual bool
+			)
+			trainGateRefreshReconcile = func(*evals.World) { steps = append(steps, "refresh") }
+			trainGateNotifyBarrier = func(*evals.World) { steps = append(steps, "barrier") }
+			extra := map[string]func(*evals.World){
+				"notify.events": func(*evals.World) {
+					c.mu.Lock()
+					manualAtExtra = c.manualNow
+					c.mu.Unlock()
+					extraHasVirtual = true
+					steps = append(steps, "extra-notify")
+				},
+				"ledger.show": func(*evals.World) { steps = append(steps, "extra-ledger") },
+				"custom.tool": func(*evals.World) { steps = append(steps, "custom") },
+			}
+			gate := enableTrainGate(w, extra)
+
+			gate(w, "tool:notify.events")
+			if strings.Join(steps, ",") != "extra-notify" {
+				t.Fatalf("steps without manual mode = %v, want [extra-notify]", steps)
+			}
+			c.mu.Lock()
+			if !c.manualNow.IsZero() {
+				t.Fatalf("manualNow without manual mode = %s, want zero", c.manualNow)
+			}
+			c.mu.Unlock()
+
+			c.setManual()
+			c.mu.Lock()
+			start := c.manualNow
+			c.mu.Unlock()
+			steps = nil
+			extraHasVirtual = false
+			gate(w, "tool:notify.events")
+			if want := "refresh,barrier,extra-notify"; strings.Join(steps, ",") != want {
+				t.Fatalf("notify.events hook order = %v, want %s", steps, want)
+			}
+			if !extraHasVirtual || !manualAtExtra.Equal(start.Add(trainManualTickStep)) {
+				t.Fatalf("manual tick at extra handler = %s, want %s", manualAtExtra, start.Add(trainManualTickStep))
+			}
+
+			steps = nil
+			gate(w, "tool:ledger.show")
+			if strings.Join(steps, ",") != "refresh,extra-ledger" {
+				t.Fatalf("ledger.show hook order = %v, want [refresh extra-ledger]", steps)
+			}
+			steps = nil
+			gate(w, "tool:reconcile.list")
+			if strings.Join(steps, ",") != "refresh" {
+				t.Fatalf("reconcile.list hook order = %v, want [refresh]", steps)
+			}
+			steps = nil
+			gate(w, "tool:train.status")
+			c.mu.Lock()
+			afterStatus := c.manualNow
+			c.mu.Unlock()
+			if !afterStatus.Equal(start.Add(2*trainManualTickStep)) || len(steps) != 0 {
+				t.Fatalf("train.status tick = %s steps=%v, want %s no steps", afterStatus, steps, start.Add(2*trainManualTickStep))
+			}
+			steps = nil
+			gate(w, "tool:train.segment")
+			c.mu.Lock()
+			afterSegment := c.manualNow
+			c.mu.Unlock()
+			if !afterSegment.Equal(start.Add(3*trainManualTickStep)) || len(steps) != 0 {
+				t.Fatalf("train.segment tick = %s steps=%v, want %s no steps", afterSegment, steps, start.Add(3*trainManualTickStep))
+			}
+			steps = nil
+			gate(w, "tool:custom.tool")
+			if strings.Join(steps, ",") != "custom" {
+				t.Fatalf("custom tool steps = %v, want [custom]", steps)
+			}
+			steps = nil
+			gate(w, "tool:unlisted")
+			if len(steps) != 0 {
+				t.Fatalf("unlisted tool steps = %v, want none", steps)
+			}
+		})
+	})
+
+	t.Run("nil world enable is safe", func(t *testing.T) {
+		gate := enableTrainGate(nil)
+		gate(&evals.World{}, "tool:notify.events")
+	})
+}
+
+func TestTrainControllerWaitHelpers(t *testing.T) {
+	t.Run("manual wait options advance virtual clock without sleep", func(t *testing.T) {
+		c := &trainController{w: &evals.World{}, project: "acme/demo", target: "main"}
+		c.setManual()
+		c.mu.Lock()
+		start := c.manualNow
+		c.mu.Unlock()
+		opts := c.waitOptions()
+		if opts.Poll != -1 || opts.Progress == nil {
+			t.Fatalf("manual wait options = poll %s progress %v", opts.Poll, opts.Progress != nil)
+		}
+		opts.Progress()
+		c.mu.Lock()
+		now := c.manualNow
+		c.mu.Unlock()
+		if !now.Equal(start.Add(trainManualTickStep)) {
+			t.Fatalf("manual wait progress virtual clock = %s, want %s", now, start.Add(trainManualTickStep))
+		}
+
+		checking := trainHelperSegment()
+		landed := trainHelperSegment()
+		landed["state"] = "landed"
+		landed["landed_at"] = "2026-12-14T09:45:00Z"
+		responses := []json.RawMessage{trainHelperMarshal(t, checking), trainHelperMarshal(t, landed)}
+		calls := 0
+		call := func(tool string, args map[string]any) (json.RawMessage, error) {
+			if tool != "train.segment" {
+				t.Fatalf("tool = %q, want train.segment", tool)
+			}
+			calls++
+			raw := responses[0]
+			responses = responses[1:]
+			return raw, nil
+		}
+		c.setManual()
+		c.mu.Lock()
+		loopStart := c.manualNow
+		c.mu.Unlock()
+		if err := c.waitStateFor(call, c.waitOptions(), 42, "landed"); err != nil {
+			t.Fatalf("waitStateFor: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("waitStateFor calls = %d, want 2", calls)
+		}
+		c.mu.Lock()
+		loopNow := c.manualNow
+		c.mu.Unlock()
+		if !loopNow.Equal(loopStart.Add(trainManualTickStep)) {
+			t.Fatalf("wait loop virtual clock = %s, want %s", loopNow, loopStart.Add(trainManualTickStep))
+		}
+	})
+
+	t.Run("segment wait timeout and invalid arguments", func(t *testing.T) {
+		c := &trainController{w: &evals.World{}, project: "acme/demo", target: "main"}
+		raw := trainHelperMarshal(t, trainHelperSegment())
+		call := func(string, map[string]any) (json.RawMessage, error) { return raw, nil }
+		err := c.waitStateFor(call, trainWaitOptions{Timeout: time.Nanosecond, Poll: -1}, 42, "landed")
+		if err == nil {
+			t.Fatal("waitStateFor succeeded, want timeout")
+		}
+		for _, part := range []string{"timed out after", `train.segment segment 42 to reach state "landed"`, "last response:"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Fatalf("error %q missing %q", err, part)
+			}
+		}
+		if err := c.waitStateFor(call, trainWaitOptions{Timeout: time.Nanosecond, Poll: -1}, 42, ""); err == nil || !strings.Contains(err.Error(), "requires a state") {
+			t.Fatalf("empty state error = %v", err)
+		}
+	})
+
+	t.Run("observed after accepted waits and reports timeout", func(t *testing.T) {
+		c := &trainController{w: &evals.World{}, project: "acme/demo", target: "main"}
+		before := trainHelperStatus()
+		before["observed_at"] = "2026-12-14T09:00:00Z"
+		staleRaw := trainHelperMarshal(t, before)
+		call := func(string, map[string]any) (json.RawMessage, error) { return staleRaw, nil }
+		err := c.waitStatusObservedAfterAcceptedFor(call, trainWaitOptions{Timeout: time.Nanosecond, Poll: -1}, 42)
+		if err == nil {
+			t.Fatal("waitStatusObservedAfterAcceptedFor succeeded, want timeout")
+		}
+		for _, part := range []string{"timed out after", `train.status target "main"`, "last response:"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Fatalf("error %q missing %q", err, part)
+			}
+		}
+		if err := c.waitStatusObservedAfterAcceptedFor(call, trainWaitOptions{}, 0); err == nil || !strings.Contains(err.Error(), "positive segment id") {
+			t.Fatalf("invalid id error = %v", err)
+		}
+		okRaw := trainHelperMarshal(t, trainHelperStatus())
+		okCall := func(string, map[string]any) (json.RawMessage, error) { return okRaw, nil }
+		if err := c.waitStatusObservedAfterAcceptedFor(okCall, trainWaitOptions{Timeout: time.Second, Poll: -1}, 42); err != nil {
+			t.Fatalf("waitStatusObservedAfterAcceptedFor: %v", err)
+		}
+	})
+
+	t.Run("checking stable condition and wait errors", func(t *testing.T) {
+		stable := trainHelperStatus()
+		seg := trainHelperStatusSegment()
+		seg["blocked_detail"] = "5 required checks pending: check, checks, lint, setup-ci, test"
+		stable["segments"] = []any{seg}
+		stable["resources"] = map[string]any{"hosted": map[string]any{
+			"max_concurrent_jobs": 4, "in_progress": 5, "pending": 0, "available": -1,
+		}}
+		status, err := decodeTrainStatusResponse(trainHelperMarshal(t, stable))
+		if err != nil {
+			t.Fatalf("decoding stable status: %v", err)
+		}
+		if !trainCheckingStable(status, 42) {
+			t.Fatal("trainCheckingStable = false for stable checking status")
+		}
+		for _, tc := range []struct {
+			name   string
+			mutate func(map[string]any)
+		}{
+			{"pending reservation", func(m map[string]any) {
+				m["resources"].(map[string]any)["hosted"].(map[string]any)["pending"] = 1
+			}},
+			{"missing detail", func(m map[string]any) {
+				m["segments"].([]any)[0].(map[string]any)["blocked_detail"] = nil
+			}},
+			{"failing state", func(m map[string]any) {
+				m["segments"].([]any)[0].(map[string]any)["state"] = "failed"
+			}},
+			{"observed before accepted", func(m map[string]any) {
+				m["observed_at"] = "2026-12-14T09:30:00Z"
+			}},
+			{"missing segment", func(m map[string]any) {
+				m["segments"] = []any{}
+			}},
+		} {
+			fixture := trainHelperStatus()
+			fixtureSeg := trainHelperStatusSegment()
+			fixtureSeg["blocked_detail"] = "5 required checks pending: check, checks, lint, setup-ci, test"
+			fixture["segments"] = []any{fixtureSeg}
+			fixture["resources"] = map[string]any{"hosted": map[string]any{
+				"max_concurrent_jobs": 4, "in_progress": 5, "pending": 0, "available": -1,
+			}}
+			tc.mutate(fixture)
+			decoded, decodeErr := decodeTrainStatusResponse(trainHelperMarshal(t, fixture))
+			if decodeErr != nil {
+				t.Fatalf("%s: decoding status: %v", tc.name, decodeErr)
+			}
+			if trainCheckingStable(decoded, 42) {
+				t.Fatalf("%s: trainCheckingStable = true, want false", tc.name)
+			}
+		}
+
+		c := &trainController{w: &evals.World{}, project: "acme/demo", target: "main"}
+		stableRaw := trainHelperMarshal(t, stable)
+		call := func(string, map[string]any) (json.RawMessage, error) { return stableRaw, nil }
+		if err := c.waitCheckingStableFor(call, trainWaitOptions{Timeout: time.Second, Poll: -1}, 42); err != nil {
+			t.Fatalf("waitCheckingStableFor: %v", err)
+		}
+		unstableRaw := trainHelperMarshal(t, trainHelperStatus())
+		unstableCall := func(string, map[string]any) (json.RawMessage, error) { return unstableRaw, nil }
+		err = c.waitCheckingStableFor(unstableCall, trainWaitOptions{Timeout: time.Nanosecond, Poll: -1}, 42)
+		if err == nil {
+			t.Fatal("waitCheckingStableFor succeeded, want timeout")
+		}
+		for _, part := range []string{"timed out after", `train.status target "main"`, "last response:"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Fatalf("error %q missing %q", err, part)
+			}
+		}
+		if err := c.waitCheckingStableFor(call, trainWaitOptions{}, 0); err == nil || !strings.Contains(err.Error(), "positive segment id") {
+			t.Fatalf("invalid id error = %v", err)
 		}
 	})
 }

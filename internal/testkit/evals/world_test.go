@@ -24,6 +24,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 const (
@@ -1942,4 +1943,202 @@ func TestWorldNotificationHelpers(t *testing.T) {
 	if got := bw.NotificationCount("", ""); got != 0 {
 		t.Errorf("stopped World NotificationCount = %d, want 0", got)
 	}
+}
+
+func worldTrainPollInterval(t *testing.T, w *World) string {
+	t.Helper()
+	s := w.FakeSession("evals-train-config")
+	s.Do(t, "session.register", map[string]any{
+		"name":      w.Name("evals-train-config"),
+		"project":   DefaultProject,
+		"directory": w.SessionClone(DefaultProject),
+	}, nil)
+	result := s.Call("train.config", nil)
+	if result.Err != nil || result.Status != 200 {
+		t.Fatalf("train.config = err %v status %d code %q body %s", result.Err, result.Status, result.Code, result.Body)
+	}
+	var reply struct {
+		PollInterval string `json:"poll_interval"`
+	}
+	if err := json.Unmarshal(result.Body, &reply); err != nil {
+		t.Fatalf("decoding train.config %s: %v", result.Body, err)
+	}
+	return reply.PollInterval
+}
+
+// TestWorldTrainTickerPaused checks that the train poll interval stays at the
+// default unless the scenario calls PauseTrainTicker.
+func TestWorldTrainTickerPaused(t *testing.T) {
+	t.Run("Default", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-train-ticker", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.Project(DefaultProject)
+		if w.TrainTickerPaused() {
+			t.Fatal("train ticker is paused without PauseTrainTicker")
+		}
+		if got, want := worldTrainPollInterval(t, w), evalTrainPollInterval.String(); got != want {
+			t.Fatalf("default train poll interval = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("OptInBeforeStart", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-train-ticker", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.PauseTrainTicker()
+		if !w.TrainTickerPaused() {
+			t.Fatal("train ticker is not paused after PauseTrainTicker")
+		}
+		w.Project(DefaultProject)
+		if got, want := worldTrainPollInterval(t, w), worldPausedPollInterval.String(); got != want {
+			t.Fatalf("paused train poll interval = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("OptInAfterStart", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-train-ticker", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.Project(DefaultProject)
+		w.PauseTrainTicker()
+		if got, want := worldTrainPollInterval(t, w), worldPausedPollInterval.String(); got != want {
+			t.Fatalf("train poll interval after opt-in = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("NilAndZeroWorlds", func(t *testing.T) {
+		var nilWorld *World
+		nilWorld.PauseTrainTicker()
+		if nilWorld.TrainTickerPaused() {
+			t.Fatal("nil World TrainTickerPaused = true")
+		}
+		zero := &World{}
+		if zero.TrainTickerPaused() {
+			t.Fatal("zero World TrainTickerPaused = true")
+		}
+		zero.PauseTrainTicker()
+		if !zero.TrainTickerPaused() {
+			t.Fatal("zero World TrainTickerPaused = false after PauseTrainTicker")
+		}
+	})
+}
+
+func worldTrainStatusNow(t *testing.T, w *World, project, target string) train.StatusResponse {
+	t.Helper()
+	manager := testkit.Resolve[train.ManagerService](w.h)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	svc, err := manager.Resolve(ctx, project)
+	if err != nil {
+		t.Fatalf("resolving train project %q: %v", project, err)
+	}
+	status, err := svc.Status(ctx, train.StatusRequest{Target: target})
+	if err != nil {
+		t.Fatalf("train status for %q/%q: %v", project, target, err)
+	}
+	return status
+}
+
+// TestWorldSyncTrain checks that SyncTrain advances a service train round for a
+// changed target head and is a safe no-op for stopped worlds.
+func TestWorldSyncTrain(t *testing.T) {
+	t.Run("StoppedWorld", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-train-sync", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.SyncTrain(DefaultProject, "main")
+		var zero World
+		zero.SyncTrain("", "")
+	})
+
+	t.Run("SyncsChangedTargetHead", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-train-sync", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		repo := w.Project(DefaultProject)
+		w.SyncTrain(DefaultProject, "main")
+		before := worldTrainStatusNow(t, w, DefaultProject, "main")
+		if before.Target != "main" || before.TargetHead == "" {
+			t.Fatalf("initial train status = %+v", before)
+		}
+		newHead := repo.Commit(repo.Path(), map[string]string{"sync-train.txt": "synced through SyncTrain\n"})
+		repo.Push(repo.Path(), "main")
+		if got := repo.RemoteHeads()["main"]; got != newHead {
+			t.Fatalf("remote main = %q, want %q", got, newHead)
+		}
+		stale := worldTrainStatusNow(t, w, DefaultProject, "main")
+		if stale.TargetHead == newHead {
+			t.Fatal("train status already observed the new head before SyncTrain")
+		}
+		w.SyncTrain("", "main")
+		after := worldTrainStatusNow(t, w, DefaultProject, "main")
+		if after.TargetHead != newHead {
+			t.Fatalf("target_head after SyncTrain = %q, want %q", after.TargetHead, newHead)
+		}
+		if after.ObservedAt.IsZero() {
+			t.Fatal("observed_at after SyncTrain is zero")
+		}
+	})
+}
+
+// TestWorldWaitTrainHostedSettled checks the hosted resource settle wait for
+// stopped, disabled-train and unresolved-target worlds and for a running train.
+func TestWorldWaitTrainHostedSettled(t *testing.T) {
+	t.Run("NilAndZeroWorlds", func(t *testing.T) {
+		var nilWorld *World
+		nilWorld.WaitTrainHostedSettled()
+		zero := &World{}
+		zero.WaitTrainHostedSettled()
+	})
+
+	t.Run("StoppedService", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-train-hosted", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.WaitTrainHostedSettled()
+	})
+
+	t.Run("TrainDisabled", func(t *testing.T) {
+		h := testkit.NewHarness(t, testkit.WithRealClock())
+		h.Start()
+		w := &World{t: t, h: h, running: true, projects: map[string]*worldProject{}, projectOrder: []string{DefaultProject}}
+		w.WaitTrainHostedSettled()
+		w.StopService()
+	})
+
+	t.Run("UnresolvedProject", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-train-hosted", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.h.Start()
+		w.mu.Lock()
+		w.running = true
+		w.projectOrder = []string{DefaultProject}
+		w.waitTimeout = 5 * time.Second
+		w.mu.Unlock()
+		w.WaitTrainHostedSettled()
+		w.StopService()
+	})
+
+	t.Run("RunningTrainSettles", func(t *testing.T) {
+		w := newWorld(t, Scenario{Name: "world-train-hosted", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+		w.Project(DefaultProject)
+		w.mu.Lock()
+		w.waitTimeout = 10 * time.Second
+		w.mu.Unlock()
+		w.WaitTrainHostedSettled()
+	})
+
+	t.Run("HostedSnapshot", func(t *testing.T) {
+		maxJobs, inProgress, available := 4, 1, 1
+		status := train.StatusResponse{Resources: map[string]train.ResourceStatus{
+			"hosted": {
+				MaxConcurrentJobs: &maxJobs,
+				InProgress:        &inProgress,
+				Pending:           2,
+				Available:         &available,
+			},
+		}}
+		snap, ok := trainHostedSnapshotOf(status)
+		if !ok {
+			t.Fatal("trainHostedSnapshotOf failed for hosted resources")
+		}
+		want := trainHostedSnapshot{
+			hasMax: true, maxJobs: 4, hasInProgress: true, inProgress: 1, pending: 2,
+			hasAvailable: true, available: 1,
+		}
+		if snap != want {
+			t.Fatalf("hosted snapshot = %+v, want %+v", snap, want)
+		}
+		if _, ok := trainHostedSnapshotOf(train.StatusResponse{Resources: map[string]train.ResourceStatus{}}); ok {
+			t.Fatal("trainHostedSnapshotOf succeeded without hosted resources")
+		}
+	})
 }
