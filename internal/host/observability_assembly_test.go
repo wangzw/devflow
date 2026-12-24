@@ -91,6 +91,9 @@ func observabilityAssemblyStart(t *testing.T, cfg Config, modules func(Config) [
 	t.Helper()
 	dir := t.TempDir()
 	cfg.DataDir = dir
+	// Production LoadConfig enables peers by default; assembly tests isolate
+	// from a real Broker by keeping peers off on the in-process copy.
+	cfg.Peers.Enabled = false
 	cfg.Address = "127.0.0.1:0"
 	cfg.WriteTimeout = 5 * time.Second
 	cfg.Drain = 2 * time.Second

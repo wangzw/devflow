@@ -74,6 +74,10 @@ type processConfig struct {
 	TrainEnabled      *bool
 	ObserveEnabled    *bool
 	ObserveMetrics    *bool
+	// PeersEnabled defaults to false so real-process fixtures stay isolated
+	// from the local peers Broker even though production LoadConfig enables
+	// peers by default.
+	PeersEnabled *bool
 }
 
 type processFixture struct {
@@ -146,6 +150,7 @@ func newProcessFixture(t testing.TB, opts ...processFixtureOption) *processFixtu
 		dataDir:    filepath.Join(dir, "data"),
 		configPath: filepath.Join(dir, "config.yaml"),
 	}
+	peersEnabled := false
 	f.config = processConfig{
 		DataDir:           f.dataDir,
 		GitHubAPI:         unreachableGitHubURL(t),
@@ -157,6 +162,7 @@ func newProcessFixture(t testing.TB, opts ...processFixtureOption) *processFixtu
 		WriteTimeout:      5 * time.Minute,
 		DrainTimeout:      10 * time.Second,
 		LogLevel:          "info",
+		PeersEnabled:      &peersEnabled,
 	}
 	for _, opt := range opts {
 		opt(f)
@@ -295,6 +301,11 @@ log:
 		f.config.DrainTimeout.String(),
 		strconv.Quote(f.config.LogLevel),
 	)
+	peersEnabled := false
+	if f.config.PeersEnabled != nil {
+		peersEnabled = *f.config.PeersEnabled
+	}
+	content += fmt.Sprintf("\npeers:\n  enabled: %t\n", peersEnabled)
 	if f.config.TrainEnabled != nil {
 		content += fmt.Sprintf("\ntrain:\n  enabled: %t\n", *f.config.TrainEnabled)
 	}
@@ -870,7 +881,9 @@ func readLogTail(path string, maxBytes, maxLines int) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// TestProcessConfig checks that fixtures write isolated configs with a testkit port, the repository rules file, and the chosen GitHub endpoint.
+// TestProcessConfig checks that fixtures write isolated configs with a testkit
+// port, the repository rules file, the chosen GitHub endpoint and peers
+// explicitly disabled so the real process never connects to the local Broker.
 func TestProcessConfig(t *testing.T) {
 	t.Parallel()
 
@@ -897,6 +910,9 @@ func TestProcessConfig(t *testing.T) {
 	}
 	if cfg.Reconcile.Rules != repositoryRulesPath(t) {
 		t.Errorf("reconcile.rules = %q, want the repository rules.yaml", cfg.Reconcile.Rules)
+	}
+	if cfg.Peers.Enabled {
+		t.Errorf("default config peers=%v, want false for Broker isolation in real-process fixtures", cfg.Peers.Enabled)
 	}
 	if !cfg.TrainEnabled || !cfg.Observe.Enabled || cfg.Observe.Metrics {
 		t.Errorf("default config train=%v observe=%v metrics=%v, want true/true/false",
@@ -959,11 +975,17 @@ func TestProcessConfig(t *testing.T) {
 	if customCfg.DataDir != custom.dataDir {
 		t.Errorf("host.data-dir = %q, want %q", customCfg.DataDir, custom.dataDir)
 	}
+	if customCfg.Peers.Enabled {
+		t.Errorf("custom config peers=%v, want false for Broker isolation in real-process fixtures", customCfg.Peers.Enabled)
+	}
 }
 
 // TestProcessConfigTrainObserveDefaultsMatrix checks the loaded train, observe
 // and metrics defaults and dependency errors through the real process config
-// fixture.
+// fixture. Train and observe are still tested by omitting their sections, while
+// peers is explicitly disabled in the fixture for Broker isolation; the
+// production default for an omitted peers section is covered by LoadConfig
+// unit tests that start no process.
 func TestProcessConfigTrainObserveDefaultsMatrix(t *testing.T) {
 	t.Run("omitted sections load production defaults", func(t *testing.T) {
 		f := newProcessFixture(t)
@@ -974,6 +996,9 @@ func TestProcessConfigTrainObserveDefaultsMatrix(t *testing.T) {
 		if !cfg.TrainEnabled || !cfg.Observe.Enabled || cfg.Observe.Metrics {
 			t.Errorf("omitted sections loaded train=%v observe=%v metrics=%v, want true/true/false",
 				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+		}
+		if cfg.Peers.Enabled {
+			t.Errorf("fixture peers enabled=%v, want false for Broker isolation", cfg.Peers.Enabled)
 		}
 	})
 
@@ -987,6 +1012,9 @@ func TestProcessConfigTrainObserveDefaultsMatrix(t *testing.T) {
 			t.Errorf("metrics true with default observe loaded train=%v observe=%v metrics=%v, want all true",
 				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
 		}
+		if cfg.Peers.Enabled {
+			t.Errorf("fixture peers enabled=%v, want false for Broker isolation", cfg.Peers.Enabled)
+		}
 	})
 
 	t.Run("explicit observe disabled keeps default train", func(t *testing.T) {
@@ -999,6 +1027,9 @@ func TestProcessConfigTrainObserveDefaultsMatrix(t *testing.T) {
 			t.Errorf("explicit observe disabled loaded train=%v observe=%v metrics=%v, want true/false/false",
 				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
 		}
+		if cfg.Peers.Enabled {
+			t.Errorf("fixture peers enabled=%v, want false for Broker isolation", cfg.Peers.Enabled)
+		}
 	})
 
 	t.Run("explicit train and observe disabled", func(t *testing.T) {
@@ -1010,6 +1041,9 @@ func TestProcessConfigTrainObserveDefaultsMatrix(t *testing.T) {
 		if cfg.TrainEnabled || cfg.Observe.Enabled || cfg.Observe.Metrics {
 			t.Errorf("explicit disabled loaded train=%v observe=%v metrics=%v, want false/false/false",
 				cfg.TrainEnabled, cfg.Observe.Enabled, cfg.Observe.Metrics)
+		}
+		if cfg.Peers.Enabled {
+			t.Errorf("fixture peers enabled=%v, want false for Broker isolation", cfg.Peers.Enabled)
 		}
 	})
 
