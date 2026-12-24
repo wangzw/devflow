@@ -28,6 +28,7 @@ func TestReplayModuleMissingProviders(t *testing.T) {
 		{name: "ledger", omit: "test-ledger"},
 		{name: "reconcile", omit: "test-reconcile"},
 		{name: "telemetry", omit: "test-telemetry"},
+		{name: "notify", omit: "test-notify"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

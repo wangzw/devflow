@@ -38,6 +38,7 @@ type response struct {
 	Finished       wireSlice[finishedEntry] `json:"finished"`
 	Decisions      wireSlice[decisionEntry] `json:"decisions"`
 	Sessions       wireSlice[sessionEntry]  `json:"sessions"`
+	ShelvedChanges wireSlice[shelvedChange] `json:"shelved_changes"`
 }
 
 type waitingEntry struct {
@@ -292,6 +293,17 @@ type sessionEntry struct {
 	RegisteredAt        time.Time                  `json:"registered_at"`
 	LastReceived        *time.Time                 `json:"last_received"`
 	NoTelemetryReceived bool                       `json:"no_telemetry_received"`
+	LastQueriedAt       *time.Time                 `json:"last_queried_at"`
+	Wake                string                     `json:"wake"`
+}
+
+type shelvedChange struct {
+	Source        string    `json:"source"`
+	Sequence      int64     `json:"sequence"`
+	Failures      int       `json:"failures"`
+	LastError     string    `json:"last_error"`
+	FirstFailedAt time.Time `json:"first_failed_at"`
+	LastFailedAt  time.Time `json:"last_failed_at"`
 }
 
 type projectItemView struct {

@@ -63,6 +63,9 @@ func TestWireFilledResponse(t *testing.T) {
 	lastRecorded := time.Date(2026, 12, 17, 9, 55, 0, 0, loc)
 	registeredAt := time.Date(2026, 12, 16, 9, 0, 0, 0, loc)
 	lastReceived := time.Date(2026, 12, 17, 9, 56, 0, 0, loc)
+	lastQueriedAt := time.Date(2026, 12, 17, 9, 57, 0, 0, loc)
+	firstFailedAt := time.Date(2026, 12, 17, 8, 0, 0, 0, loc)
+	lastFailedAt := time.Date(2026, 12, 17, 9, 0, 0, 0, loc)
 	waitTaskAt := time.Date(2026, 12, 17, 9, 30, 0, 0, loc)
 	waitLoadAt := time.Date(2026, 12, 17, 9, 35, 0, 0, loc)
 	waitWorkAt := time.Date(2026, 12, 17, 9, 40, 0, 0, loc)
@@ -355,6 +358,16 @@ func TestWireFilledResponse(t *testing.T) {
 			RegisteredAt:        registeredAt,
 			LastReceived:        wirePtr(lastReceived),
 			NoTelemetryReceived: false,
+			LastQueriedAt:       wirePtr(lastQueriedAt),
+			Wake:                "peers",
+		}},
+		ShelvedChanges: wireSlice[shelvedChange]{{
+			Source:        "ledger",
+			Sequence:      42,
+			Failures:      3,
+			LastError:     "could not read ledger",
+			FirstFailedAt: firstFailedAt,
+			LastFailedAt:  lastFailedAt,
 		}},
 	}
 
@@ -455,7 +468,12 @@ func TestWireFilledResponse(t *testing.T) {
       "reason": "Conflicting deployment", "started_at": "2026-12-17T09:45:00+08:00", "work_item": null
     }],
     "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00",
-    "last_received": "2026-12-17T09:56:00+08:00", "no_telemetry_received": false
+    "last_received": "2026-12-17T09:56:00+08:00", "no_telemetry_received": false,
+    "last_queried_at": "2026-12-17T09:57:00+08:00", "wake": "peers"
+  }],
+  "shelved_changes": [{
+    "source": "ledger", "sequence": 42, "failures": 3, "last_error": "could not read ledger",
+    "first_failed_at": "2026-12-17T08:00:00+08:00", "last_failed_at": "2026-12-17T09:00:00+08:00"
   }]
 }`
 
@@ -505,7 +523,8 @@ func TestWireZeroValues(t *testing.T) {
   "stats": [],
   "finished": [],
   "decisions": [],
-  "sessions": []
+  "sessions": [],
+  "shelved_changes": []
 }`,
 		},
 		{
@@ -697,7 +716,16 @@ func TestWireZeroValues(t *testing.T) {
 			want: `{
   "name": "", "owner_units": [], "assignee_units": [], "waits": [],
   "last_recorded": null, "registered_at": "` + zeroTime + `",
-  "last_received": null, "no_telemetry_received": false
+  "last_received": null, "no_telemetry_received": false,
+  "last_queried_at": null, "wake": ""
+}`,
+		},
+		{
+			name:  "shelvedChange",
+			value: shelvedChange{},
+			want: `{
+  "source": "", "sequence": 0, "failures": 0, "last_error": "",
+  "first_failed_at": "` + zeroTime + `", "last_failed_at": "` + zeroTime + `"
 }`,
 		},
 		{
@@ -824,9 +852,10 @@ func TestWireLocalTimes(t *testing.T) {
 		AnomalySummary: anomalySummary{
 			ImprovementSignals: wireSlice[anomalyImprovementSignal]{{LastAt: local}},
 		},
-		Finished:  wireSlice[finishedEntry]{{EndedAt: local}},
-		Decisions: wireSlice[decisionEntry]{{At: local, CorrectedAt: &local}},
-		Sessions:  wireSlice[sessionEntry]{{LastRecorded: &local, RegisteredAt: local, LastReceived: &local}},
+		Finished:       wireSlice[finishedEntry]{{EndedAt: local}},
+		Decisions:      wireSlice[decisionEntry]{{At: local, CorrectedAt: &local}},
+		Sessions:       wireSlice[sessionEntry]{{LastRecorded: &local, RegisteredAt: local, LastReceived: &local, LastQueriedAt: &local}},
+		ShelvedChanges: wireSlice[shelvedChange]{{FirstFailedAt: local, LastFailedAt: local}},
 	}
 
 	got, err := json.Marshal(filled)
@@ -854,7 +883,7 @@ func TestWireLocalTimes(t *testing.T) {
 	}
 	walk(wireDecodeJSON(t, got))
 
-	const wantCount = 13
+	const wantCount = 16
 	if len(times) != wantCount {
 		t.Fatalf("found %d RFC 3339 strings, want %d: %v", len(times), wantCount, times)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
@@ -37,6 +38,7 @@ type reader struct {
 	ledger        ledger.Service
 	reconcile     reconcile.Service
 	telemetry     telemetry.Service
+	notify        notify.Service
 	loc           *time.Location
 	finishedCache readerCache[wireSlice[finishedEntry]]
 	statsCache    readerCache[wireSlice[projectStats]]
@@ -119,6 +121,8 @@ type dataRead struct {
 	blocking       map[ledger.ItemID]*ledger.Blocking
 	allSessions    []session.Session
 	sessionsByID   map[session.SessionID]session.Session
+	readStates     map[session.SessionID]notify.ReadState
+	shelvedChanges []shelvedChange
 	pendings       []ledger.Pending
 	pendingsByID   map[ledger.ItemID][]ledger.Pending
 	decisions      []ledger.Decision
@@ -245,16 +249,21 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 		d.sessionsByID[s.ID] = s
 	}
 
+	if err = d.loadNotify(); err != nil {
+		return response{}, err
+	}
+
 	resp := response{
-		Now:       clock.Local(now),
-		Projects:  make(wireSlice[string], 0, len(sortedProjects)),
-		Waiting:   wireSlice[waitingEntry]{},
-		Active:    activeView{Tasks: wireSlice[taskEntry]{}, Units: wireSlice[unitEntry]{}},
-		Anomalies: wireSlice[anomalyEntry]{},
-		Stats:     wireSlice[projectStats]{},
-		Finished:  wireSlice[finishedEntry]{},
-		Decisions: wireSlice[decisionEntry]{},
-		Sessions:  wireSlice[sessionEntry]{},
+		Now:            clock.Local(now),
+		Projects:       make(wireSlice[string], 0, len(sortedProjects)),
+		Waiting:        wireSlice[waitingEntry]{},
+		Active:         activeView{Tasks: wireSlice[taskEntry]{}, Units: wireSlice[unitEntry]{}},
+		Anomalies:      wireSlice[anomalyEntry]{},
+		Stats:          wireSlice[projectStats]{},
+		Finished:       wireSlice[finishedEntry]{},
+		Decisions:      wireSlice[decisionEntry]{},
+		Sessions:       wireSlice[sessionEntry]{},
+		ShelvedChanges: wireSlice[shelvedChange]{},
 	}
 	for _, p := range sortedProjects {
 		resp.Projects = append(resp.Projects, p.Name)
@@ -346,7 +355,54 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	resp.AnomalySummary = summary
 	resp.Stats = stats
 	resp.Sessions = sessions
+	resp.ShelvedChanges = d.shelvedChanges
 	return resp, nil
+}
+
+func (d *dataRead) loadNotify() error {
+	states, err := d.r.notify.ReadStates(d.tx)
+	if err != nil {
+		return err
+	}
+	d.readStates = make(map[session.SessionID]notify.ReadState, len(states))
+	for _, state := range states {
+		d.readStates[state.Session] = state
+	}
+	shelved, err := d.r.notify.Shelved(d.tx)
+	if err != nil {
+		return err
+	}
+	changes := make([]shelvedChange, 0)
+	for _, change := range shelved {
+		if change.Project != 0 {
+			continue
+		}
+		changes = append(changes, shelvedChange{
+			Source:        change.Source,
+			Sequence:      change.Seq,
+			Failures:      change.Attempts,
+			LastError:     change.LastError,
+			FirstFailedAt: clock.Local(change.FirstFailedAt),
+			LastFailedAt:  clock.Local(change.LastFailedAt),
+		})
+	}
+	sort.SliceStable(changes, func(i, j int) bool {
+		if changes[i].Source != changes[j].Source {
+			return changes[i].Source < changes[j].Source
+		}
+		return changes[i].Sequence < changes[j].Sequence
+	})
+	d.shelvedChanges = changes
+	return nil
+}
+
+func dataWake(state notify.Wake) string {
+	switch state {
+	case notify.WakePeers, notify.WakeIneffective, notify.WakeNone:
+		return string(state)
+	default:
+		return string(notify.WakeNone)
+	}
 }
 
 func (d *dataRead) indexPendings() {
@@ -1441,6 +1497,15 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 		noTelemetry := !s.RegisteredAt.IsZero() &&
 			!d.now.Before(s.RegisteredAt.Add(dataTelemetryGrace)) &&
 			(!hasReceived || !receivedAt.After(s.RegisteredAt))
+		var lastQueriedAt *time.Time
+		wake := string(notify.WakeNone)
+		if state, ok := d.readStates[s.ID]; ok {
+			if state.LastQueriedAt != nil {
+				local := clock.Local(*state.LastQueriedAt)
+				lastQueriedAt = &local
+			}
+			wake = dataWake(state.Wake)
+		}
 		entries = append(entries, sessionEntry{
 			Name:                s.Name,
 			OwnerUnits:          d.projectItems(ownerUnits[s.ID]),
@@ -1450,6 +1515,8 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 			RegisteredAt:        clock.Local(s.RegisteredAt),
 			LastReceived:        lastReceived,
 			NoTelemetryReceived: noTelemetry,
+			LastQueriedAt:       lastQueriedAt,
+			Wake:                wake,
 		})
 	}
 	return entries, nil

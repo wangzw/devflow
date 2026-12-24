@@ -17,6 +17,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
@@ -45,7 +46,7 @@ type module struct {
 }
 
 // Module returns the dashboard module descriptor. It requires the database,
-// the API router and the five lower services, and provides no capability.
+// the API router and the six lower services, and provides no capability.
 func Module(o Options) core.Module {
 	return core.Module{
 		Name: ModuleName,
@@ -57,6 +58,7 @@ func Module(o Options) core.Module {
 			{Token: (*ledger.Service)(nil)},
 			{Token: (*reconcile.Service)(nil)},
 			{Token: (*telemetry.Service)(nil)},
+			{Token: (*notify.Service)(nil)},
 		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			return newModule(o, reg)
@@ -92,6 +94,10 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	if err != nil {
 		return nil, err
 	}
+	notif, err := core.Resolve[notify.Service](reg)
+	if err != nil {
+		return nil, err
+	}
 	clk := o.Clock
 	if clk == nil {
 		clk = clock.Real()
@@ -104,6 +110,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 			ledger:    led,
 			reconcile: rec,
 			telemetry: tel,
+			notify:    notif,
 			loc:       time.Local,
 		},
 		clock: clk,

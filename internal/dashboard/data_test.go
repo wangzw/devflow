@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
@@ -122,6 +123,31 @@ func (f *dataFakeSession) All(tx *gorm.DB) ([]session.Session, error) {
 		return nil, f.errAll
 	}
 	return append([]session.Session(nil), f.sessions...), nil
+}
+
+type dataFakeNotify struct {
+	notify.Service
+	log           *dataCallLog
+	readStates    []notify.ReadState
+	shelved       []notify.ShelvedChange
+	errReadStates error
+	errShelved    error
+}
+
+func (f *dataFakeNotify) ReadStates(tx *gorm.DB) ([]notify.ReadState, error) {
+	f.log.add("notify.ReadStates", tx)
+	if f.errReadStates != nil {
+		return nil, f.errReadStates
+	}
+	return append([]notify.ReadState(nil), f.readStates...), nil
+}
+
+func (f *dataFakeNotify) Shelved(tx *gorm.DB) ([]notify.ShelvedChange, error) {
+	f.log.add("notify.Shelved", tx)
+	if f.errShelved != nil {
+		return nil, f.errShelved
+	}
+	return append([]notify.ShelvedChange(nil), f.shelved...), nil
 }
 
 type dataFakeReconcile struct {
@@ -805,6 +831,7 @@ type dataFixture struct {
 	led    *dataFakeLedger
 	rec    *dataFakeReconcile
 	tel    *dataFakeTelemetry
+	notif  *dataFakeNotify
 	log    *dataCallLog
 	reader *reader
 	now    time.Time
@@ -820,12 +847,14 @@ func dataNewFixture(t *testing.T, projects []external.Project) *dataFixture {
 	led := &dataFakeLedger{log: log}
 	rec := &dataFakeReconcile{log: log}
 	tel := &dataFakeTelemetry{log: log}
+	notif := &dataFakeNotify{log: log}
 	r := &reader{
 		external:  ext,
 		session:   sess,
 		ledger:    led,
 		reconcile: rec,
 		telemetry: tel,
+		notify:    notif,
 		loc:       time.Local,
 	}
 	return &dataFixture{
@@ -835,6 +864,7 @@ func dataNewFixture(t *testing.T, projects []external.Project) *dataFixture {
 		led:    led,
 		rec:    rec,
 		tel:    tel,
+		notif:  notif,
 		log:    log,
 		reader: r,
 		now:    dataNow,
@@ -3533,6 +3563,202 @@ func TestDataSessionTelemetry(t *testing.T) {
 	}
 }
 
+// TestDataReadStatesAndShelved checks session read states from notify in the
+// same read transaction, with out-of-order states, absent states, wake value
+// normalization, timezone conversion, project scoping and no caching.
+func TestDataReadStatesAndShelved(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	newFixture := func(t *testing.T) *dataFixture {
+		t.Helper()
+		f := dataNewFixture(t, []external.Project{app, other})
+		f.sess.sessions = []session.Session{
+			{ID: 1, Name: "architect", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+			{ID: 2, Name: "engineer-a", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+			{ID: 3, Name: "engineer-b", Project: other.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+			{ID: 4, Name: "engineer-c", Project: other.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+		}
+		queriedAt := dataNow.Add(-30 * time.Minute)
+		f.notif.readStates = []notify.ReadState{
+			{Session: 3, LastQueriedAt: nil, Wake: notify.WakeIneffective},
+			{Session: 2, LastQueriedAt: &queriedAt, Wake: notify.WakePeers},
+			{Session: 4, LastQueriedAt: nil, Wake: notify.Wake("unknown")},
+		}
+		return f
+	}
+
+	t.Run("all projects", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		queriedAt := dataNow.Add(-30 * time.Minute)
+		resp := f.readOK(t, "")
+
+		if got := f.log.count("notify.ReadStates"); got != 1 {
+			t.Errorf("notify.ReadStates calls = %d, want 1", got)
+		}
+		if got := f.log.count("notify.Shelved"); got != 1 {
+			t.Errorf("notify.Shelved calls = %d, want 1", got)
+		}
+		for _, name := range []string{"architect", "engineer-a", "engineer-b", "engineer-c"} {
+			if _, ok := dataFindSession(t, resp.Sessions, name), true; !ok {
+				t.Errorf("session %s missing", name)
+			}
+		}
+		architect := dataFindSession(t, resp.Sessions, "architect")
+		if architect.LastQueriedAt != nil {
+			t.Errorf("architect last_queried_at = %v, want nil", architect.LastQueriedAt)
+		}
+		if architect.Wake != "none" {
+			t.Errorf("architect wake = %q, want none", architect.Wake)
+		}
+		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
+		dataAssertPtrTime(t, "engineer-a last_queried_at", engineerA.LastQueriedAt, queriedAt)
+		if engineerA.Wake != "peers" {
+			t.Errorf("engineer-a wake = %q, want peers", engineerA.Wake)
+		}
+		engineerB := dataFindSession(t, resp.Sessions, "engineer-b")
+		if engineerB.LastQueriedAt != nil {
+			t.Errorf("engineer-b last_queried_at = %v, want nil", engineerB.LastQueriedAt)
+		}
+		if engineerB.Wake != "ineffective" {
+			t.Errorf("engineer-b wake = %q, want ineffective", engineerB.Wake)
+		}
+		engineerC := dataFindSession(t, resp.Sessions, "engineer-c")
+		if engineerC.LastQueriedAt != nil {
+			t.Errorf("engineer-c last_queried_at = %v, want nil", engineerC.LastQueriedAt)
+		}
+		if engineerC.Wake != "none" {
+			t.Errorf("engineer-c wake = %q, want none for unknown value", engineerC.Wake)
+		}
+		if resp.ShelvedChanges == nil || len(resp.ShelvedChanges) != 0 {
+			t.Errorf("shelved_changes = %#v, want empty non-nil", resp.ShelvedChanges)
+		}
+	})
+
+	t.Run("one project keeps read states", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		queriedAt := dataNow.Add(-30 * time.Minute)
+		resp := f.readOK(t, "example/app")
+		if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, []string{"architect", "engineer-a"}) {
+			t.Fatalf("sessions = %v, want scoped names", got)
+		}
+		architect := dataFindSession(t, resp.Sessions, "architect")
+		if architect.LastQueriedAt != nil || architect.Wake != "none" {
+			t.Errorf("architect state = %v/%q, want nil/none", architect.LastQueriedAt, architect.Wake)
+		}
+		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
+		dataAssertPtrTime(t, "engineer-a last_queried_at", engineerA.LastQueriedAt, queriedAt)
+		if engineerA.Wake != "peers" {
+			t.Errorf("engineer-a wake = %q, want peers", engineerA.Wake)
+		}
+	})
+
+	t.Run("no cache between reads", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		first := f.readOK(t, "")
+		firstA := dataFindSession(t, first.Sessions, "engineer-a")
+		if firstA.LastQueriedAt == nil || firstA.Wake != "peers" {
+			t.Fatalf("first engineer-a state = %v/%q", firstA.LastQueriedAt, firstA.Wake)
+		}
+		newAt := dataNow.Add(-time.Minute)
+		f.notif.readStates = []notify.ReadState{
+			{Session: 2, LastQueriedAt: &newAt, Wake: notify.WakeNone},
+		}
+		second := f.readOK(t, "")
+		secondA := dataFindSession(t, second.Sessions, "engineer-a")
+		if secondA.LastQueriedAt == nil || !secondA.LastQueriedAt.Equal(newAt) {
+			t.Errorf("second engineer-a last_queried_at = %v, want %v", secondA.LastQueriedAt, newAt)
+		}
+		if secondA.Wake != "none" {
+			t.Errorf("second engineer-a wake = %q, want none", secondA.Wake)
+		}
+		if got := f.log.count("notify.ReadStates"); got != 1 {
+			t.Errorf("second read notify.ReadStates calls = %d, want 1", got)
+		}
+		if got := f.log.count("notify.Shelved"); got != 1 {
+			t.Errorf("second read notify.Shelved calls = %d, want 1", got)
+		}
+	})
+}
+
+// TestDataShelvedChanges checks that only projectless shelved changes are
+// projected, ordered by source and sequence, mapped with local times, and
+// unaffected by the project parameter.
+func TestDataShelvedChanges(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	newFixture := func(t *testing.T) *dataFixture {
+		t.Helper()
+		f := dataNewFixture(t, []external.Project{app, other})
+		f.sess.sessions = []session.Session{
+			{ID: 1, Name: "architect", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+			{ID: 2, Name: "engineer", Project: other.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+		}
+		f.notif.shelved = []notify.ShelvedChange{
+			{
+				Project: 0, Source: "train", Seq: 2, Attempts: 4, LastError: "train failed",
+				FirstFailedAt: dataNow.Add(-4 * time.Hour), LastFailedAt: dataNow.Add(-3 * time.Hour),
+			},
+			{
+				Project: 2, Source: "external", Seq: 1, Attempts: 9, LastError: "project bound",
+				FirstFailedAt: dataNow.Add(-5 * time.Hour), LastFailedAt: dataNow.Add(-4 * time.Hour),
+			},
+			{
+				Project: 0, Source: "ledger", Seq: 5, Attempts: 2, LastError: "ledger failed",
+				FirstFailedAt: dataNow.Add(-2 * time.Hour), LastFailedAt: dataNow.Add(-time.Hour),
+			},
+			{
+				Project: 0, Source: "ledger", Seq: 2, Attempts: 1, LastError: "ledger early",
+				FirstFailedAt: dataNow.Add(-6 * time.Hour), LastFailedAt: dataNow.Add(-5 * time.Hour),
+			},
+		}
+		return f
+	}
+	want := []shelvedChange{
+		{
+			Source: "ledger", Sequence: 2, Failures: 1, LastError: "ledger early",
+			FirstFailedAt: clock.Local(dataNow.Add(-6 * time.Hour)),
+			LastFailedAt:  clock.Local(dataNow.Add(-5 * time.Hour)),
+		},
+		{
+			Source: "ledger", Sequence: 5, Failures: 2, LastError: "ledger failed",
+			FirstFailedAt: clock.Local(dataNow.Add(-2 * time.Hour)),
+			LastFailedAt:  clock.Local(dataNow.Add(-time.Hour)),
+		},
+		{
+			Source: "train", Sequence: 2, Failures: 4, LastError: "train failed",
+			FirstFailedAt: clock.Local(dataNow.Add(-4 * time.Hour)),
+			LastFailedAt:  clock.Local(dataNow.Add(-3 * time.Hour)),
+		},
+	}
+
+	for _, project := range []string{"", "example/app", "owner/other"} {
+		f := newFixture(t)
+		resp := f.readOK(t, project)
+		if !reflect.DeepEqual(resp.ShelvedChanges, wireSlice[shelvedChange](want)) {
+			t.Errorf("project %q shelved_changes = %+v, want %+v", project, resp.ShelvedChanges, want)
+		}
+		if got := f.log.count("notify.Shelved"); got != 1 {
+			t.Errorf("project %q notify.Shelved calls = %d, want 1", project, got)
+		}
+	}
+
+	f := dataNewFixture(t, []external.Project{app})
+	resp := f.readOK(t, "")
+	if resp.ShelvedChanges == nil || len(resp.ShelvedChanges) != 0 {
+		t.Errorf("empty shelved_changes = %#v, want empty non-nil", resp.ShelvedChanges)
+	}
+	if jsonText, err := resp.ShelvedChanges.MarshalJSON(); err != nil || string(jsonText) != "[]" {
+		t.Errorf("empty shelved_changes JSON = %q, %v, want []", jsonText, err)
+	}
+}
+
 func dataFindWait(t *testing.T, entries wireSlice[waitEntry], id ledger.WaitID) waitEntry {
 	t.Helper()
 	for _, entry := range entries {
@@ -4603,6 +4829,8 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
 		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
 		{"telemetry.LinkTokensByDay", func(f *dataFixture, err error) { f.tel.errLinkTokens = err }},
+		{"notify.ReadStates", func(f *dataFixture, err error) { f.notif.errReadStates = err }},
+		{"notify.Shelved", func(f *dataFixture, err error) { f.notif.errShelved = err }},
 	}
 
 	base := dataErrorFixture(t)

@@ -27,6 +27,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
@@ -166,6 +167,7 @@ func moduleTestRegistry(t *testing.T, f *dataFixture, router speedhttp.Router, o
 	add("test-ledger", (*ledger.Service)(nil), f.reader.ledger)
 	add("test-reconcile", (*reconcile.Service)(nil), f.reader.reconcile)
 	add("test-telemetry", (*telemetry.Service)(nil), f.reader.telemetry)
+	add("test-notify", (*notify.Service)(nil), f.reader.notify)
 	return reg
 }
 
@@ -249,7 +251,7 @@ func moduleAssertNoSections(t *testing.T, body []byte) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("decode body %q: %v", string(body), err)
 	}
-	for _, key := range []string{"now", "projects", "waiting", "active", "anomalies", "anomaly_summary", "stats", "finished", "decisions", "sessions"} {
+	for _, key := range []string{"now", "projects", "waiting", "active", "anomalies", "anomaly_summary", "stats", "finished", "decisions", "sessions", "shelved_changes"} {
 		if _, ok := raw[key]; ok {
 			t.Errorf("response contains section %q: %s", key, string(body))
 		}
@@ -262,7 +264,7 @@ func moduleAssertTopLevelKeys(t *testing.T, body []byte) map[string]json.RawMess
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("decode body %q: %v", string(body), err)
 	}
-	want := []string{"now", "projects", "waiting", "active", "anomalies", "anomaly_summary", "stats", "finished", "decisions", "sessions"}
+	want := []string{"now", "projects", "waiting", "active", "anomalies", "anomaly_summary", "stats", "finished", "decisions", "sessions", "shelved_changes"}
 	if len(raw) != len(want) {
 		t.Errorf("top-level keys = %d, want %d: %s", len(raw), len(want), string(body))
 	}
@@ -299,6 +301,7 @@ func TestModuleDescriptor(t *testing.T) {
 		{Token: (*ledger.Service)(nil)},
 		{Token: (*reconcile.Service)(nil)},
 		{Token: (*telemetry.Service)(nil)},
+		{Token: (*notify.Service)(nil)},
 	}
 	if !reflect.DeepEqual(desc.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", desc.Requires, wantRequires)
@@ -326,7 +329,7 @@ func TestModuleDescriptor(t *testing.T) {
 	}
 }
 
-// TestModuleCallbacks checks New resolves the seven dependencies and Init
+// TestModuleCallbacks checks New resolves the eight dependencies and Init
 // registers GET /api/v1/dashboard, GET /api/v1/replay and
 // GET /api/v1/replay/telemetry on the api endpoint.
 func TestModuleCallbacks(t *testing.T) {
@@ -357,7 +360,7 @@ func TestModuleCallbacks(t *testing.T) {
 	}
 	if m.reader.external != f.reader.external || m.reader.session != f.reader.session ||
 		m.reader.ledger != f.reader.ledger || m.reader.reconcile != f.reader.reconcile ||
-		m.reader.telemetry != f.reader.telemetry {
+		m.reader.telemetry != f.reader.telemetry || m.reader.notify != f.notif {
 		t.Errorf("module.reader services do not match the resolved instances: %+v", m.reader)
 	}
 	if m.reader.loc != time.Local {
@@ -668,6 +671,11 @@ func TestModuleRequestAllProjects(t *testing.T) {
 	if resp.Sessions[0].LastRecorded != nil {
 		t.Errorf("architect last_recorded = %v, want nil", resp.Sessions[0].LastRecorded)
 	}
+	for _, entry := range resp.Sessions {
+		if entry.LastQueriedAt != nil || entry.Wake != "none" {
+			t.Errorf("session %s read state = %v/%q, want nil/none", entry.Name, entry.LastQueriedAt, entry.Wake)
+		}
+	}
 	if got, want := moduleProjectItemIDs(resp.Sessions[0].OwnerUnits), []ledger.ItemID{101, 201}; !reflect.DeepEqual(got, want) {
 		t.Errorf("architect owner units = %v, want %v", got, want)
 	}
@@ -736,6 +744,9 @@ func TestModuleProjectParameter(t *testing.T) {
 				if item.Project != "example/app" {
 					t.Errorf("session %s item project = %q, want example/app", entry.Name, item.Project)
 				}
+			}
+			if entry.LastQueriedAt != nil || entry.Wake != "none" {
+				t.Errorf("session %s read state = %v/%q, want nil/none", entry.Name, entry.LastQueriedAt, entry.Wake)
 			}
 		}
 		moduleAssertSingleTx(t, f)
@@ -832,6 +843,8 @@ func TestModuleLowerErrors(t *testing.T) {
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
 		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
 		{"telemetry.LinkTokensByDay", func(f *dataFixture, err error) { f.tel.errLinkTokens = err }},
+		{"notify.ReadStates", func(f *dataFixture, err error) { f.notif.errReadStates = err }},
+		{"notify.Shelved", func(f *dataFixture, err error) { f.notif.errShelved = err }},
 	}
 
 	for _, tc := range cases {
