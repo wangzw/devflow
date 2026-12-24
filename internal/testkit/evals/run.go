@@ -488,7 +488,6 @@ func parseTimeString(s string) (time.Time, bool) {
 
 func normalizeRecord(rec Record, info NormalizeInfo) Record {
 	out := rec.Clone()
-	out.Actions = collapseWaitPolls(out.Actions)
 	messageNumbers := map[int]int{}
 	nextMessage := 0
 	for i := range out.Actions {
@@ -800,105 +799,6 @@ func canonicalTimeMap(rec Record, base time.Time) map[int64]time.Time {
 	return mapped
 }
 
-func collapseWaitPolls(actions []Action) []Action {
-	out := make([]Action, 0, len(actions))
-	for i := 0; i < len(actions); {
-		if actions[i].Kind == KindTrain && actions[i].Name == "train.events" {
-			j := i + 1
-			for j < len(actions) && sameTrainEventStream(actions[i], actions[j]) {
-				j++
-			}
-			if j-i > 1 {
-				if merged, ok := mergeTrainEventPolls(actions[i:j]); ok {
-					out = append(out, merged)
-					i = j
-					continue
-				}
-			}
-		}
-		out = append(out, actions[i])
-		i++
-	}
-	return out
-}
-
-func sameTrainEventStream(a, b Action) bool {
-	if a.Kind != b.Kind || a.Name != b.Name || a.Agent != b.Agent {
-		return false
-	}
-	return sameJSON(withoutJSONKey(a.Args, "since"), withoutJSONKey(b.Args, "since"))
-}
-
-func withoutJSONKey(raw json.RawMessage, key string) json.RawMessage {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return raw
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var object map[string]any
-	if err := dec.Decode(&object); err != nil {
-		return raw
-	}
-	delete(object, key)
-	data, err := json.Marshal(object)
-	if err != nil {
-		return raw
-	}
-	return json.RawMessage(data)
-}
-
-func mergeTrainEventPolls(polls []Action) (Action, bool) {
-	events := map[int64]any{}
-	var last map[string]any
-	var maxCursor int64
-	var sawCursor bool
-	for _, poll := range polls {
-		if !poll.OK {
-			return Action{}, false
-		}
-		page, ok := decodeRawResultObject(poll.Result)
-		if !ok {
-			return Action{}, false
-		}
-		last = page
-		if cursor, ok := jsonIntValue(page["next_cursor"]); ok {
-			if !sawCursor || cursor > maxCursor {
-				maxCursor = cursor
-				sawCursor = true
-			}
-		}
-		list, _ := page["events"].([]any)
-		for _, item := range list {
-			id, ok := eventObjectID(item)
-			if !ok {
-				return Action{}, false
-			}
-			events[id] = item
-		}
-	}
-	if last == nil {
-		return Action{}, false
-	}
-	ids := make([]int64, 0, len(events))
-	for id := range events {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	mergedEvents := make([]any, len(ids))
-	for i, id := range ids {
-		mergedEvents[i] = events[id]
-	}
-	last["events"] = mergedEvents
-	if sawCursor {
-		last["next_cursor"] = json.Number(strconv.FormatInt(maxCursor, 10))
-	}
-	merged := polls[0]
-	merged.End = polls[len(polls)-1].End
-	merged.Result = encodeRawResultObject(last)
-	merged.OK = true
-	return merged, true
-}
-
 var (
 	anomalyTextLineRE = regexp.MustCompile(`^(\d+)(  )(.*)$`)
 	anomalyQuestionRE = regexp.MustCompile(`^(\d+)( )(.*)$`)
@@ -910,9 +810,11 @@ type canonicalPage struct {
 }
 
 type canonicalNotice struct {
-	key string
-	old int64
-	obj map[string]any
+	old   int64
+	at    string
+	key   string
+	obj   map[string]any
+	order int64
 }
 
 func canonicalizeVolatileRecords(rec *Record) {
@@ -921,6 +823,10 @@ func canonicalizeVolatileRecords(rec *Record) {
 	anomalyMeta := map[int64]map[string]any{}
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
+		if a.Kind == KindTrain && a.Name == "train.report" {
+			canonicalizeTrainReportTimings(a)
+			continue
+		}
 		if a.Kind != KindTool {
 			continue
 		}
@@ -932,22 +838,13 @@ func canonicalizeVolatileRecords(rec *Record) {
 			}
 			collectReconcileAnomalies(page, anomalySignatures, anomalyMeta)
 			reconcilePages = append(reconcilePages, canonicalPage{index: i, page: page})
-		case "notify.events":
+		case "notify.events", "notify.list":
 			page, ok := decodeResultObject(a.Result)
 			if !ok {
 				continue
 			}
 			collectNotifyAnomalies(page, anomalySignatures, anomalyMeta)
 			notifyPages = append(notifyPages, canonicalPage{index: i, page: page})
-		case "train.events":
-			page, ok := decodeRawResultObject(a.Result)
-			if !ok {
-				continue
-			}
-			sortTrainEventPage(page)
-			if encoded := encodeRawResultObject(page); encoded != nil {
-				rec.Actions[i].Result = encoded
-			}
 		}
 	}
 	idMap := anomalyIDMapping(anomalySignatures)
@@ -1023,6 +920,7 @@ func canonicalizeVolatileRecords(rec *Record) {
 			}
 		}
 	}
+	canonicalizeCoarseNotifyTimes(rec, notifyPages)
 	canonicalizeNotifyPages(rec, notifyPages)
 }
 
@@ -1230,27 +1128,6 @@ func encodeResultObject(object map[string]any) json.RawMessage {
 		return nil
 	}
 	return json.RawMessage(outer)
-}
-
-func sortTrainEventPage(page map[string]any) {
-	events, ok := page["events"].([]any)
-	if !ok || len(events) == 0 {
-		return
-	}
-	sort.SliceStable(events, func(i, j int) bool {
-		left, _ := eventObjectID(events[i])
-		right, _ := eventObjectID(events[j])
-		return left < right
-	})
-	page["events"] = events
-}
-
-func eventObjectID(value any) (int64, bool) {
-	object, ok := value.(map[string]any)
-	if !ok {
-		return 0, false
-	}
-	return jsonIntValue(object["id"])
 }
 
 func jsonIntValue(value any) (int64, bool) {
@@ -1506,7 +1383,7 @@ func rewriteAnomalyIDs(value any, idMap map[int64]int64) bool {
 				}
 			}
 		}
-		for _, key := range []string{"anomalies", "dismissed", "gone"} {
+		for _, key := range []string{"anomalies", "closed_anomalies", "dismissed", "gone"} {
 			if array, ok := t[key].([]any); ok {
 				if next, ch := rewriteAnomalyIDList(array, idMap); ch {
 					t[key] = next
@@ -1644,6 +1521,11 @@ func rewriteNotifyAnomalyIDs(page map[string]any, idMap map[int64]int64, meta ma
 			continue
 		}
 		ids, _ := jsonIntList(obj["anomalies"])
+		closed, _ := jsonIntList(obj["closed_anomalies"])
+		closedSet := make(map[int64]bool, len(closed))
+		for _, id := range closed {
+			closedSet[id] = true
+		}
 		segments := anomalyTextRawSegments(text)
 		if len(ids) == 0 && len(segments) > 0 {
 			for id := range segments {
@@ -1660,6 +1542,12 @@ func rewriteNotifyAnomalyIDs(page map[string]any, idMap map[int64]int64, meta ma
 				"at":        canonicalTime,
 				"event":     "anomaly",
 				"anomalies": []any{json.Number(strconv.FormatInt(id, 10))},
+			}
+			if closedSet[id] {
+				notice["closed_anomalies"] = []any{json.Number(strconv.FormatInt(id, 10))}
+			}
+			if delayed, ok := obj["delayed"].(bool); ok {
+				notice["delayed"] = delayed
 			}
 			if value, ok := obj["number"]; ok {
 				notice["number"] = value
@@ -1695,6 +1583,70 @@ func rewriteNotifyAnomalyIDs(page map[string]any, idMap map[int64]int64, meta ma
 		}
 	}
 	page["notifications"] = out
+}
+
+// canonicalizeTrainReportTimings zeroes wall-clock-derived report timings so
+// reports recorded at different machine speeds normalize identically.
+func canonicalizeTrainReportTimings(a *Action) {
+	trimmed := bytes.TrimSpace(a.Result)
+	if len(trimmed) == 0 {
+		return
+	}
+	quoted := trimmed[0] == '"'
+	obj, ok := decodeRawResultObject(a.Result)
+	if !ok {
+		return
+	}
+	setZero := func(m map[string]any, keys ...string) {
+		for _, key := range keys {
+			if _, exists := m[key]; exists {
+				m[key] = json.Number("0")
+			}
+		}
+	}
+	if checks, ok := obj["checks"].(map[string]any); ok {
+		setZero(checks, "median_run_seconds")
+	}
+	if rates, ok := obj["rates"].(map[string]any); ok {
+		setZero(rates, "median_time_to_land_seconds")
+	}
+	if landed, ok := obj["landed"].([]any); ok {
+		for _, item := range landed {
+			if segment, ok := item.(map[string]any); ok {
+				setZero(segment, "duration_seconds")
+			}
+		}
+	}
+	if performance, ok := obj["performance"].(map[string]any); ok {
+		if histograms, ok := performance["histograms"].([]any); ok {
+			for _, item := range histograms {
+				if histogram, ok := item.(map[string]any); ok {
+					setZero(histogram, "sum_seconds", "p50_seconds", "p90_seconds", "p99_seconds")
+					if counts, ok := histogram["counts"].([]any); ok {
+						for i := range counts {
+							counts[i] = json.Number("0")
+						}
+					}
+				}
+			}
+		}
+		if jobs, ok := performance["jobs"].([]any); ok {
+			for _, item := range jobs {
+				if job, ok := item.(map[string]any); ok {
+					setZero(job, "median_seconds", "p90_seconds")
+				}
+			}
+		}
+	}
+	var encoded json.RawMessage
+	if quoted {
+		encoded = encodeResultObject(obj)
+	} else {
+		encoded = encodeRawResultObject(obj)
+	}
+	if encoded != nil {
+		a.Result = encoded
+	}
 }
 
 func canonicalizeMetricValues(s string) string {
@@ -1910,12 +1862,15 @@ func noticeContentKey(obj map[string]any) string {
 	}
 	parts = append(parts, stableRecordText(jsonStringValue(obj["text"])))
 	if ids, ok := jsonIntList(obj["anomalies"]); ok {
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		formatted := make([]string, len(ids))
-		for i, id := range ids {
-			formatted[i] = strconv.FormatInt(id, 10)
-		}
-		parts = append(parts, strings.Join(formatted, ","))
+		parts = append(parts, sortedIntListKey(ids))
+	}
+	if train, ok := obj["train"]; ok && train != nil {
+		data, _ := json.Marshal(train)
+		parts = append(parts, "train:"+stableRecordText(string(data)))
+	}
+	if delayed, ok := obj["delayed"]; ok {
+		data, _ := json.Marshal(delayed)
+		parts = append(parts, "delayed:"+string(data))
 	}
 	if recipients, ok := obj["recipients"].([]any); ok {
 		names := make([]string, 0, len(recipients))
@@ -1928,10 +1883,161 @@ func noticeContentKey(obj map[string]any) string {
 	return strings.Join(parts, "\x00")
 }
 
+func sortedIntListKey(ids []int64) string {
+	sorted := append([]int64(nil), ids...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	formatted := make([]string, len(sorted))
+	for i, id := range sorted {
+		formatted[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(formatted, ",")
+}
+
+func canonicalNoticeTime(s string) string {
+	if parsed, ok := parseTimeString(s); ok {
+		return parsed.UTC().Format(time.RFC3339Nano)
+	}
+	return s
+}
+
+func newCanonicalNotice(obj map[string]any) canonicalNotice {
+	old, _ := jsonIntValue(obj["number"])
+	return canonicalNotice{
+		old: old,
+		at:  canonicalNoticeTime(jsonStringValue(obj["at"])),
+		key: noticeContentKey(obj),
+		obj: obj,
+	}
+}
+
+// identity separates notifications with the same content issued at different
+// numbers or times. closed_anomalies is deliberately not part of the content
+// key so a later read that projects it onto the same notification keeps the
+// same identity.
+func (n canonicalNotice) identity() string {
+	return strconv.FormatInt(n.old, 10) + "\x00" + n.at + "\x00" + n.key
+}
+
+// canonicalizeCoarseNotifyTimes anchors whole-second notification timestamps
+// observed by a sub-second action to that action's time. External sources
+// serialize timestamps at whole-second precision, so recording moment drift
+// would otherwise move them across action timestamps and change canonical
+// ordering. Already-canonical whole-second recordings stay untouched, and
+// malformed timestamps are left as recorded.
+func canonicalizeCoarseNotifyTimes(rec *Record, pages []canonicalPage) {
+	replacement := map[string]string{}
+	for _, ref := range pages {
+		if ref.index < 0 || ref.index >= len(rec.Actions) {
+			continue
+		}
+		anchor := rec.Actions[ref.index].End
+		if anchor.Nanosecond() == 0 {
+			anchor = rec.Actions[ref.index].Start
+		}
+		if anchor.IsZero() || anchor.Nanosecond() == 0 {
+			continue
+		}
+		anchored := anchor.UTC().Format(time.RFC3339Nano)
+		notifications, _ := ref.page["notifications"].([]any)
+		for _, item := range notifications {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			parsed, ok := parseTimeString(jsonStringValue(obj["at"]))
+			if !ok || parsed.Nanosecond() != 0 {
+				continue
+			}
+			key := parsed.UTC().Format(time.RFC3339Nano)
+			if _, exists := replacement[key]; !exists {
+				replacement[key] = anchored
+			}
+		}
+	}
+	if len(replacement) == 0 {
+		return
+	}
+	for _, ref := range pages {
+		notifications, _ := ref.page["notifications"].([]any)
+		for _, item := range notifications {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			parsed, ok := parseTimeString(jsonStringValue(obj["at"]))
+			if !ok {
+				continue
+			}
+			key := parsed.UTC().Format(time.RFC3339Nano)
+			if anchored, found := replacement[key]; found {
+				obj["at"] = anchored
+			}
+		}
+	}
+}
+
+func compareNoticeTimes(left, right string) int {
+	leftTime, leftOK := parseTimeString(left)
+	rightTime, rightOK := parseTimeString(right)
+	if leftOK && rightOK {
+		if leftTime.Before(rightTime) {
+			return -1
+		}
+		if leftTime.After(rightTime) {
+			return 1
+		}
+		return 0
+	}
+	return strings.Compare(left, right)
+}
+
+// canonicalizeNotifyPages assigns dense canonical notification numbers in
+// original number order across every observed page. Numbers stay monotonic and
+// unique, each page is sorted by canonical number, page last matches its
+// highest number, and after cursors map to the canonical boundary without
+// skipping notifications.
 func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
-	oldToNew := map[int64]int64{}
-	keyToNumber := map[string]int64{}
-	var nextNumber int64
+	byIdentity := map[string]canonicalNotice{}
+	pageOldNumbers := map[int][]int64{}
+	for _, ref := range pages {
+		notifications, _ := ref.page["notifications"].([]any)
+		for _, item := range notifications {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			notice := newCanonicalNotice(obj)
+			pageOldNumbers[ref.index] = append(pageOldNumbers[ref.index], notice.old)
+			byIdentity[notice.identity()] = notice
+		}
+	}
+	identities := make([]canonicalNotice, 0, len(byIdentity))
+	for _, notice := range byIdentity {
+		identities = append(identities, notice)
+	}
+	sort.Slice(identities, func(i, j int) bool {
+		if identities[i].old != identities[j].old {
+			return identities[i].old < identities[j].old
+		}
+		if cmp := compareNoticeTimes(identities[i].at, identities[j].at); cmp != 0 {
+			return cmp < 0
+		}
+		return identities[i].key < identities[j].key
+	})
+	numberByIdentity := make(map[string]int64, len(identities))
+	oldMaxCanonical := make(map[int64]int64, len(identities))
+	for i, notice := range identities {
+		number := int64(i + 1)
+		numberByIdentity[notice.identity()] = number
+		oldMaxCanonical[notice.old] = number
+	}
+	oldNumbers := make([]int64, 0, len(oldMaxCanonical))
+	for old := range oldMaxCanonical {
+		oldNumbers = append(oldNumbers, old)
+	}
+	sort.Slice(oldNumbers, func(i, j int) bool { return oldNumbers[i] < oldNumbers[j] })
+	maxNumber := int64(len(identities))
+
 	for _, ref := range pages {
 		page := ref.page
 		notifications, _ := page["notifications"].([]any)
@@ -1941,33 +2047,17 @@ func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
 			if !ok {
 				continue
 			}
-			old, _ := jsonIntValue(obj["number"])
-			list = append(list, canonicalNotice{key: noticeContentKey(obj), old: old, obj: obj})
+			notice := newCanonicalNotice(obj)
+			number := numberByIdentity[notice.identity()]
+			notice.order = number
+			obj["number"] = json.Number(strconv.FormatInt(number, 10))
+			list = append(list, notice)
 		}
 		sort.SliceStable(list, func(i, j int) bool {
-			if list[i].key != list[j].key {
-				return list[i].key < list[j].key
+			if list[i].order != list[j].order {
+				return list[i].order < list[j].order
 			}
-			return list[i].old < list[j].old
-		})
-		for i := range list {
-			number, ok := keyToNumber[list[i].key]
-			if !ok {
-				nextNumber++
-				number = nextNumber
-				keyToNumber[list[i].key] = number
-			}
-			list[i].obj["number"] = json.Number(strconv.FormatInt(number, 10))
-			if list[i].old != 0 {
-				if previous, ok := oldToNew[list[i].old]; !ok || number > previous {
-					oldToNew[list[i].old] = number
-				}
-			}
-		}
-		sort.SliceStable(list, func(i, j int) bool {
-			left, _ := jsonIntValue(list[i].obj["number"])
-			right, _ := jsonIntValue(list[j].obj["number"])
-			return left < right
+			return list[i].identity() < list[j].identity()
 		})
 		ordered := make([]any, len(list))
 		for i := range list {
@@ -1975,8 +2065,9 @@ func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
 		}
 		page["notifications"] = ordered
 		if len(ordered) > 0 {
-			last, _ := jsonIntValue(list[len(list)-1].obj["number"])
-			page["last"] = json.Number(strconv.FormatInt(last, 10))
+			page["last"] = json.Number(strconv.FormatInt(list[len(list)-1].order, 10))
+		} else {
+			delete(page, "last")
 		}
 		if encoded := encodeResultObject(page); encoded != nil {
 			rec.Actions[ref.index].Result = encoded
@@ -1984,7 +2075,7 @@ func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
 	}
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
-		if a.Kind != KindTool || a.Name != "notify.events" || len(a.Args) == 0 {
+		if a.Kind != KindTool || (a.Name != "notify.events" && a.Name != "notify.list") || len(a.Args) == 0 {
 			continue
 		}
 		dec := json.NewDecoder(bytes.NewReader(a.Args))
@@ -1994,14 +2085,33 @@ func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
 			continue
 		}
 		after, ok := jsonIntValue(object["after"])
-		if !ok || after == 0 {
+		if !ok || after <= 0 {
 			continue
 		}
-		repl, found := oldToNew[after]
-		if !found || repl == after {
+		resetAll := false
+		for _, old := range pageOldNumbers[i] {
+			if old < after {
+				resetAll = true
+				break
+			}
+		}
+		var replacement int64
+		if resetAll {
+			replacement = maxNumber + 1
+		} else {
+			for _, old := range oldNumbers {
+				if old > after {
+					break
+				}
+				if canonical := oldMaxCanonical[old]; canonical > replacement {
+					replacement = canonical
+				}
+			}
+		}
+		if replacement == after {
 			continue
 		}
-		object["after"] = json.Number(strconv.FormatInt(repl, 10))
+		object["after"] = json.Number(strconv.FormatInt(replacement, 10))
 		if data, err := json.Marshal(object); err == nil {
 			a.Args = json.RawMessage(data)
 		}

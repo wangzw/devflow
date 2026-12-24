@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2134,8 +2135,8 @@ func TestNormalizeRecordVolatileNotifications(t *testing.T) {
 			},
 		}}
 	}
-	gotA := normalizeRecord(makeRec(7, 9, 8, true, 9), NormalizeInfo{})
-	gotB := normalizeRecord(makeRec(3, 2, 4, false, 2), NormalizeInfo{})
+	gotA := normalizeRecord(makeRec(7, 8, 9, true, 9), NormalizeInfo{})
+	gotB := normalizeRecord(makeRec(3, 3, 4, false, 4), NormalizeInfo{})
 	firstJSON, _ := json.Marshal(gotA)
 	secondJSON, _ := json.Marshal(gotB)
 	if !bytes.Equal(firstJSON, secondJSON) {
@@ -2170,8 +2171,8 @@ func TestNormalizeRecordVolatileNotifications(t *testing.T) {
 	if err := json.Unmarshal(gotA.Actions[2].Args, &args); err != nil {
 		t.Fatalf("decoding after args: %v", err)
 	}
-	if args.After != page.Notifications[0].Number {
-		t.Errorf("after = %d, want %d", args.After, page.Notifications[0].Number)
+	if args.After != page.Notifications[len(page.Notifications)-1].Number {
+		t.Errorf("after = %d, want %d", args.After, page.Notifications[len(page.Notifications)-1].Number)
 	}
 }
 
@@ -2213,54 +2214,620 @@ func TestNormalizeRecordInlineGoTestDuration(t *testing.T) {
 	}
 }
 
-// TestNormalizeRecordTrainEventPolls checks that consecutive matching train
-// event polls merge while differing targets or waits stay separate.
-func TestNormalizeRecordTrainEventPolls(t *testing.T) {
+type normalizedNotifyNotice struct {
+	Number          int64   `json:"number"`
+	At              string  `json:"at"`
+	Event           string  `json:"event"`
+	Text            string  `json:"text"`
+	Anomalies       []int64 `json:"anomalies"`
+	ClosedAnomalies []int64 `json:"closed_anomalies"`
+}
+
+type normalizedNotifyPage struct {
+	Notifications      []normalizedNotifyNotice `json:"notifications"`
+	Last               *int64                   `json:"last"`
+	More               *bool                    `json:"more"`
+	Reset              *bool                    `json:"reset"`
+	Wake               *bool                    `json:"wake"`
+	ReportPeersAddress *bool                    `json:"report_peers_address"`
+}
+
+func decodeNormalizedNotifyPage(t *testing.T, action Action) normalizedNotifyPage {
+	t.Helper()
+	var text string
+	if err := json.Unmarshal(action.Result, &text); err != nil {
+		t.Fatalf("decoding notify page: %v", err)
+	}
+	var page normalizedNotifyPage
+	if err := json.Unmarshal([]byte(text), &page); err != nil {
+		t.Fatalf("decoding notify page body: %v", err)
+	}
+	return page
+}
+
+func normalizedNotifyNumbers(page normalizedNotifyPage) []int64 {
+	numbers := make([]int64, len(page.Notifications))
+	for i, notice := range page.Notifications {
+		numbers[i] = notice.Number
+	}
+	return numbers
+}
+
+func decodeNormalizedNotifyAfter(t *testing.T, args json.RawMessage) (int64, bool) {
+	t.Helper()
+	if len(args) == 0 {
+		return 0, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.UseNumber()
+	var object map[string]any
+	if err := dec.Decode(&object); err != nil {
+		t.Fatalf("decoding notify args: %v", err)
+	}
+	return jsonIntValue(object["after"])
+}
+
+func assertNormalizeFixedPoint(t *testing.T, rec Record) Record {
+	t.Helper()
+	got := normalizeRecord(rec, NormalizeInfo{})
+	again := normalizeRecord(got, NormalizeInfo{})
+	first, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("encoding normalized record: %v", err)
+	}
+	second, err := json.Marshal(again)
+	if err != nil {
+		t.Fatalf("encoding renormalized record: %v", err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("normalization is not a fixed point:\n%s\n%s", first, second)
+	}
+	return got
+}
+
+// TestNormalizeRecordKeepsNotifyPolls checks that notify.events polls stay
+// separate in query order, empty pages keep their envelope, and after cursors
+// map to the canonical boundary across pages.
+func TestNormalizeRecordKeepsNotifyPolls(t *testing.T) {
 	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
-	makeAction := func(start time.Duration, since, target, wait, result string) Action {
-		at := base.Add(start)
-		return Action{
-			Start:  at,
-			End:    at.Add(time.Second),
-			Kind:   KindTrain,
-			Name:   "train.events",
-			Args:   json.RawMessage(`{"since":"` + since + `","target":"` + target + `","wait":"` + wait + `"}`),
-			Result: json.RawMessage(result),
-			OK:     true,
+	at := func(offset time.Duration) string { return base.Add(offset).Format(time.RFC3339Nano) }
+	firstPage := `{"last":5,"wake":false,"notifications":[{"at":"` + at(0) + `","event":"unit-ended","number":5,"recipients":["architect-a"],"text":"Unit 1 ended"}]}`
+	empty := `{"notifications":[],"wake":false}`
+	laterPage := `{"last":6,"wake":false,"notifications":[{"at":"` + at(time.Second) + `","event":"unit-started","number":6,"recipients":["architect-a"],"text":"Unit 2 started"}]}`
+	rec := Record{Actions: []Action{
+		{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(firstPage)), OK: true},
+		{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(`{"after":5}`), Result: json.RawMessage(strconv.Quote(empty)), OK: true},
+		{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(`{"after":5}`), Result: json.RawMessage(strconv.Quote(empty)), OK: true},
+		{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(`{"after":5}`), Result: json.RawMessage(strconv.Quote(laterPage)), OK: true},
+	}}
+	got := assertNormalizeFixedPoint(t, rec)
+	if len(got.Actions) != len(rec.Actions) {
+		t.Fatalf("normalized actions = %d, want %d", len(got.Actions), len(rec.Actions))
+	}
+	for i := range rec.Actions {
+		if got.Actions[i].Kind != rec.Actions[i].Kind || got.Actions[i].Name != rec.Actions[i].Name {
+			t.Errorf("action %d changed to %s %s", i, got.Actions[i].Kind, got.Actions[i].Name)
 		}
 	}
-	first := makeAction(0, "1", "main", "30", `{"events":[{"id":2},{"id":3}],"has_more":false,"next_cursor":3}`)
-	second := makeAction(2*time.Second, "3", "main", "30", `{"events":[{"id":4}],"has_more":false,"next_cursor":4}`)
-	got := normalizeRecord(Record{Actions: []Action{first, second}}, NormalizeInfo{})
-	if len(got.Actions) != 1 {
-		t.Fatalf("merged actions = %d, want 1", len(got.Actions))
+	first := decodeNormalizedNotifyPage(t, got.Actions[0])
+	if !slices.Equal(normalizedNotifyNumbers(first), []int64{1}) || first.Last == nil || *first.Last != 1 {
+		t.Errorf("first page = %+v, want numbers [1] and last 1", first)
 	}
-	var page struct {
-		Events []struct {
-			ID int64 `json:"id"`
-		} `json:"events"`
-		NextCursor int64 `json:"next_cursor"`
+	if first.Wake == nil || *first.Wake {
+		t.Errorf("first page wake = %v, want false preserved", first.Wake)
 	}
-	if err := json.Unmarshal(got.Actions[0].Result, &page); err != nil {
-		t.Fatalf("decoding merged train events: %v", err)
+	for _, index := range []int{1, 2} {
+		page := decodeNormalizedNotifyPage(t, got.Actions[index])
+		if len(page.Notifications) != 0 || page.Last != nil {
+			t.Errorf("empty page %d = %+v, want empty notifications and no last", index, page)
+		}
+		if page.Wake == nil || *page.Wake {
+			t.Errorf("empty page %d wake = %v, want false preserved", index, page.Wake)
+		}
 	}
-	if len(page.Events) != 3 || page.Events[0].ID != 2 || page.Events[1].ID != 3 || page.Events[2].ID != 4 || page.NextCursor != 4 {
-		t.Errorf("merged train events = %+v", page)
+	later := decodeNormalizedNotifyPage(t, got.Actions[3])
+	if !slices.Equal(normalizedNotifyNumbers(later), []int64{2}) || later.Last == nil || *later.Last != 2 {
+		t.Errorf("later page = %+v, want numbers [2] and last 2", later)
 	}
-	if !strings.Contains(string(got.Actions[0].Args), `"since":"1"`) {
-		t.Errorf("merged args = %s", got.Actions[0].Args)
+	for _, index := range []int{1, 2, 3} {
+		after, ok := decodeNormalizedNotifyAfter(t, got.Actions[index].Args)
+		if !ok || after != 1 {
+			t.Errorf("action %d after = %d (present %v), want 1", index, after, ok)
+		}
 	}
 
-	otherTarget := makeAction(4*time.Second, "1", "dev", "30", `{"events":[{"id":5}],"has_more":false,"next_cursor":5}`)
-	got = normalizeRecord(Record{Actions: []Action{first, otherTarget}}, NormalizeInfo{})
-	if len(got.Actions) != 2 {
-		t.Fatalf("train events from different targets merged into %d actions", len(got.Actions))
+	legacyPage := `{"last":9,"notifications":[{"at":"` + at(0) + `","event":"unit-ended","number":9,"recipients":["architect-a"],"text":"Legacy notice"}]}`
+	legacy := assertNormalizeFixedPoint(t, Record{Actions: []Action{
+		{Kind: KindTool, Name: "notify.list", Result: json.RawMessage(strconv.Quote(legacyPage)), OK: true},
+		{Kind: KindTool, Name: "notify.list", Args: json.RawMessage(`{"after":9}`), Result: json.RawMessage(strconv.Quote(empty)), OK: true},
+	}})
+	legacyFirst := decodeNormalizedNotifyPage(t, legacy.Actions[0])
+	if !slices.Equal(normalizedNotifyNumbers(legacyFirst), []int64{1}) || legacyFirst.Last == nil || *legacyFirst.Last != 1 {
+		t.Errorf("legacy notify.list page = %+v, want numbers [1] and last 1", legacyFirst)
 	}
-	otherWait := makeAction(4*time.Second, "3", "main", "60", `{"events":[{"id":6}],"has_more":false,"next_cursor":6}`)
-	got = normalizeRecord(Record{Actions: []Action{first, otherWait}}, NormalizeInfo{})
-	if len(got.Actions) != 2 {
-		t.Fatalf("train events with different arguments merged into %d actions", len(got.Actions))
+	if after, ok := decodeNormalizedNotifyAfter(t, legacy.Actions[1].Args); !ok || after != 1 {
+		t.Errorf("legacy notify.list after = %d (present %v), want 1", after, ok)
 	}
+}
+
+// TestNormalizeRecordClosedAnomalyProjectionStable checks that a notification
+// keeps its canonical number and after mapping when closed_anomalies appears
+// in a later read of the same anomaly notification.
+func TestNormalizeRecordClosedAnomalyProjectionStable(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	at := func(offset time.Duration) string { return base.Add(offset).Format(time.RFC3339Nano) }
+	reconcile := `{"anomalies":[{"id":7,"since":"` + at(0) + `","kind":"issue-left-open","text":"Unit 1 is open","item":{"id":1}}]}`
+	firstPage := `{"last":10,"wake":false,"notifications":[{"number":10,"at":"` + at(0) + `","event":"anomaly","project":"acme/demo","text":"7  Unit 1 is open","anomalies":[7],"recipients":["architect-a"]}]}`
+	secondPage := `{"last":11,"wake":false,"notifications":[{"number":10,"at":"` + at(0) + `","event":"anomaly","project":"acme/demo","text":"7  Unit 1 is open","anomalies":[7],"closed_anomalies":[7],"recipients":["architect-a"]},{"number":11,"at":"` + at(time.Second) + `","event":"unit-ended","project":"acme/demo","text":"Unit 1 ended","recipients":["architect-a"]}]}`
+	rec := Record{Actions: []Action{
+		{Kind: KindTool, Name: "reconcile.list", Result: json.RawMessage(strconv.Quote(reconcile)), OK: true},
+		{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(firstPage)), OK: true},
+		{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(`{"after":10}`), Result: json.RawMessage(strconv.Quote(secondPage)), OK: true},
+	}}
+	got := assertNormalizeFixedPoint(t, rec)
+	first := decodeNormalizedNotifyPage(t, got.Actions[1])
+	if !slices.Equal(normalizedNotifyNumbers(first), []int64{1}) || first.Last == nil || *first.Last != 1 {
+		t.Errorf("first page = %+v, want numbers [1] and last 1", first)
+	}
+	if len(first.Notifications) != 1 || !slices.Equal(first.Notifications[0].Anomalies, []int64{1}) ||
+		!strings.HasPrefix(first.Notifications[0].Text, "1  ") {
+		t.Errorf("first anomaly notice not canonicalized: %+v", first.Notifications)
+	}
+	second := decodeNormalizedNotifyPage(t, got.Actions[2])
+	if !slices.Equal(normalizedNotifyNumbers(second), []int64{1, 2}) || second.Last == nil || *second.Last != 2 {
+		t.Errorf("second page = %+v, want numbers [1 2] and last 2", second)
+	}
+	if len(second.Notifications) != 2 || !slices.Equal(second.Notifications[0].ClosedAnomalies, []int64{1}) ||
+		!slices.Equal(second.Notifications[0].Anomalies, []int64{1}) {
+		t.Errorf("projected closed anomalies = %+v, want canonical [1]", second.Notifications)
+	}
+	if after, ok := decodeNormalizedNotifyAfter(t, got.Actions[2].Args); !ok || after != 1 {
+		t.Errorf("after = %d (present %v), want 1", after, ok)
+	}
+}
+
+// TestNormalizeRecordNotifyPagesPaginationCoherent checks that multi-page
+// notification renumbering stays monotonic across pages so after cursors, page
+// contents and last remain consistent and normalization is a fixed point.
+func TestNormalizeRecordNotifyPagesPaginationCoherent(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	at := func(offset time.Duration) string { return base.Add(offset).Format(time.RFC3339Nano) }
+	makeNotice := func(number int64, event, text string, offset time.Duration) string {
+		return fmt.Sprintf(`{"number":%d,"at":%q,"event":%q,"project":"acme/demo","text":%q,"recipients":["engineer-1"]}`, number, at(offset), event, text)
+	}
+	makePage := func(notices []string, last int64) string {
+		return `{"last":` + strconv.FormatInt(last, 10) + `,"notifications":[` + strings.Join(notices, ",") + `]}`
+	}
+	reverse := func(in []string) []string {
+		out := make([]string, len(in))
+		for i := range in {
+			out[i] = in[len(in)-1-i]
+		}
+		return out
+	}
+	makeRec := func(first, second, third, fourth, after int64, reversePages bool) Record {
+		page1 := []string{
+			makeNotice(first, "dependency-unmet", "Unit 2 start is unmet", time.Second),
+			makeNotice(second, "dependency-unmet", "Unit 2 boarding is unmet", time.Second),
+		}
+		page2 := []string{
+			makeNotice(third, "dependency-met", "Unit 2 start is met", 2*time.Second),
+			makeNotice(fourth, "target-changed-externally", "Target main changed", 3*time.Second),
+		}
+		if reversePages {
+			page1 = reverse(page1)
+			page2 = reverse(page2)
+		}
+		return Record{Actions: []Action{
+			{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(makePage(page1, second))), OK: true},
+			{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(fmt.Sprintf(`{"after":%d}`, after)), Result: json.RawMessage(strconv.Quote(makePage(page2, fourth))), OK: true},
+		}}
+	}
+
+	t.Run("shifted and unordered pages", func(t *testing.T) {
+		gotA := assertNormalizeFixedPoint(t, makeRec(20, 22, 25, 26, 22, false))
+		gotB := normalizeRecord(makeRec(5, 7, 10, 11, 7, false), NormalizeInfo{})
+		gotC := normalizeRecord(makeRec(20, 22, 25, 26, 22, true), NormalizeInfo{})
+		firstJSON, _ := json.Marshal(gotA)
+		for name, got := range map[string]Record{"B": gotB, "C": gotC} {
+			otherJSON, _ := json.Marshal(got)
+			if !bytes.Equal(firstJSON, otherJSON) {
+				t.Fatalf("normalized multi-page record %s differs:\n%s\n%s", name, firstJSON, otherJSON)
+			}
+		}
+		first := decodeNormalizedNotifyPage(t, gotA.Actions[0])
+		if !slices.Equal(normalizedNotifyNumbers(first), []int64{1, 2}) || first.Last == nil || *first.Last != 2 {
+			t.Errorf("first page = %+v, want numbers [1 2] and last 2", first)
+		}
+		second := decodeNormalizedNotifyPage(t, gotA.Actions[1])
+		if !slices.Equal(normalizedNotifyNumbers(second), []int64{3, 4}) || second.Last == nil || *second.Last != 4 {
+			t.Errorf("second page = %+v, want numbers [3 4] and last 4", second)
+		}
+		if after, ok := decodeNormalizedNotifyAfter(t, gotA.Actions[1].Args); !ok || after != 2 {
+			t.Errorf("after = %d (present %v), want 2", after, ok)
+		}
+	})
+
+	t.Run("reset after above all", func(t *testing.T) {
+		firstPage := makePage([]string{
+			makeNotice(20, "dependency-unmet", "Unit 2 start is unmet", time.Second),
+			makeNotice(22, "dependency-unmet", "Unit 2 boarding is unmet", time.Second),
+		}, 22)
+		allPage := makePage([]string{
+			makeNotice(26, "target-changed-externally", "Target main changed", 3*time.Second),
+			makeNotice(20, "dependency-unmet", "Unit 2 start is unmet", time.Second),
+			makeNotice(25, "dependency-met", "Unit 2 start is met", 2*time.Second),
+			makeNotice(22, "dependency-unmet", "Unit 2 boarding is unmet", time.Second),
+		}, 26)
+		rec := Record{Actions: []Action{
+			{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(firstPage)), OK: true},
+			{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(`{"after":100}`), Result: json.RawMessage(strconv.Quote(allPage)), OK: true},
+		}}
+		got := assertNormalizeFixedPoint(t, rec)
+		first := decodeNormalizedNotifyPage(t, got.Actions[0])
+		if !slices.Equal(normalizedNotifyNumbers(first), []int64{1, 2}) || first.Last == nil || *first.Last != 2 {
+			t.Errorf("first page = %+v, want numbers [1 2] and last 2", first)
+		}
+		all := decodeNormalizedNotifyPage(t, got.Actions[1])
+		if !slices.Equal(normalizedNotifyNumbers(all), []int64{1, 2, 3, 4}) || all.Last == nil || *all.Last != 4 {
+			t.Errorf("reset page = %+v, want numbers [1 2 3 4] and last 4", all)
+		}
+		if after, ok := decodeNormalizedNotifyAfter(t, got.Actions[1].Args); !ok || after != 5 {
+			t.Errorf("reset after = %d (present %v), want max+1 5", after, ok)
+		}
+	})
+
+	t.Run("empty page after highest", func(t *testing.T) {
+		firstPage := makePage([]string{
+			makeNotice(20, "dependency-unmet", "Unit 2 start is unmet", time.Second),
+			makeNotice(22, "dependency-unmet", "Unit 2 boarding is unmet", time.Second),
+		}, 22)
+		rec := Record{Actions: []Action{
+			{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(firstPage)), OK: true},
+			{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(`{"after":22}`), Result: json.RawMessage(strconv.Quote(`{"notifications":[]}`)), OK: true},
+		}}
+		got := assertNormalizeFixedPoint(t, rec)
+		empty := decodeNormalizedNotifyPage(t, got.Actions[1])
+		if len(empty.Notifications) != 0 || empty.Last != nil {
+			t.Errorf("empty page = %+v, want no notifications and no last", empty)
+		}
+		if after, ok := decodeNormalizedNotifyAfter(t, got.Actions[1].Args); !ok || after != 2 {
+			t.Errorf("empty after = %d (present %v), want max 2", after, ok)
+		}
+	})
+
+	t.Run("empty page above observed max", func(t *testing.T) {
+		firstPage := makePage([]string{
+			makeNotice(20, "dependency-unmet", "Unit 2 start is unmet", time.Second),
+			makeNotice(22, "dependency-unmet", "Unit 2 boarding is unmet", time.Second),
+		}, 22)
+		rec := Record{Actions: []Action{
+			{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(firstPage)), OK: true},
+			{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(`{"after":99}`), Result: json.RawMessage(strconv.Quote(`{"notifications":[]}`)), OK: true},
+		}}
+		got := assertNormalizeFixedPoint(t, rec)
+		if after, ok := decodeNormalizedNotifyAfter(t, got.Actions[1].Args); !ok || after != 2 {
+			t.Errorf("empty after above observed max = %d (present %v), want max 2", after, ok)
+		}
+	})
+}
+
+// TestNormalizeRecordNotifyDuplicateContentDistinct checks that same-content
+// notifications issued at different numbers or times keep distinct canonical
+// numbers and ascending order.
+func TestNormalizeRecordNotifyDuplicateContentDistinct(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	at := func(offset time.Duration) string { return base.Add(offset).Format(time.RFC3339Nano) }
+	notice := func(number int64, offset time.Duration) string {
+		return fmt.Sprintf(`{"number":%d,"at":%q,"event":"dependency-met","project":"acme/demo","text":"Unit 2 start is met","recipients":["architect-a"]}`, number, at(offset))
+	}
+	makeRec := func(first, second, third int64) Record {
+		page1 := `{"last":` + strconv.FormatInt(third, 10) + `,"notifications":[` +
+			notice(first, time.Second) + `,` +
+			notice(second, time.Second) + `,` +
+			notice(third, 2*time.Second) + `,` +
+			notice(third, 22*time.Second) + `]}`
+		page2 := `{"last":` + strconv.FormatInt(third, 10) + `,"notifications":[` +
+			notice(third, 2*time.Second) + `,` +
+			notice(third, 22*time.Second) + `]}`
+		return Record{Actions: []Action{
+			{Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(page1)), OK: true},
+			{Kind: KindTool, Name: "notify.events", Args: json.RawMessage(fmt.Sprintf(`{"after":%d}`, second)), Result: json.RawMessage(strconv.Quote(page2)), OK: true},
+		}}
+	}
+	got := assertNormalizeFixedPoint(t, makeRec(10, 11, 12))
+	gotOther := normalizeRecord(makeRec(1, 2, 3), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(got)
+	secondJSON, _ := json.Marshal(gotOther)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("duplicate-content normalization depends on service offsets:\n%s\n%s", firstJSON, secondJSON)
+	}
+	first := decodeNormalizedNotifyPage(t, got.Actions[0])
+	if !slices.Equal(normalizedNotifyNumbers(first), []int64{1, 2, 3, 4}) || first.Last == nil || *first.Last != 4 {
+		t.Fatalf("duplicate-content page = %+v, want numbers [1 2 3 4] and last 4", first)
+	}
+	for _, notice := range first.Notifications {
+		if notice.Text != "Unit 2 start is met" {
+			t.Errorf("duplicate content text changed: %+v", notice)
+		}
+	}
+	if first.Notifications[2].At == first.Notifications[3].At {
+		t.Errorf("same-content notifications at different times collapsed: %+v", first.Notifications)
+	}
+	second := decodeNormalizedNotifyPage(t, got.Actions[1])
+	if !slices.Equal(normalizedNotifyNumbers(second), []int64{3, 4}) || second.Last == nil || *second.Last != 4 {
+		t.Errorf("second page = %+v, want numbers [3 4] and last 4", second)
+	}
+	if after, ok := decodeNormalizedNotifyAfter(t, got.Actions[1].Args); !ok || after != 2 {
+		t.Errorf("after = %d (present %v), want 2", after, ok)
+	}
+}
+
+// TestNormalizeRecordTrainReportTiming checks that wall-clock report timings
+// normalize to a fixed point and do not depend on observed durations.
+func TestNormalizeRecordTrainReportTiming(t *testing.T) {
+	makeRec := func(sum, p50, p90, p99 string, checksMedian, ratesMedian, jobsMedian, jobsP90 int, counts string, landedDuration int) Record {
+		report := fmt.Sprintf(`{"target":"main","landed":[{"segment_id":12,"tag":"#1","base":"base-ref","head":"head-ref","state":"landed","landed_at":"2020-01-01T00:00:00Z","duration_seconds":%d}],"checks":{"runs":2,"passed":1,"failed":1,"median_run_seconds":%d},"rates":{"first_pass_numerator":1,"first_pass_denominator":2,"median_time_to_land_seconds":%d},"performance":{"histograms":[{"name":"devflow_failure_wait_seconds","labels":{"action":"retry"},"bounds":[1,5],"counts":%s,"count":3,"sum_seconds":%s,"p50_seconds":%s,"p90_seconds":%s,"p99_seconds":%s}],"jobs":[{"name":"test","runs":2,"passed":1,"failed":1,"median_seconds":%d,"p90_seconds":%d}]}}`, landedDuration, checksMedian, ratesMedian, counts, sum, p50, p90, p99, jobsMedian, jobsP90)
+		return Record{Actions: []Action{{
+			Kind: KindTrain, Name: "train.report", Result: json.RawMessage(report), OK: true,
+		}}}
+	}
+	gotA := assertNormalizeFixedPoint(t, makeRec("0.023462036", "2.5", "4.5", "4.95", 1, 2, 3, 4, "[0,1,1]", 42))
+	gotB := assertNormalizeFixedPoint(t, makeRec("5.127788358", "10", "14", "14.9", 7, 8, 9, 10, "[2,0,3]", 7))
+	firstJSON, _ := json.Marshal(gotA)
+	secondJSON, _ := json.Marshal(gotB)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized train.report timing differs:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var report struct {
+		Target string `json:"target"`
+		Landed []struct {
+			SegmentID       int64   `json:"segment_id"`
+			Tag             string  `json:"tag"`
+			Base            string  `json:"base"`
+			Head            string  `json:"head"`
+			State           string  `json:"state"`
+			LandedAt        string  `json:"landed_at"`
+			DurationSeconds float64 `json:"duration_seconds"`
+		} `json:"landed"`
+		Checks struct {
+			Runs             int     `json:"runs"`
+			Passed           int     `json:"passed"`
+			Failed           int     `json:"failed"`
+			MedianRunSeconds float64 `json:"median_run_seconds"`
+		} `json:"checks"`
+		Rates struct {
+			FirstPassNumerator      int     `json:"first_pass_numerator"`
+			FirstPassDenominator    int     `json:"first_pass_denominator"`
+			MedianTimeToLandSeconds float64 `json:"median_time_to_land_seconds"`
+		} `json:"rates"`
+		Performance struct {
+			Histograms []struct {
+				Name       string            `json:"name"`
+				Labels     map[string]string `json:"labels"`
+				Bounds     []float64         `json:"bounds"`
+				Counts     []float64         `json:"counts"`
+				Count      int               `json:"count"`
+				SumSeconds float64           `json:"sum_seconds"`
+				P50Seconds float64           `json:"p50_seconds"`
+				P90Seconds float64           `json:"p90_seconds"`
+				P99Seconds float64           `json:"p99_seconds"`
+			} `json:"histograms"`
+			Jobs []struct {
+				Name          string  `json:"name"`
+				Runs          int     `json:"runs"`
+				Passed        int     `json:"passed"`
+				Failed        int     `json:"failed"`
+				MedianSeconds float64 `json:"median_seconds"`
+				P90Seconds    float64 `json:"p90_seconds"`
+			} `json:"jobs"`
+		} `json:"performance"`
+	}
+	if err := json.Unmarshal(gotA.Actions[0].Result, &report); err != nil {
+		t.Fatalf("decoding normalized train.report: %v", err)
+	}
+	if report.Target != "main" || len(report.Landed) != 1 || report.Landed[0].SegmentID != 12 ||
+		report.Landed[0].Tag != "#1" || report.Landed[0].Base != "base-ref" || report.Landed[0].Head != "head-ref" ||
+		report.Landed[0].State != "landed" || report.Landed[0].LandedAt != "2020-01-01T00:00:00Z" ||
+		report.Landed[0].DurationSeconds != 0 {
+		t.Errorf("normalized landed = %+v", report.Landed)
+	}
+	if report.Checks.Runs != 2 || report.Checks.Passed != 1 || report.Checks.Failed != 1 || report.Checks.MedianRunSeconds != 0 {
+		t.Errorf("normalized checks = %+v", report.Checks)
+	}
+	if report.Rates.FirstPassNumerator != 1 || report.Rates.FirstPassDenominator != 2 || report.Rates.MedianTimeToLandSeconds != 0 {
+		t.Errorf("normalized rates = %+v", report.Rates)
+	}
+	if len(report.Performance.Histograms) != 1 {
+		t.Fatalf("normalized histograms = %+v", report.Performance.Histograms)
+	}
+	histogram := report.Performance.Histograms[0]
+	if histogram.Name != "devflow_failure_wait_seconds" || histogram.Labels["action"] != "retry" ||
+		!slices.Equal(histogram.Bounds, []float64{1, 5}) || histogram.Count != 3 ||
+		!slices.Equal(histogram.Counts, []float64{0, 0, 0}) ||
+		histogram.SumSeconds != 0 || histogram.P50Seconds != 0 || histogram.P90Seconds != 0 || histogram.P99Seconds != 0 {
+		t.Errorf("normalized histogram = %+v", histogram)
+	}
+	if len(report.Performance.Jobs) != 1 {
+		t.Fatalf("normalized jobs = %+v", report.Performance.Jobs)
+	}
+	job := report.Performance.Jobs[0]
+	if job.Name != "test" || job.Runs != 2 || job.Passed != 1 || job.Failed != 1 ||
+		job.MedianSeconds != 0 || job.P90Seconds != 0 {
+		t.Errorf("normalized job = %+v", job)
+	}
+}
+
+// TestNormalizeRecordPreservesTrainStatusAndSegmentFields checks that
+// normalization leaves train.status and train.segment contract fields
+// byte-identical, including real details, resource counts and timestamps.
+func TestNormalizeRecordPreservesTrainStatusAndSegmentFields(t *testing.T) {
+	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	marshal := func(value any) json.RawMessage {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("encoding result: %v", err)
+		}
+		return json.RawMessage(data)
+	}
+	statusRaw := marshal(map[string]any{
+		"broken":      nil,
+		"next_base":   "base-ref",
+		"observed_at": "2020-01-01T00:00:02Z",
+		"paused":      false,
+		"resources": map[string]any{"hosted": map[string]any{
+			"available":           json.Number("3"),
+			"in_progress":         json.Number("1"),
+			"max_concurrent_jobs": json.Number("4"),
+			"pending":             json.Number("2"),
+		}},
+		"segments": []any{map[string]any{
+			"accepted_at":    "2020-01-01T00:00:01Z",
+			"base":           "base-ref",
+			"blocked_by":     "waiting_for_check",
+			"blocked_detail": "required checks pending",
+			"branch":         "train/main/demo",
+			"check_pr":       nil,
+			"failure":        nil,
+			"head":           "head-ref",
+			"kind":           "segment",
+			"requested_by":   "engineer-1",
+			"segment_id":     json.Number("7"),
+			"state":          "checking",
+			"tag":            "#1",
+		}},
+		"target":      "main",
+		"target_head": "head-ref",
+	})
+	segmentRaw := marshal(map[string]any{
+		"accepted_at": "2020-01-01T00:00:01Z",
+		"base":        "base-ref",
+		"branch":      "train/main/demo",
+		"head":        "head-ref",
+		"landed_at":   "2020-01-01T00:00:03Z",
+		"segment_id":  json.Number("7"),
+		"state":       "landed",
+		"target":      "main",
+	})
+	rec := Record{Actions: []Action{
+		{Start: base, End: base, Kind: KindTrain, Name: "train.status", Result: statusRaw, OK: true},
+		{Start: base, End: base, Kind: KindTrain, Name: "train.segment", Result: segmentRaw, OK: true},
+	}}
+	got := assertNormalizeFixedPoint(t, rec)
+	if !bytes.Equal(got.Actions[0].Result, statusRaw) {
+		t.Errorf("train.status changed:\ngot:  %s\nwant: %s", got.Actions[0].Result, statusRaw)
+	}
+	if !bytes.Equal(got.Actions[1].Result, segmentRaw) {
+		t.Errorf("train.segment changed:\ngot:  %s\nwant: %s", got.Actions[1].Result, segmentRaw)
+	}
+	status, ok := decodeRawResultObject(got.Actions[0].Result)
+	if !ok {
+		t.Fatalf("decoding normalized train.status: %s", got.Actions[0].Result)
+	}
+	hosted := status["resources"].(map[string]any)["hosted"].(map[string]any)
+	if pending, _ := jsonIntValue(hosted["pending"]); pending != 2 {
+		t.Errorf("hosted pending = %v, want 2", hosted["pending"])
+	}
+	if inProgress, _ := jsonIntValue(hosted["in_progress"]); inProgress != 1 {
+		t.Errorf("hosted in_progress = %v, want 1", hosted["in_progress"])
+	}
+	segments := status["segments"].([]any)
+	if detail := jsonStringValue(segments[0].(map[string]any)["blocked_detail"]); detail != "required checks pending" {
+		t.Errorf("blocked_detail = %q, want preserved", detail)
+	}
+	segment, ok := decodeRawResultObject(got.Actions[1].Result)
+	if !ok {
+		t.Fatalf("decoding normalized train.segment: %s", got.Actions[1].Result)
+	}
+	if landedAt := jsonStringValue(segment["landed_at"]); landedAt != "2020-01-01T00:00:03Z" {
+		t.Errorf("landed_at = %q, want preserved", landedAt)
+	}
+}
+
+// TestNormalizeCoarseNotifyTimeAnchored checks that whole-second notification
+// timestamps observed by sub-second actions are anchored to the action time so
+// recording moment drift normalizes identically, while already-canonical
+// timestamps, nanosecond timestamps and malformed timestamps stay untouched.
+func TestNormalizeCoarseNotifyTimeAnchored(t *testing.T) {
+	t.Run("stable across recording moments", func(t *testing.T) {
+		page := `{"last":1,"wake":false,"notifications":[{"number":1,"at":"2026-12-24T18:42:01Z","event":"target-ci-failed","project":"acme/demo","text":"failure","recipients":["engineer-1"]}]}`
+		makeRec := func(start time.Time) Record {
+			return Record{Actions: []Action{{
+				Start:  start,
+				End:    start.Add(200 * time.Millisecond),
+				Kind:   KindTool,
+				Name:   "notify.events",
+				Result: json.RawMessage(strconv.Quote(page)),
+				OK:     true,
+			}}}
+		}
+		early := makeRec(time.Date(2026, 12, 24, 18, 42, 0, 900_000_000, time.UTC))
+		late := makeRec(time.Date(2026, 12, 24, 18, 42, 2, 100_000_000, time.UTC))
+		gotEarly := assertNormalizeFixedPoint(t, early)
+		gotLate := assertNormalizeFixedPoint(t, late)
+		firstJSON, _ := json.Marshal(gotEarly)
+		secondJSON, _ := json.Marshal(gotLate)
+		if !bytes.Equal(firstJSON, secondJSON) {
+			t.Fatalf("recording moment drift was not normalized:\n%s\n%s", firstJSON, secondJSON)
+		}
+		normalized := decodeNormalizedNotifyPage(t, gotEarly.Actions[0])
+		if len(normalized.Notifications) != 1 {
+			t.Fatalf("normalized notifications = %+v", normalized.Notifications)
+		}
+		want := gotEarly.Actions[0].End.UTC().Format(time.RFC3339Nano)
+		if normalized.Notifications[0].At != want {
+			t.Errorf("notification at = %q, want action end anchor %q", normalized.Notifications[0].At, want)
+		}
+	})
+
+	t.Run("leaves nanosecond and malformed timestamps", func(t *testing.T) {
+		base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		raw := `{"notifications":[{"number":1,"at":"2026-12-24T18:42:01Z","event":"target-ci-failed","text":"failure"},{"number":2,"at":"2026-12-24T18:42:01.123456789Z","event":"unit-ended","text":"ended"}]}`
+		rec := Record{Actions: []Action{{
+			Start: base, End: base.Add(1500 * time.Millisecond), Kind: KindTool, Name: "notify.events",
+			Result: json.RawMessage(strconv.Quote(raw)), OK: true,
+		}}}
+		got := assertNormalizeFixedPoint(t, rec)
+		page := decodeNormalizedNotifyPage(t, got.Actions[0])
+		want := got.Actions[0].End.UTC().Format(time.RFC3339Nano)
+		if page.Notifications[0].At != want {
+			t.Errorf("coarse notification at = %q, want action end anchor %q", page.Notifications[0].At, want)
+		}
+		if page.Notifications[1].At == want || page.Notifications[1].At == page.Notifications[0].At {
+			t.Errorf("nanosecond notification at %q was collapsed onto the coarse timestamp", page.Notifications[1].At)
+		}
+		if _, ok := parseTimeString(page.Notifications[1].At); !ok {
+			t.Errorf("nanosecond notification at %q is not a valid time", page.Notifications[1].At)
+		}
+
+		bad := Record{Actions: []Action{{
+			Start: base, End: base.Add(1500 * time.Millisecond), Kind: KindTool, Name: "notify.events",
+			Result: json.RawMessage(strconv.Quote(`{"notifications":[{"number":1,"at":"not-a-time","event":"target-ci-failed","text":"failure"}]}`)), OK: true,
+		}}}
+		gotBad := normalizeRecord(bad, NormalizeInfo{})
+		badPage := decodeNormalizedNotifyPage(t, gotBad.Actions[0])
+		if badPage.Notifications[0].At != "not-a-time" {
+			t.Errorf("malformed notification at = %q, want unchanged", badPage.Notifications[0].At)
+		}
+	})
+
+	t.Run("keeps canonical whole-second actions", func(t *testing.T) {
+		base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		rec := Record{Actions: []Action{{
+			Start: base, End: base, Kind: KindTool, Name: "notify.events",
+			Result: json.RawMessage(strconv.Quote(`{"notifications":[{"number":1,"at":"2020-01-01T00:00:05Z","event":"unit-ended","text":"ended"}]}`)), OK: true,
+		}}}
+		got := assertNormalizeFixedPoint(t, rec)
+		page := decodeNormalizedNotifyPage(t, got.Actions[0])
+		wantEnd := got.Actions[0].End.UTC().Format(time.RFC3339Nano)
+		if page.Notifications[0].At == wantEnd {
+			t.Errorf("canonical whole-second notification at %q was anchored to action end", page.Notifications[0].At)
+		}
+		if want := "2020-01-01T00:00:01Z"; page.Notifications[0].At != want {
+			t.Errorf("canonical notification at = %q, want %q", page.Notifications[0].At, want)
+		}
+	})
 }
 
 // TestNormalizeRecordBackgroundAgentEnd checks that background agent end times
