@@ -407,47 +407,12 @@ func landNotificationAppend(list *landNotifyList, notice landNotification) {
 	}
 }
 
-func landWaitNotifyMatchFor(w *evals.World, session string, after int64, what string, match func(trainNotifyEvent) bool) (trainNotifyEvent, trainNotifyPage, int64) {
-	c := landTrainController(w)
-	call := fakeSessionTrainToolCall(w.FakeSession(session))
-	event, page, next, err := waitTrainNotifyMatch(call, c.waitOptions(), after, what, match)
-	panicTrainWait(err)
-	return event, page, next
-}
-
-func landWaitNotifyFor(w *evals.World, session string, after int64, filter trainNotifyFilter) trainNotifyEvent {
-	c := landTrainController(w)
-	call := fakeSessionTrainToolCall(w.FakeSession(session))
-	event, _, _, err := waitTrainNotify(call, c.waitOptions(), after, filter)
-	panicTrainWait(err)
-	return event
-}
-
 func landWaitSegmentFor(w *evals.World, session string, segmentID int64, what string, match func(trainSegmentResponse) bool) trainSegmentResponse {
 	c := landTrainController(w)
 	call := fakeSessionTrainToolCall(w.FakeSession(session))
 	seg, err := waitTrainSegmentFor(call, c.waitOptions(), landProject, segmentID, what, match)
 	panicTrainWait(err)
 	return seg
-}
-
-func landWaitSegmentState(w *evals.World, session string, segmentID int64, state string) trainSegmentResponse {
-	c := landTrainController(w)
-	call := fakeSessionTrainToolCall(w.FakeSession(session))
-	seg, err := waitTrainSegmentState(call, c.waitOptions(), landProject, segmentID, state)
-	panicTrainWait(err)
-	return seg
-}
-
-func landWaitSegmentTerminal(w *evals.World, session string, segmentID int64) trainSegmentResponse {
-	return landWaitSegmentFor(w, session, segmentID, fmt.Sprintf("segment %d to reach failed, voided or landed", segmentID),
-		func(seg trainSegmentResponse) bool {
-			switch seg.State {
-			case "failed", "voided", "landed":
-				return true
-			}
-			return false
-		})
 }
 
 func landWaitAnomalyClear(w *evals.World, kind string) {
