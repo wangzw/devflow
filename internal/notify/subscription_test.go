@@ -183,11 +183,11 @@ func TestOpenSubscriptionTracksAndCloses(t *testing.T) {
 	if sub.Close == nil {
 		t.Error("Subscription.Close = nil, want non-nil")
 	}
-	if sub.Recheck != nil {
-		t.Error("Subscription.Recheck != nil, want nil")
+	if sub.Recheck == nil {
+		t.Error("Subscription.Recheck = nil, want non-nil")
 	}
-	if sub.Written != nil {
-		t.Error("Subscription.Written != nil, want nil")
+	if sub.Written == nil {
+		t.Error("Subscription.Written = nil, want non-nil")
 	}
 	if got := subscriptionTableLen(f.svc, sid); got != 1 {
 		t.Errorf("subscription table length = %d, want 1", got)
