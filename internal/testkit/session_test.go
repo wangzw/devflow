@@ -1579,6 +1579,100 @@ func TestFakeSessionNotificationsOptionalNull(t *testing.T) {
 	}
 }
 
+// TestFakeSessionNotificationsReset checks that reset responses decode under
+// the strict notify.events response rules and that reset is accepted only as
+// an optional true boolean.
+func TestFakeSessionNotificationsReset(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reset empty list omits after for zero", func(t *testing.T) {
+		t.Parallel()
+		state := &sessionTestMCP{}
+		seen := make(chan map[string]json.RawMessage, 1)
+		state.add("notify.events", map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"after": map[string]any{"type": "integer"},
+			},
+		}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			args := map[string]json.RawMessage{}
+			if len(req.Params.Arguments) > 0 {
+				if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+					return sessionTestError(err.Error()), nil
+				}
+			}
+			seen <- args
+			return sessionTestText(`{"notifications":[],"reset":true,"wake":false}`), nil
+		})
+		srv := state.start(t, "")
+		s := Connect(t, srv.URL, "notify-reset-empty-key")
+		t.Cleanup(s.Exit)
+		list := s.Notifications(0)
+		if !list.Reset || len(list.Notifications) != 0 || list.Last != 0 || list.More || list.Wake || list.ReportPeersAddress {
+			t.Fatalf("Notifications(0) = %+v, want reset with empty list, last 0, more/wake/report false", list)
+		}
+		select {
+		case args := <-seen:
+			if _, ok := args["after"]; ok {
+				t.Errorf("Notifications(0) sent after argument %s, want it omitted", args["after"])
+			}
+		case <-time.After(sessionTestTimeout):
+			t.Fatal("notify.events handler was not called for after 0")
+		}
+	})
+
+	t.Run("reset with notifications", func(t *testing.T) {
+		t.Parallel()
+		const body = `{"notifications":[{"number":9,"at":"2026-12-16T15:02:10+08:00","project":"","event":"unit-landed","item":null,"text":"reset","recipients":["engineer-1"]}],"last":9,"reset":true,"more":true,"wake":true}`
+		state := &sessionTestMCP{}
+		state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return sessionTestText(body), nil
+		})
+		srv := state.start(t, "")
+		s := Connect(t, srv.URL, "notify-reset-notifications-key")
+		t.Cleanup(s.Exit)
+		list := s.Notifications(5)
+		if !list.Reset || !list.More || !list.Wake || list.Last != 9 || len(list.Notifications) != 1 || list.Notifications[0].Number != 9 {
+			t.Fatalf("Notifications(5) = %+v, want reset, more, wake, last 9 and notification 9", list)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		body   string
+		substr string
+	}{
+		{name: "reset false", body: `{"notifications":[],"reset":false,"wake":false}`, substr: "reset"},
+		{name: "reset string", body: `{"notifications":[],"reset":"true","wake":false}`, substr: "reset"},
+		{name: "reset number", body: `{"notifications":[],"reset":1,"wake":false}`, substr: "reset"},
+		{name: "reset null", body: `{"notifications":[],"reset":null,"wake":false}`, substr: "reset"},
+		{name: "reset with unknown field", body: `{"notifications":[],"reset":true,"wake":false,"extra":true}`, substr: "extra"},
+		{name: "reset empty with last", body: `{"notifications":[],"reset":true,"last":9,"wake":false}`, substr: "last"},
+		{name: "reset notifications without last", body: `{"notifications":[{}],"reset":true,"wake":false}`, substr: "last"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state := &sessionTestMCP{}
+			state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return sessionTestText(tc.body), nil
+			})
+			srv := state.start(t, "")
+			capture := sessionTestRunCaptured(t, func(tb testing.TB) {
+				s := newFakeSession(tb, srv.URL, "malformed-notify-reset-key")
+				tb.Cleanup(s.Exit)
+				s.Notifications(0)
+			})
+			if !capture.Failed() {
+				t.Fatalf("Notifications did not fail for response %s", tc.body)
+			}
+			joined := strings.Join(capture.messagesCopy(), "\n")
+			if !strings.Contains(joined, tc.substr) {
+				t.Errorf("failure output = %q, want it to mention %q", joined, tc.substr)
+			}
+		})
+	}
+}
+
 // TestFakeSessionWoken checks that Woken passes both after and woken,
 // including zero values, without modifying the decoded notification set.
 func TestFakeSessionWoken(t *testing.T) {

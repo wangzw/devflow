@@ -239,6 +239,7 @@ type noticeListWire struct {
 	Notifications      []noticeWire `json:"notifications"`
 	Last               *int64       `json:"last"`
 	More               *bool        `json:"more"`
+	Reset              *bool        `json:"reset"`
 	Wake               bool         `json:"wake"`
 	ReportPeersAddress *bool        `json:"report_peers_address"`
 }

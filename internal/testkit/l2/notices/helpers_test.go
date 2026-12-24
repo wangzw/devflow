@@ -97,6 +97,7 @@ type noticeListWire struct {
 	Notifications      []noticeWire `json:"notifications"`
 	Last               *int64       `json:"last"`
 	More               *bool        `json:"more"`
+	Reset              *bool        `json:"reset"`
 	Wake               bool         `json:"wake"`
 	ReportPeersAddress *bool        `json:"report_peers_address"`
 }
@@ -112,6 +113,29 @@ func decodeStrict(t *testing.T, raw []byte, out any) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		t.Fatalf("decoding %s: unexpected trailing data (%v)", raw, err)
 	}
+}
+
+// TestNoticeListWireDecodesReset checks that the L2 strict response decoder
+// accepts reset with notifications and on an empty list.
+func TestNoticeListWireDecodesReset(t *testing.T) {
+	const withNotifications = `{"notifications":[{"number":9,"at":"2026-12-16T15:02:10+08:00","project":"example/app","event":"unit-landed","item":null,"text":"reset","recipients":["engineer-1"]}],"last":9,"reset":true,"wake":false}`
+	var out noticeListWire
+	decodeStrict(t, []byte(withNotifications), &out)
+	if out.Reset == nil || !*out.Reset || len(out.Notifications) != 1 || out.Last == nil || *out.Last != 9 {
+		t.Fatalf("decoded reset response = %+v, want reset true, one notification and last 9", out)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(withNotifications), &body); err != nil {
+		t.Fatalf("decoding reset response body: %v", err)
+	}
+	requireNoticeListShape(t, body, len(out.Notifications), []byte(withNotifications))
+
+	const empty = `{"notifications":[],"reset":true,"wake":false}`
+	var emptyBody map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(empty), &emptyBody); err != nil {
+		t.Fatalf("decoding empty reset response body: %v", err)
+	}
+	requireEmptyNoticeBody(t, emptyBody)
 }
 
 func setupNotificationHarness(t *testing.T, opts ...testkit.Option) (*testkit.Harness, *testkit.FakeSession, string) {
@@ -262,7 +286,7 @@ func requireNoticeListShape(t *testing.T, body map[string]json.RawMessage, notif
 	}
 	for key := range body {
 		switch key {
-		case "notifications", "last", "more", "wake", "report_peers_address":
+		case "notifications", "last", "more", "reset", "wake", "report_peers_address":
 		default:
 			t.Fatalf("notify.events body keys = %v, unexpected %q; body %s", rawKeys(body), key, rawBody)
 		}
@@ -286,6 +310,12 @@ func requireNoticeListShape(t *testing.T, body map[string]json.RawMessage, notif
 			t.Fatalf("notify.events more = %s, want only true when present; body %s", rawMore, rawBody)
 		}
 	}
+	if rawReset, ok := body["reset"]; ok {
+		var reset bool
+		if err := json.Unmarshal(rawReset, &reset); err != nil || !reset {
+			t.Fatalf("notify.events reset = %s, want only true when present; body %s", rawReset, rawBody)
+		}
+	}
 	if rawReport, ok := body["report_peers_address"]; ok {
 		var report bool
 		if err := json.Unmarshal(rawReport, &report); err != nil || !report {
@@ -302,8 +332,16 @@ func listNotifications(t *testing.T, s *testkit.FakeSession, after *int64) notic
 
 func requireEmptyNoticeBody(t *testing.T, body map[string]json.RawMessage) {
 	t.Helper()
-	if len(body) != 2 {
-		t.Fatalf("empty notify.events body keys = %v, want exactly notifications and wake", rawKeys(body))
+	for key := range body {
+		switch key {
+		case "notifications", "wake":
+		case "reset":
+			if strings.TrimSpace(string(body["reset"])) != "true" {
+				t.Fatalf("empty notify.events reset = %s, want omitted unless true", body["reset"])
+			}
+		default:
+			t.Fatalf("empty notify.events body keys = %v, unexpected %q", rawKeys(body), key)
+		}
 	}
 	raw, ok := body["notifications"]
 	if !ok {
@@ -330,13 +368,16 @@ func requireNoticeBody(t *testing.T, body map[string]json.RawMessage) {
 	}
 	for key := range body {
 		switch key {
-		case "notifications", "last", "wake", "more", "report_peers_address":
+		case "notifications", "last", "wake", "more", "reset", "report_peers_address":
 		default:
 			t.Fatalf("notify.events body keys = %v, unexpected %q", rawKeys(body), key)
 		}
 	}
 	if rawMore, ok := body["more"]; ok && strings.TrimSpace(string(rawMore)) != "true" {
 		t.Fatalf("notify.events body has more = %s, want omitted unless true", rawMore)
+	}
+	if rawReset, ok := body["reset"]; ok && strings.TrimSpace(string(rawReset)) != "true" {
+		t.Fatalf("notify.events body has reset = %s, want omitted unless true", rawReset)
 	}
 	if rawReport, ok := body["report_peers_address"]; ok && strings.TrimSpace(string(rawReport)) != "true" {
 		t.Fatalf("notify.events body has report_peers_address = %s, want omitted unless true", rawReport)

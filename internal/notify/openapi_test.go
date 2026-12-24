@@ -341,12 +341,17 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 		t.Errorf("operationId = %v, want %q", get["operationId"], "notify.events")
 	}
 	description, _ := get["description"].(string)
-	const wantDescription = "Immediately return notifications sent to this session with a number greater than after; does not wait for new notifications. last is the highest number returned by this call, to pass as after in the next query. more is present as true only when more notifications remain unreturned. wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. woken confirms a wake message number without changing which notifications are returned. When after is omitted or greater than the highest existing number, all notifications within the retention period are returned."
+	const wantDescription = "Immediately return notifications sent to this session with a number greater than the read start; does not wait for new notifications. after is optional: an after no greater than this session's offered position is adopted as the read start and advances the acknowledged position to at least after; an after greater than offered is not adopted, sets reset to true, and reads from the acknowledged position. When after is omitted, reading starts after the acknowledged position. last is the highest number returned by this call, to pass as after in the next query. more is present as true only when more notifications for this session remain. reset is present as true only when after was not adopted. wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. woken confirms a wake message number without changing which notifications are returned."
 	if description != wantDescription {
 		t.Errorf("description = %q, want %q", description, wantDescription)
 	}
 	if strings.Contains(description, "notify.list") {
 		t.Errorf("description still mentions notify.list: %q", description)
+	}
+	for _, stale := range []string{"highest existing number", "all notifications within the retention period", "greater than the highest"} {
+		if strings.Contains(description, stale) {
+			t.Errorf("description still contains stale max-based rule %q: %q", stale, description)
+		}
 	}
 
 	parameters, _ := get["parameters"].([]any)
@@ -360,6 +365,16 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	if required, _ := after["required"].(bool); required {
 		t.Error("after parameter is required, want optional")
 	}
+	const wantAfterDescription = "Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true. When omitted, reading starts after the acknowledged position"
+	if afterDescription, _ := after["description"].(string); afterDescription != wantAfterDescription {
+		t.Errorf("after description = %q, want %q", afterDescription, wantAfterDescription)
+	} else {
+		for _, stale := range []string{"highest existing number", "all notifications within the retention period", "greater than the highest"} {
+			if strings.Contains(afterDescription, stale) {
+				t.Errorf("after description still contains stale max-based rule %q: %q", stale, afterDescription)
+			}
+		}
+	}
 	afterSchema := eventsOpenAPIObject(t, after["schema"], "after schema")
 	if afterSchema["type"] != "integer" {
 		t.Errorf("after schema type = %v, want integer", afterSchema["type"])
@@ -367,6 +382,10 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	woken := eventsOpenAPIObject(t, parameters[1], "woken parameter")
 	if woken["name"] != "woken" || woken["in"] != "query" {
 		t.Errorf("parameter = %v, want query parameter woken", woken)
+	}
+	const wantWokenDescription = "Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"
+	if wokenDescription, _ := woken["description"].(string); wokenDescription != wantWokenDescription {
+		t.Errorf("woken description = %q, want %q", wokenDescription, wantWokenDescription)
 	}
 	if required, _ := woken["required"].(bool); required {
 		t.Error("woken parameter is required, want optional")
@@ -397,7 +416,7 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	responseSchema := eventsResolveSchema(t, document,
 		eventsOpenAPIObject(t, media["schema"], "200 schema"))
 	properties := eventsOpenAPIObject(t, responseSchema["properties"], "output properties")
-	for _, name := range []string{"notifications", "last", "more", "wake", "report_peers_address"} {
+	for _, name := range []string{"notifications", "last", "more", "reset", "wake", "report_peers_address"} {
 		if _, ok := properties[name]; !ok {
 			t.Errorf("output properties %v have no %q", properties, name)
 		}
@@ -410,13 +429,17 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"last", "more", "report_peers_address"} {
+	for _, name := range []string{"last", "more", "reset", "report_peers_address"} {
 		if slices.Contains(required, name) {
 			t.Errorf("required = %v includes optional field %q", required, name)
 		}
 		if eventsSchemaAllowsNull(properties[name]) {
 			t.Errorf("output property %q allows null: %v", name, properties[name])
 		}
+	}
+	resetSchema := eventsOpenAPIObject(t, properties["reset"], "reset schema")
+	if resetSchema["type"] != "boolean" {
+		t.Errorf("reset schema type = %v, want boolean", resetSchema["type"])
 	}
 	for _, name := range []string{"notifications", "wake"} {
 		if !slices.Contains(required, name) {

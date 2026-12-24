@@ -75,6 +75,9 @@ type NotificationList struct {
 	Last int64 `json:"last"`
 	// More reports whether more notifications remain after Last.
 	More bool `json:"more"`
+	// Reset reports whether after was not adopted and reading started after
+	// the acknowledged position.
+	Reset bool `json:"reset,omitempty"`
 	// Wake reports whether the session can be woken.
 	Wake bool `json:"wake"`
 	// ReportPeersAddress reports whether the session should report its peers address again.
@@ -489,7 +492,7 @@ func decodeNotificationList(body json.RawMessage) (NotificationList, error) {
 	}
 	for key := range envelope {
 		switch key {
-		case "notifications", "wake", "last", "more", "report_peers_address":
+		case "notifications", "wake", "last", "more", "reset", "report_peers_address":
 		default:
 			return NotificationList{}, fmt.Errorf("notify.events response %s has unexpected field %q", body, key)
 		}
@@ -537,6 +540,12 @@ func decodeNotificationList(body json.RawMessage) (NotificationList, error) {
 		}
 		if len(list.Notifications) == 0 {
 			return NotificationList{}, fmt.Errorf("notify.events response %s has more=true without notifications", body)
+		}
+	}
+	if rawReset, ok := envelope["reset"]; ok {
+		var reset bool
+		if err := json.Unmarshal(rawReset, &reset); err != nil || !reset {
+			return NotificationList{}, fmt.Errorf("notify.events response %s has reset=%s, want only true when present", body, rawReset)
 		}
 	}
 	if rawReport, ok := envelope["report_peers_address"]; ok {

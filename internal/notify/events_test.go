@@ -1485,13 +1485,18 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 		if tool == nil {
 			t.Fatalf("tools/list returned %+v, want notify.events", listed.Tools)
 		}
-		for _, want := range []string{"Immediately return", "after", "woken", "wake", "report_peers_address", "empty list"} {
+		for _, want := range []string{"Immediately return", "after", "offered", "acknowledged position", "reset", "woken", "wake", "report_peers_address", "empty list"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("tool description %q does not mention %q", tool.Description, want)
 			}
 		}
 		if strings.Contains(tool.Description, "notify.list") {
 			t.Errorf("tool description still mentions notify.list: %q", tool.Description)
+		}
+		for _, stale := range []string{"highest existing number", "all notifications within the retention period", "greater than the highest"} {
+			if strings.Contains(tool.Description, stale) {
+				t.Errorf("tool description still contains stale max-based rule %q: %q", stale, tool.Description)
+			}
 		}
 		for _, malformed := range []string{"notifications.last", "query.When", "more.When", "returned.When"} {
 			if strings.Contains(tool.Description, malformed) {
@@ -1514,6 +1519,22 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 		if _, ok := properties["body"]; ok {
 			t.Errorf("tool input properties include body: %v", properties)
 		}
+		afterProperty, _ := properties["after"].(map[string]any)
+		const wantAfterDescription = "Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true. When omitted, reading starts after the acknowledged position"
+		if got, _ := afterProperty["description"].(string); got != wantAfterDescription {
+			t.Errorf("after property description = %v, want %q", afterProperty["description"], wantAfterDescription)
+		} else {
+			for _, stale := range []string{"highest existing number", "all notifications within the retention period", "greater than the highest"} {
+				if strings.Contains(got, stale) {
+					t.Errorf("after description still contains stale max-based rule %q: %q", stale, got)
+				}
+			}
+		}
+		wokenProperty, _ := properties["woken"].(map[string]any)
+		const wantWokenDescription = "Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"
+		if got := wokenProperty["description"]; got != wantWokenDescription {
+			t.Errorf("woken property description = %v, want %q", got, wantWokenDescription)
+		}
 		for _, hint := range []string{"readOnlyHint", "idempotentHint"} {
 			value, ok := tool.Annotations[hint].(bool)
 			if !ok || value {
@@ -1531,6 +1552,7 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 			} `json:"notifications"`
 			Last               *int64 `json:"last"`
 			More               *bool  `json:"more"`
+			Reset              *bool  `json:"reset"`
 			Wake               *bool  `json:"wake"`
 			ReportPeersAddress *bool  `json:"report_peers_address"`
 		}
@@ -1548,6 +1570,12 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 		}
 		if output.ReportPeersAddress != nil {
 			t.Errorf("HTTP report_peers_address = %v, want omitted", *output.ReportPeersAddress)
+		}
+		if output.Reset != nil {
+			t.Errorf("HTTP reset = %v, want omitted when after was adopted", *output.Reset)
+		}
+		if bytes.Contains(httpBody, []byte(`"reset"`)) {
+			t.Errorf("HTTP response %s includes reset, want omitted", httpBody)
 		}
 		if bytes.Contains(httpBody, []byte(`"more"`)) {
 			t.Errorf("HTTP response %s includes more, want omitted", httpBody)
@@ -1649,6 +1677,22 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 			t.Errorf("empty HTTP body %s differs from MCP body %s", emptyHTTP, emptyMCP)
 		}
 
+		status, resetHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet,
+			fmt.Sprintf("/api/v1/notify/events?after=%d", number+1), nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET /api/v1/notify/events?after=%d answered %d; body %s", number+1, status, resetHTTP)
+		}
+		if got := string(resetHTTP); got != `{"notifications":[],"reset":true,"wake":false}` {
+			t.Errorf("reset HTTP response = %s, want {\"notifications\":[],\"reset\":true,\"wake\":false}", got)
+		}
+		isError, resetMCP := eventsToolMCPCall(t, dispatcher, 8, map[string]any{"after": number + 1})
+		if isError {
+			t.Fatalf("MCP reset notify.events reported error: %s", resetMCP)
+		}
+		if resetMCP != string(resetHTTP) {
+			t.Errorf("reset HTTP body %s differs from MCP body %s", resetHTTP, resetMCP)
+		}
+
 		if removedStatus, oldBody := eventsToolDispatch(t, dispatcher, http.MethodGet, "/api/v1/notify/list", nil, nil); removedStatus != http.StatusNotFound {
 			t.Errorf("GET removed /api/v1/notify/list answered %d, want 404; body %s", removedStatus, oldBody)
 		}
@@ -1719,6 +1763,9 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 			if httpProblem.Detail != "" {
 				t.Errorf("GET %s problem detail = %q, want empty", path, httpProblem.Detail)
 			}
+			if bytes.Contains(httpBody, []byte(`"reset"`)) {
+				t.Errorf("GET %s error body %s includes reset, want omitted", path, httpBody)
+			}
 		}
 
 		for _, arguments := range []map[string]any{
@@ -1742,6 +1789,9 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 			}
 			if mcpProblem.Detail != "" {
 				t.Errorf("MCP problem detail with %v = %q, want empty", arguments, mcpProblem.Detail)
+			}
+			if strings.Contains(mcpBody, `"reset"`) {
+				t.Errorf("MCP problem with %v = %s includes reset, want omitted", arguments, mcpBody)
 			}
 		}
 
@@ -1795,6 +1845,30 @@ func TestEventsHTTPAndMCPTypeErrors(t *testing.T) {
 		}
 		if count := eventsReadCount(t, f.db); count != 0 {
 			t.Errorf("notify_reads rows after invalid arguments = %d, want 0", count)
+		}
+
+		for _, tc := range []struct {
+			after    int64
+			wantBody string
+		}{
+			{after: 0, wantBody: `{"notifications":[],"wake":false}`},
+			{after: 1, wantBody: `{"notifications":[],"reset":true,"wake":false}`},
+		} {
+			status, httpBody := eventsToolDispatch(t, dispatcher, http.MethodGet,
+				fmt.Sprintf("/api/v1/notify/events?after=%d", tc.after), nil, nil)
+			if status != http.StatusOK {
+				t.Fatalf("GET after=%d answered %d, want 200; body %s", tc.after, status, httpBody)
+			}
+			if got := string(httpBody); got != tc.wantBody {
+				t.Errorf("HTTP after=%d body = %s, want %s", tc.after, got, tc.wantBody)
+			}
+			isError, mcpBody := eventsToolMCPCall(t, dispatcher, 4, map[string]any{"after": tc.after})
+			if isError {
+				t.Fatalf("MCP notify.events after=%d reported error: %s", tc.after, mcpBody)
+			}
+			if mcpBody != string(httpBody) {
+				t.Errorf("HTTP after=%d body %s differs from MCP body %s", tc.after, httpBody, mcpBody)
+			}
 		}
 	})
 }
