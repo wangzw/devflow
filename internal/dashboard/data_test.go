@@ -3602,9 +3602,7 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 			t.Errorf("notify.Shelved calls = %d, want 1", got)
 		}
 		for _, name := range []string{"architect", "engineer-a", "engineer-b", "engineer-c"} {
-			if _, ok := dataFindSession(t, resp.Sessions, name), true; !ok {
-				t.Errorf("session %s missing", name)
-			}
+			dataFindSession(t, resp.Sessions, name)
 		}
 		architect := dataFindSession(t, resp.Sessions, "architect")
 		if architect.LastQueriedAt != nil {
@@ -3659,15 +3657,28 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 	t.Run("no cache between reads", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
+		f.notif.shelved = []notify.ShelvedChange{{
+			Project: 0, Source: "ledger", Seq: 4, Attempts: 2, LastError: "first shelved",
+			FirstFailedAt: dataNow.Add(-2 * time.Hour), LastFailedAt: dataNow.Add(-time.Hour),
+		}}
 		first := f.readOK(t, "")
 		firstA := dataFindSession(t, first.Sessions, "engineer-a")
 		if firstA.LastQueriedAt == nil || firstA.Wake != "peers" {
 			t.Fatalf("first engineer-a state = %v/%q", firstA.LastQueriedAt, firstA.Wake)
 		}
+		if len(first.ShelvedChanges) != 1 || first.ShelvedChanges[0].Source != "ledger" ||
+			first.ShelvedChanges[0].Sequence != 4 || first.ShelvedChanges[0].Failures != 2 ||
+			first.ShelvedChanges[0].LastError != "first shelved" {
+			t.Fatalf("first shelved_changes = %+v, want ledger/4/2/first shelved", first.ShelvedChanges)
+		}
 		newAt := dataNow.Add(-time.Minute)
 		f.notif.readStates = []notify.ReadState{
 			{Session: 2, LastQueriedAt: &newAt, Wake: notify.WakeNone},
 		}
+		f.notif.shelved = []notify.ShelvedChange{{
+			Project: 0, Source: "ledger", Seq: 4, Attempts: 5, LastError: "second shelved",
+			FirstFailedAt: dataNow.Add(-3 * time.Hour), LastFailedAt: dataNow.Add(-30 * time.Minute),
+		}}
 		second := f.readOK(t, "")
 		secondA := dataFindSession(t, second.Sessions, "engineer-a")
 		if secondA.LastQueriedAt == nil || !secondA.LastQueriedAt.Equal(newAt) {
@@ -3675,6 +3686,11 @@ func TestDataReadStatesAndShelved(t *testing.T) {
 		}
 		if secondA.Wake != "none" {
 			t.Errorf("second engineer-a wake = %q, want none", secondA.Wake)
+		}
+		if len(second.ShelvedChanges) != 1 || second.ShelvedChanges[0].Source != "ledger" ||
+			second.ShelvedChanges[0].Sequence != 4 || second.ShelvedChanges[0].Failures != 5 ||
+			second.ShelvedChanges[0].LastError != "second shelved" {
+			t.Errorf("second shelved_changes = %+v, want ledger/4/5/second shelved", second.ShelvedChanges)
 		}
 		if got := f.log.count("notify.ReadStates"); got != 1 {
 			t.Errorf("second read notify.ReadStates calls = %d, want 1", got)
