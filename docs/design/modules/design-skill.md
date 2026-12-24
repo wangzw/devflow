@@ -758,6 +758,6 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 按 `wake` 定查询周期，`delayed`、`closed_anomalies` 和 `issue-comments-before` 的处理，连不上时的重试 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |
 | peers 地址的上报、加入专用话题、带 `woken` 的唤醒查询和重新上报的处理 | 已实现 | `skills/devflow-workflow/SKILL.md` |
 | 启动脚本放行 peers 的 `list_agents` 和 `join_topic` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
-| 查询只带最近一份查询应答的 `last`，`reset` 的处理 | 未实现 | — |
+| 查询只带最近一份查询应答的 `last`，`reset` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`internal/testkit/evals/session_test.go`、`tools/check-skill-text.sh` |
 | 打开通知订阅，收到推送的事件时带 `pushed` 查询，收到截断标记时查询，订阅以被接替结束时停下 | 未实现 | — |
 | 从通知得知合并段的结果和目标分支的变化，按编号查询合并段 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/architect.md` |
