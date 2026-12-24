@@ -88,6 +88,14 @@ func TestContractPageSamples(t *testing.T) {
 			}
 			for _, session := range got.Sessions {
 				contractCheckWaits(t, path, "session", session.Waits)
+				switch session.Wake {
+				case "peers", "ineffective", "none":
+				default:
+					t.Errorf("%s: session %q wake = %q, want peers, ineffective or none", path, session.Name, session.Wake)
+				}
+			}
+			if got.ShelvedChanges == nil {
+				t.Errorf("%s: shelved_changes is null, want an array", path)
 			}
 			for _, stat := range got.Stats {
 				seen := make(map[string]bool, len(stat.Phases))
