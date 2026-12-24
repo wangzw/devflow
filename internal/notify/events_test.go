@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -38,6 +39,8 @@ type eventsToolFixture struct {
 	clock   *testclock.Clock
 	session *fakeSession
 	mod     *module
+	peer    *fakePeers
+	logs    *bytes.Buffer
 }
 
 func newEventsToolFixture(t *testing.T) *eventsToolFixture {
@@ -45,10 +48,13 @@ func newEventsToolFixture(t *testing.T) *eventsToolFixture {
 	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
 	handle := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
 	sess := &fakeSession{}
+	logs := &bytes.Buffer{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return &eventsToolFixture{
 		db:      handle,
 		clock:   clk,
 		session: sess,
+		logs:    logs,
 		mod: &module{
 			clock:     clk,
 			retention: time.Hour,
@@ -56,6 +62,7 @@ func newEventsToolFixture(t *testing.T) *eventsToolFixture {
 			external:  &fakeExternal{},
 			session:   sess,
 			ledger:    &fakeLedger{},
+			logger:    logger,
 		},
 	}
 }
@@ -68,6 +75,26 @@ func (f *eventsToolFixture) setCaller(id session.SessionID, name string) {
 	f.session.putName(id, name)
 }
 
+func (f *eventsToolFixture) setCallerWithAddress(id session.SessionID, name, address string) {
+	f.setCaller(id, name)
+	f.session.setAddress(id, address)
+}
+
+// usePeers attaches an in-package fake peers service to the fixture's module.
+func (f *eventsToolFixture) usePeers(registered bool) *fakePeers {
+	peer := newFakePeers(f.clock)
+	if registered {
+		peer.SetRegistered(true)
+	}
+	f.peer = peer
+	f.mod.peers = peer
+	return peer
+}
+
+func (f *eventsToolFixture) invalidateAddress(id session.SessionID, address string) {
+	f.mod.wakeAddresses().markAddressInvalid(id, address)
+}
+
 type eventsToolSeed struct {
 	Event      string
 	At         time.Time
@@ -77,6 +104,8 @@ type eventsToolSeed struct {
 	Item       *storedItem
 	ItemID     ledger.ItemID
 	Anomalies  []int64
+	Train      *storedTrainMetadata
+	Delayed    bool
 	Recipients []session.SessionID
 }
 
@@ -102,6 +131,8 @@ func (f *eventsToolFixture) seed(t *testing.T, seed eventsToolSeed) int64 {
 		Project:   seed.Project,
 		Item:      seed.Item,
 		Anomalies: seed.Anomalies,
+		Train:     seed.Train,
+		Delayed:   seed.Delayed,
 	})
 	if err != nil {
 		t.Fatalf("marshal stored data: %v", err)
@@ -1772,6 +1803,617 @@ func TestEventsHTTPHandlerErrors(t *testing.T) {
 		})
 		if count := eventsReadCount(t, f.db); count != 0 {
 			t.Errorf("notify_reads rows after not-registered error = %d, want 0", count)
+		}
+	})
+}
+
+// TestEventsWokenConfirm checks that a woken matching a wake sent within the
+// last five minutes restores the wake state only after a committed query,
+// while missing, mismatched, expired and zero woken values leave state alone.
+func TestEventsWokenConfirm(t *testing.T) {
+	t.Parallel()
+
+	t.Run("matching latest number restores wake after commit", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "addr-1")
+		peer := f.usePeers(true)
+		first := f.seed(t, eventsToolSeed{Text: "one", Recipients: []session.SessionID{1}})
+		second := f.seed(t, eventsToolSeed{Text: "two", Recipients: []session.SessionID{1}})
+		state := f.mod.wakeState()
+		state.recordSuccess(1, 61)
+		state.recordSuccess(1, 62)
+		state.markIneffective(1, "send")
+		if got := f.mod.wakeStatus(1, "addr-1"); got != WakeIneffective {
+			t.Fatalf("status before confirm = %q, want %q", got, WakeIneffective)
+		}
+
+		confirmed := f.query(t, notifyEventsInput{Woken: wokenPtr(62)})
+		if !confirmed.Wake || confirmed.ReportPeersAddress {
+			t.Fatalf("wake/report after woken=62 = %v/%v, want true/false", confirmed.Wake, confirmed.ReportPeersAddress)
+		}
+		if got := eventsToolNumbers(confirmed); !slices.Equal(got, []int64{first, second}) {
+			t.Errorf("woken changed notification numbers to %v, want [%d %d]", got, first, second)
+		}
+		body := eventsToolMarshal(t, confirmed)
+		if !bytes.Contains(body, []byte(`"wake":true`)) || bytes.Contains(body, []byte(`"report_peers_address"`)) {
+			t.Errorf("confirmed response = %s, want wake true and no report_peers_address", body)
+		}
+		if peer.MembersCalls() != 0 || peer.SendCalls() != 0 {
+			t.Errorf("confirmation listed/sent %d/%d times, want 0/0", peer.MembersCalls(), peer.SendCalls())
+		}
+		if got := f.session.peersAddressCallCount(); got != 1 {
+			t.Errorf("PeersAddress calls = %d, want 1 in the query transaction", got)
+		}
+		if handle := f.session.lastPeersAddressHandle(); handle == nil || handle != f.session.lastRequireHandle() {
+			t.Errorf("PeersAddress handle %p, want Require transaction %p", handle, f.session.lastRequireHandle())
+		}
+		if _, ok := eventsQueriedAt(t, f.db, 1); !ok {
+			t.Error("notify_reads row for caller was not written")
+		}
+	})
+
+	t.Run("matching earlier number in window restores", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "addr-1")
+		f.usePeers(true)
+		state := f.mod.wakeState()
+		state.recordSuccess(1, 61)
+		state.recordSuccess(1, 62)
+		state.markIneffective(1, "send")
+
+		out := f.query(t, notifyEventsInput{Woken: wokenPtr(61)})
+		if !out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report after woken=61 = %v/%v, want true/false", out.Wake, out.ReportPeersAddress)
+		}
+	})
+
+	t.Run("omitted and mismatched woken do not restore", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "addr-1")
+		f.usePeers(true)
+		state := f.mod.wakeState()
+		state.recordSuccess(1, 61)
+		state.markIneffective(1, "send")
+
+		for _, in := range []notifyEventsInput{
+			{},
+			{Woken: wokenPtr(99)},
+		} {
+			out := f.query(t, in)
+			if out.Wake || out.ReportPeersAddress {
+				t.Errorf("query %+v wake/report = %v/%v, want false/false", in, out.Wake, out.ReportPeersAddress)
+			}
+		}
+		if got := f.mod.wakeStatus(1, "addr-1"); got != WakeIneffective {
+			t.Errorf("status after unrelated queries = %q, want %q", got, WakeIneffective)
+		}
+		if !f.mod.matchWakeNumber(1, 61) {
+			t.Error("unrelated queries cleared the pending confirmation window")
+		}
+	})
+
+	t.Run("expired woken does not restore", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "addr-1")
+		f.usePeers(true)
+		f.mod.wakeState().recordSuccess(1, 61)
+		f.clock.Advance(6 * time.Minute)
+
+		out := f.query(t, notifyEventsInput{Woken: wokenPtr(61)})
+		if out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report after expired woken = %v/%v, want false/false", out.Wake, out.ReportPeersAddress)
+		}
+		if got := f.mod.wakeStatus(1, "addr-1"); got != WakeIneffective {
+			t.Errorf("status after expired woken = %q, want %q", got, WakeIneffective)
+		}
+	})
+
+	t.Run("zero woken follows N1 validation and does not restore", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "addr-1")
+		f.usePeers(true)
+		state := f.mod.wakeState()
+		state.recordSuccess(1, 61)
+		state.markIneffective(1, "send")
+
+		out, err := f.mod.events(t.Context(), notifyEventsInput{Woken: wokenPtr(0)})
+		if err == nil {
+			t.Fatal("notify.events with woken=0 returned no error")
+		}
+		var problem *apperr.Error
+		if !errors.As(err, &problem) || problem.Code != apperr.InvalidArgument {
+			t.Fatalf("error = %v, want invalid-argument", err)
+		}
+		if out.Wake || out.ReportPeersAddress || out.Notifications != nil {
+			t.Errorf("zero woken output = %+v, want zero", out)
+		}
+		if got := f.mod.wakeStatus(1, "addr-1"); got != WakeIneffective {
+			t.Errorf("status after woken=0 = %q, want %q", got, WakeIneffective)
+		}
+	})
+
+	t.Run("rolled back query does not confirm", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "addr-1")
+		peer := f.usePeers(true)
+		state := f.mod.wakeState()
+		state.recordSuccess(1, 61)
+		state.markIneffective(1, "send")
+		sentinel := errors.New("address read failed")
+		f.session.setPeersAddressErr(sentinel)
+
+		if _, err := f.mod.events(t.Context(), notifyEventsInput{Woken: wokenPtr(61)}); !errors.Is(err, sentinel) {
+			t.Fatalf("error = %v, want %v", err, sentinel)
+		}
+		if got := f.mod.wakeStatus(1, "addr-1"); got != WakeIneffective {
+			t.Errorf("status after rollback = %q, want %q", got, WakeIneffective)
+		}
+		if !f.mod.matchWakeNumber(1, 61) {
+			t.Error("rolled back query cleared the confirmation window")
+		}
+		if peer.MembersCalls() != 0 || peer.SendCalls() != 0 {
+			t.Errorf("rolled back query listed/sent %d/%d times, want 0/0", peer.MembersCalls(), peer.SendCalls())
+		}
+	})
+}
+
+// TestEventsAddressRecovery checks the query-side address checks: changed
+// addresses clear old invalid state, a matching invalid address triggers one
+// restricted post-commit listing with the request context, and absent,
+// failing, already-listed or unregistered cases keep the invalid state.
+func TestEventsAddressRecovery(t *testing.T) {
+	t.Parallel()
+
+	t.Run("post-commit listing recovers address", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "a1")
+		peer := f.usePeers(true)
+		peer.SetMembers("a1")
+		f.invalidateAddress(1, "a1")
+		type queryKey struct{}
+		ctx := context.WithValue(t.Context(), queryKey{}, "request-marker")
+
+		out, err := f.mod.events(ctx, notifyEventsInput{})
+		if err != nil {
+			t.Fatalf("notify.events: %v", err)
+		}
+		if !out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report after recovery = %v/%v, want true/false", out.Wake, out.ReportPeersAddress)
+		}
+		if f.mod.wakeAddresses().addressInvalid(1, "a1") {
+			t.Error("address is still invalid after appearing in the listing")
+		}
+		if peer.MembersCalls() != 1 || peer.SendCalls() != 0 {
+			t.Fatalf("Members/Send calls = %d/%d, want 1/0", peer.MembersCalls(), peer.SendCalls())
+		}
+		contexts := peer.MembersContexts()
+		if len(contexts) != 1 || contexts[0].Value(queryKey{}) != "request-marker" {
+			t.Errorf("Members contexts = %v, want one with the request context", contexts)
+		}
+		if listed := peer.Listed(); len(listed) != 1 || !listed[0].Equal(f.clock.Now()) {
+			t.Errorf("listed times = %v, want one at %v", listed, f.clock.Now())
+		}
+		if got := f.session.peersAddressCallCount(); got != 1 {
+			t.Errorf("PeersAddress calls = %d, want 1", got)
+		}
+		if handle := f.session.lastPeersAddressHandle(); handle == nil || handle != f.session.lastRequireHandle() {
+			t.Errorf("PeersAddress handle %p, want Require write transaction %p", handle, f.session.lastRequireHandle())
+		}
+		if got := f.session.peersAddressesCallCount(); got == 0 {
+			t.Error("PeersAddresses was not called by the post-commit listing")
+		}
+		if handle := f.session.lastPeersAddressesHandle(); handle == nil || handle == f.session.lastRequireHandle() {
+			t.Errorf("listing PeersAddresses handle %p must be a transaction outside the query write transaction %p",
+				handle, f.session.lastRequireHandle())
+		}
+	})
+
+	t.Run("absent address stays invalid and reports", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "a1")
+		peer := f.usePeers(true)
+		peer.SetMembers()
+		f.invalidateAddress(1, "a1")
+
+		out := f.query(t, notifyEventsInput{})
+		if out.Wake || !out.ReportPeersAddress {
+			t.Fatalf("wake/report = %v/%v, want false/true", out.Wake, out.ReportPeersAddress)
+		}
+		if body := string(eventsToolMarshal(t, out)); body != `{"notifications":[],"wake":false,"report_peers_address":true}` {
+			t.Errorf("response = %s, want exact empty with report_peers_address", body)
+		}
+		if peer.MembersCalls() != 1 || peer.SendCalls() != 0 {
+			t.Errorf("Members/Send calls = %d/%d, want 1/0", peer.MembersCalls(), peer.SendCalls())
+		}
+		if !f.mod.wakeAddresses().addressInvalid(1, "a1") {
+			t.Error("address was cleared although it was absent from the listing")
+		}
+	})
+
+	t.Run("listing error keeps invalid and hides address in logs", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "secret-address-1")
+		peer := f.usePeers(true)
+		peer.SetMembersErr(errors.New("members unavailable"))
+		f.invalidateAddress(1, "secret-address-1")
+		number := f.seed(t, eventsToolSeed{Text: "body", Recipients: []session.SessionID{1}})
+		before := eventsNotificationRows(t, f.db)
+
+		out := f.query(t, notifyEventsInput{})
+		if out.Wake || !out.ReportPeersAddress {
+			t.Fatalf("wake/report = %v/%v, want false/true", out.Wake, out.ReportPeersAddress)
+		}
+		if got := eventsToolNumbers(out); !slices.Equal(got, []int64{number}) {
+			t.Errorf("page numbers = %v, want [%d]", got, number)
+		}
+		if body := eventsToolMarshal(t, out); !bytes.Contains(body, []byte(`"report_peers_address":true`)) {
+			t.Errorf("response = %s, want report_peers_address true", body)
+		}
+		if peer.MembersCalls() != 1 {
+			t.Errorf("Members calls = %d, want 1", peer.MembersCalls())
+		}
+		if !strings.Contains(f.logs.String(), "peers topic listing failed") {
+			t.Errorf("logs do not record the listing failure: %s", f.logs.String())
+		}
+		requireLogsHide(t, f.logs, "secret-address-1")
+		if !f.mod.wakeAddresses().addressInvalid(1, "secret-address-1") {
+			t.Error("address was cleared after a failed listing")
+		}
+		if after := eventsNotificationRows(t, f.db); !reflect.DeepEqual(after, before) {
+			t.Errorf("notifications changed during failed recovery listing")
+		}
+	})
+
+	t.Run("listing at most once per minute", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "a1")
+		peer := f.usePeers(true)
+		peer.SetMembers()
+		f.invalidateAddress(1, "a1")
+
+		first := f.query(t, notifyEventsInput{})
+		if first.Wake || !first.ReportPeersAddress {
+			t.Fatalf("first wake/report = %v/%v, want false/true", first.Wake, first.ReportPeersAddress)
+		}
+		if peer.MembersCalls() != 1 {
+			t.Fatalf("Members calls after first query = %d, want 1", peer.MembersCalls())
+		}
+
+		peer.SetMembers("a1")
+		second := f.query(t, notifyEventsInput{})
+		if second.Wake || !second.ReportPeersAddress {
+			t.Fatalf("second wake/report within minute = %v/%v, want false/true", second.Wake, second.ReportPeersAddress)
+		}
+		if peer.MembersCalls() != 1 {
+			t.Errorf("Members calls within minute = %d, want 1", peer.MembersCalls())
+		}
+
+		f.clock.Advance(time.Minute)
+		third := f.query(t, notifyEventsInput{})
+		if !third.Wake || third.ReportPeersAddress {
+			t.Fatalf("third wake/report after minute = %v/%v, want true/false", third.Wake, third.ReportPeersAddress)
+		}
+		if peer.MembersCalls() != 2 {
+			t.Errorf("Members calls after minute = %d, want 2", peer.MembersCalls())
+		}
+	})
+
+	t.Run("changed address clears old invalid state", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "old-address")
+		peer := f.usePeers(true)
+		f.invalidateAddress(1, "old-address")
+		f.session.setAddress(1, "new-address")
+
+		out := f.query(t, notifyEventsInput{})
+		if !out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report after address change = %v/%v, want true/false", out.Wake, out.ReportPeersAddress)
+		}
+		if peer.MembersCalls() != 0 {
+			t.Errorf("Members calls after address change = %d, want 0", peer.MembersCalls())
+		}
+		if f.mod.wakeAddresses().addressInvalid(1, "old-address") {
+			t.Error("old address invalid state was not cleared")
+		}
+		if f.mod.wakeAddresses().addressInvalid(1, "new-address") {
+			t.Error("new address must not inherit invalid state")
+		}
+	})
+
+	t.Run("unregistered does not list or report", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "a1")
+		peer := f.usePeers(false)
+		f.invalidateAddress(1, "a1")
+
+		out := f.query(t, notifyEventsInput{})
+		if out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report unregistered = %v/%v, want false/false", out.Wake, out.ReportPeersAddress)
+		}
+		if body := string(eventsToolMarshal(t, out)); body != `{"notifications":[],"wake":false}` {
+			t.Errorf("response = %s, want exact empty without report_peers_address", body)
+		}
+		if peer.MembersCalls() != 0 || peer.SendCalls() != 0 {
+			t.Errorf("Members/Send calls = %d/%d, want 0/0", peer.MembersCalls(), peer.SendCalls())
+		}
+		if !f.mod.wakeAddresses().addressInvalid(1, "a1") {
+			t.Error("invalid state changed while unregistered")
+		}
+	})
+
+	t.Run("no saved address", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCaller(1, "engineer-1")
+		f.session.setAddress(1, "")
+		peer := f.usePeers(true)
+
+		out := f.query(t, notifyEventsInput{})
+		if out.Wake || out.ReportPeersAddress || peer.MembersCalls() != 0 {
+			t.Fatalf("wake/report/list = %v/%v/%d, want false/false/0",
+				out.Wake, out.ReportPeersAddress, peer.MembersCalls())
+		}
+	})
+}
+
+// TestEventsWakeAndReport checks the wake and report_peers_address flags across
+// registered, unregistered, ineffective, empty and peers-disabled states, and
+// that a query neither triggers wake sends nor never reads the saved address
+// when peers are disabled.
+func TestEventsWakeAndReport(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		registered  bool
+		ineffective bool
+		wantWake    bool
+	}{
+		{name: "registered valid active", registered: true, wantWake: true},
+		{name: "unregistered valid", registered: false, wantWake: false},
+		{name: "registered ineffective", registered: true, ineffective: true, wantWake: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newEventsToolFixture(t)
+			f.setCallerWithAddress(1, "engineer-1", "addr-1")
+			peer := f.usePeers(tc.registered)
+			if tc.ineffective {
+				state := f.mod.wakeState()
+				state.recordSuccess(1, 61)
+				state.markIneffective(1, "send")
+			}
+
+			out := f.query(t, notifyEventsInput{})
+			if out.Wake != tc.wantWake || out.ReportPeersAddress {
+				t.Fatalf("wake/report = %v/%v, want %v/false", out.Wake, out.ReportPeersAddress, tc.wantWake)
+			}
+			body := eventsToolMarshal(t, out)
+			if tc.wantWake != bytes.Contains(body, []byte(`"wake":true`)) {
+				t.Errorf("response %s wake does not match %v", body, tc.wantWake)
+			}
+			if bytes.Contains(body, []byte(`"report_peers_address"`)) {
+				t.Errorf("response %s includes report_peers_address", body)
+			}
+			if peer.MembersCalls() != 0 || peer.SendCalls() != 0 {
+				t.Errorf("Members/Send calls = %d/%d, want 0/0", peer.MembersCalls(), peer.SendCalls())
+			}
+			if peer.SendCalls() != 0 && len(peer.Sent()) != 0 {
+				t.Errorf("query sent %d peers messages", len(peer.Sent()))
+			}
+		})
+	}
+
+	t.Run("empty response exact with peers enabled", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "")
+		f.usePeers(true)
+
+		out := f.query(t, notifyEventsInput{})
+		if got := string(eventsToolMarshal(t, out)); got != `{"notifications":[],"wake":false}` {
+			t.Errorf("empty response = %s, want exact empty", got)
+		}
+	})
+
+	t.Run("peers disabled does not read address or report", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "addr-1")
+
+		out := f.query(t, notifyEventsInput{})
+		if got := string(eventsToolMarshal(t, out)); got != `{"notifications":[],"wake":false}` {
+			t.Errorf("peers-disabled response = %s, want exact empty", got)
+		}
+		if got := f.session.peersAddressCallCount(); got != 0 {
+			t.Errorf("PeersAddress calls with peers disabled = %d, want 0", got)
+		}
+	})
+
+	t.Run("query does not send wakes", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "addr-1")
+		peer := f.usePeers(true)
+		number := f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
+
+		out := f.query(t, notifyEventsInput{})
+		if !out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report = %v/%v, want true/false", out.Wake, out.ReportPeersAddress)
+		}
+		if got := eventsToolNumbers(out); !slices.Equal(got, []int64{number}) {
+			t.Errorf("numbers = %v, want [%d]", got, number)
+		}
+		if peer.SendCalls() != 0 || peer.MembersCalls() != 0 {
+			t.Errorf("Members/Send calls = %d/%d, want 0/0", peer.MembersCalls(), peer.SendCalls())
+		}
+	})
+}
+
+// TestEventsClosedAnomaliesWithWake checks that closed_anomalies batching and
+// train/delayed projections coexist with woken confirmation and address
+// recovery in one query without changing stored rows or notification bodies.
+func TestEventsClosedAnomaliesWithWake(t *testing.T) {
+	t.Parallel()
+
+	t.Run("coexists with woken and address recovery", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "a1")
+		peer := f.usePeers(true)
+		peer.SetMembers("a1")
+		f.invalidateAddress(1, "a1")
+		state := f.mod.wakeState()
+		state.recordSuccess(1, 61)
+		state.markIneffective(1, "send")
+		fake := &fakeAnomalyStates{closed: []int64{9}}
+		f.mod.SetAnomalyStates(fake)
+		anomaly := f.seed(t, eventsToolSeed{
+			Event:      recipients.EventAnomaly,
+			Text:       "anomaly body",
+			Anomalies:  []int64{4, 9},
+			Recipients: []session.SessionID{1},
+		})
+		train := f.seed(t, eventsToolSeed{
+			Text:       "train body",
+			Train:      &storedTrainMetadata{Target: "main", EventID: 12, SegmentID: 34},
+			Delayed:    true,
+			Recipients: []session.SessionID{1},
+		})
+		before := eventsNotificationRows(t, f.db)
+		type queryKey struct{}
+		ctx := context.WithValue(t.Context(), queryKey{}, "req")
+
+		out, err := f.mod.events(ctx, notifyEventsInput{After: 0, Woken: wokenPtr(61)})
+		if err != nil {
+			t.Fatalf("notify.events: %v", err)
+		}
+		if !out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report = %v/%v, want true/false", out.Wake, out.ReportPeersAddress)
+		}
+		if got := eventsToolNumbers(out); !slices.Equal(got, []int64{anomaly, train}) {
+			t.Fatalf("numbers = %v, want [%d %d]", got, anomaly, train)
+		}
+		gotAnomaly := out.Notifications[0]
+		if !slices.Equal(gotAnomaly.ClosedAnomalies, []int64{9}) {
+			t.Errorf("ClosedAnomalies = %v, want [9]", gotAnomaly.ClosedAnomalies)
+		}
+		if !slices.Equal(gotAnomaly.Anomalies, []int64{4, 9}) || gotAnomaly.Text != "anomaly body" {
+			t.Errorf("anomaly notification = %+v, want anomalies [4 9] and unchanged text", gotAnomaly)
+		}
+		gotTrain := out.Notifications[1]
+		if gotTrain.Train == nil || gotTrain.Train.Target != "main" || gotTrain.Train.EventID != 12 ||
+			gotTrain.Train.SegmentID != 34 || !gotTrain.Delayed || gotTrain.ClosedAnomalies != nil {
+			t.Errorf("train notification = %+v, want train main/12/34 delayed and no closed_anomalies", gotTrain)
+		}
+		calls, lastTx, lastIDs := fake.snapshot()
+		if calls != 1 || lastTx != f.session.lastRequireHandle() || !slices.Equal(lastIDs, []int64{4, 9}) {
+			t.Errorf("Closed call = (calls=%d, tx=%p, ids=%v), want (1, %p, [4 9])",
+				calls, lastTx, lastIDs, f.session.lastRequireHandle())
+		}
+		if peer.MembersCalls() != 1 || peer.SendCalls() != 0 {
+			t.Errorf("Members/Send calls = %d/%d, want 1/0", peer.MembersCalls(), peer.SendCalls())
+		}
+		contexts := peer.MembersContexts()
+		if len(contexts) != 1 || contexts[0].Value(queryKey{}) != "req" {
+			t.Errorf("Members contexts = %v, want one with request context", contexts)
+		}
+		if after := eventsNotificationRows(t, f.db); !reflect.DeepEqual(after, before) {
+			t.Errorf("query changed stored notifications")
+		}
+	})
+
+	t.Run("unset omits closed_anomalies while wake works", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "a1")
+		peer := f.usePeers(true)
+		peer.SetMembers("a1")
+		f.invalidateAddress(1, "a1")
+		state := f.mod.wakeState()
+		state.recordSuccess(1, 61)
+		state.markIneffective(1, "send")
+		f.seed(t, eventsToolSeed{
+			Event:      recipients.EventAnomaly,
+			Text:       "anomaly body",
+			Anomalies:  []int64{4, 9},
+			Recipients: []session.SessionID{1},
+		})
+
+		out := f.query(t, notifyEventsInput{Woken: wokenPtr(61)})
+		if !out.Wake || out.ReportPeersAddress {
+			t.Fatalf("wake/report = %v/%v, want true/false", out.Wake, out.ReportPeersAddress)
+		}
+		if len(out.Notifications) != 1 || out.Notifications[0].ClosedAnomalies != nil {
+			t.Fatalf("notifications = %+v, want no closed_anomalies without an implementation", out.Notifications)
+		}
+		raw, err := json.Marshal(out.Notifications[0])
+		if err != nil {
+			t.Fatalf("marshal notification: %v", err)
+		}
+		if bytes.Contains(raw, []byte("closed_anomalies")) {
+			t.Errorf("notification JSON = %s, must omit closed_anomalies", raw)
+		}
+		if peer.MembersCalls() != 1 {
+			t.Errorf("Members calls = %d, want 1", peer.MembersCalls())
+		}
+	})
+
+	t.Run("listing error still returns committed page", func(t *testing.T) {
+		t.Parallel()
+		f := newEventsToolFixture(t)
+		f.setCallerWithAddress(1, "engineer-1", "hidden-address")
+		peer := f.usePeers(true)
+		peer.SetMembersErr(errors.New("members unavailable"))
+		f.invalidateAddress(1, "hidden-address")
+		fake := &fakeAnomalyStates{closed: []int64{9}}
+		f.mod.SetAnomalyStates(fake)
+		number := f.seed(t, eventsToolSeed{
+			Event:      recipients.EventAnomaly,
+			Text:       "anomaly body",
+			Anomalies:  []int64{4, 9},
+			Recipients: []session.SessionID{1},
+		})
+		before := eventsNotificationRows(t, f.db)
+
+		out, err := f.mod.events(t.Context(), notifyEventsInput{})
+		if err != nil {
+			t.Fatalf("notify.events with failed listing: %v", err)
+		}
+		if got := eventsToolNumbers(out); !slices.Equal(got, []int64{number}) {
+			t.Fatalf("numbers = %v, want [%d]", got, number)
+		}
+		if out.Wake || !out.ReportPeersAddress {
+			t.Fatalf("wake/report = %v/%v, want false/true", out.Wake, out.ReportPeersAddress)
+		}
+		if !slices.Equal(out.Notifications[0].ClosedAnomalies, []int64{9}) {
+			t.Errorf("ClosedAnomalies = %v, want [9]", out.Notifications[0].ClosedAnomalies)
+		}
+		calls, _, _ := fake.snapshot()
+		if calls != 1 {
+			t.Errorf("Closed calls = %d, want 1", calls)
+		}
+		requireLogsHide(t, f.logs, "hidden-address")
+		if !strings.Contains(f.logs.String(), "peers topic listing failed") {
+			t.Errorf("logs do not record the listing failure: %s", f.logs.String())
+		}
+		if after := eventsNotificationRows(t, f.db); !reflect.DeepEqual(after, before) {
+			t.Errorf("query changed stored notifications")
+		}
+		if _, ok := eventsQueriedAt(t, f.db, 1); !ok {
+			t.Error("notify_reads row was not written")
 		}
 	})
 }

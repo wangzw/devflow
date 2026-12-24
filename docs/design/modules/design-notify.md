@@ -555,7 +555,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 按处理次序判断评论的条目是否已经登记，`issue-comments-before` | 已实现 | `internal/notify/comments.go`、`internal/notify/handle.go`、`internal/notify/migrate.go`、`internal/notify/recipients`、`internal/notify/publish.go`、`internal/notify/migrations/sqlite/0003_notify_issue_marks.sql` |
 | 搁置 | 已实现 | `internal/notify/processor.go`、`internal/notify/shelve.go`、`internal/notify/publish.go` |
 | `notify.events` 和最近一次查询的时间 | 已实现 | `internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go`、`internal/notify/migrations/sqlite/0004_notify_reads.sql` |
-| 提交之后的信号和经 peers 唤醒 | 未实现 | — |
+| 提交之后的信号和经 peers 唤醒 | 已实现 | `internal/notify/wake.go`、`internal/notify/wake_send.go`、`internal/notify/wake_state.go`、`internal/notify/wake_address.go`、`internal/notify/wake_registration.go`、`internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go` |
 | `closed_anomalies` | 已实现 | `internal/notify/anomaly.go`、`internal/notify/service.go`、`internal/notify/page.go`、`internal/reconcile/closed.go`、`internal/host/latebind.go` |
 | `ReadStates` 的最近一次查询时间和 `Shelved` | 已实现 | `internal/notify/readstate.go`、`internal/notify/shelve.go`、`internal/notify/readstate_test.go`、`internal/notify/shelve_test.go` |
 | `ReadStates` 的唤醒状态投影 | 未实现 | `internal/notify/readstate.go` 的 `wakeOf` 仍是 `WakeNone` 占位，待 N2 |

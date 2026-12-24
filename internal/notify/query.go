@@ -1,6 +1,8 @@
 package notify
 
 import (
+	"context"
+
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -38,15 +40,38 @@ func (m *module) updateQueriedAt(tx *gorm.DB, id session.SessionID, result page)
 	).Error
 }
 
-// confirmWake performs the wake confirmation step of the query. Until wake
-// tracking lands it accepts a positive woken number without changing state.
-func (m *module) confirmWake(_ *gorm.DB, _ session.Caller, _ int64) error {
-	return nil
+// checkQueryWake reports whether woken matches a successful wake sent to sid
+// within the confirmation window at the time of the query. It only reads state;
+// the caller applies the confirmation after the query commits.
+func (m *module) checkQueryWake(sid session.SessionID, woken int64) bool {
+	return m.matchWakeNumber(sid, woken)
 }
 
-// eventsWake computes the response's wake flag and whether the session should
-// report its peers address again. It is a placeholder until wake tracking
-// lands and always reports false and omits report_peers_address.
-func (m *module) eventsWake(_ session.Caller) (bool, bool) {
-	return false, false
+// queryWakeCheck reads the caller's saved peers address in the query
+// transaction and compares it with the session's invalid-address state. It
+// never calls Members or Send. Peers disabled needs no address read.
+func (m *module) queryWakeCheck(tx *gorm.DB, sid session.SessionID) (wakeQueryCheck, error) {
+	if m.peers == nil {
+		return wakeQueryCheck{}, nil
+	}
+	return m.wakeAddresses().checkQuery(tx, sid)
+}
+
+// afterQueryWake applies post-commit wake behavior for a committed query: it
+// confirms a matched woken, runs the single restricted recovery listing with
+// the request context when needed, and computes wake and report_peers_address
+// from the latest state. Peers disabled reports false and omits the report.
+func (m *module) afterQueryWake(ctx context.Context, sid session.SessionID, woken *int64, wokenMatched bool, check wakeQueryCheck) (bool, bool) {
+	if m.peers == nil {
+		return false, false
+	}
+	if woken != nil && wokenMatched {
+		m.confirmWakeNumber(sid, *woken)
+	}
+	if check.List {
+		_ = m.wakeAddresses().recoverAfterQuery(ctx, check)
+	}
+	wake := m.wakeActive(sid, check.SavedAddress)
+	report := m.wakeAddresses().reportPeersAddress(sid, check.SavedAddress)
+	return wake, report
 }

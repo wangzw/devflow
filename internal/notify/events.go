@@ -10,6 +10,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 const (
@@ -60,12 +61,18 @@ var notifyEventsOperation = speedhttp.NewOperation[notifyEventsInput, notifyEven
 func boolPtr(value bool) *bool { return &value }
 
 func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEventsOutput, error) {
-	var out notifyEventsOutput
+	var (
+		out          notifyEventsOutput
+		callerID     session.SessionID
+		wokenMatched bool
+		addressCheck wakeQueryCheck
+	)
 	err := dbtx.Write(ctx, m.db, func(tx *gorm.DB) error {
 		caller, err := m.session.Require(ctx, tx)
 		if err != nil {
 			return err
 		}
+		callerID = caller.Session.ID
 		if err = validateEventsInput(in); err != nil {
 			return err
 		}
@@ -85,15 +92,14 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 			return err
 		}
 		if in.Woken != nil {
-			if err = m.confirmWake(tx, caller, *in.Woken); err != nil {
-				return err
-			}
+			wokenMatched = m.checkQueryWake(caller.Session.ID, *in.Woken)
 		}
-		wake, reportPeersAddress := m.eventsWake(caller)
+		addressCheck, err = m.queryWakeCheck(tx, caller.Session.ID)
+		if err != nil {
+			return err
+		}
 		out = notifyEventsOutput{
-			Notifications:      result.Notifications,
-			Wake:               wake,
-			ReportPeersAddress: reportPeersAddress,
+			Notifications: result.Notifications,
 		}
 		if out.Notifications == nil {
 			out.Notifications = make([]notifyNotification, 0)
@@ -111,5 +117,6 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 	if err != nil {
 		return notifyEventsOutput{}, err
 	}
+	out.Wake, out.ReportPeersAddress = m.afterQueryWake(ctx, callerID, in.Woken, wokenMatched, addressCheck)
 	return out, nil
 }
