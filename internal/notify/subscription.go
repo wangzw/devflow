@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/vislake/speed/pkg/changelog"
 	"github.com/vislake/speed/pkg/changelog/eventsource"
@@ -19,13 +20,15 @@ import (
 
 // openSubscription is one opened event subscription. Its fields stay fixed
 // after registration, except closed which is set under the session state lock
-// before the subscription leaves the table.
+// before the subscription leaves the table, and written which is maintained
+// under the same lock.
 type openSubscription struct {
 	id        session.SessionID
 	key       string
 	displaced <-chan struct{}
 	release   func()
 	closed    atomic.Bool
+	written   map[int64]writtenEntry
 }
 
 // sessionSubscriptionState holds the subscriptions of one session. Its mutex
@@ -102,6 +105,16 @@ func (m *module) onSubscriptionOpenedLocked(st *sessionSubscriptionState, sub *o
 // onSubscriptionClosedLocked runs under the session state lock after a
 // subscription is removed from the table. U15 extends it for wake bookkeeping.
 func (m *module) onSubscriptionClosedLocked(st *sessionSubscriptionState, sub *openSubscription) {
+}
+
+// onWrittenRecordedLocked runs under the session state lock after a written
+// entry is recorded on sub. U15 extends it for expiry bookkeeping.
+func (m *module) onWrittenRecordedLocked(st *sessionSubscriptionState, sub *openSubscription, number int64, writtenAt, createdAt time.Time) {
+}
+
+// onKeyChannelClosedLocked runs under the session state lock when sub's
+// takeover channel closes. U15 extends it for wake bookkeeping.
+func (m *module) onKeyChannelClosedLocked(st *sessionSubscriptionState, sub *openSubscription) {
 }
 
 // countOpenSubscriptions returns the number of subscriptions of id that are
