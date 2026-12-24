@@ -280,6 +280,17 @@ type dataSessionEntry struct {
 	RegisteredAt        time.Time         `json:"registered_at"`
 	LastReceived        *time.Time        `json:"last_received"`
 	NoTelemetryReceived bool              `json:"no_telemetry_received"`
+	LastQueriedAt       *time.Time        `json:"last_queried_at"`
+	Wake                string            `json:"wake"`
+}
+
+type dataShelvedChange struct {
+	Source        string    `json:"source"`
+	Sequence      int64     `json:"sequence"`
+	Failures      int       `json:"failures"`
+	LastError     string    `json:"last_error"`
+	FirstFailedAt time.Time `json:"first_failed_at"`
+	LastFailedAt  time.Time `json:"last_failed_at"`
 }
 
 type dataDashboard struct {
@@ -293,6 +304,7 @@ type dataDashboard struct {
 	Finished       []dataFinishedEntry `json:"finished"`
 	Decisions      []dataDecisionEntry `json:"decisions"`
 	Sessions       []dataSessionEntry  `json:"sessions"`
+	ShelvedChanges []dataShelvedChange `json:"shelved_changes"`
 }
 
 type dataShowEvent struct {
@@ -929,6 +941,14 @@ func TestDataOverview(t *testing.T) {
 		dataAdvance(t, h, 20*time.Minute)
 
 		all := dataGetDashboard(t, h.URL(), "")
+		if all.ShelvedChanges == nil || len(all.ShelvedChanges) != 0 {
+			t.Fatalf("unfiltered shelved_changes = %#v, want empty non-nil array", all.ShelvedChanges)
+		}
+		for _, session := range all.Sessions {
+			if session.LastQueriedAt != nil || session.Wake != "none" {
+				t.Fatalf("unfiltered session %q read state = %v/%q, want nil/none", session.Name, session.LastQueriedAt, session.Wake)
+			}
+		}
 		if _, ok := dataFindFinished(t, all.Finished, webFinishedID); !ok {
 			t.Fatalf("unfiltered finished = %+v, want web unit %d", all.Finished, webFinishedID)
 		}
@@ -957,6 +977,17 @@ func TestDataOverview(t *testing.T) {
 			t.Fatalf("filtered active units = %+v, want only app unit %d", resp.Active.Units, appRootID)
 		}
 		dataAssertOnlyProject(t, resp, dataApp)
+		if resp.ShelvedChanges == nil || len(resp.ShelvedChanges) != 0 {
+			t.Fatalf("filtered shelved_changes = %#v, want empty non-nil array", resp.ShelvedChanges)
+		}
+		if !reflect.DeepEqual(resp.ShelvedChanges, all.ShelvedChanges) {
+			t.Fatalf("filtered shelved_changes = %#v, want same as all projects %#v", resp.ShelvedChanges, all.ShelvedChanges)
+		}
+		for _, session := range resp.Sessions {
+			if session.LastQueriedAt != nil || session.Wake != "none" {
+				t.Fatalf("filtered session %q read state = %v/%q, want nil/none", session.Name, session.LastQueriedAt, session.Wake)
+			}
+		}
 		if _, found := dataFindFinished(t, resp.Finished, webFinishedID); found {
 			t.Fatalf("filtered finished includes web unit %d: %+v", webFinishedID, resp.Finished)
 		}
@@ -1478,11 +1509,13 @@ func TestDataNoProjects(t *testing.T) {
 	resp := dataGetDashboard(t, h.URL(), "")
 	if len(resp.Projects) != 0 || len(resp.Waiting) != 0 || len(resp.Active.Tasks) != 0 ||
 		len(resp.Active.Units) != 0 || len(resp.Anomalies) != 0 || len(resp.Stats) != 0 ||
-		len(resp.Finished) != 0 || len(resp.Decisions) != 0 || len(resp.Sessions) != 0 {
+		len(resp.Finished) != 0 || len(resp.Decisions) != 0 || len(resp.Sessions) != 0 ||
+		len(resp.ShelvedChanges) != 0 {
 		t.Fatalf("no-project dashboard = %+v, want every section empty", resp)
 	}
 	if resp.Projects == nil || resp.Waiting == nil || resp.Anomalies == nil ||
-		resp.Stats == nil || resp.Finished == nil || resp.Decisions == nil || resp.Sessions == nil {
+		resp.Stats == nil || resp.Finished == nil || resp.Decisions == nil || resp.Sessions == nil ||
+		resp.ShelvedChanges == nil {
 		t.Fatalf("no-project dashboard has null lists: %+v", resp)
 	}
 	emptyWindow := dataAnomalyWindow{

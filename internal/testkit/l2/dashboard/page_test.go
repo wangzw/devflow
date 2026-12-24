@@ -457,6 +457,22 @@ func TestPageSectionOrder(t *testing.T) {
 	pageWait(t, ctx, 10*time.Second, "healthy session cards visible", `Array.from(document.querySelectorAll('#sessions .sessions-healthy-grid article.session-card')).every((card) => card.checkVisibility())`)
 	pageWaitTextContains(t, ctx, 10*time.Second, "session",
 		`#sessions article.item.session[data-name="architect-a"]`, "architect-a")
+	sessionCard := `#sessions article.item.session[data-name="architect-a"]`
+	if got := strings.Join(pageEval[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => (node.textContent || "").trim())`,
+		pageJS(sessionCard+" .session-times dt"),
+	)), "|"); got != "Last recorded|Name registered|Last queried|Wake" {
+		t.Errorf("page: session card labels = %q, want Last recorded|Name registered|Last queried|Wake", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, sessionCard+" .last-queried")); got != "Never" {
+		t.Errorf("page: session last queried = %q, want Never", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, sessionCard+" .wake")); got != "none" {
+		t.Errorf("page: session wake = %q, want none", got)
+	}
+	if n := pageEval[int](t, ctx, `document.querySelectorAll("#anomalies .shelved-changes").length`); n != 0 {
+		t.Errorf("page: shelved changes blocks without shelved rows = %d, want 0", n)
+	}
 	pageWaitTextContains(t, ctx, 10*time.Second, "agent anomaly",
 		`#anomalies article.anomaly .kind-tag`, "Anomaly: waiting longer than the time limit")
 	if n := pageEval[int](t, ctx, `document.querySelectorAll("#needs article.anomaly").length`); n != 0 {

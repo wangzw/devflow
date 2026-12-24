@@ -19,5 +19,6 @@
   "stats": [],
   "finished": [],
   "decisions": [],
-  "sessions": []
+  "sessions": [],
+  "shelved_changes": []
 }
