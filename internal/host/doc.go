@@ -28,8 +28,13 @@
 //
 // observe.enabled also defaults to true in a loaded config and requires
 // train.enabled=true: an effective observe enabled with train disabled is a
-// configuration error telling the operator to set observe.enabled: false. A
-// zero Config value keeps both switches false.
+// configuration error telling the operator to set observe.enabled: false.
+//
+// peers.enabled defaults to true in a loaded config and explicitly false
+// omits the peers runtime module; a zero Config value keeps peers, train and
+// observe false. The host records <data-dir>/peers.topic as an allowed data
+// directory file owned by the peers module, but it never validates, creates,
+// backs up, migrates or fingerprints it.
 //
 // `devflow migrate --config FILE` applies all declared module migrations
 // offline under the same data directory lock as serve, without opening an HTTP

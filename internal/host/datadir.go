@@ -15,6 +15,10 @@ type dataPaths struct {
 	Log         string
 	Fingerprint string
 	Backups     string
+	// PeersTopic is the dedicated topic file managed by the peers module.
+	// It is an allowed data directory file, but the host never checks,
+	// creates, backs up, migrates or fingerprints it.
+	PeersTopic string
 }
 
 func pathsOf(dir string) dataPaths {
@@ -25,6 +29,7 @@ func pathsOf(dir string) dataPaths {
 		Log:         filepath.Join(dir, "logs", "devflow.log"),
 		Fingerprint: filepath.Join(dir, "schema.fingerprint"),
 		Backups:     filepath.Join(dir, "backups"),
+		PeersTopic:  filepath.Join(dir, "peers.topic"),
 	}
 }
 
@@ -32,6 +37,8 @@ func prepareFiles(p dataPaths) error {
 	if err := prepareDir(p.Dir, "data directory"); err != nil {
 		return err
 	}
+	// peers.topic is deliberately not prepared here: the peers module owns it
+	// and the host must leave it untouched whether peers is enabled or not.
 	logsDir := filepath.Dir(p.Log)
 	if err := prepareDir(logsDir, "log directory"); err != nil {
 		return err
