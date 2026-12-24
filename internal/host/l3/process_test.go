@@ -480,7 +480,7 @@ func (f *processFixture) startProcess(t testing.TB, extraEnv []string, args ...s
 		t.Fatalf("start devflow %v: %v", args, err)
 	}
 	go func() {
-		_ = <-wait
+		<-wait
 		state := cmd.ProcessState
 		var sig syscall.Signal
 		if waitStatus, ok := state.Sys().(syscall.WaitStatus); ok && waitStatus.Signaled() {
@@ -1481,8 +1481,8 @@ func TestChildTestTimeoutKillsDevflowProcessGroup(t *testing.T) {
 	var address string
 	statusDeadline := time.Now().Add(20 * time.Second)
 	for {
-		data, err := os.ReadFile(statusPath)
-		if err == nil {
+		data, readErr := os.ReadFile(statusPath)
+		if readErr == nil {
 			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 			if len(lines) == 2 && strings.HasPrefix(lines[0], "pid=") && strings.HasPrefix(lines[1], "address=") {
 				parsed, convErr := strconv.Atoi(strings.TrimPrefix(lines[0], "pid="))
@@ -1564,7 +1564,7 @@ func TestProcessDiscardKeepsCleanupPathOnKillTimeout(t *testing.T) {
 	if len(rec.failureMessages()) <= before {
 		t.Fatalf("cleanup did not retry after discard timed out")
 	}
-	_ = <-wait
+	<-wait
 	reaped = true
 }
 

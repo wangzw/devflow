@@ -162,14 +162,14 @@ func TestDevflowServeStopsWhenParentTestProcessDies(t *testing.T) {
 			var devflowPID int
 			t.Cleanup(func() {
 				if !childExited && cmd.Process != nil {
-					if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-						t.Logf("killing child leak probe process group %d: %v", cmd.Process.Pid, err)
+					if killErr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); killErr != nil && !errors.Is(killErr, syscall.ESRCH) {
+						t.Logf("killing child leak probe process group %d: %v", cmd.Process.Pid, killErr)
 					}
 					waitChild(processExitTimeout)
 				}
 				if devflowPID > 0 && l3ProcessRunning(devflowPID) {
-					if err := syscall.Kill(devflowPID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-						t.Errorf("cleaning up devflow serve process %d: %v", devflowPID, err)
+					if killErr := syscall.Kill(devflowPID, syscall.SIGKILL); killErr != nil && !errors.Is(killErr, syscall.ESRCH) {
+						t.Errorf("cleaning up devflow serve process %d: %v", devflowPID, killErr)
 					}
 					if !waitForProcessCondition(processCleanupTimeout, func() bool {
 						return !l3ProcessRunning(devflowPID)
@@ -178,8 +178,8 @@ func TestDevflowServeStopsWhenParentTestProcessDies(t *testing.T) {
 					}
 				}
 				if devflowPID == 0 && cmd.Process != nil {
-					if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-						t.Errorf("cleaning up child leak probe process group %d: %v", cmd.Process.Pid, err)
+					if killErr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); killErr != nil && !errors.Is(killErr, syscall.ESRCH) {
+						t.Errorf("cleaning up child leak probe process group %d: %v", cmd.Process.Pid, killErr)
 					}
 				}
 			})
@@ -187,7 +187,7 @@ func TestDevflowServeStopsWhenParentTestProcessDies(t *testing.T) {
 			statusDeadline := time.Now().Add(processChildStatusTimeout)
 			var address string
 			for {
-				if data, err := os.ReadFile(statusPath); err == nil {
+				if data, readErr := os.ReadFile(statusPath); readErr == nil {
 					if pid, addr, ok := parseChildLeakStatus(data); ok {
 						devflowPID = pid
 						address = addr
