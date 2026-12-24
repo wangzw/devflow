@@ -14,7 +14,7 @@ import (
 	"github.com/wangzw/devflow/internal/train"
 )
 
-// TestTrainSourceDisabled checks a disabled train source reports disabled, returns no signal channel and rejects events, bounds and eventAt.
+// TestTrainSourceDisabled checks a disabled train source reports disabled, returns no signal channel and rejects events and bounds.
 func TestTrainSourceDisabled(t *testing.T) {
 	t.Parallel()
 	source := newTrainSource(nil)
