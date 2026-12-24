@@ -342,31 +342,43 @@ func loadAffectedRequests(tx *gorm.DB, active *activeLedgerUpdate) ([]eventRow, 
 	if active.update.key.kind == ledger.LinkWorkflow {
 		rootColumn = "workflow_run_id"
 	}
+	// CROSS JOIN preserves the outer loop order required for each branch's index.
 	query := `WITH RECURSIVE agent_tree(run_id, agent_id) AS (
 		SELECT run_id, agent_id FROM telemetry_agents WHERE ` + rootColumn + ` = ?
 		UNION
 		SELECT child.run_id, child.agent_id FROM telemetry_agents AS child
 		JOIN agent_tree AS parent ON child.run_id = parent.run_id AND child.parent_agent_id = parent.agent_id
+	), affected(id) AS (
+		SELECT e.id FROM telemetry_events AS e
+		WHERE e.name = 'api_request' AND e.agent_id = ? AND e.id > ?
+		UNION
+		SELECT e.id FROM telemetry_events AS e
+		WHERE e.name = 'api_request' AND e.workflow_run_id = ? AND e.id > ?
+		UNION
+		SELECT e.id FROM agent_tree AS t
+		CROSS JOIN telemetry_events AS e ON e.run_id = t.run_id AND e.agent_id = t.agent_id
+		WHERE e.name = 'api_request' AND e.id > ?
+		UNION
+		SELECT e.id FROM telemetry_events AS e
+		WHERE e.name = 'api_request' AND e.attributed = ? AND e.link_id = ? AND e.id > ?
 	)
 	SELECT e.id, e.run_id, e.session_id, e.sequence, e.at, e.attrs, e.agent_id, e.workflow_run_id, e.attributed, e.link_id
-	FROM telemetry_events AS e
-	WHERE e.id > ? AND e.name = 'api_request'
-	  AND (
-		e.agent_id = ? OR e.workflow_run_id = ?
-		OR EXISTS (SELECT 1 FROM agent_tree AS t WHERE t.run_id = e.run_id AND t.agent_id = e.agent_id)
-		OR (e.attributed = ? AND e.link_id = ?)
-	  )
+	FROM affected AS a
+	CROSS JOIN telemetry_events AS e ON e.id = a.id
 	ORDER BY e.id
 	LIMIT ?`
 	rows := make([]eventRow, 0, recomputeBatchSize+1)
 	if err := tx.Raw(
 		query,
 		ref,
+		ref,
 		active.cursorID,
 		ref,
-		ref,
+		active.cursorID,
+		active.cursorID,
 		link,
 		int64(active.update.linkID),
+		active.cursorID,
 		recomputeBatchSize+1,
 	).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("telemetry: loading affected requests: %w", err)
