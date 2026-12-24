@@ -24,6 +24,7 @@ import (
 	"github.com/wangzw/devflow/internal/dashboard"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/observe"
 	"github.com/wangzw/devflow/internal/peers"
@@ -1133,6 +1134,49 @@ func TestDefaultModulesPeersDescriptor(t *testing.T) {
 		if got := surfaceResourcesOf(module); !reflect.DeepEqual(got, want) {
 			t.Errorf("module %s HTTP/MCP/OpenAPI resources changed with peers enabled: got %+v, want %+v", module.Name, got, want)
 		}
+	}
+}
+
+// TestDefaultModulesNotifyDeclaresOptionalMetricsRecorder checks that notify
+// declares metrics.Recorder as an optional requirement and that DefaultModules
+// never registers the metrics module itself, leaving assembly gated on
+// observe.enabled and observe.metrics in the host registry.
+func TestDefaultModulesNotifyDeclaresOptionalMetricsRecorder(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC))
+	observeMetrics := Config{TrainEnabled: true}
+	observeMetrics.Observe.Enabled = true
+	observeMetrics.Observe.Metrics = true
+	cases := []struct {
+		name string
+		cfg  Config
+	}{
+		{name: "zero config", cfg: Config{}},
+		{name: "observe metrics enabled", cfg: observeMetrics},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			modules := DefaultModules(tc.cfg, clk)
+			var notifyModule core.Module
+			foundNotify := false
+			for _, module := range modules {
+				if module.Name == metrics.ModuleName {
+					t.Errorf("DefaultModules registered metrics module %q", module.Name)
+				}
+				if module.Name == notify.ModuleName {
+					notifyModule = module
+					foundNotify = true
+				}
+			}
+			if !foundNotify {
+				t.Fatal("DefaultModules did not include notify module")
+			}
+			if got := hasRequirement(notifyModule, any((*metrics.Recorder)(nil)), true); got != 1 {
+				t.Errorf("notify declares optional metrics.Recorder %d times, want once", got)
+			}
+			if got := hasRequirement(notifyModule, any((*metrics.Recorder)(nil)), false); got != 0 {
+				t.Errorf("notify declares required metrics.Recorder %d times, want zero", got)
+			}
+		})
 	}
 }
 

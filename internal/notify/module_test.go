@@ -30,6 +30,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/notify/recipients"
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
@@ -1972,6 +1973,92 @@ func TestNotifyModuleOptionalPeersAndTrain(t *testing.T) {
 					t.Errorf("New error = %v, want ErrMissingProvider", err)
 				}
 			})
+		}
+	})
+}
+
+// TestNotifyModuleOptionalMetricsRecorder checks that notify declares
+// metrics.Recorder as an optional requirement, stores an injected recorder,
+// falls back to a noop recorder when none is provided and propagates other
+// resolution errors.
+func TestNotifyModuleOptionalMetricsRecorder(t *testing.T) {
+	t.Parallel()
+	mod := Module(Options{})
+	want := core.Requirement{Token: (*metrics.Recorder)(nil), Optional: true}
+	count := 0
+	for _, req := range mod.Requires {
+		if req.Token == want.Token {
+			count++
+			if req != want {
+				t.Errorf("metrics.Recorder requirement = %+v, want %+v", req, want)
+			}
+		}
+	}
+	if count != 1 {
+		t.Errorf("module declares metrics.Recorder %d times, want once", count)
+	}
+
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	assembly := openNotifyDB(t, Options{})
+	newModuleFrom := func(t *testing.T, recorders []*deliveryRecorder) (*module, error) {
+		t.Helper()
+		reg := notifyOptionalRegistry(t, assembly, nil, nil)
+		for i, recorder := range recorders {
+			name := fmt.Sprintf("test-metrics-recorder-%d", i)
+			reg.Register(core.Module{
+				Name:     name,
+				Provides: []core.Provision{{Token: (*metrics.Recorder)(nil)}},
+			})
+			reg.Supply(recorder, name)
+		}
+		instance, err := Module(Options{Clock: clk}).New(context.Background(), reg)
+		if err != nil {
+			return nil, err
+		}
+		m, ok := instance.(*module)
+		if !ok || m == nil {
+			t.Fatalf("New instance = %T, want *module", instance)
+		}
+		return m, nil
+	}
+
+	t.Run("provided recorder is injected", func(t *testing.T) {
+		recorder := &deliveryRecorder{}
+		m, err := newModuleFrom(t, []*deliveryRecorder{recorder})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if m.recorder != recorder {
+			t.Fatalf("module.recorder = %#v, want the injected recorder", m.recorder)
+		}
+		m.recorder.RecordHistogram(deliveryMetricName, metrics.Labels{"project": "acme/app", "channel": deliveryChannelPoll}, 1.5)
+		calls := recorder.snapshot()
+		if len(calls) != 1 || calls[0].name != deliveryMetricName || calls[0].seconds != 1.5 ||
+			calls[0].labels["project"] != "acme/app" || calls[0].labels["channel"] != deliveryChannelPoll {
+			t.Errorf("recorded calls = %+v, want one delivery sample", calls)
+		}
+	})
+
+	t.Run("missing recorder falls back to noop", func(t *testing.T) {
+		m, err := newModuleFrom(t, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if m.recorder == nil {
+			t.Fatal("module.recorder = nil, want a noop recorder")
+		}
+		m.recorder.RecordHistogram(deliveryMetricName, metrics.Labels{"project": "acme/app", "channel": deliveryChannelPoll}, 1.5)
+		if reader, ok := m.recorder.(metrics.Reader); ok {
+			if got := reader.Histograms(); len(got) != 0 {
+				t.Errorf("noop recorder histograms = %+v, want none", got)
+			}
+		}
+	})
+
+	t.Run("resolution error propagates", func(t *testing.T) {
+		_, err := newModuleFrom(t, []*deliveryRecorder{{}, {}})
+		if !errors.Is(err, core.ErrAmbiguousProvider) {
+			t.Errorf("New error = %v, want ErrAmbiguousProvider", err)
 		}
 	})
 }
