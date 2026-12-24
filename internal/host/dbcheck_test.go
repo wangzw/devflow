@@ -12,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	changelogdb "github.com/vislake/speed/pkg/changelog/db"
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	sqlite "github.com/vislake/speed/pkg/db/sqlite"
@@ -26,6 +28,7 @@ import (
 	gosqlite "modernc.org/sqlite"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
 // TestDBCheckHealthyClosedDatabase checks that a cleanly closed database passes the check and keeps its bytes.
@@ -718,6 +721,52 @@ func TestDBCheckDeclaredMigrations(t *testing.T) {
 			t.Fatalf("declaredMigrations accepted a non-.sql file")
 		}
 	})
+}
+
+// TestDBCheckDeclaredMigrationsIncludesChangelogDB checks that changelog.db's
+// sqlite migration is collected from DefaultModules as a known migration and
+// that an unknown future changelog.db migration is still refused.
+func TestDBCheckDeclaredMigrationsIncludesChangelogDB(t *testing.T) {
+	t.Parallel()
+
+	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	known, err := declaredMigrations(DefaultModules(Config{}, clk))
+	if err != nil {
+		t.Fatalf("declaredMigrations: %v", err)
+	}
+	changelogMigration := migrationID{Module: changelogdb.ModuleName, File: "0001_changelog.sql"}
+	if !slices.Contains(known, changelogMigration) {
+		t.Errorf("declared migrations = %+v, want %+v", known, changelogMigration)
+	}
+
+	sharedPath := filepath.Join(t.TempDir(), "state.db")
+	dbCheckTestCreateDB(t, sharedPath, true, []migrationID{changelogMigration}, 3)
+	if err := checkDatabase(context.Background(), sharedPath, known); err != nil {
+		t.Fatalf("checkDatabase with recorded changelog.db migration: %v", err)
+	}
+
+	futurePath := filepath.Join(t.TempDir(), "state.db")
+	future := migrationID{Module: changelogdb.ModuleName, File: "0002_future.sql"}
+	dbCheckTestCreateDB(t, futurePath, true, []migrationID{future}, 3)
+	err = checkDatabase(context.Background(), futurePath, known)
+	if err == nil {
+		t.Fatal("checkDatabase accepted an unknown future changelog.db migration")
+	}
+	var unknown *unknownMigrationError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("checkDatabase returned %T: %v, want unknownMigrationError", err, err)
+	}
+	if unknown.Path != futurePath {
+		t.Errorf("unknownMigrationError.Path = %q, want %q", unknown.Path, futurePath)
+	}
+	if !reflect.DeepEqual(unknown.Unknown, []migrationID{future}) {
+		t.Errorf("Unknown = %+v, want %+v", unknown.Unknown, []migrationID{future})
+	}
+	for _, want := range []string{future.Module, future.File} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err.Error(), want)
+		}
+	}
 }
 
 // TestDBCheckConfirmCorruption checks the orders used to confirm damage: it only reports corruption after both files read in full and the repeated check reports damage again.

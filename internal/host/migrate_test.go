@@ -17,6 +17,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	changelogdb "github.com/vislake/speed/pkg/changelog/db"
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
 
@@ -173,7 +174,7 @@ func TestMigrateFreshDataDir(t *testing.T) {
 	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations"); got != len(declared) {
 		t.Errorf("db_migrations rows = %d, want %d", got, len(declared))
 	}
-	for _, module := range []string{"external", "session", "ledger", "notify", "reconcile", "telemetry"} {
+	for _, module := range []string{"external", "session", "ledger", changelogdb.ModuleName, "notify", "reconcile", "telemetry"} {
 		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", module); got == 0 {
 			t.Errorf("db_migrations has no records for module %q", module)
 		}
@@ -182,6 +183,7 @@ func TestMigrateFreshDataDir(t *testing.T) {
 		"projects", "sessions", "items", "notifications", "anomalies", "telemetry_runs",
 		"external_issue_comments", "external_ci_attempts", "external_ci_tracked", "external_ci_carried",
 		"notify_shelved", "notify_issue_marks", "notify_reads",
+		"changelog_streams", "changelog_entries", "changelog_positions",
 	} {
 		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table); got != 1 {
 			t.Errorf("table %q count = %d, want 1", table, got)
@@ -193,7 +195,7 @@ func TestMigrateFreshDataDir(t *testing.T) {
 	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM notify_issue_marks"); got != 1 {
 		t.Errorf("notify_issue_marks rows = %d, want 1 fresh marker", got)
 	}
-	for _, table := range []string{"notify_reads", "notify_shelved", "external_issue_comments", "external_ci_attempts", "external_ci_tracked", "external_ci_carried"} {
+	for _, table := range []string{"notify_reads", "notify_shelved", "external_issue_comments", "external_ci_attempts", "external_ci_tracked", "external_ci_carried", "changelog_streams", "changelog_entries", "changelog_positions"} {
 		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM "+table); got != 0 {
 			t.Errorf("fresh table %s rows = %d, want 0", table, got)
 		}
@@ -219,6 +221,83 @@ func TestMigrateFreshDataDir(t *testing.T) {
 	}
 	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations"); got != len(declared) {
 		t.Errorf("db_migrations rows after second run = %d, want %d", got, len(declared))
+	}
+	startTestAssertLockFree(t, dataDir)
+}
+
+// TestMigrateChangelogDBOnExistingBaselineDatabase checks that adding
+// changelog.db to an existing non-empty baseline database takes one safety
+// snapshot without the changelog tables, applies the changelog migration,
+// updates the fingerprint, and leaves repeated migration a no-op with no stream
+// data.
+func TestMigrateChangelogDBOnExistingBaselineDatabase(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	paths := pathsOf(dataDir)
+	migrateTestOverrideClock(t, testclock.New(startTestFixedTime))
+
+	withoutChangelog := func(c Config, clk clock.Clock) []core.Module {
+		return slices.DeleteFunc(DefaultModules(c, clk), func(module core.Module) bool {
+			return module.Name == changelogdb.ModuleName
+		})
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, withoutChangelog); err != nil {
+		t.Fatalf("baseline migrate: %v", err)
+	}
+	oldFingerprint := dbCheckTestRead(t, paths.Fingerprint)
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("fresh baseline migrate backups = %v, want none", backups)
+	}
+
+	if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+		t.Fatalf("migrate with changelog.db: %v", err)
+	}
+
+	backupPath := migrateTestBackupPath(t, paths.Backups)
+	changelogTables := []string{"changelog_streams", "changelog_entries", "changelog_positions"}
+	for _, table := range changelogTables {
+		if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table); got != 0 {
+			t.Errorf("backup %s table count = %d, want 0 before migration", table, got)
+		}
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table); got != 1 {
+			t.Errorf("current %s table count = %d, want 1", table, got)
+		}
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", changelogdb.ModuleName, "0001_changelog.sql"); got != 1 {
+		t.Errorf("changelog.db migration record count = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM db_migrations WHERE module = ?", changelogdb.ModuleName); got != 0 {
+		t.Errorf("backup changelog.db migration records = %d, want 0", got)
+	}
+
+	c, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	wantFingerprint := migrateTestFingerprint(t, DefaultModules(c, clock.Real()))
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, wantFingerprint+"\n")
+	if wantFingerprint+"\n" == string(oldFingerprint) {
+		t.Errorf("fingerprint was not updated from %q", oldFingerprint)
+	}
+
+	firstFingerprint := dbCheckTestRead(t, paths.Fingerprint)
+	if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+		t.Fatalf("second migrate with changelog.db: %v", err)
+	}
+	if got := dbCheckTestRead(t, paths.Fingerprint); !bytes.Equal(got, firstFingerprint) {
+		t.Errorf("fingerprint after second migrate = %q, want %q", got, firstFingerprint)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 1 {
+		t.Errorf("backups after second migrate = %v, want one unchanged snapshot", backups)
+	}
+	for _, table := range changelogTables {
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM "+table); got != 0 {
+			t.Errorf("final %s rows = %d, want 0", table, got)
+		}
 	}
 	startTestAssertLockFree(t, dataDir)
 }
@@ -695,7 +774,7 @@ func TestMigrateDeclaredModulesMatchStart(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	want := []string{"external", "ledger", "notify", "reconcile", "session", "telemetry"}
+	want := []string{"changelog.db", "external", "ledger", "notify", "reconcile", "session", "telemetry"}
 	if !slices.Equal(names, want) {
 		t.Errorf("migration-declaring modules = %v, want %v", names, want)
 	}
@@ -707,6 +786,7 @@ func TestMigrateDeclaredModulesMatchStart(t *testing.T) {
 		t.Fatalf("declaredMigrations: %v", err)
 	}
 	for _, want := range []migrationID{
+		{Module: "changelog.db", File: "0001_changelog.sql"},
 		{Module: "external", File: "0004_external_issue_comments.sql"},
 		{Module: "external", File: "0005_external_ci_history.sql"},
 		{Module: "external", File: "0006_external_ci_upgrade_seed.sql"},

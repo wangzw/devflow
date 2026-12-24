@@ -9,13 +9,17 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	changelogdb "github.com/vislake/speed/pkg/changelog/db"
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
+
+	"github.com/wangzw/devflow/internal/clock"
 )
 
 type fingerprintTestModule struct {
@@ -235,6 +239,78 @@ func TestFingerprintEmptyAndNilResources(t *testing.T) {
 	}
 	if modulesNil != wantEmpty {
 		t.Errorf("nil FS module list fingerprint = %q, want %q", modulesNil, wantEmpty)
+	}
+}
+
+// TestFingerprintDefaultModulesIncludesChangelogDB checks that changelog.db's
+// migration changes the DefaultModules fingerprint, enters the digest with its
+// module name, dialect, filename and content, and participates in the registry
+// form alongside other modules.
+func TestFingerprintDefaultModulesIncludesChangelogDB(t *testing.T) {
+	modules := DefaultModules(Config{}, clock.Real())
+	withChangelog, err := computeFingerprintModules(modules)
+	if err != nil {
+		t.Fatalf("computeFingerprintModules(DefaultModules) error = %v", err)
+	}
+	without := slices.DeleteFunc(slices.Clone(modules), func(module core.Module) bool {
+		return module.Name == changelogdb.ModuleName
+	})
+	withoutChangelog, err := computeFingerprintModules(without)
+	if err != nil {
+		t.Fatalf("computeFingerprintModules(without changelog.db) error = %v", err)
+	}
+	if withChangelog == withoutChangelog {
+		t.Errorf("fingerprint with changelog.db = %q, want a different value from %q", withChangelog, withoutChangelog)
+	}
+
+	descriptor := changelogdb.Module()
+	var migrations db.Migrations
+	found := false
+	for _, resource := range descriptor.Resources {
+		if set, ok := resource.(db.Migrations); ok {
+			migrations = set
+			found = true
+		}
+	}
+	if !found || migrations.FS == nil {
+		t.Fatal("changelog.db declares no migrations resource")
+	}
+	var changelogEntries []fingerprintTestExpectedEntry
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		content, readErr := fs.ReadFile(migrations.FS, path.Join(dialect, "0001_changelog.sql"))
+		if readErr != nil {
+			t.Fatalf("read changelog.db %s migration: %v", dialect, readErr)
+		}
+		changelogEntries = append(changelogEntries, fingerprintTestExpectedEntry{
+			module:  changelogdb.ModuleName,
+			dialect: dialect,
+			name:    "0001_changelog.sql",
+			content: string(content),
+		})
+	}
+
+	alphaFS := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE fingerprint_alpha (id INTEGER);\n")},
+	}
+	reg := core.New()
+	reg.Register(descriptor)
+	reg.Register(core.Module{
+		Name:      "alpha",
+		Resources: []any{db.Migrations{FS: alphaFS}},
+	})
+	registryFingerprint, err := computeFingerprint(reg)
+	if err != nil {
+		t.Fatalf("computeFingerprint error = %v", err)
+	}
+	wantEntries := append([]fingerprintTestExpectedEntry{{
+		module:  "alpha",
+		dialect: "sqlite",
+		name:    "0001_init.sql",
+		content: "CREATE TABLE fingerprint_alpha (id INTEGER);\n",
+	}}, changelogEntries...)
+	want := fingerprintTestDigest(wantEntries)
+	if registryFingerprint != want {
+		t.Errorf("computeFingerprint registry = %q, want %q", registryFingerprint, want)
 	}
 }
 
