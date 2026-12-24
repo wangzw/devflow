@@ -741,7 +741,8 @@ func TestDBCheckDeclaredMigrationsIncludesChangelogDB(t *testing.T) {
 
 	sharedPath := filepath.Join(t.TempDir(), "state.db")
 	dbCheckTestCreateDB(t, sharedPath, true, []migrationID{changelogMigration}, 3)
-	if err := checkDatabase(context.Background(), sharedPath, known); err != nil {
+	err = checkDatabase(context.Background(), sharedPath, known)
+	if err != nil {
 		t.Fatalf("checkDatabase with recorded changelog.db migration: %v", err)
 	}
 
