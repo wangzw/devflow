@@ -69,8 +69,9 @@ type observeIntegrationFixture struct {
 
 // newObserveIntegrationFixture appends trainBlock verbatim to the fixture
 // config; an empty block leaves the loaded production defaults, train and
-// observe enabled. Tests that need a disabled baseline pass explicit false
-// entries.
+// observe enabled. The fixture always writes peers.enabled: false because peers
+// defaults on in production but integration tests must not connect to a real
+// Broker. Tests that need a disabled baseline pass explicit false entries.
 func newObserveIntegrationFixture(t *testing.T, trainBlock string) *observeIntegrationFixture {
 	t.Helper()
 	return newObserveIntegrationFixtureWithSandbox(t, trainBlock, true)
@@ -93,7 +94,8 @@ func newObserveIntegrationFixtureWithSandbox(t *testing.T, trainBlock string, us
 		t.Fatalf("write rules file: %v", err)
 	}
 	content := fmt.Sprintf(
-		"host:\n  data-dir: %s\nexternal:\n  github-api: %s\n  poll-interval: 1h\nreconcile:\n  rules: %s\n  interval: 1h\n  grace: 20m\n%s",
+		"host:\n  data-dir: %s\nexternal:\n  github-api: %s\n  poll-interval: 1h\nreconcile:\n  rules: %s\n  interval: 1h\n  grace: 20m\n%s"+
+			"peers:\n  enabled: false\n",
 		strconv.Quote(f.dataDir), strconv.Quote(f.github.URL()), strconv.Quote(rules), trainBlock,
 	)
 	f.configPath = filepath.Join(f.dir, "config.yaml")
