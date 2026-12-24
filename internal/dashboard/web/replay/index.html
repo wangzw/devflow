@@ -4,182 +4,46 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>devflow Replay</title>
-<link rel="stylesheet" href="/replay/style.css">
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/shared/tokens.css">
+<link rel="stylesheet" href="/shared/base.css">
+<link rel="stylesheet" href="/shared/components.css">
+<link rel="stylesheet" href="/replay/replay.css">
+<link rel="stylesheet" href="/replay/timeline.css">
+<link rel="stylesheet" href="/replay/log.css">
 <script type="module" src="/replay/app.js"></script>
 </head>
-<body>
-<header>
-<div class="title-line">
-<h1>Replay</h1>
-<a id="back-link" href="/">Back to dashboard</a>
-</div>
-<div class="status-line">
-<p id="status" role="status" data-state="loading" aria-live="polite">Loading...</p>
+<body class="rp">
+<a class="skip-link" href="#content" data-focus-key="skip-link">Skip to content</a>
+<header class="topbar">
+<a class="brand" href="/" data-focus-key="brand">devflow</a>
+<nav id="projects" class="projects" aria-label="Projects"></nav>
+<nav id="views" class="views" aria-label="Views">
+<a class="nav-link" href="/" data-view="now" data-focus-key="nav:now">Now</a>
+<a class="nav-link" href="/?view=work" data-view="work" data-focus-key="nav:work">Work</a>
+<a class="nav-link" href="/?view=audit" data-view="audit" data-focus-key="nav:audit">Audit</a>
+<a class="nav-link" href="/?view=stats" data-view="stats" data-focus-key="nav:stats">Stats</a>
+<a class="nav-link" href="/replay/" aria-current="page" data-view="replay" data-focus-key="nav:replay">Replay</a>
+</nav>
+<div class="topbar-tools">
+<span id="status" class="status" role="status" aria-live="polite" aria-atomic="true" data-state="loading"><i class="dot" aria-hidden="true"></i><strong id="status-text">Loading</strong><span id="status-detail" class="muted"></span></span>
+<button type="button" id="reload" class="tool" data-focus-key="reload"><span class="tool-label">Reload</span></button>
+<span id="language" class="segmented language" role="group" aria-label="Language">
+<button type="button" class="seg" lang="en" aria-pressed="true" data-focus-key="language:en">EN</button>
+<button type="button" class="seg" lang="zh-CN" aria-pressed="false" data-focus-key="language:zh">中文</button>
+</span>
 </div>
 </header>
-<main>
-<section id="replay-selection" aria-labelledby="replay-selection-heading">
-<h2 id="replay-selection-heading">Project and time range</h2>
-<div class="replay-selection-row">
-<label for="replay-project">Project</label>
-<select id="replay-project">
-<option value="">Choose a project</option>
-</select>
+<div id="range" class="rp-bar rp-range" role="group" aria-label="Time range"></div>
+<div id="transport" class="rp-bar rp-transport" role="group" aria-label="Playback"></div>
+<main id="content" tabindex="-1" data-time="" data-playing="false">
+<p id="notice" class="notice" data-tone="warn">Loading…</p>
+<p id="choose" class="rp-choose" hidden></p>
+<div id="stage" class="rp-main" hidden>
+<section id="timeline" class="panel rp-timeline" aria-label="Timeline"></section>
+<p id="drops" class="muted rp-drops" hidden></p>
 </div>
-<div class="replay-selection-row">
-<label for="replay-from">From</label>
-<input id="replay-from" type="text" autocomplete="off" spellcheck="false">
-<label for="replay-to">To</label>
-<input id="replay-to" type="text" autocomplete="off" spellcheck="false">
-</div>
-<div class="replay-ranges" role="group" aria-label="Quick ranges">
-<button type="button" data-range="1d">Last day</button>
-<button type="button" data-range="7d">Last 7 days</button>
-<button type="button" data-range="31d">Last 31 days</button>
-</div>
-</section>
-<section id="replay-playback" aria-labelledby="replay-playback-heading">
-<h2 id="replay-playback-heading">Timeline</h2>
-<div class="replay-controls">
-<button type="button" id="replay-prev">Previous</button>
-<button type="button" id="replay-play" data-state="paused">Play</button>
-<button type="button" id="replay-next">Next</button>
-<label for="replay-speed">Speed</label>
-<select id="replay-speed">
-<option value="1">1</option>
-<option value="3">3</option>
-<option value="10">10</option>
-<option value="60">60</option>
-</select>
-<span id="replay-current-time" data-time=""></span>
-</div>
-<input type="range" id="replay-timeline" min="0" max="100" step="1" value="0" aria-label="Replay timeline">
-<div id="replay-counts">
-<div class="replay-count" data-count="in-progress"><span class="count-label">In progress</span><span class="count-value">0</span></div>
-<div class="replay-count" data-count="review"><span class="count-label">Waiting for review</span><span class="count-value">0</span></div>
-<div class="replay-count" data-count="approved"><span class="count-label">Approved, waiting to land</span><span class="count-value">0</span></div>
-</div>
-<div id="replay-units"></div>
-</section>
-<section id="replay-events-section" aria-labelledby="replay-events-heading">
-<h2 id="replay-events-heading">Events</h2>
-<div class="replay-events-filter">
-<label for="replay-session-filter">Session</label>
-<select id="replay-session-filter">
-<option value="">All sessions</option>
-</select>
-</div>
-<div id="replay-events"></div>
-</section>
-<section id="replay-sessions-section" aria-labelledby="replay-sessions-heading">
-<h2 id="replay-sessions-heading">Sessions</h2>
-<div id="replay-drops"></div>
-<div id="replay-sessions"></div>
-</section>
-<section id="replay-details-section" aria-labelledby="replay-details-heading">
-<h2 id="replay-details-heading">Details</h2>
-<div id="replay-details"></div>
-</section>
+<aside id="log" class="panel rp-side" aria-label="Log and telemetry" hidden></aside>
 </main>
-<template id="replay-status-templates">
-<p data-state="loading">Loading...</p>
-<p data-state="ok"></p>
-<p data-state="no-project">Choose a project</p>
-<p data-state="unknown-project">Project &lt;name&gt; is not registered</p>
-<p data-state="no-projects">No projects registered</p>
-<p data-state="invalid"></p>
-<p data-state="stale">Cannot reach the service</p>
-</template>
-<template id="replay-unit-template">
-<article class="replay-unit" data-item="">
-<span class="replay-phase" data-phase="in-progress" data-start="" data-end="">In progress</span>
-<span class="replay-phase" data-phase="rework" data-start="" data-end="">Rework</span>
-<span class="replay-phase" data-phase="review" data-start="" data-end="">Waiting for review</span>
-<span class="replay-phase" data-phase="approved" data-start="" data-end="">Approved, waiting to land</span>
-<span class="replay-marker" data-marker="landed" data-at="">Landed</span>
-<span class="replay-marker" data-marker="completed" data-at="">Completed</span>
-<span class="replay-marker" data-marker="withdrawn" data-at="">Withdrawn</span>
-</article>
-</template>
-<template id="replay-wait-kinds-template">
-<span data-wait-kind="answer">Waiting for an answer from &lt;session&gt;</span>
-<span data-wait-kind="load">Waiting for machine load</span>
-<span data-wait-kind="conflict">Waiting because of a conflict with &lt;item&gt;</span>
-<span data-wait-kind="external">Waiting for an external condition</span>
-</template>
-<template id="replay-entry-template">
-<article class="replay-entry" data-kind="event" data-id="" data-at="">
-<span data-field="time"></span>
-<span data-field="session"></span>
-<span data-field="action"></span>
-<span data-field="item"></span>
-<span data-field="reason">None</span>
-<span data-field="causes">No registered cause</span>
-<span data-backfilled="true"></span>
-</article>
-<article class="replay-entry" data-kind="wait" data-id="" data-at="">
-<span data-field="time"></span>
-<span data-field="session"></span>
-<span data-field="action"></span>
-<span data-field="wait-kind">Waiting for machine load</span>
-<span data-field="wait-target">Waiting for an answer from &lt;session&gt;</span>
-<span data-field="reason">None</span>
-<span data-part="start"></span>
-<span data-part="end"></span>
-</article>
-<article class="replay-entry" data-kind="pending" data-id="" data-at="">
-<span data-field="time"></span>
-<span data-field="session"></span>
-<span data-field="action"></span>
-<span data-field="item"></span>
-<span data-field="text"></span>
-<span data-field="reason">None</span>
-<span data-part="raise"></span>
-<span data-part="resolve"></span>
-</article>
-<article class="replay-entry" data-kind="decision" data-id="" data-at="">
-<span data-field="time"></span>
-<span data-field="session"></span>
-<span data-field="action"></span>
-<span data-field="item"></span>
-<span data-field="text"></span>
-<span data-field="reason">None</span>
-</article>
-<article class="replay-entry" data-kind="anomaly" data-id="" data-at="">
-<span data-field="time"></span>
-<span data-field="session"></span>
-<span data-field="action"></span>
-<span data-field="item"></span>
-<span data-field="text"></span>
-<span data-field="reason">None</span>
-<span data-part="raised"></span>
-<span data-part="dismissed"></span>
-<span data-part="cleared"></span>
-</article>
-</template>
-<template id="replay-drops-template">
-<p data-drops-day="">Dropped telemetry on &lt;day&gt;: &lt;count&gt; (&lt;reason&gt;)</p>
-</template>
-<template id="replay-session-template">
-<article class="replay-session" data-session="">
-<span data-kind="busy" data-level="1"></span>
-<span data-kind="busy" data-level="2"></span>
-<span data-kind="busy" data-level="3"></span>
-<span data-kind="busy" data-level="4"></span>
-<span data-kind="busy" data-level="5"></span>
-<span data-kind="wait" data-wait-id=""></span>
-<span data-kind="unknown" data-start="" data-end="">Unknown</span>
-<span data-kind="waiting" data-start="" data-end="">Waiting</span>
-<span data-kind="waiting-decision" data-start="" data-end="">Waiting for user decision</span>
-<span data-kind="no-telemetry" data-start="" data-end="">No telemetry received</span>
-<span data-kind="day-summary" data-day=""></span>
-<span data-kind="raw-deleted" data-start="" data-end="">Raw telemetry deleted</span>
-</article>
-</template>
-<template id="replay-details-template">
-<p data-record-name="api_request"></p>
-<p data-record-name="api_error"></p>
-<p data-record-name="tool_result"></p>
-</template>
 </body>
 </html>

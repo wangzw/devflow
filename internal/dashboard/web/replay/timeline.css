@@ -1,0 +1,705 @@
+/* Timeline region and the time range and playback bars: lanes, axis,
+   playhead, activity levels and their colors, marks, and the controls of
+   the two bars. Depends on the shared tokens and replay.css.
+   Activity on a session lane is one blue ramp in five steps, darker for
+   busier in light mode and lighter in dark mode; both ramps pass the
+   dataviz ordinal check on the panel surface and on the lane's surface-2.
+   Rework is the warning color with a hatch, so it never depends on hue. */
+:root {
+  --busy-1: #6aabf1;
+  --busy-2: #338ced;
+  --busy-3: #2370cd;
+  --busy-4: #1757ac;
+  --busy-5: #0e3d7e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --busy-1: #1757ac;
+    --busy-2: #257de0;
+    --busy-3: #519ced;
+    --busy-4: #9dc8f7;
+    --busy-5: #cce3fd;
+  }
+}
+
+/* ---- playback bar ------------------------------------------------------------ */
+
+.rp-play {
+  min-width: 84px;
+  justify-content: center;
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.rp-prev .icon {
+  transform: rotate(180deg);
+}
+
+.rp-clock {
+  font-size: 18px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.rp-counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.rp-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.rp-count strong {
+  color: var(--ink);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rp-count[data-phase="in-progress"] .dot {
+  background: var(--stage-in-progress);
+}
+
+.rp-count[data-phase="review"] .dot {
+  background: var(--stage-in-review);
+}
+
+.rp-count[data-phase="approved"] .dot {
+  background: var(--stage-ready);
+}
+
+.rp-unit-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.rp-unit-filter {
+  width: 230px;
+}
+
+.rp-zoom {
+  align-items: center;
+}
+
+.rp-zoom .tool {
+  min-width: 30px;
+  justify-content: center;
+  font-size: 16px;
+}
+
+.rp-zoom .tool[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.rp-zoom .tool[aria-disabled="true"]:hover {
+  background: var(--surface);
+}
+
+.rp-zoom-level {
+  min-width: 30px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- canvas, rows and labels -------------------------------------------------- */
+
+/* Only the canvas reads the zoom; an inherited property would restyle every
+   lane on each zoom step. */
+@property --zoom {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+.rp-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.rp-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
+.rp-canvas {
+  --label: 292px;
+  --zoom: 1;
+  position: relative;
+  width: calc(var(--label) + (100% - var(--label)) * var(--zoom));
+  min-width: 100%;
+  user-select: none;
+}
+
+.rp-row {
+  display: grid;
+  grid-template-columns: var(--label) minmax(0, 1fr);
+  border-bottom: 1px solid var(--line);
+}
+
+.rp-label {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 27px;
+  padding: 0 10px;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.rp-track {
+  position: relative;
+  min-height: 27px;
+  cursor: crosshair;
+}
+
+.rp-group .rp-label,
+.rp-group .rp-track {
+  min-height: 26px;
+  background: var(--surface-2);
+}
+
+.rp-group-track {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.rp-label-wide {
+  overflow: visible;
+}
+
+.rp-inline-toggle {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.rp-rows .pager > .pager-more {
+  position: sticky;
+  left: 0;
+  width: var(--label);
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--surface);
+}
+
+.rp-quiet-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.rp-quiet-toggle .icon {
+  transition: transform 0.12s ease;
+}
+
+.rp-quiet-toggle[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.rp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rp-state {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rp-state:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+.rp-state[data-kind="busy"] {
+  color: var(--accent);
+}
+
+.rp-state[data-kind="waiting"],
+.rp-state[data-kind="decision"] {
+  color: var(--warn-ink);
+}
+
+.rp-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rp-phase-now {
+  --dot: var(--stage-queued);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+
+.rp-phase-now:not(:empty)::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot);
+  content: "";
+}
+
+.rp-phase-now[data-phase="in-progress"] {
+  --dot: var(--stage-in-progress);
+}
+
+.rp-phase-now[data-phase="review"] {
+  --dot: var(--stage-in-review);
+}
+
+.rp-phase-now[data-phase="approved"] {
+  --dot: var(--stage-ready);
+}
+
+.rp-phase-now[data-phase="rework"] {
+  --dot: var(--warn);
+}
+
+.rp-phase-now[data-phase="landed"],
+.rp-phase-now[data-phase="completed"] {
+  --dot: var(--stage-done);
+}
+
+.rp-unit[data-selected="true"] .rp-label {
+  background: var(--accent-wash);
+}
+
+.rp-unit[data-selected="true"] .rp-track {
+  background: var(--surface-2);
+}
+
+.rp-session[data-dim="true"] {
+  opacity: 0.35;
+}
+
+/* ---- axis, overlay and playhead -------------------------------------------- */
+
+.rp-axis {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  border-bottom-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.rp-axis .rp-label {
+  z-index: 6;
+  color: var(--ink-2);
+}
+
+.rp-axis-track {
+  height: 30px;
+  overflow: hidden;
+  cursor: ew-resize;
+}
+
+.rp-axis-ticks {
+  position: absolute;
+  inset: 0;
+}
+
+.rp-axis-tick {
+  position: absolute;
+  bottom: 0;
+  left: calc(var(--x) * 1%);
+  height: 20px;
+  padding-left: 5px;
+  border-left: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 20px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rp-axis-tick[data-end] {
+  padding-right: 5px;
+  padding-left: 0;
+  border-right: 1px solid var(--line-strong);
+  border-left: 0;
+  transform: translateX(-100%);
+}
+
+.rp-axis-tick b {
+  margin-right: 5px;
+  color: var(--ink);
+}
+
+.rp-axis-head {
+  position: absolute;
+  top: 0;
+  left: calc(var(--x) * 1%);
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  border-radius: 3px 3px 50% 50%;
+  background: var(--ink);
+  cursor: ew-resize;
+}
+
+/* Focus the timeline takes from a click is not shown, as for any click;
+   data-pointer marks it until the next key. */
+.rp-axis-head:focus-visible {
+  outline: none;
+}
+
+.rp-axis-head:focus-visible:not([data-pointer]) {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
+
+.rp-canvas:has(.rp-axis-head:focus-visible:not([data-pointer])) .rp-playhead {
+  background: var(--accent);
+}
+
+/* Clipped, so the playhead at the end of the range does not make the lanes
+   overflow; clip keeps the sticky outage labels working. */
+.rp-overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: var(--label);
+  z-index: 2;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.rp-gridline {
+  position: absolute;
+  top: 30px;
+  bottom: 0;
+  left: calc(var(--x) * 1%);
+  width: 1px;
+  background: var(--line);
+}
+
+.rp-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--x) * 1%);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+
+.rp-gapband {
+  position: absolute;
+  top: 30px;
+  bottom: 0;
+  left: calc(var(--x) * 1%);
+  width: calc(var(--w) * 1%);
+  min-width: 2px;
+  overflow: hidden;
+  background: repeating-linear-gradient(135deg, rgba(120, 130, 145, 0.2) 0 2px, rgba(120, 130, 145, 0.06) 2px 8px);
+}
+
+.rp-gapband span {
+  position: sticky;
+  top: 58px;
+  display: inline-block;
+  padding: 0 4px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* ---- session lanes ------------------------------------------------------------ */
+
+.rp-session-track {
+  padding: 5px 0 3px;
+  cursor: pointer;
+}
+
+.rp-strip {
+  position: relative;
+  height: 14px;
+  overflow: hidden;
+  background-color: var(--surface-2);
+  background-image: radial-gradient(var(--line-strong) 1px, transparent 1px);
+  background-size: 5px 5px;
+}
+
+.rp-strip > i,
+.rp-bars > i,
+.rp-mark-track > .rp-span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--x) * 1%);
+  width: calc(var(--w) * 1%);
+  min-width: 1px;
+}
+
+.rp-fill[data-kind="decision"] {
+  background: var(--critical-wash);
+}
+
+.rp-fill[data-kind="waiting"] {
+  background: var(--warn-wash);
+}
+
+.rp-fill[data-kind="unknown"] {
+  background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, var(--surface-2) 2px 6px);
+}
+
+.rp-fill[data-kind="day"],
+.rp-fill[data-kind="deleted"] {
+  overflow: hidden;
+  padding: 0 4px;
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-style: normal;
+  line-height: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Days past retention are neutral, apart from the blues of activity. */
+.rp-fill[data-kind="day"] {
+  border: 1px dashed var(--line-strong);
+  background: var(--surface-2);
+  line-height: 12px;
+}
+
+.rp-fill[data-kind="deleted"] {
+  background: var(--line);
+  cursor: crosshair;
+}
+
+.rp-busy[data-level="1"] {
+  background: var(--busy-1);
+}
+
+.rp-busy[data-level="2"] {
+  background: var(--busy-2);
+}
+
+.rp-busy[data-level="3"] {
+  background: var(--busy-3);
+}
+
+.rp-busy[data-level="4"] {
+  background: var(--busy-4);
+}
+
+.rp-busy[data-level="5"] {
+  background: var(--busy-5);
+}
+
+.rp-bars {
+  position: relative;
+  height: 4px;
+  margin-top: 2px;
+}
+
+.rp-span {
+  min-width: 3px;
+  border-radius: 2px;
+}
+
+.rp-span[data-kind="waiting"] {
+  background: var(--warn);
+}
+
+.rp-span[data-kind="decision"] {
+  background: var(--critical);
+}
+
+/* ---- marks and unit lanes ------------------------------------------------------ */
+
+.rp-mark-track > .rp-span {
+  top: 11px;
+  bottom: auto;
+  height: 5px;
+}
+
+.rp-phase {
+  position: absolute;
+  top: 6px;
+  left: calc(var(--x) * 1%);
+  width: calc(var(--w) * 1%);
+  min-width: 2px;
+  height: 15px;
+  border-radius: 3px;
+}
+
+.rp-phase[data-phase="in-progress"] {
+  background: var(--stage-in-progress);
+}
+
+.rp-phase[data-phase="review"] {
+  background: var(--stage-in-review);
+}
+
+.rp-phase[data-phase="approved"] {
+  background: var(--stage-ready);
+}
+
+.rp-phase[data-phase="rework"] {
+  background-color: var(--warn);
+  background-image: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.22) 0 2px, transparent 2px 6px);
+}
+
+.rp-tick {
+  position: absolute;
+  top: 3px;
+  left: calc(var(--x) * 1%);
+  width: 2px;
+  height: 21px;
+  margin-left: -1px;
+  background: var(--ink-2);
+  opacity: 0.5;
+}
+
+.rp-tick[data-event="unboarded"] {
+  background: var(--warn-ink);
+  opacity: 1;
+}
+
+.rp-tick[data-event="anomaly"] {
+  top: 7px;
+  height: 13px;
+  background: var(--warn-ink);
+}
+
+.rp-density {
+  position: absolute;
+  bottom: 4px;
+  left: calc(var(--x) * 1%);
+  width: calc(var(--w) * 1%);
+  min-width: 2px;
+  height: calc(var(--h) * 19px);
+  background: var(--ink-2);
+  opacity: 0.55;
+}
+
+.rp-work {
+  position: absolute;
+  bottom: 1px;
+  left: calc(var(--x) * 1%);
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: var(--ink-2);
+}
+
+.rp-marker,
+.rp-diamond {
+  position: absolute;
+  top: 8px;
+  left: calc(var(--x) * 1%);
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  border: 2px solid var(--stage-done);
+  background: var(--stage-done);
+  box-shadow: 0 0 0 2px var(--surface);
+  transform: rotate(45deg);
+}
+
+.rp-marker[data-marker="completed"] {
+  background: var(--surface);
+}
+
+.rp-marker[data-marker="withdrawn"] {
+  border-color: var(--stage-queued);
+  background: var(--surface);
+}
+
+.rp-diamond {
+  top: 9px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  border-color: var(--ink-2);
+  background: var(--surface);
+}
+
+.rp-diamond[data-user="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+@media (max-width: 1080px) {
+  .rp-unit-tools {
+    margin-left: 0;
+  }
+
+  .rp-unit-filter {
+    width: 180px;
+  }
+}
+
+@media (max-width: 640px) {
+  .rp-canvas {
+    --label: 132px;
+  }
+
+  .rp-group .rp-label {
+    flex-wrap: wrap;
+    padding-block: 4px;
+    white-space: normal;
+  }
+
+  .rp-inline-toggle,
+  .rp-quiet-toggle {
+    min-width: 0;
+    text-align: start;
+  }
+
+  .rp-state,
+  .rp-phase-now {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .rp-busy,
+  .rp-phase,
+  .rp-axis-head,
+  .rp-playhead {
+    forced-color-adjust: none;
+  }
+}

@@ -1,0 +1,1200 @@
+{
+  "now": "2026-12-18T12:00:00.000Z",
+  "from": "2026-12-17T10:00:00.000Z",
+  "to": "2026-12-17T18:00:00.000Z",
+  "projects": [
+    "example/app",
+    "example/web"
+  ],
+  "bucket_seconds": 60,
+  "raw_since": "2026-09-19T12:00:00.000Z",
+  "items": [
+    {
+      "id": 9,
+      "kind": "task",
+      "title": "Ship the statistics page",
+      "issue": "example/app#9",
+      "status": "Created"
+    },
+    {
+      "id": 12,
+      "kind": "unit",
+      "title": "Embed web files",
+      "issue": "example/app#12",
+      "status": "Landed",
+      "parent": {
+        "id": 9,
+        "kind": "task",
+        "title": "Ship the statistics page",
+        "issue": "example/app#9",
+        "status": "Created"
+      }
+    },
+    {
+      "id": 13,
+      "kind": "unit",
+      "title": "Add phase duration medians",
+      "issue": "example/app#13",
+      "status": "In progress",
+      "parent": {
+        "id": 9,
+        "kind": "task",
+        "title": "Ship the statistics page",
+        "issue": "example/app#9",
+        "status": "Created"
+      }
+    },
+    {
+      "id": 14,
+      "kind": "unit",
+      "title": "Statistics empty states",
+      "issue": "example/app#14",
+      "status": "Landed",
+      "parent": {
+        "id": 9,
+        "kind": "task",
+        "title": "Ship the statistics page",
+        "issue": "example/app#9",
+        "status": "Created"
+      }
+    },
+    {
+      "id": 15,
+      "kind": "unit",
+      "title": "Token usage by class",
+      "issue": "example/app#15",
+      "status": "Approved",
+      "parent": {
+        "id": 9,
+        "kind": "task",
+        "title": "Ship the statistics page",
+        "issue": "example/app#9",
+        "status": "Created"
+      }
+    },
+    {
+      "id": 16,
+      "kind": "unit",
+      "title": "Legacy chart cleanup",
+      "issue": "example/app#16",
+      "status": "Withdrawn",
+      "parent": {
+        "id": 9,
+        "kind": "task",
+        "title": "Ship the statistics page",
+        "issue": "example/app#9",
+        "status": "Created"
+      }
+    },
+    {
+      "id": 17,
+      "kind": "unit",
+      "title": "Statistics trend chart",
+      "issue": "example/app#17",
+      "status": "Landed",
+      "parent": {
+        "id": 9,
+        "kind": "task",
+        "title": "Ship the statistics page",
+        "issue": "example/app#9",
+        "status": "Created"
+      }
+    },
+    {
+      "id": 18,
+      "kind": "unit",
+      "title": "Chart data table",
+      "issue": "example/app#18",
+      "status": "In progress",
+      "parent": {
+        "id": 9,
+        "kind": "task",
+        "title": "Ship the statistics page",
+        "issue": "example/app#9",
+        "status": "Created"
+      }
+    },
+    {
+      "id": 19,
+      "kind": "unit",
+      "title": "Deploy to the test environment",
+      "issue": "example/app#19",
+      "status": "In progress",
+      "parent": {
+        "id": 9,
+        "kind": "task",
+        "title": "Ship the statistics page",
+        "issue": "example/app#9",
+        "status": "Created"
+      }
+    },
+    {
+      "id": 41,
+      "kind": "work-item",
+      "title": "Rank the four token classes",
+      "issue": null,
+      "status": "Completed",
+      "parent": {
+        "id": 15,
+        "kind": "unit",
+        "title": "Token usage by class",
+        "issue": "example/app#15",
+        "status": "Approved"
+      }
+    },
+    {
+      "id": 42,
+      "kind": "work-item",
+      "title": "Draw the daily line",
+      "issue": null,
+      "status": "Completed",
+      "parent": {
+        "id": 17,
+        "kind": "unit",
+        "title": "Statistics trend chart",
+        "issue": "example/app#17",
+        "status": "Landed"
+      }
+    },
+    {
+      "id": 43,
+      "kind": "work-item",
+      "title": "Add favicon to the embedded files",
+      "issue": null,
+      "status": "Completed",
+      "parent": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      }
+    }
+  ],
+  "initial": [
+    {
+      "item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "status": "started",
+      "since": "2026-12-17T09:40:00.000Z",
+      "rework": false
+    },
+    {
+      "item": {
+        "id": 13,
+        "kind": "unit",
+        "title": "Add phase duration medians",
+        "issue": "example/app#13",
+        "status": "In progress"
+      },
+      "status": "started",
+      "since": "2026-12-17T09:10:00.000Z",
+      "rework": false
+    },
+    {
+      "item": {
+        "id": 16,
+        "kind": "unit",
+        "title": "Legacy chart cleanup",
+        "issue": "example/app#16",
+        "status": "Withdrawn"
+      },
+      "status": "dispatched",
+      "since": "2026-12-17T09:30:00.000Z",
+      "rework": false
+    },
+    {
+      "item": {
+        "id": 18,
+        "kind": "unit",
+        "title": "Chart data table",
+        "issue": "example/app#18",
+        "status": "In progress"
+      },
+      "status": "dispatched",
+      "since": "2026-12-17T09:50:00.000Z",
+      "rework": false
+    }
+  ],
+  "events": [
+    {
+      "id": 101,
+      "at": "2026-12-17T10:05:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T10:05:00.000Z",
+      "by": "engineer-2",
+      "item": {
+        "id": 17,
+        "kind": "unit",
+        "title": "Statistics trend chart",
+        "issue": "example/app#17",
+        "status": "Landed"
+      },
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "Plan read; starting with the SVG scale helpers.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 102,
+      "at": "2026-12-17T10:10:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T10:10:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "Empty states first, then the loading state.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 103,
+      "at": "2026-12-17T10:30:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T10:30:00.000Z",
+      "by": "architect-a",
+      "item": {
+        "id": 15,
+        "kind": "unit",
+        "title": "Token usage by class",
+        "issue": "example/app#15",
+        "status": "Approved"
+      },
+      "event": "dispatched",
+      "commit": "",
+      "note": "",
+      "reason": "Unit 12 is close to review, so engineer-1 can take the next unit.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 104,
+      "at": "2026-12-17T10:50:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T10:50:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "event": "submitted",
+      "commit": "",
+      "note": "",
+      "reason": "Three work items done, targeted tests pass.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 105,
+      "at": "2026-12-17T11:20:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T11:20:00.000Z",
+      "by": "architect-a",
+      "item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "event": "returned",
+      "commit": "",
+      "note": "",
+      "reason": "The embedded file list misses favicon.ico; add it and a test.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 106,
+      "at": "2026-12-17T11:25:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T11:25:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "Rework after the return.",
+      "causes": [
+        {
+          "kind": "event",
+          "id": 105,
+          "text": "Unit 12 Returned",
+          "deleted": false
+        }
+      ],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 107,
+      "at": "2026-12-17T11:26:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T11:26:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 15,
+        "kind": "unit",
+        "title": "Token usage by class",
+        "issue": "example/app#15",
+        "status": "Approved"
+      },
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "Machine load is back to normal.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 108,
+      "at": "2026-12-17T11:30:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T11:30:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "submitted",
+      "commit": "",
+      "note": "",
+      "reason": "Empty and loading states done.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 109,
+      "at": "2026-12-17T11:45:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T11:45:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "Found a missing empty state while testing; fixing it before the review starts.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 110,
+      "at": "2026-12-17T12:05:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:05:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 43,
+        "kind": "work-item",
+        "title": "Add favicon to the embedded files",
+        "issue": null,
+        "status": "Completed",
+        "parent": {
+          "id": 12,
+          "kind": "unit",
+          "title": "Embed web files",
+          "issue": "example/app#12",
+          "status": "Landed"
+        }
+      },
+      "event": "completed",
+      "commit": "",
+      "note": "",
+      "reason": "favicon.ico embedded and covered by a test.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 111,
+      "at": "2026-12-17T12:20:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:20:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "submitted",
+      "commit": "",
+      "note": "",
+      "reason": "Missing empty state added.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 112,
+      "at": "2026-12-17T12:35:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:35:00.000Z",
+      "by": "architect-a",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "approved",
+      "commit": "",
+      "note": "",
+      "reason": "Matches the plan.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 113,
+      "at": "2026-12-17T12:40:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:40:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "boarded",
+      "commit": "",
+      "note": "",
+      "reason": "Rebased onto the next base.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 114,
+      "at": "2026-12-17T12:40:30.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:40:30.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "event": "submitted",
+      "commit": "",
+      "note": "",
+      "reason": "favicon.ico added with a test.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 115,
+      "at": "2026-12-17T13:00:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:00:00.000Z",
+      "by": "service",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "unboarded",
+      "commit": "",
+      "note": "Required check e2e failed on the merge segment.",
+      "reason": "",
+      "causes": [
+        {
+          "kind": "event",
+          "id": 113,
+          "text": "Unit 14 Boarded",
+          "deleted": false
+        }
+      ],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 116,
+      "at": "2026-12-17T13:10:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:10:00.000Z",
+      "by": "architect-a",
+      "item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "event": "approved",
+      "commit": "",
+      "note": "",
+      "reason": "The return is addressed.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 117,
+      "at": "2026-12-17T13:15:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:15:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "event": "boarded",
+      "commit": "",
+      "note": "",
+      "reason": "Rebased onto the next base.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 118,
+      "at": "2026-12-17T13:20:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:20:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "boarded",
+      "commit": "",
+      "note": "",
+      "reason": "Flaky e2e scenario fixed on the segment.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 119,
+      "at": "2026-12-17T13:32:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:32:00.000Z",
+      "by": "service",
+      "item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "event": "landed",
+      "commit": "",
+      "note": "",
+      "reason": "",
+      "causes": [
+        {
+          "kind": "event",
+          "id": 117,
+          "text": "Unit 12 Boarded",
+          "deleted": false
+        }
+      ],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 120,
+      "at": "2026-12-17T13:40:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:40:00.000Z",
+      "by": "service",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "event": "landed",
+      "commit": "",
+      "note": "",
+      "reason": "",
+      "causes": [
+        {
+          "kind": "event",
+          "id": 118,
+          "text": "Unit 14 Boarded",
+          "deleted": false
+        }
+      ],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 121,
+      "at": "2026-12-17T13:41:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:41:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 41,
+        "kind": "work-item",
+        "title": "Rank the four token classes",
+        "issue": null,
+        "status": "Completed",
+        "parent": {
+          "id": 15,
+          "kind": "unit",
+          "title": "Token usage by class",
+          "issue": "example/app#15",
+          "status": "Approved"
+        }
+      },
+      "event": "completed",
+      "commit": "",
+      "note": "",
+      "reason": "Ranked bars in place.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 122,
+      "at": "2026-12-17T13:50:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:50:00.000Z",
+      "by": "engineer-2",
+      "item": {
+        "id": 17,
+        "kind": "unit",
+        "title": "Statistics trend chart",
+        "issue": "example/app#17",
+        "status": "Landed"
+      },
+      "event": "submitted",
+      "commit": "",
+      "note": "",
+      "reason": "Chart, table and keyboard reading done.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 123,
+      "at": "2026-12-17T13:55:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:55:00.000Z",
+      "by": "engineer-2",
+      "item": {
+        "id": 42,
+        "kind": "work-item",
+        "title": "Draw the daily line",
+        "issue": null,
+        "status": "Completed",
+        "parent": {
+          "id": 17,
+          "kind": "unit",
+          "title": "Statistics trend chart",
+          "issue": "example/app#17",
+          "status": "Landed"
+        }
+      },
+      "event": "completed",
+      "commit": "",
+      "note": "",
+      "reason": "Daily line drawn.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 124,
+      "at": "2026-12-17T14:05:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T14:05:00.000Z",
+      "by": "architect-a",
+      "item": {
+        "id": 17,
+        "kind": "unit",
+        "title": "Statistics trend chart",
+        "issue": "example/app#17",
+        "status": "Landed"
+      },
+      "event": "approved",
+      "commit": "",
+      "note": "",
+      "reason": "Matches the plan.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 125,
+      "at": "2026-12-17T14:10:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T14:10:00.000Z",
+      "by": "engineer-2",
+      "item": {
+        "id": 17,
+        "kind": "unit",
+        "title": "Statistics trend chart",
+        "issue": "example/app#17",
+        "status": "Landed"
+      },
+      "event": "boarded",
+      "commit": "",
+      "note": "",
+      "reason": "Rebased onto the next base.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 126,
+      "at": "2026-12-17T14:28:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T14:28:00.000Z",
+      "by": "service",
+      "item": {
+        "id": 17,
+        "kind": "unit",
+        "title": "Statistics trend chart",
+        "issue": "example/app#17",
+        "status": "Landed"
+      },
+      "event": "landed",
+      "commit": "",
+      "note": "",
+      "reason": "",
+      "causes": [
+        {
+          "kind": "event",
+          "id": 125,
+          "text": "Unit 17 Boarded",
+          "deleted": false
+        }
+      ],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 127,
+      "at": "2026-12-17T14:30:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T14:30:00.000Z",
+      "by": "engineer-2",
+      "item": {
+        "id": 18,
+        "kind": "unit",
+        "title": "Chart data table",
+        "issue": "example/app#18",
+        "status": "In progress"
+      },
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "Unit 17 landed.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 128,
+      "at": "2026-12-17T15:00:00.000Z",
+      "occurred_at": "2026-12-17T14:40:00.000Z",
+      "display_at": "2026-12-17T14:40:00.000Z",
+      "by": "engineer-1",
+      "item": {
+        "id": 15,
+        "kind": "unit",
+        "title": "Token usage by class",
+        "issue": "example/app#15",
+        "status": "Approved"
+      },
+      "event": "submitted",
+      "commit": "",
+      "note": "",
+      "reason": "All four classes ranked; data table added.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 129,
+      "at": "2026-12-17T16:55:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T16:55:00.000Z",
+      "by": "architect-a",
+      "item": {
+        "id": 16,
+        "kind": "unit",
+        "title": "Legacy chart cleanup",
+        "issue": "example/app#16",
+        "status": "Withdrawn"
+      },
+      "event": "withdrawn",
+      "commit": "",
+      "note": "Superseded by unit 18.",
+      "reason": "",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 130,
+      "at": "2026-12-17T17:40:00.000Z",
+      "occurred_at": null,
+      "display_at": "2026-12-17T17:40:00.000Z",
+      "by": "architect-a",
+      "item": {
+        "id": 15,
+        "kind": "unit",
+        "title": "Token usage by class",
+        "issue": "example/app#15",
+        "status": "Approved"
+      },
+      "event": "approved",
+      "commit": "",
+      "note": "",
+      "reason": "Matches the plan.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 131,
+      "at": "2026-12-17T18:20:00.000Z",
+      "occurred_at": "2026-12-17T17:30:00.000Z",
+      "display_at": "2026-12-17T17:30:00.000Z",
+      "by": "engineer-2",
+      "item": {
+        "id": 19,
+        "kind": "unit",
+        "title": "Deploy to the test environment",
+        "issue": "example/app#19",
+        "status": "In progress"
+      },
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "Deploy script prepared.",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": true
+    }
+  ],
+  "next": null,
+  "waits": [
+    {
+      "id": 1,
+      "item": {
+        "id": 16,
+        "kind": "unit",
+        "title": "Legacy chart cleanup",
+        "issue": "example/app#16",
+        "status": "Withdrawn"
+      },
+      "kind": "conflict",
+      "waited_session": null,
+      "waited_item": {
+        "id": 12,
+        "kind": "unit",
+        "title": "Embed web files",
+        "issue": "example/app#12",
+        "status": "Landed"
+      },
+      "reason": "Both units change webfs.go.",
+      "started_at": "2026-12-17T10:40:00.000Z",
+      "started_by": "engineer-2",
+      "start_occurred_at": null,
+      "ended_at": "2026-12-17T11:00:00.000Z",
+      "ended_by": "engineer-2",
+      "ended_how": "other",
+      "end_occurred_at": null
+    },
+    {
+      "id": 2,
+      "item": {
+        "id": 15,
+        "kind": "unit",
+        "title": "Token usage by class",
+        "issue": "example/app#15",
+        "status": "Approved"
+      },
+      "kind": "load",
+      "waited_session": null,
+      "waited_item": null,
+      "reason": "Two end-to-end test runs use all cores.",
+      "started_at": "2026-12-17T11:00:00.000Z",
+      "started_by": "engineer-1",
+      "start_occurred_at": null,
+      "ended_at": "2026-12-17T11:26:00.000Z",
+      "ended_by": "service",
+      "ended_how": "started",
+      "end_occurred_at": null
+    },
+    {
+      "id": 3,
+      "item": {
+        "id": 41,
+        "kind": "work-item",
+        "title": "Rank the four token classes",
+        "issue": null,
+        "status": "Completed",
+        "parent": {
+          "id": 15,
+          "kind": "unit",
+          "title": "Token usage by class",
+          "issue": "example/app#15",
+          "status": "Approved"
+        }
+      },
+      "kind": "answer",
+      "waited_session": "architect-a",
+      "waited_item": null,
+      "reason": "Which percentile should the phase chart show?",
+      "started_at": "2026-12-17T13:00:00.000Z",
+      "started_by": "engineer-1",
+      "start_occurred_at": null,
+      "ended_at": "2026-12-17T13:12:00.000Z",
+      "ended_by": "architect-a",
+      "ended_how": "other",
+      "end_occurred_at": null
+    }
+  ],
+  "pendings": [
+    {
+      "id": 1,
+      "item": {
+        "id": 19,
+        "kind": "unit",
+        "title": "Deploy to the test environment",
+        "issue": "example/app#19",
+        "status": "In progress"
+      },
+      "kind": "decision",
+      "question": "Deploy to the test environment?",
+      "context": "The web team uses the same environment this afternoon.",
+      "options": [
+        "Deploy now",
+        "Deploy after 18:00"
+      ],
+      "recommendation": "Deploy after 18:00.",
+      "by": "architect-a",
+      "at": "2026-12-17T12:00:00.000Z",
+      "resolution": "The user chose to deploy after 18:00.",
+      "resolved_by": "architect-a",
+      "resolved_at": "2026-12-17T12:10:00.000Z"
+    }
+  ],
+  "decisions": [
+    {
+      "id": 1,
+      "source": "session",
+      "question": "What should the trend chart be drawn with?",
+      "options": [
+        "Inline SVG",
+        "Canvas"
+      ],
+      "choice": "Inline SVG",
+      "reason": "The page may not load external resources, and SVG stays readable by assistive technology.",
+      "undo": "Replace trend.js.",
+      "by": "architect-a",
+      "at": "2026-12-17T10:20:00.000Z",
+      "item": {
+        "id": 17,
+        "kind": "unit",
+        "title": "Statistics trend chart",
+        "issue": "example/app#17",
+        "status": "Landed"
+      },
+      "corrections": []
+    },
+    {
+      "id": 2,
+      "source": "user",
+      "question": "Should withdrawn units count as finished?",
+      "options": [],
+      "choice": "No",
+      "reason": "",
+      "undo": "",
+      "by": "architect-a",
+      "at": "2026-12-17T12:30:00.000Z",
+      "item": null,
+      "corrections": []
+    },
+    {
+      "id": 3,
+      "source": "session",
+      "question": "Dismiss anomaly 1?",
+      "options": [],
+      "choice": "Dismiss",
+      "reason": "Issue #41 stays open until the follow-up unit lands.",
+      "undo": "",
+      "by": "engineer-1",
+      "at": "2026-12-17T13:50:00.000Z",
+      "item": null,
+      "corrections": []
+    }
+  ],
+  "anomalies": [
+    {
+      "id": 1,
+      "kind": "issue-left-open",
+      "item": {
+        "id": 14,
+        "kind": "unit",
+        "title": "Statistics empty states",
+        "issue": "example/app#14",
+        "status": "Landed"
+      },
+      "text": "Issue example/app#41 is still open after Unit 14 landed.",
+      "recipients": [
+        "engineer-1"
+      ],
+      "raised_at": "2026-12-17T13:45:00.000Z",
+      "dismissed_at": "2026-12-17T13:50:00.000Z",
+      "dismiss_reason": "Issue #41 stays open until the follow-up unit lands.",
+      "dismiss_decision": 3,
+      "cleared_at": "2026-12-17T14:05:00.000Z"
+    },
+    {
+      "id": 2,
+      "kind": "wait-overdue",
+      "item": {
+        "id": 15,
+        "kind": "unit",
+        "title": "Token usage by class",
+        "issue": "example/app#15",
+        "status": "Approved"
+      },
+      "text": "Unit 15 has waited for review longer than the time limit.",
+      "recipients": [
+        "architect-a"
+      ],
+      "raised_at": "2026-12-17T16:55:00.000Z",
+      "dismissed_at": null,
+      "dismiss_reason": "",
+      "dismiss_decision": null,
+      "cleared_at": "2026-12-17T17:40:00.000Z"
+    },
+    {
+      "id": 3,
+      "kind": "overdue",
+      "item": {
+        "id": 13,
+        "kind": "unit",
+        "title": "Add phase duration medians",
+        "issue": "example/app#13",
+        "status": "In progress"
+      },
+      "text": "Unit 13 has been in progress longer than the time limit.",
+      "recipients": [
+        "architect-a"
+      ],
+      "raised_at": "2026-12-17T16:55:00.000Z",
+      "dismissed_at": null,
+      "dismiss_reason": "",
+      "dismiss_decision": null,
+      "cleared_at": null
+    },
+    {
+      "id": 4,
+      "kind": "overdue",
+      "item": {
+        "id": 18,
+        "kind": "unit",
+        "title": "Chart data table",
+        "issue": "example/app#18",
+        "status": "In progress"
+      },
+      "text": "Unit 18 has been in progress longer than the time limit.",
+      "recipients": [
+        "architect-a"
+      ],
+      "raised_at": "2026-12-17T16:55:00.000Z",
+      "dismissed_at": null,
+      "dismiss_reason": "",
+      "dismiss_decision": null,
+      "cleared_at": null
+    }
+  ],
+  "gaps": [
+    {
+      "from": "2026-12-17T15:49:00.000Z",
+      "to": "2026-12-17T16:52:00.000Z"
+    }
+  ],
+  "sessions": [
+    {
+      "session": "architect-a",
+      "buckets": [],
+      "days": []
+    },
+    {
+      "session": "engineer-1",
+      "buckets": [],
+      "days": []
+    },
+    {
+      "session": "engineer-2",
+      "buckets": [],
+      "days": []
+    }
+  ],
+  "sessions_next": null,
+  "drops": [
+    {
+      "day": "2026-12-17",
+      "reason": "not-kept",
+      "count": 1240
+    }
+  ]
+}
