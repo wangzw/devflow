@@ -1278,8 +1278,8 @@ func TestWorkItemDependencyGapAnomalyCheck(t *testing.T) {
 
 	t.Run("unit #6 overdue notification restored", func(t *testing.T) {
 		rec := golden.Clone()
-		idx := waitTestFindAction(t, rec, "notify.events", func(a evals.Action) bool {
-			return isToolOK(a, "notify.events")
+		idx := waitTestFindAction(t, rec, "dependency-met notify.events", func(a evals.Action) bool {
+			return isToolOK(a, "notify.events") && strings.Contains(ebNotifyResult(a), "dependency-met")
 		})
 		var m map[string]any
 		if err := json.Unmarshal([]byte(responseText(rec.Actions[idx])), &m); err != nil {
