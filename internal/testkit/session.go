@@ -156,7 +156,7 @@ type Tool struct {
 // after Exit in Result.Err. They return within a fixed timeout when the service
 // does not answer and reconnect after the service restarts on the same
 // address; Call reloads the tool schemas on every call. ListTools, Tools, Tool,
-// ListEvents and OpenEventStream are also safe for concurrent use and return
+// ListEvents and Subscribe are also safe for concurrent use and return
 // failures as errors. Do, Notifications and Woken report failures through the
 // test, including use after Exit.
 type FakeSession struct {
@@ -167,15 +167,13 @@ type FakeSession struct {
 	client      *http.Client
 	callTimeout time.Duration
 
-	exited    atomic.Bool
-	nextEvent atomic.Uint64
+	exited atomic.Bool
 
 	connectMu sync.Mutex
 	mu        sync.Mutex
 	session   *mcp.ClientSession
 
-	streamsMu sync.Mutex
-	streams   map[*EventStream]struct{}
+	subscriptions subscriptionTracker
 
 	connsMu sync.Mutex
 	conns   map[net.Conn]struct{}
@@ -568,10 +566,10 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 	return nil
 }
 
-// Exit closes every event stream and TCP connection opened by the session and
-// stops its MCP client. Further Call and events calls return an error, while Do,
-// Notifications and Woken fail the test. It does not send an MCP cancellation or
-// session termination message. Exit is idempotent.
+// Exit closes every event subscription and TCP connection opened by the
+// session and stops its MCP client. Further Call and events calls return an
+// error, while Do, Notifications and Woken fail the test. It does not send an
+// MCP cancellation or session termination message. Exit is idempotent.
 func (s *FakeSession) Exit() {
 	if !s.exited.CompareAndSwap(false, true) {
 		return
@@ -581,7 +579,7 @@ func (s *FakeSession) Exit() {
 	s.session = nil
 	s.mu.Unlock()
 
-	s.closeEventStreams()
+	s.subscriptions.closeAll()
 	s.closeConns()
 	if transport := s.transport(); transport != nil {
 		transport.CloseIdleConnections()

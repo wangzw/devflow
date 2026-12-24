@@ -3,7 +3,6 @@ package train
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -692,28 +691,22 @@ func trainContractManifestValidateToolSchema(t testing.TB, name string, raw json
 	}
 }
 
-// TestContractManifestEventsList checks the service declares no MCP event
-// types: train.event was removed, so events/list is refused as an unsupported
-// method and no train.event type is offered.
+// TestContractManifestEventsList checks the service declares only notify.event:
+// train no longer declares an event type and train.event is not offered.
 func TestContractManifestEventsList(t *testing.T) {
 	f := startTrainFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), trainL2Timeout)
 	defer cancel()
 	result, err := f.Session.ListEvents(ctx)
-	if result != nil {
-		t.Errorf("train contract manifest: ListEvents = %+v, want nil without event types", result)
+	if err != nil {
+		t.Fatalf("train contract manifest: ListEvents: %v", err)
 	}
-	if err == nil {
-		t.Fatal("train contract manifest: ListEvents returned no error, want unsupported method refusal")
+	var names []string
+	for _, event := range result.Events {
+		names = append(names, event.Name)
 	}
-	var refusal *testkit.EventsRefusalError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("train contract manifest: ListEvents error = %T %v, want *EventsRefusalError", err, err)
-	}
-	if refusal.JSONRPCError.Code != -32601 {
-		t.Errorf("train contract manifest: events/list refusal code = %d, want -32601", refusal.JSONRPCError.Code)
-	}
-	if strings.TrimSpace(refusal.JSONRPCError.Message) == "" {
-		t.Errorf("train contract manifest: events/list refusal = %+v, want a message", refusal.JSONRPCError)
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"notify.event"}) {
+		t.Errorf("train contract manifest: events/list events = %v, want [notify.event]", names)
 	}
 }

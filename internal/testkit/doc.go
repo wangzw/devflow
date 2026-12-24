@@ -1,7 +1,8 @@
 // Package testkit and its subpackages hold code used only by tests.
 //
-// FakeSession calls devflow MCP tools, lists tools and consumes MCP event
-// streams (events/list and events/stream). Harness assembles the in-process
+// FakeSession calls devflow MCP tools, lists tools and uses speed
+// pkg/mcp/eventsclient for events/list and events/stream through ListEvents and
+// Subscribe. Harness assembles the in-process
 // service with a manual clock, FakeGitHub and sandbox repositories, and
 // TrainLoop drives a minimal real train closed loop. Smoke tests cover
 // kill/restart recovery after the target ref update and two-project read-only
