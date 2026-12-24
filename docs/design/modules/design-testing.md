@@ -729,7 +729,7 @@ Dashboard 页面的测试按断言的种类分开放：必需检查里只放确�
 | 交付时延 `delivered_at` 和 `devflow_notification_delivery_seconds` 的测试 | 未实现 | REQ-observability-011 |
 | 指标目录含 `devflow_notification_delivery_seconds`、共 30 项 | 未实现 | REQ-observability-011 |
 | 未读、未交出和 Dashboard 的 `unread`、`oldest_unread_at`、`oldest_unoffered_at`、卡片文字与关注条件的测试 | 未实现 | REQ-dashboard-016、REQ-dashboard-061、REQ-dashboard-062 |
-| `taken-over` 答 410 和各操作声明 410 的测试，断言 `taken-over` 状态码的测试断言 410 | 未实现 | REQ-session-021 |
+| `taken-over` 答 410 和各操作声明 410 的测试，断言 `taken-over` 状态码的测试断言 410 | 已实现 | `internal/apperr/codes_test.go`、`internal/apperr/apperr_test.go`、`internal/observe/http_contract_test.go`、`internal/observe/response_declarations_test.go`、`internal/host/openapi_responses_test.go`、`internal/testkit/l2/contract/openapi_responses_test.go`、`internal/ledger/tool_test.go`、`internal/reconcile/openapi_test.go`、`internal/reconcile/tools_test.go`、`internal/session/openapi_test.go`、`internal/session/assembly_test.go`、`internal/session/middleware_test.go`、`internal/notify/openapi_test.go`、`internal/testkit/modules_test.go`、`internal/testkit/session_test.go`、`internal/testkit/l2/session/helpers_test.go`、`internal/testkit/l2/session/session_test.go`、`internal/testkit/evals/scenarios/testdata/records/taken-over.json` |
 | 会话一侧的接替通道：`Displaced` 的表规则、持有者计数和幂等释放，以及登记和改名提交后关闭旧标识的通道、清理当前标识的已关闭通道（`TestSessionDisplaced*`） | 已实现 | `internal/session/displaced_test.go`、`internal/session/displaced_commit_test.go` |
 | 订阅 `notify.event`、守卫 `notify.state`、守卫重放不记账、筛选时读取出错、事件 ID、载荷裁剪、写出回报和推送不改 `notify_reads` 的测试，以及 `FakeSession.Subscribe` | 未实现 | REQ-notice-066、REQ-notice-069 至 REQ-notice-072 |
 | 会话一侧 `reset` 的处理和通知订阅的验收 | 未实现 | REQ-workflow-076 至 REQ-workflow-079 |
