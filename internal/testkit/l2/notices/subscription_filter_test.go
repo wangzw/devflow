@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/vislake/speed/pkg/mcp/eventsclient"
@@ -15,6 +16,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
+	"github.com/wangzw/devflow/internal/testkit"
 )
 
 func TestNotifyEventSkipsDeletedNotificationRow(t *testing.T) {
@@ -64,9 +66,28 @@ func TestNotifyEventSkipsDeletedNotificationRow(t *testing.T) {
 }
 
 func TestNotifyEventReadErrorRetries(t *testing.T) {
-	h, _, _ := setupNotificationHarness(t)
-	const recipient = "engineer-read-error"
-	engineer := h.Session(project, recipient)
+	fake := &testkit.FakePeers{}
+	h, _, _ := setupNotificationHarness(t, testkit.WithPeers(fake))
+	const (
+		recipient = "engineer-read-error"
+		address   = "engineer-read-error@local#read-error"
+	)
+	engineer := h.Connect("read-error-session-key")
+	engineer.Do(t, "session.register", map[string]any{
+		"name":          recipient,
+		"takeover":      true,
+		"project":       project,
+		"directory":     h.Repo(project).Path(),
+		"peers_address": address,
+	}, nil)
+	fake.SetMembers(address)
+	listed := len(fake.Listed())
+	fake.SetRegistered(true)
+	h.WaitFor("peers registration listing for read error", func() bool {
+		return len(fake.Listed()) > listed
+	})
+	h.Settle()
+	coalesceBaseline := h.Clock().WaitersFor(15 * time.Second)
 
 	sub, _ := subscribe(t, engineer, notifyStreamRequest(cursorString("0")))
 	reader := newSubscriptionReader(t, sub)
@@ -104,6 +125,27 @@ func TestNotifyEventReadErrorRetries(t *testing.T) {
 		t.Fatal("StreamError message is empty")
 	}
 
+	h.WaitFor("read-error coalescing timer", func() bool {
+		return h.Clock().WaitersFor(15*time.Second) > coalesceBaseline
+	})
+	if got := len(fake.Sent()); got != 0 {
+		t.Fatalf("peers sent before read-error coalescing expiry = %d, want 0: %+v", got, fake.Sent())
+	}
+	h.Clock().Advance(15 * time.Second)
+	h.Settle()
+	wantWake := fmt.Sprintf("New notifications up to %d. Call notify.events with woken=%d.",
+		failingNumber, failingNumber)
+	message := h.WaitPeersMessage("peers wake for failing notice", fake, func(m testkit.PeersMessage) bool {
+		return m.Address == address && m.Text == wantWake
+	})
+	if message.Address != address || message.Text != wantWake {
+		t.Fatalf("peers wake message = %+v, want address %q text %q", message, address, wantWake)
+	}
+	if got := len(fake.Sent()); got != 1 {
+		t.Fatalf("peers sent after read-error coalescing expiry = %d, want 1: %+v", got, fake.Sent())
+	}
+	postWakeBaseline := h.Clock().WaitersFor(15 * time.Second)
+
 	lastNumber := publishDirect(t, h, directNotice{
 		Event:      "dependency-met",
 		Text:       "after read failure",
@@ -112,6 +154,9 @@ func TestNotifyEventReadErrorRetries(t *testing.T) {
 	if lastNumber != failingNumber+1 {
 		t.Fatalf("surrounding numbers = %d, %d, want contiguous", failingNumber, lastNumber)
 	}
+	h.WaitFor("post-failure coalescing timer", func() bool {
+		return h.Clock().WaitersFor(15*time.Second) > postWakeBaseline
+	})
 	obs := reader.observe(t, subscriptionShortWait)
 	requireNoEvents(t, "during read failure", obs)
 
@@ -129,9 +174,16 @@ func TestNotifyEventReadErrorRetries(t *testing.T) {
 	if lastNotice.Text != "after read failure" {
 		t.Fatalf("recovered second payload = %+v, want after-failure text", lastNotice)
 	}
+	waitNotificationDeliveredAt(t, h, recipient, failingNumber)
+	waitNotificationDeliveredAt(t, h, recipient, lastNumber)
 	trailing := reader.observe(t, subscriptionShortWait)
 	requireNoEvents(t, "after retry recovery", trailing)
 	requireNoDBConditionErrors(t, trailing)
+	h.Clock().Advance(15 * time.Second)
+	h.Settle()
+	if got := len(fake.Sent()); got != 1 {
+		t.Fatalf("peers sent after recovery coalescing expiry = %d, want 1: %+v", got, fake.Sent())
+	}
 }
 
 func TestNotifyEventPayloadTrim(t *testing.T) {
