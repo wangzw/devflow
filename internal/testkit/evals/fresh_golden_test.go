@@ -527,14 +527,47 @@ func validateGoldenSegmentState(state, context string) error {
 	}
 }
 
+func validateGoldenSegmentKind(kind, context string) error {
+	switch kind {
+	case "segment", "urgent":
+		return nil
+	default:
+		return fmt.Errorf("%s.kind = %q, want segment or urgent", context, kind)
+	}
+}
+
+func validateGoldenBlockedBy(blockedBy, context string) error {
+	switch blockedBy {
+	case "failure_pending", "branch_protected", "breakage", "paused", "resources",
+		"predecessor_not_landed", "waiting_for_check", "none":
+		return nil
+	default:
+		return fmt.Errorf("%s.blocked_by = %q, want failure_pending/branch_protected/breakage/paused/resources/predecessor_not_landed/waiting_for_check/none", context, blockedBy)
+	}
+}
+
 func validateTrainStatusSegment(segment map[string]any, context string) error {
 	if _, err := goldenIntField(segment, "segment_id", context, 1); err != nil {
 		return err
 	}
-	for _, field := range []string{"kind", "branch", "base", "head", "tag", "requested_by", "blocked_by"} {
-		if _, err := goldenStringField(segment, field, context); err != nil {
-			return err
+	kind, err := goldenStringField(segment, "kind", context)
+	if err != nil {
+		return err
+	}
+	if err = validateGoldenSegmentKind(kind, context); err != nil {
+		return err
+	}
+	for _, field := range []string{"branch", "base", "head", "tag", "requested_by"} {
+		if _, fieldErr := goldenStringField(segment, field, context); fieldErr != nil {
+			return fieldErr
 		}
+	}
+	blockedBy, err := goldenStringField(segment, "blocked_by", context)
+	if err != nil {
+		return err
+	}
+	if err = validateGoldenBlockedBy(blockedBy, context); err != nil {
+		return err
 	}
 	state, err := goldenStringField(segment, "state", context)
 	if err != nil {
@@ -611,6 +644,27 @@ func validateTrainStatusGolden(seq int, raw json.RawMessage) error {
 	return nil
 }
 
+func validateGoldenVoided(value any, context string) error {
+	voided, ok := value.(map[string]any)
+	if !ok {
+		return fmt.Errorf("%s = %T, want object", context, value)
+	}
+	reason, err := goldenStringField(voided, "reason", context)
+	if err != nil {
+		return err
+	}
+	switch reason {
+	case "cancelled", "superseded", "timeout", "target_changed", "urgent_insert",
+		"branch_changed", "target_missing":
+	default:
+		return fmt.Errorf("%s.reason = %q, want cancelled/superseded/timeout/target_changed/urgent_insert/branch_changed/target_missing", context, reason)
+	}
+	if _, err := goldenStringField(voided, "reason_detail", context); err != nil {
+		return err
+	}
+	return goldenTimeField(voided, "at", context)
+}
+
 func validateTrainSegmentGolden(seq int, raw json.RawMessage) error {
 	context := fmt.Sprintf("action %d train.segment result", seq)
 	obj, err := decodeGoldenTrainResult(seq, "train.segment", raw)
@@ -632,44 +686,48 @@ func validateTrainSegmentGolden(seq int, raw json.RawMessage) error {
 	if err = validateGoldenSegmentState(state, context); err != nil {
 		return err
 	}
-	if _, err := goldenBoolField(obj, "accepted_failure", context); err != nil {
-		return err
+	if _, acceptedErr := goldenBoolField(obj, "accepted_failure", context); acceptedErr != nil {
+		return acceptedErr
 	}
-	if _, err := goldenBoolField(obj, "failed", context); err != nil {
-		return err
+	if _, failedErr := goldenBoolField(obj, "failed", context); failedErr != nil {
+		return failedErr
 	}
 	if state == "landed" {
-		if err := goldenTimeField(obj, "landed_at", context); err != nil {
-			return err
+		if landedErr := goldenTimeField(obj, "landed_at", context); landedErr != nil {
+			return landedErr
 		}
-	} else if err := goldenOptionalTimeField(obj, "landed_at", context); err != nil {
+	} else if landedErr := goldenOptionalTimeField(obj, "landed_at", context); landedErr != nil {
+		return landedErr
+	}
+	if state == "voided" {
+		value, voidErr := goldenField(obj, "voided", context)
+		if voidErr != nil {
+			return voidErr
+		}
+		if value == nil {
+			return fmt.Errorf("%s.voided = null, want object for voided segment", context)
+		}
+		if voidErr = validateGoldenVoided(value, context+".voided"); voidErr != nil {
+			return voidErr
+		}
+	} else if value, ok := obj["voided"]; ok && value != nil {
+		if voidErr := validateGoldenVoided(value, context+".voided"); voidErr != nil {
+			return voidErr
+		}
+	}
+	failure, err := goldenField(obj, "failure", context)
+	if err != nil {
 		return err
 	}
-	if value, ok := obj["voided"]; ok && value != nil {
-		voidedContext := context + ".voided"
-		voided, ok := value.(map[string]any)
-		if !ok {
-			return fmt.Errorf("%s = %T, want object or null", voidedContext, value)
-		}
-		if _, err := goldenStringField(voided, "reason", voidedContext); err != nil {
-			return err
-		}
-		if _, err := goldenStringField(voided, "reason_detail", voidedContext); err != nil {
-			return err
-		}
-		if err := goldenTimeField(voided, "at", voidedContext); err != nil {
-			return err
-		}
-	}
-	if failure, ok := obj["failure"]; ok {
-		if err := validateGoldenFailureEvidence(failure, context+".failure"); err != nil {
-			return err
-		}
-	}
-	return nil
+	return validateGoldenFailureEvidence(failure, context+".failure")
 }
 
-func validateGoldenTrainActions(t *testing.T, tool string, validate func(int, json.RawMessage) error) int {
+type goldenTrainRecord struct {
+	path string
+	rec  Record
+}
+
+func loadGoldenTrainRecords(t *testing.T) []goldenTrainRecord {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join("scenarios", "testdata", "records", "*.json"))
 	if err != nil {
@@ -678,7 +736,7 @@ func validateGoldenTrainActions(t *testing.T, tool string, validate func(int, js
 	if len(paths) == 0 {
 		t.Fatal("no golden records found")
 	}
-	checked := 0
+	records := make([]goldenTrainRecord, 0, len(paths))
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -688,15 +746,33 @@ func validateGoldenTrainActions(t *testing.T, tool string, validate func(int, js
 		if err := json.Unmarshal(data, &rec); err != nil {
 			t.Fatalf("decoding golden record %s: %v", path, err)
 		}
-		for _, action := range rec.Actions {
+		records = append(records, goldenTrainRecord{path: path, rec: rec})
+	}
+	return records
+}
+
+func scanGoldenTrainRecords(records []goldenTrainRecord, tool string, validate func(int, json.RawMessage) error) (int, []string) {
+	checked := 0
+	var errs []string
+	for _, file := range records {
+		for _, action := range file.rec.Actions {
 			if action.Kind != KindTrain || action.Name != tool || !action.OK {
 				continue
 			}
 			checked++
 			if err := validate(action.Seq, action.Result); err != nil {
-				t.Errorf("%s: %v", path, err)
+				errs = append(errs, fmt.Sprintf("%s: %v", file.path, err))
 			}
 		}
+	}
+	return checked, errs
+}
+
+func validateGoldenTrainActions(t *testing.T, tool string, validate func(int, json.RawMessage) error) int {
+	t.Helper()
+	checked, errs := scanGoldenTrainRecords(loadGoldenTrainRecords(t), tool, validate)
+	for _, errText := range errs {
+		t.Error(errText)
 	}
 	return checked
 }
@@ -712,10 +788,44 @@ func TestGoldenTrainStatusNormalized(t *testing.T) {
 }
 
 // TestGoldenTrainSegmentNormalized validates every recorded train.segment
-// response; later scenario units add those goldens and are scanned here.
+// response. Current goldens may not contain train.segment actions yet; later
+// scenario units add them and are scanned here. The scanner and validator are
+// exercised independently by TestGoldenTrainSegmentScannerValidatesRecords and
+// TestTrainGoldenValidationRejectsMalformed.
 func TestGoldenTrainSegmentNormalized(t *testing.T) {
 	t.Parallel()
-	validateGoldenTrainActions(t, "train.segment", validateTrainSegmentGolden)
+	checked := validateGoldenTrainActions(t, "train.segment", validateTrainSegmentGolden)
+	if checked == 0 {
+		t.Log("golden records currently contain no train.segment actions; scenario units adding them are scanned here")
+	}
+}
+
+// TestGoldenTrainSegmentScannerValidatesRecords checks the golden scan path
+// against synthetic records so train.segment validation is exercised before
+// scenario units add train.segment goldens.
+func TestGoldenTrainSegmentScannerValidatesRecords(t *testing.T) {
+	t.Parallel()
+	valid := validTrainSegmentGoldenMap()
+	invalid := validTrainSegmentGoldenMap()
+	invalid["state"] = "bogus"
+	records := []goldenTrainRecord{
+		{path: "synthetic-valid.json", rec: Record{Actions: []Action{
+			{Seq: 3, Kind: KindTrain, Name: "train.segment", OK: true, Result: mustGoldenRaw(valid)},
+		}}},
+		{path: "synthetic-invalid.json", rec: Record{Actions: []Action{
+			{Seq: 7, Kind: KindTrain, Name: "train.segment", OK: true, Result: mustGoldenRaw(invalid)},
+		}}},
+	}
+	checked, errs := scanGoldenTrainRecords(records, "train.segment", validateTrainSegmentGolden)
+	if checked != 2 {
+		t.Fatalf("scanned train.segment actions = %d, want 2", checked)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("scan errors = %v, want one invalid record error", errs)
+	}
+	if !strings.Contains(errs[0], "synthetic-invalid.json") || !strings.Contains(errs[0], "action 7") || !strings.Contains(errs[0], "state") {
+		t.Fatalf("scan error %q lacks file, action or field context", errs[0])
+	}
 }
 
 func validTrainStatusGoldenMap() map[string]any {
@@ -763,6 +873,7 @@ func validTrainSegmentGoldenMap() map[string]any {
 		"accepted_failure": false,
 		"failed":           false,
 		"landed_at":        "2020-01-01T00:00:03Z",
+		"failure":          nil,
 	}
 }
 
@@ -784,6 +895,34 @@ func TestTrainGoldenValidationRejectsMalformed(t *testing.T) {
 	if err := validateTrainSegmentGolden(7, mustGoldenRaw(validTrainSegmentGoldenMap())); err != nil {
 		t.Fatalf("valid train.segment rejected: %v", err)
 	}
+	voided := validTrainSegmentGoldenMap()
+	voided["state"] = "voided"
+	delete(voided, "landed_at")
+	voided["voided"] = map[string]any{
+		"reason":        "cancelled",
+		"reason_detail": "cancelled by requester",
+		"at":            "2020-01-01T00:00:04Z",
+	}
+	if err := validateTrainSegmentGolden(7, mustGoldenRaw(voided)); err != nil {
+		t.Fatalf("valid voided train.segment rejected: %v", err)
+	}
+	for _, kind := range []string{"segment", "urgent"} {
+		value := validTrainStatusGoldenMap()
+		value["segments"].([]any)[0].(map[string]any)["kind"] = kind
+		if err := validateTrainStatusGolden(7, mustGoldenRaw(value)); err != nil {
+			t.Fatalf("valid train.status kind %q rejected: %v", kind, err)
+		}
+	}
+	for _, blockedBy := range []string{
+		"failure_pending", "branch_protected", "breakage", "paused", "resources",
+		"predecessor_not_landed", "waiting_for_check", "none",
+	} {
+		value := validTrainStatusGoldenMap()
+		value["segments"].([]any)[0].(map[string]any)["blocked_by"] = blockedBy
+		if err := validateTrainStatusGolden(7, mustGoldenRaw(value)); err != nil {
+			t.Fatalf("valid train.status blocked_by %q rejected: %v", blockedBy, err)
+		}
+	}
 	statusCases := []struct {
 		name   string
 		field  string
@@ -797,6 +936,12 @@ func TestTrainGoldenValidationRejectsMalformed(t *testing.T) {
 		}},
 		{name: "invalid state", field: "state", mutate: func(m map[string]any) {
 			m["segments"].([]any)[0].(map[string]any)["state"] = "bogus"
+		}},
+		{name: "invalid kind", field: "kind", mutate: func(m map[string]any) {
+			m["segments"].([]any)[0].(map[string]any)["kind"] = "batch"
+		}},
+		{name: "invalid blocked_by", field: "blocked_by", mutate: func(m map[string]any) {
+			m["segments"].([]any)[0].(map[string]any)["blocked_by"] = "blocked"
 		}},
 		{name: "bad timestamp", field: "observed_at", mutate: func(m map[string]any) {
 			m["observed_at"] = "not-a-time"
@@ -853,10 +998,32 @@ func TestTrainGoldenValidationRejectsMalformed(t *testing.T) {
 		{name: "bad timestamp", field: "landed_at", mutate: func(m map[string]any) {
 			m["landed_at"] = "never"
 		}},
+		{name: "voided missing object", field: "voided", mutate: func(m map[string]any) {
+			m["state"] = "voided"
+			delete(m, "landed_at")
+		}},
+		{name: "voided null", field: "voided", mutate: func(m map[string]any) {
+			m["state"] = "voided"
+			delete(m, "landed_at")
+			m["voided"] = nil
+		}},
 		{name: "voided wrong type", field: "voided", mutate: func(m map[string]any) {
 			m["state"] = "voided"
 			delete(m, "landed_at")
 			m["voided"] = "timeout"
+		}},
+		{name: "voided missing reason", field: "reason", mutate: func(m map[string]any) {
+			m["state"] = "voided"
+			delete(m, "landed_at")
+			m["voided"] = map[string]any{"reason_detail": "detail", "at": "2020-01-01T00:00:04Z"}
+		}},
+		{name: "voided invalid reason", field: "reason", mutate: func(m map[string]any) {
+			m["state"] = "voided"
+			delete(m, "landed_at")
+			m["voided"] = map[string]any{"reason": "bogus", "reason_detail": "detail", "at": "2020-01-01T00:00:04Z"}
+		}},
+		{name: "missing failure", field: "failure", mutate: func(m map[string]any) {
+			delete(m, "failure")
 		}},
 		{name: "failure wrong type", field: "failure", mutate: func(m map[string]any) {
 			m["failure"] = "bad"
@@ -886,9 +1053,12 @@ func TestTrainGoldenValidationRejectsMalformed(t *testing.T) {
 	}
 }
 
-// TestNormalizePreservesTrainContractFields checks that normalization keeps
-// real blocked details, hosted resource counts, observation times and landing
-// times byte-for-byte instead of erasing or synthesizing them.
+// TestNormalizePreservesTrainContractFields checks that normalization does not
+// erase, zero or synthesize blocked details, hosted resource counts,
+// observation times, acceptance times or landing times. The existing record
+// time mapping still applies to timestamps: values already matching their
+// canonical positions stay byte-identical, while unaligned timestamps map to
+// canonical times in sorted order without collapsing distinct values.
 func TestNormalizePreservesTrainContractFields(t *testing.T) {
 	t.Parallel()
 	rawStatus := mustGoldenRaw(validTrainStatusGoldenMap())
@@ -938,5 +1108,45 @@ func TestNormalizePreservesTrainContractFields(t *testing.T) {
 	}
 	if landed := jsonStringValue(segmentResult["landed_at"]); landed != "2020-01-01T00:00:03Z" {
 		t.Errorf("landed_at = %q, want preserved", landed)
+	}
+
+	unalignedBase := time.Date(2031, 7, 8, 9, 10, 11, 0, time.UTC)
+	statusMap := validTrainStatusGoldenMap()
+	statusMap["observed_at"] = "2031-07-08T09:10:16Z"
+	statusMap["segments"].([]any)[0].(map[string]any)["accepted_at"] = "2031-07-08T09:10:13Z"
+	segmentMap := validTrainSegmentGoldenMap()
+	segmentMap["landed_at"] = "2031-07-08T09:10:21Z"
+	unalignedRec := Record{Actions: []Action{
+		{Seq: 0, Start: unalignedBase, End: unalignedBase.Add(20 * time.Second), Kind: KindTrain, Name: "train.status", Args: json.RawMessage(`{"target":"main"}`), Result: mustGoldenRaw(statusMap), OK: true},
+		{Seq: 1, Start: unalignedBase, End: unalignedBase.Add(20 * time.Second), Kind: KindTrain, Name: "train.segment", Args: json.RawMessage(`{"id":1}`), Result: mustGoldenRaw(segmentMap), OK: true},
+	}}
+	unaligned := normalizeRecord(unalignedRec, NormalizeInfo{})
+	if !sameNormalizedJSON(unaligned, normalizeRecord(unaligned, NormalizeInfo{})) {
+		t.Fatal("unaligned train contract record is not a normalization fixed point")
+	}
+	unalignedStatus, ok := decodeRawResultObject(unaligned.Actions[0].Result)
+	if !ok {
+		t.Fatalf("decoding normalized unaligned train.status: %s", unaligned.Actions[0].Result)
+	}
+	if observed := jsonStringValue(unalignedStatus["observed_at"]); observed != "2020-01-01T00:00:02Z" {
+		t.Errorf("unaligned observed_at = %q, want canonical mapped time", observed)
+	}
+	unalignedHosted := unalignedStatus["resources"].(map[string]any)["hosted"].(map[string]any)
+	if pending, _ := jsonIntValue(unalignedHosted["pending"]); pending != 2 {
+		t.Errorf("unaligned hosted pending = %v, want 2", unalignedHosted["pending"])
+	}
+	unalignedSegmentInStatus := unalignedStatus["segments"].([]any)[0].(map[string]any)
+	if detail := jsonStringValue(unalignedSegmentInStatus["blocked_detail"]); detail != "required checks pending" {
+		t.Errorf("unaligned blocked_detail = %q, want preserved", detail)
+	}
+	if accepted := jsonStringValue(unalignedSegmentInStatus["accepted_at"]); accepted != "2020-01-01T00:00:01Z" {
+		t.Errorf("unaligned accepted_at = %q, want canonical mapped time", accepted)
+	}
+	unalignedSegment, ok := decodeRawResultObject(unaligned.Actions[1].Result)
+	if !ok {
+		t.Fatalf("decoding normalized unaligned train.segment: %s", unaligned.Actions[1].Result)
+	}
+	if landed := jsonStringValue(unalignedSegment["landed_at"]); landed != "2020-01-01T00:00:03Z" {
+		t.Errorf("unaligned landed_at = %q, want canonical mapped time", landed)
 	}
 }

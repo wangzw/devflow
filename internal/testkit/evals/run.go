@@ -927,7 +927,6 @@ func canonicalizeVolatileRecords(rec *Record) {
 			}
 		}
 	}
-	canonicalizeCoarseNotifyTimes(rec, notifyPages)
 	canonicalizeNotifyPages(rec, notifyPages)
 }
 
@@ -1643,6 +1642,15 @@ func canonicalizeTrainReportTimings(a *Action) {
 					setZero(job, "median_seconds", "p90_seconds")
 				}
 			}
+			// The service orders jobs by median seconds descending and then by
+			// name ascending. Once medians are zeroed, re-sort by name so the
+			// recorded order does not depend on machine speed.
+			sort.SliceStable(jobs, func(i, j int) bool {
+				left, _ := jobs[i].(map[string]any)
+				right, _ := jobs[j].(map[string]any)
+				return jsonStringValue(left["name"]) < jsonStringValue(right["name"])
+			})
+			performance["jobs"] = jobs
 		}
 	}
 	var encoded json.RawMessage
@@ -1923,64 +1931,6 @@ func newCanonicalNotice(obj map[string]any) canonicalNotice {
 // same identity.
 func (n canonicalNotice) identity() string {
 	return strconv.FormatInt(n.old, 10) + "\x00" + n.at + "\x00" + n.key
-}
-
-// canonicalizeCoarseNotifyTimes anchors whole-second notification timestamps
-// observed by a sub-second action to that action's time. External sources
-// serialize timestamps at whole-second precision, so recording moment drift
-// would otherwise move them across action timestamps and change canonical
-// ordering. Already-canonical whole-second recordings stay untouched, and
-// malformed timestamps are left as recorded.
-func canonicalizeCoarseNotifyTimes(rec *Record, pages []canonicalPage) {
-	replacement := map[string]string{}
-	for _, ref := range pages {
-		if ref.index < 0 || ref.index >= len(rec.Actions) {
-			continue
-		}
-		anchor := rec.Actions[ref.index].End
-		if anchor.Nanosecond() == 0 {
-			anchor = rec.Actions[ref.index].Start
-		}
-		if anchor.IsZero() || anchor.Nanosecond() == 0 {
-			continue
-		}
-		anchored := anchor.UTC().Format(time.RFC3339Nano)
-		notifications, _ := ref.page["notifications"].([]any)
-		for _, item := range notifications {
-			obj, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			parsed, ok := parseTimeString(jsonStringValue(obj["at"]))
-			if !ok || parsed.Nanosecond() != 0 {
-				continue
-			}
-			key := parsed.UTC().Format(time.RFC3339Nano)
-			if _, exists := replacement[key]; !exists {
-				replacement[key] = anchored
-			}
-		}
-	}
-	if len(replacement) == 0 {
-		return
-	}
-	for _, ref := range pages {
-		notifications, _ := ref.page["notifications"].([]any)
-		for _, item := range notifications {
-			obj, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			parsed, ok := parseTimeString(jsonStringValue(obj["at"]))
-			if !ok {
-				continue
-			}
-			key := parsed.UTC().Format(time.RFC3339Nano)
-			if anchored, found := replacement[key]; found {
-				obj["at"] = anchored
-			}
-		}
-	}
 }
 
 func compareNoticeTimes(left, right string) int {

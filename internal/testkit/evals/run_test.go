@@ -2658,9 +2658,60 @@ func TestNormalizeRecordTrainReportTiming(t *testing.T) {
 	}
 }
 
+// TestNormalizeRecordTrainReportJobsSortedByName checks that zeroed report
+// jobs are re-sorted by name so reports recorded at different machine speeds,
+// where the service ordered jobs by median seconds, normalize identically.
+func TestNormalizeRecordTrainReportJobsSortedByName(t *testing.T) {
+	makeRec := func(firstMedian, secondMedian int) Record {
+		report := fmt.Sprintf(`{"target":"main","checks":{"runs":2,"passed":2,"failed":0,"median_run_seconds":1},"performance":{"histograms":[],"jobs":[{"name":"alpha","runs":2,"passed":2,"failed":0,"median_seconds":%d,"p90_seconds":%d},{"name":"beta","runs":3,"passed":2,"failed":1,"median_seconds":%d,"p90_seconds":%d}]}}`,
+			firstMedian, firstMedian+1, secondMedian, secondMedian+1)
+		return Record{Actions: []Action{{
+			Kind: KindTrain, Name: "train.report", Result: json.RawMessage(report), OK: true,
+		}}}
+	}
+	fast := assertNormalizeFixedPoint(t, makeRec(2, 1))
+	slow := assertNormalizeFixedPoint(t, makeRec(1, 2))
+	firstJSON, _ := json.Marshal(fast)
+	secondJSON, _ := json.Marshal(slow)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized report job order depends on record speed:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var report struct {
+		Performance struct {
+			Jobs []struct {
+				Name          string  `json:"name"`
+				Runs          int     `json:"runs"`
+				Passed        int     `json:"passed"`
+				Failed        int     `json:"failed"`
+				MedianSeconds float64 `json:"median_seconds"`
+				P90Seconds    float64 `json:"p90_seconds"`
+			} `json:"jobs"`
+		} `json:"performance"`
+	}
+	if err := json.Unmarshal(fast.Actions[0].Result, &report); err != nil {
+		t.Fatalf("decoding normalized jobs: %v", err)
+	}
+	if len(report.Performance.Jobs) != 2 {
+		t.Fatalf("normalized jobs = %+v, want 2 jobs", report.Performance.Jobs)
+	}
+	alpha, beta := report.Performance.Jobs[0], report.Performance.Jobs[1]
+	if alpha.Name != "alpha" || beta.Name != "beta" {
+		t.Fatalf("job order = [%s %s], want [alpha beta]", alpha.Name, beta.Name)
+	}
+	if alpha.Runs != 2 || alpha.Passed != 2 || alpha.Failed != 0 || beta.Runs != 3 || beta.Passed != 2 || beta.Failed != 1 {
+		t.Errorf("job fields changed: alpha=%+v beta=%+v", alpha, beta)
+	}
+	if alpha.MedianSeconds != 0 || alpha.P90Seconds != 0 || beta.MedianSeconds != 0 || beta.P90Seconds != 0 {
+		t.Errorf("job timings not zeroed: alpha=%+v beta=%+v", alpha, beta)
+	}
+}
+
 // TestNormalizeRecordPreservesTrainStatusAndSegmentFields checks that
-// normalization leaves train.status and train.segment contract fields
-// byte-identical, including real details, resource counts and timestamps.
+// normalization does not erase, zero or synthesize train.status and
+// train.segment contract fields. The existing record time mapping still
+// applies: timestamps already matching their canonical positions stay
+// byte-identical, while unaligned timestamps map to canonical times in sorted
+// order without collapsing distinct values.
 func TestNormalizeRecordPreservesTrainStatusAndSegmentFields(t *testing.T) {
 	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	marshal := func(value any) json.RawMessage {
@@ -2743,91 +2794,147 @@ func TestNormalizeRecordPreservesTrainStatusAndSegmentFields(t *testing.T) {
 	if landedAt := jsonStringValue(segment["landed_at"]); landedAt != "2020-01-01T00:00:03Z" {
 		t.Errorf("landed_at = %q, want preserved", landedAt)
 	}
+
+	unalignedBase := time.Date(2031, 7, 8, 9, 10, 11, 0, time.UTC)
+	unalignedStatusRaw := marshal(map[string]any{
+		"broken":      nil,
+		"next_base":   "base-ref",
+		"observed_at": "2031-07-08T09:10:16Z",
+		"paused":      false,
+		"resources": map[string]any{"hosted": map[string]any{
+			"available":           json.Number("3"),
+			"in_progress":         json.Number("1"),
+			"max_concurrent_jobs": json.Number("4"),
+			"pending":             json.Number("2"),
+		}},
+		"segments": []any{map[string]any{
+			"accepted_at":    "2031-07-08T09:10:13Z",
+			"base":           "base-ref",
+			"blocked_by":     "waiting_for_check",
+			"blocked_detail": "required checks pending",
+			"branch":         "train/main/demo",
+			"check_pr":       nil,
+			"failure":        nil,
+			"head":           "head-ref",
+			"kind":           "segment",
+			"requested_by":   "engineer-1",
+			"segment_id":     json.Number("7"),
+			"state":          "checking",
+			"tag":            "#1",
+		}},
+		"target":      "main",
+		"target_head": "head-ref",
+	})
+	unalignedSegmentRaw := marshal(map[string]any{
+		"accepted_at": "2031-07-08T09:10:13Z",
+		"base":        "base-ref",
+		"branch":      "train/main/demo",
+		"head":        "head-ref",
+		"landed_at":   "2031-07-08T09:10:21Z",
+		"segment_id":  json.Number("7"),
+		"state":       "landed",
+		"target":      "main",
+	})
+	unalignedRec := Record{Actions: []Action{
+		{Start: unalignedBase, End: unalignedBase.Add(20 * time.Second), Kind: KindTrain, Name: "train.status", Result: unalignedStatusRaw, OK: true},
+		{Start: unalignedBase, End: unalignedBase.Add(20 * time.Second), Kind: KindTrain, Name: "train.segment", Result: unalignedSegmentRaw, OK: true},
+	}}
+	unaligned := assertNormalizeFixedPoint(t, unalignedRec)
+	unalignedStatus, ok := decodeRawResultObject(unaligned.Actions[0].Result)
+	if !ok {
+		t.Fatalf("decoding normalized unaligned train.status: %s", unaligned.Actions[0].Result)
+	}
+	if observed := jsonStringValue(unalignedStatus["observed_at"]); observed != "2020-01-01T00:00:02Z" {
+		t.Errorf("unaligned observed_at = %q, want canonical mapped time", observed)
+	}
+	unalignedHosted := unalignedStatus["resources"].(map[string]any)["hosted"].(map[string]any)
+	if pending, _ := jsonIntValue(unalignedHosted["pending"]); pending != 2 {
+		t.Errorf("unaligned hosted pending = %v, want 2", unalignedHosted["pending"])
+	}
+	unalignedSegments := unalignedStatus["segments"].([]any)
+	if detail := jsonStringValue(unalignedSegments[0].(map[string]any)["blocked_detail"]); detail != "required checks pending" {
+		t.Errorf("unaligned blocked_detail = %q, want preserved", detail)
+	}
+	if accepted := jsonStringValue(unalignedSegments[0].(map[string]any)["accepted_at"]); accepted != "2020-01-01T00:00:01Z" {
+		t.Errorf("unaligned accepted_at = %q, want canonical mapped time", accepted)
+	}
+	unalignedSegment, ok := decodeRawResultObject(unaligned.Actions[1].Result)
+	if !ok {
+		t.Fatalf("decoding normalized unaligned train.segment: %s", unaligned.Actions[1].Result)
+	}
+	if landedAt := jsonStringValue(unalignedSegment["landed_at"]); landedAt != "2020-01-01T00:00:03Z" {
+		t.Errorf("unaligned landed_at = %q, want canonical mapped time", landedAt)
+	}
 }
 
-// TestNormalizeCoarseNotifyTimeAnchored checks that whole-second notification
-// timestamps observed by sub-second actions are anchored to the action time so
-// recording moment drift normalizes identically, while already-canonical
-// timestamps, nanosecond timestamps and malformed timestamps stay untouched.
-func TestNormalizeCoarseNotifyTimeAnchored(t *testing.T) {
-	t.Run("stable across recording moments", func(t *testing.T) {
-		page := `{"last":1,"wake":false,"notifications":[{"number":1,"at":"2026-12-24T18:42:01Z","event":"target-ci-failed","project":"acme/demo","text":"failure","recipients":["engineer-1"]}]}`
-		makeRec := func(start time.Time) Record {
-			return Record{Actions: []Action{{
-				Start:  start,
-				End:    start.Add(200 * time.Millisecond),
-				Kind:   KindTool,
-				Name:   "notify.events",
-				Result: json.RawMessage(strconv.Quote(page)),
-				OK:     true,
-			}}}
+// TestNormalizeRecordNotifyWholeSecondTimesPreserved checks that distinct
+// whole-second notification timestamps and same-content duplicates on
+// multi-notification pages remain distinct with sub-second action boundaries,
+// without anchoring them to an action time, and that normalization is
+// idempotent.
+func TestNormalizeRecordNotifyWholeSecondTimesPreserved(t *testing.T) {
+	base := time.Date(2026, 12, 24, 18, 42, 0, 0, time.UTC)
+	at := func(offset time.Duration) string { return base.Add(offset).UTC().Format(time.RFC3339Nano) }
+	notice := func(number int64, offset time.Duration, event, text string) string {
+		return fmt.Sprintf(`{"number":%d,"at":%q,"event":%q,"project":"acme/demo","text":%q,"recipients":["engineer-1"]}`, number, at(offset), event, text)
+	}
+	page1 := `{"last":12,"wake":false,"notifications":[` + strings.Join([]string{
+		notice(10, time.Second, "dependency-met", "Unit 2 start is met"),
+		notice(11, 2*time.Second, "dependency-met", "Unit 2 start is met"),
+		notice(12, 1500*time.Millisecond, "dependency-met", "Unit 2 start is met"),
+		notice(11, 3*time.Second, "dependency-met", "Unit 2 start is met"),
+	}, ",") + `]}`
+	page2 := `{"last":13,"wake":false,"notifications":[` + strings.Join([]string{
+		notice(12, 1500*time.Millisecond, "dependency-met", "Unit 2 start is met"),
+		notice(13, 2*time.Second, "unit-started", "Unit 2 started"),
+	}, ",") + `]}`
+	rec := Record{Actions: []Action{
+		{
+			Start: base.Add(100 * time.Millisecond), End: base.Add(900 * time.Millisecond),
+			Kind: KindTool, Name: "notify.events", Result: json.RawMessage(strconv.Quote(page1)), OK: true,
+		},
+		{
+			Start: base.Add(1100 * time.Millisecond), End: base.Add(1900 * time.Millisecond),
+			Kind: KindTool, Name: "notify.events", Args: json.RawMessage(`{"after":12}`),
+			Result: json.RawMessage(strconv.Quote(page2)), OK: true,
+		},
+	}}
+	got := assertNormalizeFixedPoint(t, rec)
+	first := decodeNormalizedNotifyPage(t, got.Actions[0])
+	if !slices.Equal(normalizedNotifyNumbers(first), []int64{1, 2, 3, 4}) || first.Last == nil || *first.Last != 4 {
+		t.Fatalf("first page = %+v, want numbers [1 2 3 4] and last 4", first)
+	}
+	second := decodeNormalizedNotifyPage(t, got.Actions[1])
+	if !slices.Equal(normalizedNotifyNumbers(second), []int64{4, 5}) || second.Last == nil || *second.Last != 5 {
+		t.Fatalf("second page = %+v, want numbers [4 5] and last 5", second)
+	}
+	distinctTimes := map[string]bool{}
+	for _, item := range first.Notifications {
+		if item.Event != "dependency-met" || item.Text != "Unit 2 start is met" {
+			t.Errorf("same-content notification changed: %+v", item)
 		}
-		early := makeRec(time.Date(2026, 12, 24, 18, 42, 0, 900_000_000, time.UTC))
-		late := makeRec(time.Date(2026, 12, 24, 18, 42, 2, 100_000_000, time.UTC))
-		gotEarly := assertNormalizeFixedPoint(t, early)
-		gotLate := assertNormalizeFixedPoint(t, late)
-		firstJSON, _ := json.Marshal(gotEarly)
-		secondJSON, _ := json.Marshal(gotLate)
-		if !bytes.Equal(firstJSON, secondJSON) {
-			t.Fatalf("recording moment drift was not normalized:\n%s\n%s", firstJSON, secondJSON)
+		distinctTimes[item.At] = true
+	}
+	if len(distinctTimes) != 4 {
+		t.Errorf("same-content whole-second notifications collapsed timestamps: %+v", first.Notifications)
+	}
+	// Whole-second 1s maps after the two action boundaries, while 1.5s, 2s
+	// and 3s map to later distinct canonical seconds.
+	wantAt := []string{"2020-01-01T00:00:02Z", "2020-01-01T00:00:06Z", "2020-01-01T00:00:07Z", "2020-01-01T00:00:04Z"}
+	for i, want := range wantAt {
+		if got := first.Notifications[i].At; got != want {
+			t.Errorf("notification %d at = %q, want %q", i, got, want)
 		}
-		normalized := decodeNormalizedNotifyPage(t, gotEarly.Actions[0])
-		if len(normalized.Notifications) != 1 {
-			t.Fatalf("normalized notifications = %+v", normalized.Notifications)
-		}
-		want := gotEarly.Actions[0].End.UTC().Format(time.RFC3339Nano)
-		if normalized.Notifications[0].At != want {
-			t.Errorf("notification at = %q, want action end anchor %q", normalized.Notifications[0].At, want)
-		}
-	})
-
-	t.Run("leaves nanosecond and malformed timestamps", func(t *testing.T) {
-		base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		raw := `{"notifications":[{"number":1,"at":"2026-12-24T18:42:01Z","event":"target-ci-failed","text":"failure"},{"number":2,"at":"2026-12-24T18:42:01.123456789Z","event":"unit-ended","text":"ended"}]}`
-		rec := Record{Actions: []Action{{
-			Start: base, End: base.Add(1500 * time.Millisecond), Kind: KindTool, Name: "notify.events",
-			Result: json.RawMessage(strconv.Quote(raw)), OK: true,
-		}}}
-		got := assertNormalizeFixedPoint(t, rec)
-		page := decodeNormalizedNotifyPage(t, got.Actions[0])
-		want := got.Actions[0].End.UTC().Format(time.RFC3339Nano)
-		if page.Notifications[0].At != want {
-			t.Errorf("coarse notification at = %q, want action end anchor %q", page.Notifications[0].At, want)
-		}
-		if page.Notifications[1].At == want || page.Notifications[1].At == page.Notifications[0].At {
-			t.Errorf("nanosecond notification at %q was collapsed onto the coarse timestamp", page.Notifications[1].At)
-		}
-		if _, ok := parseTimeString(page.Notifications[1].At); !ok {
-			t.Errorf("nanosecond notification at %q is not a valid time", page.Notifications[1].At)
-		}
-
-		bad := Record{Actions: []Action{{
-			Start: base, End: base.Add(1500 * time.Millisecond), Kind: KindTool, Name: "notify.events",
-			Result: json.RawMessage(strconv.Quote(`{"notifications":[{"number":1,"at":"not-a-time","event":"target-ci-failed","text":"failure"}]}`)), OK: true,
-		}}}
-		gotBad := normalizeRecord(bad, NormalizeInfo{})
-		badPage := decodeNormalizedNotifyPage(t, gotBad.Actions[0])
-		if badPage.Notifications[0].At != "not-a-time" {
-			t.Errorf("malformed notification at = %q, want unchanged", badPage.Notifications[0].At)
-		}
-	})
-
-	t.Run("keeps canonical whole-second actions", func(t *testing.T) {
-		base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		rec := Record{Actions: []Action{{
-			Start: base, End: base, Kind: KindTool, Name: "notify.events",
-			Result: json.RawMessage(strconv.Quote(`{"notifications":[{"number":1,"at":"2020-01-01T00:00:05Z","event":"unit-ended","text":"ended"}]}`)), OK: true,
-		}}}
-		got := assertNormalizeFixedPoint(t, rec)
-		page := decodeNormalizedNotifyPage(t, got.Actions[0])
-		wantEnd := got.Actions[0].End.UTC().Format(time.RFC3339Nano)
-		if page.Notifications[0].At == wantEnd {
-			t.Errorf("canonical whole-second notification at %q was anchored to action end", page.Notifications[0].At)
-		}
-		if want := "2020-01-01T00:00:01Z"; page.Notifications[0].At != want {
-			t.Errorf("canonical notification at = %q, want %q", page.Notifications[0].At, want)
-		}
-	})
+	}
+	if got := second.Notifications[0].At; got != first.Notifications[3].At {
+		t.Errorf("repeated notification at = %q, want same time as first page %q", got, first.Notifications[3].At)
+	}
+	if got := second.Notifications[1].At; got != first.Notifications[1].At {
+		t.Errorf("new notification at 2s = %q, want same timestamp as existing content %q", got, first.Notifications[1].At)
+	}
+	if after, ok := decodeNormalizedNotifyAfter(t, got.Actions[1].Args); !ok || after != 4 {
+		t.Errorf("after = %d (present %v), want 4", after, ok)
+	}
 }
 
 // TestNormalizeRecordBackgroundAgentEnd checks that background agent end times
