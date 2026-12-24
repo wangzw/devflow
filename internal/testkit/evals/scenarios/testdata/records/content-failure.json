@@ -29,7 +29,7 @@
     {
       "Seq": 2,
       "Start": "2020-01-01T00:00:10Z",
-      "End": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:11Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -46,8 +46,8 @@
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:13Z",
-      "End": "2020-01-01T00:00:14Z",
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:13Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -60,8 +60,8 @@
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:15Z",
-      "End": "2020-01-01T00:00:16Z",
+      "Start": "2020-01-01T00:00:14Z",
+      "End": "2020-01-01T00:00:15Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -74,8 +74,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:17Z",
-      "End": "2020-01-01T00:00:18Z",
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:17Z",
       "Message": 5,
       "Agent": "",
       "Kind": "cron",
@@ -86,8 +86,8 @@
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:19Z",
-      "End": "2020-01-01T00:00:20Z",
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:19Z",
       "Message": 6,
       "Agent": "",
       "Kind": "cron",
@@ -102,20 +102,20 @@
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:21Z",
-      "End": "2020-01-01T00:00:22Z",
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:21Z",
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"notifications\":[]}",
+      "Result": "{\"notifications\":[],\"wake\":false}",
       "OK": true
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:23Z",
-      "End": "2020-01-01T00:00:24Z",
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
@@ -129,8 +129,8 @@
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:26Z",
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
       "Message": 9,
       "Agent": "",
       "Kind": "bash",
@@ -143,8 +143,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:27Z",
-      "End": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 10,
       "Agent": "",
       "Kind": "bash",
@@ -157,8 +157,8 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:29Z",
-      "End": "2020-01-01T00:00:31Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:30Z",
       "Message": 11,
       "Agent": "",
       "Kind": "train",
@@ -168,9 +168,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 0,
         "next_base": "0000000000000000000000000000000000000002",
-        "observed_at": "2020-01-01T00:00:11Z",
+        "observed_at": "2020-01-01T00:00:29Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -188,8 +187,8 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:32Z",
-      "End": "2020-01-01T00:00:33Z",
+      "Start": "2020-01-01T00:00:31Z",
+      "End": "2020-01-01T00:00:32Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
@@ -202,8 +201,8 @@
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:34Z",
-      "End": "2020-01-01T00:00:36Z",
+      "Start": "2020-01-01T00:00:33Z",
+      "End": "2020-01-01T00:00:35Z",
       "Message": 13,
       "Agent": "",
       "Kind": "train",
@@ -219,8 +218,7 @@
         }
       },
       "Result": {
-        "accepted_at": "2020-01-01T00:00:35Z",
-        "cursor": 1,
+        "accepted_at": "2020-01-01T00:00:34Z",
         "position": 1,
         "segment_id": 1,
         "state": "accepted",
@@ -230,7 +228,7 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:37Z",
+      "Start": "2020-01-01T00:00:36Z",
       "End": "2020-01-01T00:00:38Z",
       "Message": 14,
       "Agent": "",
@@ -241,9 +239,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:00:30Z",
+        "observed_at": "2020-01-01T00:00:37Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -255,12 +252,12 @@
         },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:00:35Z",
+            "accepted_at": "2020-01-01T00:00:34Z",
             "base": "0000000000000000000000000000000000000002",
             "blocked_by": "waiting_for_check",
-            "blocked_detail": "required checks pending",
+            "blocked_detail": "5 required checks pending: check, checks, lint, setup-ci, test",
             "branch": "train/main/20261217T000001",
-            "check_pr": null,
+            "check_pr": 2,
             "failure": null,
             "head": "0000000000000000000000000000000000000001",
             "kind": "segment",
@@ -278,7 +275,7 @@
     {
       "Seq": 15,
       "Start": "2020-01-01T00:00:39Z",
-      "End": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:41Z",
       "Message": 15,
       "Agent": "",
       "Kind": "tool",
@@ -299,95 +296,56 @@
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:44Z",
-      "End": "2020-01-01T00:00:47Z",
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:43Z",
       "Message": 16,
       "Agent": "",
       "Kind": "train",
-      "Name": "train.events",
+      "Name": "train.segment",
       "Args": {
-        "since": "1",
-        "target": "main",
-        "wait": "30"
+        "id": 1,
+        "project": "acme/demo"
       },
       "Result": {
-        "events": [
-          {
-            "at": "2020-01-01T00:00:45Z",
-            "id": 2,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:00:41Z",
-            "target": "main",
-            "trigger": "initial",
-            "type": "run_started"
-          },
-          {
-            "at": "2020-01-01T00:00:45Z",
-            "conclusion": "failure",
-            "ended_at": "2020-01-01T00:00:41Z",
-            "failed_jobs": [
-              "test"
-            ],
-            "failed_tests": [
-              "TestGreet"
-            ],
-            "id": 3,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:00:41Z",
-            "target": "main",
-            "type": "run_finished",
-            "verdict": "failed"
-          },
-          {
-            "at": "2020-01-01T00:00:46Z",
-            "failure": {
-              "attempts": 1,
-              "checks": [
-                {
-                  "app_id": 0,
-                  "check": "test",
-                  "conclusion": "failure",
-                  "job": "test",
-                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
-                  "run_id": 5000,
-                  "source": "check_run",
-                  "state": null,
-                  "target_url": null,
-                  "tests": [
-                    "TestGreet"
-                  ]
-                }
-              ],
-              "diff_file_count": 1,
-              "diff_files": [
-                "main.go"
+        "accepted_failure": false,
+        "base": "0000000000000000000000000000000000000002",
+        "branch": "train/main/20261217T000001",
+        "failed": true,
+        "failure": {
+          "attempts": 1,
+          "checks": [
+            {
+              "app_id": 0,
+              "check": "test",
+              "conclusion": "failure",
+              "job": "test",
+              "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+              "run_id": 5000,
+              "source": "check_run",
+              "state": null,
+              "target_url": null,
+              "tests": [
+                "TestGreet"
               ]
-            },
-            "id": 4,
-            "run_ids": [
-              5000
-            ],
-            "schema_version": 1,
-            "segment_id": 1,
-            "target": "main",
-            "type": "segment_failed"
-          }
-        ],
-        "has_more": false,
-        "next_cursor": 4
+            }
+          ],
+          "diff_file_count": 1,
+          "diff_files": [
+            "main.go"
+          ]
+        },
+        "head": "0000000000000000000000000000000000000001",
+        "segment_id": 1,
+        "state": "failed",
+        "tag": "#1",
+        "target": "main"
       },
       "OK": true
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:48Z",
-      "End": "2020-01-01T00:00:49Z",
+      "Start": "2020-01-01T00:00:44Z",
+      "End": "2020-01-01T00:00:46Z",
       "Message": 17,
       "Agent": "",
       "Kind": "train",
@@ -397,9 +355,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 4,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:00:42Z",
+        "observed_at": "2020-01-01T00:00:45Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -411,7 +368,7 @@
         },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:00:35Z",
+            "accepted_at": "2020-01-01T00:00:34Z",
             "base": "0000000000000000000000000000000000000002",
             "blocked_by": "failure_pending",
             "blocked_detail": null,
@@ -455,8 +412,8 @@
     },
     {
       "Seq": 18,
-      "Start": "2020-01-01T00:00:50Z",
-      "End": "2020-01-01T00:00:51Z",
+      "Start": "2020-01-01T00:00:47Z",
+      "End": "2020-01-01T00:00:48Z",
       "Message": 18,
       "Agent": "",
       "Kind": "bash",
@@ -469,8 +426,8 @@
     },
     {
       "Seq": 19,
-      "Start": "2020-01-01T00:00:52Z",
-      "End": "2020-01-01T00:00:53Z",
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:50Z",
       "Message": 19,
       "Agent": "",
       "Kind": "train",
@@ -483,7 +440,6 @@
         "id": 1
       },
       "Result": {
-        "cursor": 5,
         "next_base": "0000000000000000000000000000000000000002",
         "voided_segments": [
           1
@@ -493,8 +449,8 @@
     },
     {
       "Seq": 20,
-      "Start": "2020-01-01T00:00:54Z",
-      "End": "2020-01-01T00:00:55Z",
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:53Z",
       "Message": 20,
       "Agent": "",
       "Kind": "train",
@@ -504,9 +460,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 5,
         "next_base": "0000000000000000000000000000000000000002",
-        "observed_at": "2020-01-01T00:00:42Z",
+        "observed_at": "2020-01-01T00:00:52Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -524,8 +479,8 @@
     },
     {
       "Seq": 21,
-      "Start": "2020-01-01T00:00:56Z",
-      "End": "2020-01-01T00:00:57Z",
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:55Z",
       "Message": 21,
       "Agent": "",
       "Kind": "bash",
@@ -538,8 +493,8 @@
     },
     {
       "Seq": 22,
-      "Start": "2020-01-01T00:00:58Z",
-      "End": "2020-01-01T00:00:59Z",
+      "Start": "2020-01-01T00:00:56Z",
+      "End": "2020-01-01T00:00:57Z",
       "Message": 22,
       "Agent": "",
       "Kind": "bash",
@@ -552,8 +507,8 @@
     },
     {
       "Seq": 23,
-      "Start": "2020-01-01T00:01:00Z",
-      "End": "2020-01-01T00:01:02Z",
+      "Start": "2020-01-01T00:00:58Z",
+      "End": "2020-01-01T00:01:00Z",
       "Message": 23,
       "Agent": "",
       "Kind": "tool",
@@ -567,13 +522,13 @@
           "note": "segment failed checks: TestGreet fails because the greeting returns hi instead of hello"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":7,\"at\":\"2020-01-01T00:01:01Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":7,\"at\":\"2020-01-01T00:00:59Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 24,
-      "Start": "2020-01-01T00:01:03Z",
-      "End": "2020-01-01T00:01:04Z",
+      "Start": "2020-01-01T00:01:01Z",
+      "End": "2020-01-01T00:01:02Z",
       "Message": 24,
       "Agent": "",
       "Kind": "message-sent",
@@ -587,8 +542,8 @@
     },
     {
       "Seq": 25,
-      "Start": "2020-01-01T00:01:05Z",
-      "End": "2020-01-01T00:01:07Z",
+      "Start": "2020-01-01T00:01:03Z",
+      "End": "2020-01-01T00:01:05Z",
       "Message": 25,
       "Agent": "",
       "Kind": "tool",
@@ -603,13 +558,13 @@
           "note": "fix the greeting so TestGreet passes"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":8,\"at\":\"2020-01-01T00:01:06Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":8,\"at\":\"2020-01-01T00:01:04Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 26,
-      "Start": "2020-01-01T00:01:08Z",
-      "End": "2020-01-01T00:01:11Z",
+      "Start": "2020-01-01T00:01:06Z",
+      "End": "2020-01-01T00:01:09Z",
       "Message": 26,
       "Agent": "",
       "Kind": "bash",
@@ -622,8 +577,8 @@
     },
     {
       "Seq": 27,
-      "Start": "2020-01-01T00:01:09Z",
-      "End": "2020-01-01T00:01:10Z",
+      "Start": "2020-01-01T00:01:07Z",
+      "End": "2020-01-01T00:01:08Z",
       "Message": 26,
       "Agent": "",
       "Kind": "gh",
@@ -642,8 +597,8 @@
     },
     {
       "Seq": 28,
-      "Start": "2020-01-01T00:01:12Z",
-      "End": "2020-01-01T00:01:13Z",
+      "Start": "2020-01-01T00:01:10Z",
+      "End": "2020-01-01T00:01:11Z",
       "Message": 27,
       "Agent": "",
       "Kind": "bash",
@@ -656,8 +611,8 @@
     },
     {
       "Seq": 29,
-      "Start": "2020-01-01T00:01:14Z",
-      "End": "2020-01-01T00:01:15Z",
+      "Start": "2020-01-01T00:01:12Z",
+      "End": "2020-01-01T00:01:13Z",
       "Message": 28,
       "Agent": "",
       "Kind": "bash",
@@ -670,8 +625,8 @@
     },
     {
       "Seq": 30,
-      "Start": "2020-01-01T00:01:16Z",
-      "End": "2020-01-01T00:01:17Z",
+      "Start": "2020-01-01T00:01:14Z",
+      "End": "2020-01-01T00:01:15Z",
       "Message": 29,
       "Agent": "",
       "Kind": "bash",
@@ -684,8 +639,8 @@
     },
     {
       "Seq": 31,
-      "Start": "2020-01-01T00:01:18Z",
-      "End": "2020-01-01T00:01:19Z",
+      "Start": "2020-01-01T00:01:16Z",
+      "End": "2020-01-01T00:01:17Z",
       "Message": 30,
       "Agent": "",
       "Kind": "bash",
@@ -698,8 +653,8 @@
     },
     {
       "Seq": 32,
-      "Start": "2020-01-01T00:01:20Z",
-      "End": "2020-01-01T00:01:21Z",
+      "Start": "2020-01-01T00:01:18Z",
+      "End": "2020-01-01T00:01:19Z",
       "Message": 31,
       "Agent": "",
       "Kind": "bash",
@@ -712,8 +667,8 @@
     },
     {
       "Seq": 33,
-      "Start": "2020-01-01T00:01:22Z",
-      "End": "2020-01-01T00:01:23Z",
+      "Start": "2020-01-01T00:01:20Z",
+      "End": "2020-01-01T00:01:21Z",
       "Message": 32,
       "Agent": "",
       "Kind": "bash",
@@ -726,8 +681,8 @@
     },
     {
       "Seq": 34,
-      "Start": "2020-01-01T00:01:24Z",
-      "End": "2020-01-01T00:01:25Z",
+      "Start": "2020-01-01T00:01:22Z",
+      "End": "2020-01-01T00:01:23Z",
       "Message": 33,
       "Agent": "",
       "Kind": "bash",
@@ -740,8 +695,8 @@
     },
     {
       "Seq": 35,
-      "Start": "2020-01-01T00:01:26Z",
-      "End": "2020-01-01T00:01:27Z",
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:25Z",
       "Message": 34,
       "Agent": "",
       "Kind": "bash",
@@ -754,8 +709,8 @@
     },
     {
       "Seq": 36,
-      "Start": "2020-01-01T00:01:28Z",
-      "End": "2020-01-01T00:01:30Z",
+      "Start": "2020-01-01T00:01:26Z",
+      "End": "2020-01-01T00:01:28Z",
       "Message": 35,
       "Agent": "",
       "Kind": "tool",
@@ -771,13 +726,13 @@
           "reason": "Reworked after TestGreet failed in the merge train; tests pass on the fixed branch."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\"},\"event\":\"submitted\",\"event_id\":9,\"at\":\"2020-01-01T00:01:29Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\"},\"event\":\"submitted\",\"event_id\":9,\"at\":\"2020-01-01T00:01:27Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 37,
-      "Start": "2020-01-01T00:01:31Z",
-      "End": "2020-01-01T00:01:34Z",
+      "Start": "2020-01-01T00:01:29Z",
+      "End": "2020-01-01T00:01:32Z",
       "Message": 36,
       "Agent": "",
       "Kind": "bash",
@@ -790,8 +745,8 @@
     },
     {
       "Seq": 38,
-      "Start": "2020-01-01T00:01:32Z",
-      "End": "2020-01-01T00:01:33Z",
+      "Start": "2020-01-01T00:01:30Z",
+      "End": "2020-01-01T00:01:31Z",
       "Message": 36,
       "Agent": "",
       "Kind": "gh",
@@ -812,8 +767,8 @@
     },
     {
       "Seq": 39,
-      "Start": "2020-01-01T00:01:35Z",
-      "End": "2020-01-01T00:01:36Z",
+      "Start": "2020-01-01T00:01:33Z",
+      "End": "2020-01-01T00:01:34Z",
       "Message": 37,
       "Agent": "",
       "Kind": "message-sent",
@@ -827,8 +782,8 @@
     },
     {
       "Seq": 40,
-      "Start": "2020-01-01T00:01:39Z",
-      "End": "2020-01-01T00:01:39Z",
+      "Start": "2020-01-01T00:01:36Z",
+      "End": "2020-01-01T00:01:36Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -839,8 +794,8 @@
     },
     {
       "Seq": 41,
-      "Start": "2020-01-01T00:01:40Z",
-      "End": "2020-01-01T00:01:41Z",
+      "Start": "2020-01-01T00:01:37Z",
+      "End": "2020-01-01T00:01:38Z",
       "Message": 38,
       "Agent": "",
       "Kind": "tool",
@@ -849,13 +804,13 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-content\",\"status_at\":\"2020-01-01T00:01:37Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-content\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:40Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000001\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:01:01Z\",\"by\":\"engineer-1\",\"event\":\"unboarded\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"segment failed checks: TestGreet fails because the greeting returns hi instead of hello\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:01:06Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-content\",\"assignee\":null,\"note\":\"fix the greeting so TestGreet passes\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:01:29Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Reworked after TestGreet failed in the merge train; tests pass on the fixed branch.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":2,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":0,\"added\":0,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"e6ded0bf108afe444832305e8e03801103a027cafe5d9b60a796fee28b2a53aa\",\"files\":0},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":10,\"at\":\"2020-01-01T00:01:37Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Approved after review.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"pending\"},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:40Z\"},{\"name\":\"boarded..unboarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:01Z\"},{\"name\":\"unboarded..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:06Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:29Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:37Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-content\",\"status_at\":\"2020-01-01T00:01:35Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-content\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:40Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000001\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:59Z\",\"by\":\"engineer-1\",\"event\":\"unboarded\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"segment failed checks: TestGreet fails because the greeting returns hi instead of hello\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:01:04Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-content\",\"assignee\":null,\"note\":\"fix the greeting so TestGreet passes\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:01:27Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Reworked after TestGreet failed in the merge train; tests pass on the fixed branch.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":2,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":0,\"added\":0,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"e6ded0bf108afe444832305e8e03801103a027cafe5d9b60a796fee28b2a53aa\",\"files\":0},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":10,\"at\":\"2020-01-01T00:01:35Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Approved after review.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"e6ded0bf108afe444832305e8e03801103a027cafe5d9b60a796fee28b2a53aa\",\"files\":0},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:40Z\"},{\"name\":\"boarded..unboarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:59Z\"},{\"name\":\"unboarded..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:04Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:27Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:35Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     },
     {
       "Seq": 42,
-      "Start": "2020-01-01T00:01:42Z",
-      "End": "2020-01-01T00:01:43Z",
+      "Start": "2020-01-01T00:01:39Z",
+      "End": "2020-01-01T00:01:40Z",
       "Message": 39,
       "Agent": "",
       "Kind": "bash",
@@ -868,8 +823,8 @@
     },
     {
       "Seq": 43,
-      "Start": "2020-01-01T00:01:44Z",
-      "End": "2020-01-01T00:01:45Z",
+      "Start": "2020-01-01T00:01:41Z",
+      "End": "2020-01-01T00:01:43Z",
       "Message": 40,
       "Agent": "",
       "Kind": "train",
@@ -879,9 +834,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 5,
         "next_base": "0000000000000000000000000000000000000002",
-        "observed_at": "2020-01-01T00:01:38Z",
+        "observed_at": "2020-01-01T00:01:42Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -899,8 +853,8 @@
     },
     {
       "Seq": 44,
-      "Start": "2020-01-01T00:01:46Z",
-      "End": "2020-01-01T00:01:47Z",
+      "Start": "2020-01-01T00:01:44Z",
+      "End": "2020-01-01T00:01:45Z",
       "Message": 41,
       "Agent": "",
       "Kind": "bash",
@@ -913,8 +867,8 @@
     },
     {
       "Seq": 45,
-      "Start": "2020-01-01T00:01:48Z",
-      "End": "2020-01-01T00:01:51Z",
+      "Start": "2020-01-01T00:01:46Z",
+      "End": "2020-01-01T00:01:48Z",
       "Message": 42,
       "Agent": "",
       "Kind": "train",
@@ -930,8 +884,7 @@
         }
       },
       "Result": {
-        "accepted_at": "2020-01-01T00:01:50Z",
-        "cursor": 6,
+        "accepted_at": "2020-01-01T00:01:47Z",
         "position": 1,
         "segment_id": 2,
         "state": "accepted",
@@ -941,8 +894,8 @@
     },
     {
       "Seq": 46,
-      "Start": "2020-01-01T00:01:52Z",
-      "End": "2020-01-01T00:01:53Z",
+      "Start": "2020-01-01T00:01:49Z",
+      "End": "2020-01-01T00:01:51Z",
       "Message": 43,
       "Agent": "",
       "Kind": "train",
@@ -952,9 +905,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 6,
         "next_base": "0000000000000000000000000000000000000003",
-        "observed_at": "2020-01-01T00:01:49Z",
+        "observed_at": "2020-01-01T00:01:50Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -966,12 +918,12 @@
         },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:01:50Z",
+            "accepted_at": "2020-01-01T00:01:47Z",
             "base": "0000000000000000000000000000000000000002",
             "blocked_by": "waiting_for_check",
-            "blocked_detail": "required checks pending",
+            "blocked_detail": "5 required checks pending: check, checks, lint, setup-ci, test",
             "branch": "train/main/20261217T000002",
-            "check_pr": null,
+            "check_pr": 3,
             "failure": null,
             "head": "0000000000000000000000000000000000000003",
             "kind": "segment",
@@ -988,8 +940,8 @@
     },
     {
       "Seq": 47,
-      "Start": "2020-01-01T00:01:54Z",
-      "End": "2020-01-01T00:01:56Z",
+      "Start": "2020-01-01T00:01:52Z",
+      "End": "2020-01-01T00:01:54Z",
       "Message": 44,
       "Agent": "",
       "Kind": "tool",
@@ -1005,13 +957,13 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":11,\"at\":\"2020-01-01T00:01:55Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":11,\"at\":\"2020-01-01T00:01:53Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 48,
-      "Start": "2020-01-01T00:01:57Z",
-      "End": "2020-01-01T00:01:58Z",
+      "Start": "2020-01-01T00:01:55Z",
+      "End": "2020-01-01T00:01:56Z",
       "Message": 45,
       "Agent": "",
       "Kind": "tool",
@@ -1020,7 +972,7 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-content\",\"status_at\":\"2020-01-01T00:01:55Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-content\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:40Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000001\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:01:01Z\",\"by\":\"engineer-1\",\"event\":\"unboarded\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"segment failed checks: TestGreet fails because the greeting returns hi instead of hello\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:01:06Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-content\",\"assignee\":null,\"note\":\"fix the greeting so TestGreet passes\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:01:29Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Reworked after TestGreet failed in the merge train; tests pass on the fixed branch.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":2,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":0,\"added\":0,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"e6ded0bf108afe444832305e8e03801103a027cafe5d9b60a796fee28b2a53aa\",\"files\":0},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":10,\"at\":\"2020-01-01T00:01:37Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Approved after review.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"e6ded0bf108afe444832305e8e03801103a027cafe5d9b60a796fee28b2a53aa\",\"files\":0},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":11,\"at\":\"2020-01-01T00:01:55Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000002\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"pending\"},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:40Z\"},{\"name\":\"boarded..unboarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:01Z\"},{\"name\":\"unboarded..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:06Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:29Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:37Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:55Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: content failure\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-content\",\"status_at\":\"2020-01-01T00:01:53Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-content\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:40Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000001\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000001\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"632f0a485fad1158b59b02846e5a5f9101efb77b0857595cd8467c45191cab67\",\"files\":1},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:59Z\",\"by\":\"engineer-1\",\"event\":\"unboarded\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"segment failed checks: TestGreet fails because the greeting returns hi instead of hello\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:01:04Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-content\",\"assignee\":null,\"note\":\"fix the greeting so TestGreet passes\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:01:27Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Reworked after TestGreet failed in the merge train; tests pass on the fixed branch.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":2,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":0,\"added\":0,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"e6ded0bf108afe444832305e8e03801103a027cafe5d9b60a796fee28b2a53aa\",\"files\":0},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":10,\"at\":\"2020-01-01T00:01:35Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Approved after review.\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"e6ded0bf108afe444832305e8e03801103a027cafe5d9b60a796fee28b2a53aa\",\"files\":0},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":11,\"at\":\"2020-01-01T00:01:53Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000002\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"change\":{\"state\":\"ready\",\"base\":\"0000000000000000000000000000000000000002\",\"tip\":\"0000000000000000000000000000000000000003\",\"version\":1,\"rules\":\"strict-tree-delta-v1\",\"object_format\":\"sha1\",\"digest\":\"e6ded0bf108afe444832305e8e03801103a027cafe5d9b60a796fee28b2a53aa\",\"files\":0},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:40Z\"},{\"name\":\"boarded..unboarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:59Z\"},{\"name\":\"unboarded..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:04Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:27Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:35Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:53Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
       "OK": true
     }
   ],
@@ -1216,7 +1168,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:01Z",
+              "at": "2020-01-01T00:00:59Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1235,7 +1187,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:06Z",
+              "at": "2020-01-01T00:01:04Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/1-content",
@@ -1254,7 +1206,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:29Z",
+              "at": "2020-01-01T00:01:27Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "",
@@ -1309,7 +1261,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:37Z",
+              "at": "2020-01-01T00:01:35Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1338,7 +1290,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:55Z",
+              "at": "2020-01-01T00:01:53Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "train/main/20261217T000002",
@@ -1377,7 +1329,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:01:55Z",
+            "status_at": "2020-01-01T00:01:53Z",
             "title": "Unit one: content failure"
           },
           "metrics": [
@@ -1448,31 +1400,31 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:01Z",
+              "at": "2020-01-01T00:00:59Z",
               "event_id": null,
               "name": "boarded..unboarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:06Z",
+              "at": "2020-01-01T00:01:04Z",
               "event_id": null,
               "name": "unboarded..started",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:29Z",
+              "at": "2020-01-01T00:01:27Z",
               "event_id": null,
               "name": "started..submitted",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:37Z",
+              "at": "2020-01-01T00:01:35Z",
               "event_id": null,
               "name": "submitted..approved",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:55Z",
+              "at": "2020-01-01T00:01:53Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
@@ -1498,7 +1450,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:01:55Z",
+            "status_at": "2020-01-01T00:01:53Z",
             "title": "Unit one: content failure"
           }
         ],
@@ -1520,7 +1472,7 @@
         "State": "open",
         "Labels": null,
         "CreatedAt": "2020-01-01T01:00:00Z",
-        "UpdatedAt": "2020-01-01T00:00:41Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
         "ClosedAt": "0001-01-01T00:00:00Z",
         "ReopenedAt": null,
         "Deleted": false,

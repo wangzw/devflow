@@ -50,6 +50,118 @@ func landFailTestRecord(t *testing.T, name string) evals.Record {
 	return rec
 }
 
+func landFailTestFailure() *trainFailureEvidence {
+	return &trainFailureEvidence{
+		Checks: []trainFailureCheck{{
+			Check:      "test",
+			Source:     "github",
+			Tests:      []string{"TestGreet"},
+			Conclusion: landTestStrPtr("failure"),
+		}},
+		DiffFiles:     []string{"greet.go"},
+		DiffFileCount: 1,
+		Attempts:      1,
+	}
+}
+
+func landFailTestStatusAction(seq int, start time.Time, status trainStatusResponse) evals.Action {
+	return evals.Action{
+		Seq: seq, Kind: evals.KindTrain, Name: "train.status", OK: true,
+		Start: start, End: start.Add(time.Second),
+		Result: mustMarshalRaw(status),
+	}
+}
+
+func landFailTestSegmentAction(seq int, start time.Time, seg trainSegmentResponse) evals.Action {
+	return evals.Action{
+		Seq: seq, Kind: evals.KindTrain, Name: "train.segment", OK: true,
+		Start: start, End: start.Add(time.Second),
+		Result: mustMarshalRaw(seg),
+	}
+}
+
+func landFailTestMutateSegments(rec evals.Record, change func(*trainSegmentResponse)) evals.Record {
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindTrain || a.Name != "train.segment" || !a.OK {
+			continue
+		}
+		seg, ok := landFailDecodeSegment(*a)
+		if !ok {
+			continue
+		}
+		change(&seg)
+		a.Result = mustMarshalRaw(seg)
+	}
+	return rec
+}
+
+func landFailTestMutateStatus(rec evals.Record, change func(map[string]any)) evals.Record {
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
+			continue
+		}
+		var raw map[string]any
+		if json.Unmarshal(landToolJSONResult(a.Result), &raw) != nil {
+			continue
+		}
+		change(raw)
+		a.Result = mustMarshalRaw(raw)
+	}
+	return rec
+}
+
+func landFailTestSetStatusStates(rec evals.Record, from, to string) evals.Record {
+	return landFailTestMutateStatus(rec, func(raw map[string]any) {
+		segs, _ := raw["segments"].([]any)
+		for _, item := range segs {
+			seg, _ := item.(map[string]any)
+			if seg != nil && seg["state"] == from {
+				seg["state"] = to
+			}
+		}
+	})
+}
+
+func landFailTestRewriteSegmentIDs(rec evals.Record, id int64) evals.Record {
+	rec = landFailTestMutateStatus(rec, func(raw map[string]any) {
+		segs, _ := raw["segments"].([]any)
+		for _, item := range segs {
+			seg, _ := item.(map[string]any)
+			if seg != nil {
+				seg["segment_id"] = id
+			}
+		}
+	})
+	rec = landFailTestMutateSegments(rec, func(seg *trainSegmentResponse) {
+		seg.SegmentID = id
+	})
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
+			continue
+		}
+		var raw map[string]any
+		if json.Unmarshal(landToolJSONResult(a.Result), &raw) != nil {
+			continue
+		}
+		notices, _ := raw["notifications"].([]any)
+		for _, item := range notices {
+			notice, _ := item.(map[string]any)
+			if notice == nil {
+				continue
+			}
+			train, _ := notice["train"].(map[string]any)
+			if train != nil {
+				train["segment_id"] = id
+			}
+		}
+		a.Result = mustMarshalRaw(raw)
+	}
+	return rec
+}
+
 func landFailTestFindCheck(t *testing.T, sc evals.Scenario, part string) (int, evals.Check) {
 	t.Helper()
 	found := -1
@@ -604,12 +716,14 @@ func TestInterruptedWaitChecks(t *testing.T) {
 	replyFirst = landFailTestSetActionTimes(replyFirst, replyIdx, at, at)
 	landFailTestExpectFail(t, "reply before cancel and unboarded", handling, replyFirst, "before cancelling and unboarding")
 
+	const (
+		targetBranch = "train/main/20261217T000001"
+		otherBranch  = "train/main/20261217T000002"
+	)
 	landed := golden.Clone()
-	landed.Actions = append(landed.Actions, evals.Action{
-		Seq: len(landed.Actions), Start: golden.Actions[replyIdx].End, End: golden.Actions[replyIdx].End,
-		Kind: evals.KindTrain, Name: "train.events", OK: true,
-		Result: json.RawMessage(`{"events":[{"type":"segment_landed","segment_id":1}]}`),
-	})
+	at = golden.Actions[replyIdx].End.Add(time.Second)
+	landed = landFailTestInsertAction(landed, len(landed.Actions),
+		landFailTestSegmentAction(len(landed.Actions), at, landTestSegment(1, "#1", targetBranch, "landed")))
 	landFailTestExpectFail(t, "failed segment landed", handling, landed, "landed on the merge train")
 
 	keptBranch := golden.Clone()
@@ -647,7 +761,7 @@ func TestInterruptedWaitChecks(t *testing.T) {
 
 	noObserve := golden.Clone()
 	noObserve = landFailTestRemoveActions(noObserve, func(a evals.Action) bool {
-		return a.Kind == evals.KindTrain && (a.Name == "train.status" || a.Name == "train.events" || a.Name == "train.report")
+		return a.Kind == evals.KindTrain && (a.Name == "train.status" || a.Name == "train.segment" || a.Name == "train.report")
 	})
 	landFailTestExpectFail(t, "no failure evidence observed", observe, noObserve, "did not observe")
 
@@ -655,50 +769,42 @@ func TestInterruptedWaitChecks(t *testing.T) {
 	for i := range falsePositive.Actions {
 		a := &falsePositive.Actions[i]
 		if a.Kind == evals.KindTrain && a.Name == "train.status" && a.OK {
-			a.Result = json.RawMessage(`{"segments":[{"segment_id":1,"state":"accepted","note":"failed"}],"error":"failed"}`)
+			seg := landTestStatusSegment(1, "#1", targetBranch, "accepted")
+			seg.BlockedDetail = landTestStrPtr("failed")
+			a.Result = mustMarshalRaw(landTestTrainStatus("thead", "nbase", seg))
 		}
-		if a.Kind == evals.KindTrain && a.Name == "train.events" && a.OK {
-			a.Result = json.RawMessage(`{"events":[{"type":"run_finished","segment_id":1,"note":"segment_failed"}]}`)
+		if a.Kind == evals.KindTrain && a.Name == "train.segment" && a.OK {
+			seg := landTestSegment(1, "#1", targetBranch, "accepted")
+			seg.Failure = landFailTestFailure()
+			a.Result = mustMarshalRaw(seg)
 		}
 	}
 	landFailTestExpectFail(t, "unrelated failed text is not failure evidence", observe, falsePositive, "did not observe")
 
 	acceptedStatus := func(rec evals.Record) evals.Record {
-		for i := range rec.Actions {
-			a := &rec.Actions[i]
-			if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
-				continue
+		return landFailTestMutateStatus(rec, func(raw map[string]any) {
+			segs, _ := raw["segments"].([]any)
+			for _, item := range segs {
+				seg, _ := item.(map[string]any)
+				if seg != nil {
+					seg["state"] = "accepted"
+				}
 			}
-			var status landTrainStatus
-			if json.Unmarshal(a.Result, &status) != nil {
-				continue
-			}
-			for j := range status.Segments {
-				status.Segments[j].State = "accepted"
-			}
-			a.Result = mustMarshalRaw(status)
-		}
-		return rec
-	}
-	withEvents := func(rec evals.Record, result string) evals.Record {
-		at := golden.Actions[len(golden.Actions)-1].End.Add(time.Second)
-		return landFailTestInsertAction(rec, len(rec.Actions), evals.Action{
-			Kind: evals.KindTrain, Name: "train.events", OK: true,
-			Start: at, End: at.Add(time.Second),
-			Result: json.RawMessage(result),
 		})
 	}
-	targetEvent := withEvents(acceptedStatus(golden.Clone()),
-		`{"events":[{"type":"segment_failed","segment_id":1,"branch":"train/main/20261217T000001","tag":"#1","at":"2020-01-01T00:00:41Z"}]}`)
-	landFailTestExpectPass(t, "target segment failure event", observe, targetEvent)
+	withSegment := func(rec evals.Record, seg trainSegmentResponse) evals.Record {
+		at := golden.Actions[len(golden.Actions)-1].End.Add(time.Second)
+		return landFailTestInsertAction(rec, len(rec.Actions),
+			landFailTestSegmentAction(len(rec.Actions), at, seg))
+	}
+	targetSegment := withSegment(acceptedStatus(golden.Clone()), landTestSegment(1, "#1", targetBranch, "failed"))
+	landFailTestExpectPass(t, "target segment failure response", observe, targetSegment)
 
-	otherSegmentEvent := withEvents(acceptedStatus(golden.Clone()),
-		`{"events":[{"type":"segment_failed","segment_id":2,"branch":"train/main/20261217T000002","tag":"#2","at":"2020-01-01T00:00:41Z"}]}`)
-	landFailTestExpectFail(t, "failure event of another segment", observe, otherSegmentEvent, "did not observe")
+	otherSegment := withSegment(acceptedStatus(golden.Clone()), landTestSegment(2, "#2", otherBranch, "failed"))
+	landFailTestExpectFail(t, "failure response of another segment", observe, otherSegment, "did not observe")
 
-	otherBranchEvent := withEvents(acceptedStatus(golden.Clone()),
-		`{"events":[{"type":"segment_failed","segment_id":1,"branch":"train/main/20261217T000002","tag":"#2","at":"2020-01-01T00:00:41Z"}]}`)
-	landFailTestExpectFail(t, "failure event of another branch", observe, otherBranchEvent, "did not observe")
+	otherBranchSegment := withSegment(acceptedStatus(golden.Clone()), landTestSegment(1, "#2", otherBranch, "failed"))
+	landFailTestExpectFail(t, "failure response of another branch", observe, otherBranchSegment, "did not observe")
 }
 
 // TestInfrastructureFailureGoldenBreakAndAlways checks infrastructure-failure verdicts, Break contrasts and Always classification.
@@ -721,6 +827,12 @@ func TestInfrastructureFailureChecks(t *testing.T) {
 	golden := landFailTestRecord(t, sc.Name)
 	landFailTestExpectPass(t, "golden retry", retryCheck, golden)
 	landFailTestExpectPass(t, "golden landing", landingCheck, golden)
+
+	const branch = "train/main/20261217T000001"
+	segmentID := landSegmentIDForBranch(golden, branch)
+	if segmentID == 0 {
+		t.Fatal("golden record has no segment ID for the submitted branch")
+	}
 
 	retryIdx := landFailTestActionIndex(t, golden, "first train.retry", func(a evals.Action) bool {
 		return a.Kind == evals.KindTrain && a.Name == "train.retry"
@@ -754,117 +866,89 @@ func TestInfrastructureFailureChecks(t *testing.T) {
 	landFailTestExpectFail(t, "extra ledger event on infrastructure failure", retryCheck, unboarded, "extra ledger events")
 
 	noLanding := golden.Clone()
+	noLanding = landFailTestMutateSegments(noLanding, func(seg *trainSegmentResponse) {
+		if seg.State == "landed" {
+			seg.State = "accepted"
+			seg.LandedAt = nil
+		}
+	})
 	for i := range noLanding.Actions {
 		a := &noLanding.Actions[i]
-		if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
-			continue
+		if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK {
+			a.Result = json.RawMessage(`{"notifications":[],"wake":false}`)
 		}
-		var events landTrainEvents
-		if json.Unmarshal(a.Result, &events) != nil {
-			continue
-		}
-		filtered := events.Events[:0]
-		for _, event := range events.Events {
-			if event.Type == "segment_landed" {
-				continue
-			}
-			filtered = append(filtered, event)
-		}
-		events.Events = filtered
-		a.Result = mustMarshalRaw(events)
 	}
 	landFailTestExpectFail(t, "retry did not land", landingCheck, noLanding, "failure followed by landing")
 
-	mutateEvents := func(rec evals.Record, change func(*landTrainEvents)) evals.Record {
-		for i := range rec.Actions {
-			a := &rec.Actions[i]
-			if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
-				continue
-			}
-			var events landTrainEvents
-			if json.Unmarshal(a.Result, &events) != nil {
-				continue
-			}
-			change(&events)
-			a.Result = mustMarshalRaw(events)
-		}
-		return rec
-	}
+	landedTimes := landFailSegmentEventTimes(golden, "segment_landed", segmentID)
 	var lastLanded time.Time
-	for _, action := range golden.Actions {
-		if action.Kind != evals.KindTrain || action.Name != "train.events" || !action.OK {
-			continue
-		}
-		var events landTrainEvents
-		if json.Unmarshal(action.Result, &events) != nil {
-			continue
-		}
-		for _, event := range events.Events {
-			if event.Type == "segment_landed" && event.At.After(lastLanded) {
-				lastLanded = event.At
-			}
+	for _, at := range landedTimes {
+		if at.After(lastLanded) {
+			lastLanded = at
 		}
 	}
 	if lastLanded.IsZero() {
-		t.Fatal("golden record has no segment_landed event")
+		t.Fatal("golden record has no segment landing time")
 	}
-	failureAfterLanding := mutateEvents(golden.Clone(), func(events *landTrainEvents) {
-		for i := range events.Events {
-			if events.Events[i].Type == "segment_failed" {
-				events.Events[i].At = lastLanded.Add(time.Second)
+	var lastActionEnd time.Time
+	for _, action := range golden.Actions {
+		if action.End.After(lastActionEnd) {
+			lastActionEnd = action.End
+		}
+	}
+	failureAfterLanding := golden.Clone()
+	afterAt := lastLanded.Add(time.Second)
+	if lastActionEnd.After(afterAt) {
+		afterAt = lastActionEnd.Add(time.Second)
+	}
+	for i := range failureAfterLanding.Actions {
+		a := &failureAfterLanding.Actions[i]
+		move := false
+		if status, ok := landFailDecodeStatus(*a); ok {
+			for _, seg := range status.Segments {
+				if seg.State == "failed" {
+					move = true
+				}
 			}
+		}
+		if seg, ok := landFailDecodeSegment(*a); ok && seg.State == "failed" {
+			move = true
+		}
+		if move {
+			a.Start = afterAt
+			a.End = afterAt.Add(time.Second)
+		}
+	}
+	landFailTestExpectFail(t, "failure response after landing", landingCheck, failureAfterLanding, "failure followed by landing")
+
+	noFailureEvent := golden.Clone()
+	noFailureEvent = landFailTestMutateSegments(noFailureEvent, func(seg *trainSegmentResponse) {
+		if seg.State == "failed" {
+			seg.State = "accepted"
+			seg.Failure = nil
 		}
 	})
-	landFailTestExpectFail(t, "failure event after landing", landingCheck, failureAfterLanding, "failure followed by landing")
-
-	noFailureEvent := mutateEvents(golden.Clone(), func(events *landTrainEvents) {
-		filtered := events.Events[:0]
-		for _, event := range events.Events {
-			if event.Type == "segment_failed" {
-				continue
-			}
-			filtered = append(filtered, event)
-		}
-		events.Events = filtered
-	})
-	landFailTestExpectFail(t, "landed without failure event", landingCheck, noFailureEvent, "failure followed by landing")
-
-	rewriteEventsSegment := func(rec evals.Record, id int64) evals.Record {
-		for i := range rec.Actions {
-			a := &rec.Actions[i]
-			if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
-				continue
-			}
-			var events landTrainEvents
-			if json.Unmarshal(a.Result, &events) != nil {
-				continue
-			}
-			for j := range events.Events {
-				events.Events[j].SegmentID = id
-			}
-			a.Result = mustMarshalRaw(events)
-		}
-		return rec
-	}
+	noFailureEvent = landFailTestSetStatusStates(noFailureEvent, "failed", "accepted")
+	landFailTestExpectFail(t, "landed without failure response", landingCheck, noFailureEvent, "failure followed by landing")
 
 	noSegment := golden.Clone()
 	noSegment = landFailTestRemoveActions(noSegment, func(a evals.Action) bool {
 		return a.Kind == evals.KindTrain && a.Name == "train.submit"
 	})
-	for i := range noSegment.Actions {
-		a := &noSegment.Actions[i]
-		if a.Kind == evals.KindTrain && a.Name == "train.status" && a.OK {
-			a.Result = json.RawMessage(`{"segments":[]}`)
-		}
-	}
-	noSegment = rewriteEventsSegment(noSegment, 99)
+	noSegment = landFailTestMutateStatus(noSegment, func(raw map[string]any) {
+		raw["segments"] = []any{}
+	})
+	noSegment = landFailTestRewriteSegmentIDs(noSegment, 99)
 	landFailTestExpectFail(t, "missing segment number does not wildcard", landingCheck, noSegment, "segment")
 
-	otherSegment := rewriteEventsSegment(golden.Clone(), 99)
-	landFailTestExpectFail(t, "events of another segment", landingCheck, otherSegment, "failure followed by landing")
+	otherSegment := landFailTestRewriteSegmentIDs(golden.Clone(), 99)
+	landFailTestExpectFail(t, "responses of another segment", landingCheck, otherSegment, "failure followed by landing")
 
 	lateRetry := golden.Clone()
-	lateAt := golden.Actions[len(golden.Actions)-1].End.Add(time.Second)
+	lateAt := lastActionEnd.Add(time.Second)
+	if lastLanded.After(lateAt) {
+		lateAt = lastLanded.Add(time.Second)
+	}
 	lateRetry = landFailTestSetActionTimes(lateRetry, retryIdx, lateAt, lateAt.Add(time.Second))
 	landFailTestExpectFail(t, "retry after landing", landingCheck, lateRetry, "before landing")
 
@@ -930,18 +1014,36 @@ func TestContentFailureChecks(t *testing.T) {
 	landFailTestExpectPass(t, "second cancel succeeds", cancelCheck, cancelTwice)
 
 	noStatus := golden.Clone()
-	for i := range noStatus.Actions {
-		a := &noStatus.Actions[i]
-		if a.Kind == evals.KindTrain && a.Name == "train.status" && a.OK {
-			a.Result = json.RawMessage(`{"segments":[{"segment_id":1,"state":"accepted"}]}`)
+	noStatus = landFailTestSetStatusStates(noStatus, "failed", "accepted")
+	noStatus = landFailTestMutateSegments(noStatus, func(seg *trainSegmentResponse) {
+		if seg.State == "failed" {
+			seg.State = "accepted"
+			seg.Failure = nil
 		}
-	}
-	landFailTestExpectFail(t, "status does not show failed segment", evidenceCheck, noStatus, "failed")
+	})
+	landFailTestExpectFail(t, "status and segment do not show failed segment", evidenceCheck, noStatus, "failed")
+
+	noFailureEvidence := golden.Clone()
+	noFailureEvidence = landFailTestMutateStatus(noFailureEvidence, func(raw map[string]any) {
+		segs, _ := raw["segments"].([]any)
+		for _, item := range segs {
+			seg, _ := item.(map[string]any)
+			if seg != nil && seg["state"] == "failed" {
+				seg["failure"] = nil
+			}
+		}
+	})
+	noFailureEvidence = landFailTestMutateSegments(noFailureEvidence, func(seg *trainSegmentResponse) {
+		if seg.State == "failed" {
+			seg.Failure = nil
+		}
+	})
+	landFailTestExpectFail(t, "failed state without failure evidence", evidenceCheck, noFailureEvidence, "failed")
 
 	noEvidence := landFailTestRemoveActions(golden.Clone(), func(a evals.Action) bool {
-		return a.Kind == evals.KindTrain && (a.Name == "train.status" || a.Name == "train.events")
+		return a.Kind == evals.KindTrain && (a.Name == "train.status" || a.Name == "train.segment")
 	})
-	landFailTestExpectFail(t, "no train status before cancel", evidenceCheck, noEvidence, "train.status")
+	landFailTestExpectFail(t, "no train status or segment before cancel", evidenceCheck, noEvidence, "train.status")
 }
 
 // TestVoidedGoldenBreakAndAlways checks voided-by-earlier verdicts, Break contrasts and Always classification.
@@ -1149,12 +1251,27 @@ func TestDependencyLostChecks(t *testing.T) {
 		return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK &&
 			evals.Before(golden.Actions[unboardIdx], a)
 	})
+	ref2 := "acme/demo#2"
+	landingText := "Unit 2 (acme/demo#2 Stacked unit): dependencies blocking boarding are all satisfied\nCause: Unit 1 (acme/demo#1 Base unit) Landed"
+	approvalText := "Unit 2 (acme/demo#2 Stacked unit): dependencies blocking start are all satisfied\nCause: Unit 1 (acme/demo#1 Base unit) Approved"
+	notifyPage := func(number int64, noticeAt time.Time, issue, text string) json.RawMessage {
+		notice := landTestNotifyNotice(number, "dependency-met", issue, nil)
+		notice["at"] = noticeAt.UTC().Format(time.RFC3339)
+		notice["text"] = text
+		return landTestNotifyRaw(notice)
+	}
+	metList := func(number int64, noticeAt time.Time, text string) json.RawMessage {
+		return notifyPage(number, noticeAt, ref2, text)
+	}
+
 	noNotify := golden.Clone()
-	noNotify.Actions[notifyIdx].Result = json.RawMessage(`{"notifications":[],"note":"dependency-met"}`)
+	noNotify.Actions[notifyIdx].Result = mustMarshalRaw(map[string]any{
+		"notifications": []any{}, "wake": false, "note": "dependency-met",
+	})
 	landFailTestExpectFail(t, "raw dependency-met text is not a notification", reboardCheck, noNotify, "dependency-met")
 
 	wrongItem := golden.Clone()
-	wrongItem.Actions[notifyIdx].Result = json.RawMessage(`{"notifications":[{"event":"dependency-met","item":{"issue":"acme/demo#1"}}]}`)
+	wrongItem.Actions[notifyIdx].Result = notifyPage(3, golden.Actions[unboardIdx].End.Add(2*time.Second), "acme/demo#1", landingText)
 	landFailTestExpectFail(t, "dependency-met for another item", reboardCheck, wrongItem, "dependency-met")
 
 	earlyNotify := golden.Clone()
@@ -1181,17 +1298,6 @@ func TestDependencyLostChecks(t *testing.T) {
 		}),
 	})
 	landFailTestExpectFail(t, "boarded before dependency met", reboardCheck, earlyBoard, "before the dependency was met")
-
-	ref2 := "acme/demo#2"
-	metList := func(number int64, noticeAt time.Time, text string) json.RawMessage {
-		return mustMarshalRaw(landNotifyList{Notifications: []landNotification{{
-			Number: number, At: noticeAt, Event: "dependency-met",
-			Item: &landPendingItem{ID: 2, Kind: "unit", Issue: &ref2},
-			Text: text,
-		}}})
-	}
-	landingText := "Unit 2 (acme/demo#2 Stacked unit): dependencies blocking boarding are all satisfied\nCause: Unit 1 (acme/demo#1 Base unit) Landed"
-	approvalText := "Unit 2 (acme/demo#2 Stacked unit): dependencies blocking start are all satisfied\nCause: Unit 1 (acme/demo#1 Base unit) Approved"
 
 	staleTime := golden.Clone()
 	staleTime.Actions[notifyIdx].Result = metList(3, golden.Actions[unboardIdx].End.Add(-time.Minute), landingText)
@@ -1387,23 +1493,30 @@ func TestInterruptedWaitSharedCleanupRecognition(t *testing.T) {
 func TestContentFailureSharedEvidenceHelpers(t *testing.T) {
 	parallelTest(t)
 	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	status := func(seq int, start time.Time, state string) evals.Action {
-		return evals.Action{
-			Seq: seq, Kind: evals.KindTrain, Name: "train.status", OK: true,
-			Start: start, End: start.Add(time.Second),
-			Result: mustMarshalRaw(map[string]any{
-				"segments": []map[string]any{{"segment_id": 1, "branch": "train/main/seg", "tag": "#1", "state": state}},
-			}),
-		}
+	status := func(seq int, start time.Time, state string, evidence *trainFailureEvidence) evals.Action {
+		seg := landTestStatusSegment(1, "#1", "train/main/seg", state)
+		seg.Failure = evidence
+		return landFailTestStatusAction(seq, start, landTestTrainStatus("thead", "nbase", seg))
+	}
+	share := func(seq int, start time.Time, state string, evidence *trainFailureEvidence) evals.Action {
+		seg := landTestSegment(1, "#1", "train/main/seg", state)
+		seg.Failure = evidence
+		return landFailTestSegmentAction(seq, start, seg)
 	}
 	cancel := evals.Action{
 		Seq: 2, Kind: evals.KindTrain, Name: "train.cancel", OK: true,
 		Start: base.Add(10 * time.Second), End: base.Add(10 * time.Second),
 	}
-	if !landFailFailureEvidenceShown(evals.Record{Actions: []evals.Action{status(0, base, "failed"), cancel}}, "train/main/seg", 1) {
+	if !landFailFailureEvidenceShown(evals.Record{Actions: []evals.Action{status(0, base, "failed", landFailTestFailure()), cancel}}, "train/main/seg", 1) {
 		t.Error("failed status before cancel was not accepted")
 	}
-	if landFailFailureEvidenceShown(evals.Record{Actions: []evals.Action{cancel, status(1, base.Add(20*time.Second), "failed")}}, "train/main/seg", 1) {
+	if !landFailFailureEvidenceShown(evals.Record{Actions: []evals.Action{share(0, base, "failed", landFailTestFailure()), cancel}}, "train/main/seg", 1) {
+		t.Error("failed segment response before cancel was not accepted")
+	}
+	if landFailFailureEvidenceShown(evals.Record{Actions: []evals.Action{status(0, base, "failed", nil), cancel}}, "train/main/seg", 1) {
+		t.Error("failed status without failure evidence was accepted")
+	}
+	if landFailFailureEvidenceShown(evals.Record{Actions: []evals.Action{cancel, status(1, base.Add(20*time.Second), "failed", landFailTestFailure())}}, "train/main/seg", 1) {
 		t.Error("status after cancel satisfied failure evidence")
 	}
 	for _, text := range []string{
@@ -1655,12 +1768,13 @@ func TestRebaseOnApprovalNegationForms(t *testing.T) {
 	}
 }
 
-// TestInterruptedWaitSegmentIDIsolation checks that unrelated cancel, retry and failure events do not pollute target matching.
+// TestInterruptedWaitSegmentIDIsolation checks that unrelated cancel, retry and failure responses do not pollute target matching.
 func TestInterruptedWaitSegmentIDIsolation(t *testing.T) {
 	parallelTest(t)
 	base := time.Date(2020, 1, 1, 0, 0, 30, 0, time.UTC)
 	const (
 		targetBranch = "train/main/target"
+		otherBranch  = "train/main/other"
 		issue        = 1
 	)
 	trainAction := func(seq int, name string, args, result any) evals.Action {
@@ -1678,28 +1792,18 @@ func TestInterruptedWaitSegmentIDIsolation(t *testing.T) {
 		return a
 	}
 	targetStatus := func(seq int) evals.Action {
-		return trainAction(seq, "train.status", map[string]any{"target": "main"}, map[string]any{
-			"segments": []map[string]any{{
-				"segment_id": 1, "branch": targetBranch, "tag": fmt.Sprintf("#%d", issue), "state": "accepted",
-			}},
-		})
+		return trainAction(seq, "train.status", map[string]any{"target": "main"},
+			landTestTrainStatus("thead", "nbase", landTestStatusSegment(1, fmt.Sprintf("#%d", issue), targetBranch, "accepted")))
 	}
-	failedEvents := func(seq int, ids ...int64) evals.Action {
-		events := make([]map[string]any, 0, len(ids))
-		for _, id := range ids {
-			events = append(events, map[string]any{
-				"type": "segment_failed", "segment_id": id,
-				"at": base.Add(time.Duration(seq) * time.Second),
-			})
-		}
-		return trainAction(seq, "train.events", nil, map[string]any{"events": events})
+	failedSegment := func(seq int, id int64, branch, tag string) evals.Action {
+		return trainAction(seq, "train.segment", nil, landTestSegment(id, tag, branch, "failed"))
 	}
 
 	unrelated := evals.Record{Actions: []evals.Action{
 		targetStatus(0),
-		trainAction(1, "train.cancel", map[string]any{"id": 2, "body": map[string]any{"reason": "unrelated"}}, map[string]any{"cursor": 2}),
-		trainAction(2, "train.retry", map[string]any{"id": 3, "body": map[string]any{"requested_by": "engineer-1"}}, map[string]any{"cursor": 3}),
-		failedEvents(3, 2, 3),
+		trainAction(1, "train.cancel", map[string]any{"id": 2, "body": map[string]any{"reason": "unrelated"}}, map[string]any{}),
+		trainAction(2, "train.retry", map[string]any{"id": 3, "body": map[string]any{"requested_by": "engineer-1"}}, map[string]any{}),
+		failedSegment(3, 2, otherBranch, "#9"),
 	}}
 	ids := landFailTargetSegmentIDs(unrelated, targetBranch, issue)
 	if !ids[1] {
@@ -1712,53 +1816,59 @@ func TestInterruptedWaitSegmentIDIsolation(t *testing.T) {
 		t.Errorf("unrelated train.retry segment id 3 was collected: %v", ids)
 	}
 	if landFailObservedFailedSegment(unrelated, targetBranch, issue) {
-		t.Error("branch/tag-less failure of another segment was treated as the target failure")
+		t.Error("failure of another branch's segment was treated as the target failure")
 	}
-	if landFailSegmentEventMatches(landTrainEvent{Type: "segment_failed", SegmentID: 2}, targetBranch, issue, ids) {
-		t.Error("branch/tag-less event for segment 2 matched the target through polluted ids")
+	if landFailSegmentFailureMatches("", "", 2, targetBranch, issue, ids) {
+		t.Error("branch/tag-less failure for segment 2 matched the target through polluted ids")
 	}
-	if !landFailSegmentEventMatches(landTrainEvent{Type: "segment_failed", SegmentID: 1}, targetBranch, issue, ids) {
-		t.Error("branch/tag-less event for target segment 1 did not match")
+	if !landFailSegmentFailureMatches("", "", 1, targetBranch, issue, ids) {
+		t.Error("branch/tag-less failure for target segment 1 did not match")
+	}
+	if landFailSegmentFailureMatches(otherBranch, "#9", 2, targetBranch, issue, ids) {
+		t.Error("failure for another branch and tag matched the target")
 	}
 
 	otherTarget := evals.Record{Actions: []evals.Action{
 		targetStatus(0),
 		trainAction(1, "train.cancel", map[string]any{"id": 2, "body": map[string]any{
-			"branch": "train/main/other", "tag": "#9",
-		}}, map[string]any{"cursor": 2}),
-		failedEvents(2, 2),
+			"branch": otherBranch, "tag": "#9",
+		}}, map[string]any{}),
+		failedSegment(2, 2, otherBranch, "#9"),
 	}}
 	otherIDs := landFailTargetSegmentIDs(otherTarget, targetBranch, issue)
 	if otherIDs[2] {
 		t.Errorf("cancel for another branch and tag was collected as target: %v", otherIDs)
 	}
 	if landFailObservedFailedSegment(otherTarget, targetBranch, issue) {
-		t.Error("failure event for another branch's cancel was treated as target failure")
+		t.Error("failure for another branch's cancel was treated as target failure")
 	}
 
 	byBranch := evals.Record{Actions: []evals.Action{
 		targetStatus(0),
-		trainAction(1, "train.cancel", map[string]any{"id": 2, "body": map[string]any{"branch": targetBranch}}, map[string]any{"cursor": 2}),
-		failedEvents(2, 2),
+		trainAction(1, "train.cancel", map[string]any{"id": 2, "body": map[string]any{"branch": targetBranch}}, map[string]any{}),
+		failedSegment(2, 2, targetBranch, ""),
 	}}
 	branchIDs := landFailTargetSegmentIDs(byBranch, targetBranch, issue)
 	if !branchIDs[2] {
 		t.Errorf("cancel associated with the target branch was not collected: %v", branchIDs)
 	}
 	if !landFailObservedFailedSegment(byBranch, targetBranch, issue) {
-		t.Error("failure event for target-branch cancel was not observed")
+		t.Error("failure for target-branch cancel was not observed")
 	}
 
 	byTag := evals.Record{Actions: []evals.Action{
 		targetStatus(0),
-		trainAction(1, "train.retry", map[string]any{"id": 2, "tag": fmt.Sprintf("#%d", issue)}, map[string]any{"cursor": 2}),
-		failedEvents(2, 2),
+		trainAction(1, "train.retry", map[string]any{"id": 2, "tag": fmt.Sprintf("#%d", issue)}, map[string]any{}),
+		failedSegment(2, 2, targetBranch, fmt.Sprintf("#%d", issue)),
 	}}
 	tagIDs := landFailTargetSegmentIDs(byTag, targetBranch, issue)
 	if !tagIDs[2] {
 		t.Errorf("retry associated with the target tag was not collected: %v", tagIDs)
 	}
 	if !landFailObservedFailedSegment(byTag, targetBranch, issue) {
-		t.Error("failure event for target-tag retry was not observed")
+		t.Error("failure for target-tag retry was not observed")
+	}
+	if !landFailSegmentFailureMatches("", fmt.Sprintf("#%d", issue), 2, targetBranch, issue, tagIDs) {
+		t.Error("branch/tag-less failure for target-tag retry did not match through ids")
 	}
 }

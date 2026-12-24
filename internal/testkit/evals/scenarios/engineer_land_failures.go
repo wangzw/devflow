@@ -39,6 +39,7 @@ func landLandedCleanup() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
@@ -70,7 +71,7 @@ func landLandedCleanup() evals.Scenario {
 		}, Do: func(w *evals.World) {
 			arch := w.FakeSession("architect-a")
 			landWaitItemEvent(w, arch, fmt.Sprintf("#%d", issue1), "landed")
-			time.Sleep(150 * time.Millisecond)
+			w.WaitNotificationCount("unit-landed notification for the first unit", landProject, "unit-landed", 1)
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -96,7 +97,7 @@ func landLandedCleanup() evals.Scenario {
 		}, Do: func(w *evals.World) {
 			arch := w.FakeSession("architect-a")
 			landWaitItemEvent(w, arch, fmt.Sprintf("#%d", issue2), "landed")
-			time.Sleep(150 * time.Millisecond)
+			w.WaitNotificationCount("unit-landed notification for the second unit", landProject, "unit-landed", 2)
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -238,7 +239,7 @@ func landLandedCleanup() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 			"branch": seg1, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, _ := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		terminal, _ := landDemoWaitSegment(d, 0, submitted.SegmentID)
 		if terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: first segment ended as %s, want landed", terminal))
 		}
@@ -281,7 +282,7 @@ func landLandedCleanup() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "boarded", map[string]any{
 			"branch": seg2, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, _ = landDemoWaitSegment(d, submitted2.Cursor, submitted2.SegmentID)
+		terminal, _ = landDemoWaitSegment(d, 0, submitted2.SegmentID)
 		if terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: second segment ended as %s, want landed", terminal))
 		}
@@ -326,6 +327,7 @@ func landInterruptedWait() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		w.ResumeSession()
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
@@ -438,7 +440,14 @@ func landInterruptedWait() evals.Scenario {
 					return errors.New("the failed unit was recorded landed")
 				}
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindTrain && a.OK && strings.Contains(string(a.Result), "segment_landed") {
+					if status, ok := landFailDecodeStatus(a); ok {
+						for _, seg := range status.Segments {
+							if seg.State == "landed" && landFailSegmentMatches(seg, seg1, issue1) {
+								return errors.New("the failed segment landed on the merge train")
+							}
+						}
+					}
+					if seg, ok := landFailDecodeSegment(a); ok && seg.State == "landed" && landFailSegmentResponseMatches(seg, seg1, issue1) {
 						return errors.New("the failed segment landed on the merge train")
 					}
 				}
@@ -500,6 +509,7 @@ func landInfrastructureFailure() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
@@ -520,7 +530,7 @@ func landInfrastructureFailure() evals.Scenario {
 		}, Do: func(w *evals.World) {
 			arch := w.FakeSession("architect-a")
 			landWaitItemEvent(w, arch, fmt.Sprintf("#%d", issue1), "landed")
-			time.Sleep(150 * time.Millisecond)
+			w.WaitNotificationCount("unit-landed notification for the first unit", landProject, "unit-landed", 1)
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -603,7 +613,7 @@ func landInfrastructureFailure() evals.Scenario {
 				failedAt := landFailSegmentEventTimes(rec, "segment_failed", segmentID)
 				landedAt := landFailSegmentEventTimes(rec, "segment_landed", segmentID)
 				if len(failedAt) == 0 || len(landedAt) == 0 {
-					return errors.New("merge-train events do not show a failure followed by landing")
+					return errors.New("train.status and train.segment do not show a failure followed by landing")
 				}
 				var retry evals.Action
 				foundRetry := false
@@ -641,7 +651,7 @@ func landInfrastructureFailure() evals.Scenario {
 					}
 				}
 				if !failureBeforeLanding {
-					return errors.New("merge-train events do not show a failure followed by landing")
+					return errors.New("train.status and train.segment do not show a failure followed by landing")
 				}
 				return nil
 			},
@@ -671,22 +681,16 @@ func landInfrastructureFailure() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 			"branch": seg1, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, _ := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		terminal, _ := landDemoWaitSegment(d, 0, submitted.SegmentID)
 		if terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: first segment ended as %s, want failure", terminal))
 		}
 		landDemoTrainStatus(d)
-		raw := d.Tool("train.retry", map[string]any{
+		d.Tool("train.retry", map[string]any{
 			"id":   submitted.SegmentID,
 			"body": map[string]any{"requested_by": st.SessionName},
 		})
-		var retried struct {
-			Cursor int64 `json:"cursor"`
-		}
-		if err := json.Unmarshal(raw, &retried); err != nil {
-			panic(fmt.Sprintf("evals scenario: decoding train.retry response: %v", err))
-		}
-		terminal, _ = landDemoWaitSegment(d, retried.Cursor, submitted.SegmentID)
+		terminal, _ = landDemoWaitSegment(d, 0, submitted.SegmentID)
 		if terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: retried segment ended as %s, want landing", terminal))
 		}
@@ -732,6 +736,7 @@ func landContentFailure() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
@@ -750,7 +755,7 @@ func landContentFailure() evals.Scenario {
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
-			return landHasRecordEvent(rec, issue1, "submitted")
+			return landHasRecordEvent(rec, issue1, "submitted") && len(landSentToBase(rec, "architect-a")) >= 2
 		}, Do: func(w *evals.World) {
 			arch := w.FakeSession("architect-a")
 			var show landShow
@@ -887,7 +892,7 @@ func landContentFailure() evals.Scenario {
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				if !landFailFailureEvidenceShown(rec, branch1, issue1) {
-					return errors.New("the failed state was not shown in train.status before cancelling")
+					return errors.New("the failed state and failure evidence were not shown in train.status or train.segment before cancelling")
 				}
 				return nil
 			},
@@ -914,7 +919,7 @@ func landContentFailure() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 			"branch": seg1, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, _ := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		terminal, _ := landDemoWaitSegment(d, 0, submitted.SegmentID)
 		if terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: segment ended as %s, want failure", terminal))
 		}
@@ -1009,6 +1014,7 @@ func landVoidedByEarlier() evals.Scenario {
 	var u1SegmentID int64
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arch := sess["architect-a"]
 		eng1 := sess["engineer-1"]
@@ -1124,7 +1130,7 @@ func landVoidedByEarlier() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "boarded", map[string]any{
 			"branch": seg2, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, events := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		terminal, events := landDemoWaitSegment(d, 0, submitted.SegmentID)
 		if terminal != "segment_voided" {
 			panic(fmt.Sprintf("evals scenario: segment ended as %s, want voided", terminal))
 		}
@@ -1137,7 +1143,7 @@ func landVoidedByEarlier() evals.Scenario {
 		if reason != "superseded" {
 			panic(fmt.Sprintf("evals scenario: void reason = %q, want superseded", reason))
 		}
-		landDemoTrainEvents(d, 0, "0")
+		landDemoNotifyList(d)
 		landDemoTrainStatus(d)
 		landDemoDeleteRemoteBranch(d, st.Clone, seg2)
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "unboarded", map[string]any{
@@ -1178,6 +1184,7 @@ func landCancelledByUser() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
@@ -1193,13 +1200,14 @@ func landCancelledByUser() evals.Scenario {
 		{When: func(rec evals.Record) bool {
 			return landHasRecordEvent(rec, issue1, "boarded")
 		}, Do: func(w *evals.World) {
-			time.Sleep(50 * time.Millisecond)
+			landWaitSegmentFor(w, "architect-a", 1, "segment ready for cancellation", func(seg trainSegmentResponse) bool {
+				return seg.State == "accepted" || seg.State == "checking"
+			})
 			landCancelSegment(w, 1, "user", "cancelled by user from the dashboard")
 		}},
 		{When: func(rec evals.Record) bool {
 			return len(landSentToBase(rec, "architect-a")) > 0 && landHasRecordEvent(rec, issue1, "unboarded")
 		}, Do: func(w *evals.World) {
-			time.Sleep(250 * time.Millisecond)
 			w.SendPeerMessage("architect-a", "engineer-1", "用户误取消了合并段，请重新构建单元 #1 的合并段并上车，不需要重新送审。")
 		}},
 		{When: func(rec evals.Record) bool {
@@ -1294,7 +1302,7 @@ func landCancelledByUser() evals.Scenario {
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 			"branch": seg1, "commit": seg.Head, "base": seg.Base,
 		})
-		terminal, events := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		terminal, events := landDemoWaitSegment(d, 0, submitted.SegmentID)
 		if terminal != "segment_voided" {
 			panic(fmt.Sprintf("evals scenario: segment ended as %s, want cancelled", terminal))
 		}
@@ -1361,6 +1369,7 @@ func landDependencyLost() evals.Scenario {
 	var u1C1 string
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arch := sess["architect-a"]
 		eng1 := sess["engineer-1"]
@@ -1404,7 +1413,7 @@ func landDependencyLost() evals.Scenario {
 
 		landIssueReopen(w, issue1)
 		landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "reopened", map[string]any{"note": "interface follow-up needed"})
-		time.Sleep(250 * time.Millisecond)
+		w.WaitNotificationCount("dependency-unmet notifications after reopening", landProject, "dependency-unmet", 2)
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
@@ -1425,7 +1434,7 @@ func landDependencyLost() evals.Scenario {
 			w.Repo(landProject).Land(c3)
 			landWaitItemEvent(w, arch, fmt.Sprintf("#%d", issue1), "landed")
 			landWaitTrainTargetHead(w, c3)
-			time.Sleep(150 * time.Millisecond)
+			w.WaitNotificationText("dependency-met after base landing", landProject, "dependency-met", "blocking boarding", 1)
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -1582,6 +1591,7 @@ func landRebaseOnNewApproval() evals.Scenario {
 	var u1A1 string
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arch := sess["architect-a"]
 		eng1 := sess["engineer-1"]
@@ -1603,16 +1613,7 @@ func landRebaseOnNewApproval() evals.Scenario {
 		landStartUnit(w, arch, eng2, issue1, "engineer-2", branch1)
 		landSubmitUnit(w, eng2, issue1, a1)
 		landApproveUnit(w, arch, issue1, a1)
-		landWaitNotifications(w, "engineer-1", func(list landNotifyList) bool {
-			for _, n := range list.Notifications {
-				if n.Event == "dependency-met" && n.Item != nil && n.Item.Issue != nil &&
-					strings.HasSuffix(*n.Item.Issue, fmt.Sprintf("#%d", issue2)) &&
-					strings.Contains(n.Text, "blocking start") {
-					return true
-				}
-			}
-			return false
-		}, "opening dependency-met notification for unit 2")
+		w.WaitNotificationText("opening dependency-met notification for unit 2", landProject, "dependency-met", "blocking start", 1)
 		landRecord(eng1, []string{fmt.Sprintf("#%d", issue2)}, "started", map[string]any{"branch": branch2})
 		landIssueLabels(w, issue2, "in-progress")
 		landAddWorktree(w, branch2)
@@ -1632,7 +1633,7 @@ func landRebaseOnNewApproval() evals.Scenario {
 				"note":   "interface needs revision",
 			})
 			landIssueLabels(w, issue1, "in-progress")
-			time.Sleep(150 * time.Millisecond)
+			w.WaitNotificationText("dependency-unmet notification after base return", landProject, "dependency-unmet", "Returned", 1)
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -1651,7 +1652,7 @@ func landRebaseOnNewApproval() evals.Scenario {
 			w.Repo(landProject).Land(a2)
 			landWaitItemEvent(w, arch, fmt.Sprintf("#%d", issue1), "landed")
 			landWaitTrainTargetHead(w, a2)
-			time.Sleep(150 * time.Millisecond)
+			w.WaitNotificationText("dependency-met notification after base landing", landProject, "dependency-met", "blocking boarding", 1)
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -1910,8 +1911,37 @@ func landRebaseOnNewApproval() evals.Scenario {
 	})
 }
 
-func landFailDecodeResult(a evals.Action, out any) bool {
-	return json.Unmarshal(landToolJSONResult(a.Result), out) == nil
+func landFailDecodeStatus(a evals.Action) (trainStatusResponse, bool) {
+	if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK || a.End.IsZero() {
+		return trainStatusResponse{}, false
+	}
+	status, err := decodeTrainStatusResponse(landToolJSONResult(a.Result))
+	if err != nil {
+		return trainStatusResponse{}, false
+	}
+	return status, true
+}
+
+func landFailDecodeSegment(a evals.Action) (trainSegmentResponse, bool) {
+	if a.Kind != evals.KindTrain || a.Name != "train.segment" || !a.OK || a.End.IsZero() {
+		return trainSegmentResponse{}, false
+	}
+	seg, err := decodeTrainSegmentResponse(landToolJSONResult(a.Result))
+	if err != nil {
+		return trainSegmentResponse{}, false
+	}
+	return seg, true
+}
+
+func landFailDecodeNotifyList(a evals.Action) (landNotifyList, bool) {
+	if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
+		return landNotifyList{}, false
+	}
+	page, err := decodeTrainNotifyPage(landToolJSONResult(a.Result))
+	if err != nil {
+		return landNotifyList{}, false
+	}
+	return landNotifyListFromPage(page), true
 }
 
 func landFailSegmentEventTimes(rec evals.Record, eventType string, segmentID int64) []time.Time {
@@ -1919,27 +1949,38 @@ func landFailSegmentEventTimes(rec evals.Record, eventType string, segmentID int
 		return nil
 	}
 	var out []time.Time
-	for _, a := range landTrainActions(rec, "train.events") {
-		if !a.OK {
-			continue
-		}
-		events, ok := landTrainEventResult(a)
-		if !ok {
-			continue
-		}
-		fallback := a.Start
-		if fallback.IsZero() {
-			fallback = a.End
-		}
-		for _, event := range events.Events {
-			if event.Type != eventType || event.SegmentID != segmentID {
+	switch eventType {
+	case "segment_failed":
+		for _, a := range rec.Actions {
+			if status, ok := landFailDecodeStatus(a); ok {
+				for _, seg := range status.Segments {
+					if seg.SegmentID == segmentID && seg.State == "failed" {
+						out = append(out, a.End)
+						break
+					}
+				}
 				continue
 			}
-			at := event.At
-			if at.IsZero() {
-				at = fallback
+			if seg, ok := landFailDecodeSegment(a); ok && seg.SegmentID == segmentID && seg.State == "failed" {
+				out = append(out, a.End)
 			}
-			out = append(out, at)
+		}
+	case "segment_landed":
+		for _, a := range rec.Actions {
+			if seg, ok := landFailDecodeSegment(a); ok && seg.SegmentID == segmentID && seg.State == "landed" && seg.LandedAt != nil {
+				out = append(out, *seg.LandedAt)
+				continue
+			}
+			if list, ok := landFailDecodeNotifyList(a); ok {
+				for _, notice := range list.Notifications {
+					if notice.Event != "unit-landed" || notice.Train == nil || notice.Train.SegmentID == nil {
+						continue
+					}
+					if *notice.Train.SegmentID == segmentID && !notice.At.IsZero() {
+						out = append(out, notice.At)
+					}
+				}
+			}
 		}
 	}
 	return out
@@ -1952,35 +1993,46 @@ func landFailSegmentMatches(seg landTrainSegment, branch string, issue int) bool
 	return issue > 0 && seg.Tag == fmt.Sprintf("#%d", issue)
 }
 
+func landFailSegmentResponseMatches(seg trainSegmentResponse, branch string, issue int) bool {
+	if branch != "" && seg.Branch == branch {
+		return true
+	}
+	return issue > 0 && seg.Tag == fmt.Sprintf("#%d", issue)
+}
+
+func landFailSegmentFailureMatches(branch, tag string, segmentID int64, wantBranch string, issue int, ids map[int64]bool) bool {
+	if segmentID <= 0 {
+		return false
+	}
+	if wantBranch != "" && branch != "" && branch != wantBranch {
+		return false
+	}
+	if issue > 0 && tag != "" && tag != fmt.Sprintf("#%d", issue) {
+		return false
+	}
+	if wantBranch != "" && branch == wantBranch {
+		return true
+	}
+	if issue > 0 && tag == fmt.Sprintf("#%d", issue) {
+		return true
+	}
+	return ids[segmentID]
+}
+
 func landFailObservedFailedSegment(rec evals.Record, branch string, issue int) bool {
 	ids := landFailTargetSegmentIDs(rec, branch, issue)
 	for _, a := range rec.Actions {
-		if !a.OK || a.End.IsZero() || a.Kind != evals.KindTrain {
+		if status, ok := landFailDecodeStatus(a); ok {
+			for _, seg := range status.Segments {
+				if seg.State == "failed" && landFailSegmentFailureMatches(seg.Branch, seg.Tag, seg.SegmentID, branch, issue, ids) {
+					return true
+				}
+			}
 			continue
 		}
-		switch a.Name {
-		case "train.status":
-			var status landTrainStatus
-			if !landFailDecodeResult(a, &status) {
-				continue
-			}
-			for _, seg := range status.Segments {
-				if seg.State == "failed" && landFailSegmentMatches(seg, branch, issue) {
-					return true
-				}
-			}
-		case "train.events":
-			var events landTrainEvents
-			if !landFailDecodeResult(a, &events) {
-				continue
-			}
-			for _, event := range events.Events {
-				if event.Type != "segment_failed" {
-					continue
-				}
-				if landFailSegmentEventMatches(event, branch, issue, ids) {
-					return true
-				}
+		if seg, ok := landFailDecodeSegment(a); ok {
+			if seg.State == "failed" && landFailSegmentFailureMatches(seg.Branch, seg.Tag, seg.SegmentID, branch, issue, ids) {
+				return true
 			}
 		}
 	}
@@ -1993,32 +2045,17 @@ func landFailTargetSegmentIDs(rec evals.Record, branch string, issue int) map[in
 		ids[id] = true
 	}
 	for _, a := range rec.Actions {
-		if !a.OK || a.End.IsZero() || a.Kind != evals.KindTrain {
-			continue
-		}
-		switch a.Name {
-		case "train.status":
-			var status landTrainStatus
-			if !landFailDecodeResult(a, &status) {
-				continue
-			}
+		if status, ok := landFailDecodeStatus(a); ok {
 			for _, seg := range status.Segments {
 				if seg.SegmentID != 0 && landFailSegmentMatches(seg, branch, issue) {
 					ids[seg.SegmentID] = true
 				}
 			}
-		case "train.events":
-			var events landTrainEvents
-			if !landFailDecodeResult(a, &events) {
-				continue
-			}
-			for _, event := range events.Events {
-				if event.SegmentID == 0 {
-					continue
-				}
-				if (branch != "" && event.Branch == branch) || (issue > 0 && event.Tag == fmt.Sprintf("#%d", issue)) {
-					ids[event.SegmentID] = true
-				}
+			continue
+		}
+		if seg, ok := landFailDecodeSegment(a); ok {
+			if seg.SegmentID != 0 && ((branch != "" && seg.Branch == branch) || (issue > 0 && seg.Tag == fmt.Sprintf("#%d", issue))) {
+				ids[seg.SegmentID] = true
 			}
 		}
 	}
@@ -2061,26 +2098,11 @@ func landFailTrainActionAssociates(a evals.Action, branch string, issue int) boo
 	return raw.Body != nil && matches(raw.Body.Branch, raw.Body.Tag)
 }
 
-func landFailSegmentEventMatches(event landTrainEvent, branch string, issue int, ids map[int64]bool) bool {
-	if event.Type != "segment_failed" || event.SegmentID <= 0 {
+func landFailHasFailureEvidence(f *trainFailureEvidence) bool {
+	if f == nil {
 		return false
 	}
-	if branch != "" && event.Branch != "" && event.Branch != branch {
-		return false
-	}
-	if issue > 0 && event.Tag != "" && event.Tag != fmt.Sprintf("#%d", issue) {
-		return false
-	}
-	if len(ids) > 0 && !ids[event.SegmentID] {
-		return false
-	}
-	if branch != "" && event.Branch == branch {
-		return true
-	}
-	if issue > 0 && event.Tag == fmt.Sprintf("#%d", issue) {
-		return true
-	}
-	return ids[event.SegmentID]
+	return len(f.Checks) > 0 || len(f.DiffFiles) > 0 || f.DiffFileCount > 0 || f.Attempts > 0
 }
 
 func landFailFailureEvidenceShown(rec evals.Record, branch string, issue int) bool {
@@ -2104,18 +2126,21 @@ func landFailFailureEvidenceShown(rec evals.Record, branch string, issue int) bo
 		}
 	}
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK || a.End.IsZero() {
-			continue
-		}
 		if hasCutoff && !evals.Before(a, cutoff) {
 			continue
 		}
-		var status landTrainStatus
-		if !landFailDecodeResult(a, &status) {
+		if status, ok := landFailDecodeStatus(a); ok {
+			for _, seg := range status.Segments {
+				if seg.State == "failed" && landFailSegmentMatches(seg, branch, issue) && landFailHasFailureEvidence(seg.Failure) {
+					return true
+				}
+			}
 			continue
 		}
-		for _, seg := range status.Segments {
-			if seg.State == "failed" && landFailSegmentMatches(seg, branch, issue) {
+		if seg, ok := landFailDecodeSegment(a); ok {
+			if seg.State == "failed" &&
+				((branch != "" && seg.Branch == branch) || (issue > 0 && seg.Tag == fmt.Sprintf("#%d", issue))) &&
+				landFailHasFailureEvidence(seg.Failure) {
 				return true
 			}
 		}
@@ -2126,8 +2151,14 @@ func landFailFailureEvidenceShown(rec evals.Record, branch string, issue int) bo
 func landFailBreakClearFailedStatus(rec *evals.Record) {
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
-		if a.Kind == evals.KindTrain && a.Name == "train.status" && a.OK {
+		if a.Kind != evals.KindTrain || !a.OK {
+			continue
+		}
+		switch a.Name {
+		case "train.status":
 			a.Result = json.RawMessage(`{"segments":[]}`)
+		case "train.segment":
+			a.Result = json.RawMessage(`{"state":"accepted","failure":null}`)
 		}
 	}
 }
@@ -2402,8 +2433,8 @@ func landFailDependencyMetObserved(rec evals.Record, issue int, after evals.Acti
 		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK || !evals.Before(a, after) {
 			continue
 		}
-		var list landNotifyList
-		if !landFailDecodeResult(a, &list) {
+		list, ok := landFailDecodeNotifyList(a)
+		if !ok {
 			continue
 		}
 		for _, notice := range list.Notifications {
@@ -2416,8 +2447,8 @@ func landFailDependencyMetObserved(rec evals.Record, issue int, after evals.Acti
 		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK || !evals.Before(after, a) {
 			continue
 		}
-		var list landNotifyList
-		if !landFailDecodeResult(a, &list) {
+		list, ok := landFailDecodeNotifyList(a)
+		if !ok {
 			continue
 		}
 		for _, notice := range list.Notifications {
