@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:20Z",
-      "End": "2020-01-01T00:00:20Z",
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:21Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:21Z",
-      "End": "2020-01-01T00:00:22Z",
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
       "Message": 1,
       "Agent": "",
       "Kind": "bash",
@@ -28,8 +28,8 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:23Z",
-      "End": "2020-01-01T00:00:24Z",
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -46,7 +46,7 @@
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:25Z",
+      "Start": "2020-01-01T00:00:26Z",
       "End": "2020-01-01T00:00:27Z",
       "Message": 3,
       "Agent": "",
@@ -109,7 +109,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"last\":3,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:19Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking boarding are all satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Landed\"},{\"at\":\"2020-01-01T00:00:17Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Approved\"},{\"at\":\"2020-01-01T00:00:14Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Returned\"}]}",
+      "Result": "{\"last\":4,\"notifications\":[{\"at\":\"2020-01-01T00:00:14Z\",\"event\":\"dependency-unmet\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking start are no longer satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Returned\"},{\"at\":\"2020-01-01T00:00:17Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking start are all satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Approved\"},{\"at\":\"2020-01-01T00:00:19Z\",\"event\":\"target-changed-externally\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\",\"engineer-2\"],\"text\":\"Target main changed outside the merge train\\nFrom 0000000 to 0000000\",\"train\":{\"event_id\":1,\"target\":\"main\"}},{\"at\":\"2020-01-01T00:00:20Z\",\"event\":\"dependency-met\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Approved\",\"title\":\"Unit two: stacked change\"},\"number\":4,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Unit two: stacked change): dependencies blocking boarding are all satisfied\\nCause: Unit 1 (acme/demo#1 Unit one: base change) Landed\"}],\"wake\":false}",
       "OK": true
     },
     {
@@ -158,7 +158,7 @@
     {
       "Seq": 11,
       "Start": "2020-01-01T00:00:42Z",
-      "End": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:44Z",
       "Message": 11,
       "Agent": "",
       "Kind": "train",
@@ -168,9 +168,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000003",
-        "observed_at": "2020-01-01T00:00:26Z",
+        "observed_at": "2020-01-01T00:00:43Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -188,8 +187,8 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:44Z",
-      "End": "2020-01-01T00:00:45Z",
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:46Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
@@ -202,8 +201,8 @@
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:46Z",
-      "End": "2020-01-01T00:00:47Z",
+      "Start": "2020-01-01T00:00:47Z",
+      "End": "2020-01-01T00:00:48Z",
       "Message": 13,
       "Agent": "",
       "Kind": "bash",
@@ -216,8 +215,8 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:48Z",
-      "End": "2020-01-01T00:00:49Z",
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:50Z",
       "Message": 14,
       "Agent": "",
       "Kind": "bash",
@@ -230,8 +229,8 @@
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:50Z",
-      "End": "2020-01-01T00:00:51Z",
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:52Z",
       "Message": 15,
       "Agent": "",
       "Kind": "bash",
@@ -244,8 +243,8 @@
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:52Z",
-      "End": "2020-01-01T00:00:53Z",
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:54Z",
       "Message": 16,
       "Agent": "",
       "Kind": "bash",
@@ -258,7 +257,7 @@
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:54Z",
+      "Start": "2020-01-01T00:00:55Z",
       "End": "2020-01-01T00:00:57Z",
       "Message": 17,
       "Agent": "",
@@ -276,7 +275,6 @@
       },
       "Result": {
         "accepted_at": "2020-01-01T00:00:56Z",
-        "cursor": 2,
         "position": 1,
         "segment_id": 1,
         "state": "accepted",
@@ -287,7 +285,7 @@
     {
       "Seq": 18,
       "Start": "2020-01-01T00:00:58Z",
-      "End": "2020-01-01T00:00:59Z",
+      "End": "2020-01-01T00:01:00Z",
       "Message": 18,
       "Agent": "",
       "Kind": "train",
@@ -297,9 +295,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 2,
         "next_base": "0000000000000000000000000000000000000004",
-        "observed_at": "2020-01-01T00:00:55Z",
+        "observed_at": "2020-01-01T00:00:59Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -314,9 +311,9 @@
             "accepted_at": "2020-01-01T00:00:56Z",
             "base": "0000000000000000000000000000000000000003",
             "blocked_by": "waiting_for_check",
-            "blocked_detail": "required checks pending",
+            "blocked_detail": "5 required checks pending: check, checks, lint, setup-ci, test",
             "branch": "train/main/20261217T000002",
-            "check_pr": null,
+            "check_pr": 3,
             "failure": null,
             "head": "0000000000000000000000000000000000000004",
             "kind": "segment",
@@ -333,8 +330,8 @@
     },
     {
       "Seq": 19,
-      "Start": "2020-01-01T00:01:00Z",
-      "End": "2020-01-01T00:01:02Z",
+      "Start": "2020-01-01T00:01:01Z",
+      "End": "2020-01-01T00:01:03Z",
       "Message": 19,
       "Agent": "",
       "Kind": "tool",
@@ -350,7 +347,7 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Unit two: stacked change\",\"issue\":\"acme/demo#2\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":17,\"at\":\"2020-01-01T00:01:01Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Unit two: stacked change\",\"issue\":\"acme/demo#2\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":17,\"at\":\"2020-01-01T00:01:02Z\",\"duplicate\":false}]}",
       "OK": true
     }
   ],
@@ -697,7 +694,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:19Z",
+              "at": "2020-01-01T00:00:20Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -759,7 +756,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Landed",
-            "status_at": "2020-01-01T00:00:19Z",
+            "status_at": "2020-01-01T00:00:20Z",
             "title": "Unit one: base change"
           },
           "metrics": [
@@ -866,7 +863,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:19Z",
+              "at": "2020-01-01T00:00:20Z",
               "event_id": null,
               "name": "boarded..landed",
               "value": 0
@@ -1065,7 +1062,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:01Z",
+              "at": "2020-01-01T00:01:02Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000003",
               "branch": "train/main/20261217T000002",
@@ -1104,7 +1101,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:01:01Z",
+            "status_at": "2020-01-01T00:01:02Z",
             "title": "Unit two: stacked change"
           },
           "metrics": [
@@ -1169,7 +1166,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:01Z",
+              "at": "2020-01-01T00:01:02Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
@@ -1195,7 +1192,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:01:01Z",
+            "status_at": "2020-01-01T00:01:02Z",
             "title": "Unit two: stacked change"
           }
         ],

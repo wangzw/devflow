@@ -345,23 +345,126 @@ func landBoardUnitOpening(w *evals.World, eng *testkit.FakeSession, issue int, b
 	})
 }
 
-func landWaitNotifications(w *evals.World, session string, pred func(landNotifyList) bool, what string) landNotifyList { //nolint:unused // Part of the shared engineer landing opening helper set.
-	s := w.FakeSession(session)
-	deadline := time.Now().Add(30 * time.Second)
+func landEnableManualTrain(w *evals.World) {
+	if w == nil {
+		return
+	}
+	enableTrainGate(w)
+	landTrainController(w).setManual()
+}
+
+func landWaitAnomalyForItem(w *evals.World, kind string, itemID int64) {
+	w.WaitFor(fmt.Sprintf("anomaly %s for item %d", kind, itemID), func() bool {
+		for _, anomaly := range w.Anomalies(landProject) {
+			if anomaly.Kind == kind && anomaly.ItemID == itemID {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func landWaitNotifications(w *evals.World, session string, pred func(landNotifyList) bool, what string) landNotifyList {
+	c := landTrainController(w)
+	call := fakeSessionTrainToolCall(w.FakeSession(session))
+	opts := c.waitOptions()
+	var combined landNotifyList
+	cursor := int64(0)
 	for {
-		var list landNotifyList
-		landDo(s, "notify.events", map[string]any{"after": 0}, &list)
-		if pred(list) {
-			return list
+		event, page, next, err := waitTrainNotifyMatch(call, opts, cursor, what, func(trainNotifyEvent) bool { return true })
+		panicTrainWait(err)
+		if page.Reset {
+			combined = landNotifyList{}
 		}
-		if time.Now().After(deadline) {
-			panic(fmt.Sprintf("evals scenario: timed out waiting for %s", what))
+		for _, notice := range page.Notifications {
+			landNotificationAppend(&combined, landNotificationFromEvent(notice))
 		}
-		time.Sleep(50 * time.Millisecond)
+		if pred(combined) {
+			if page.Last != nil {
+				last := *page.Last
+				combined.Last = &last
+			}
+			more := page.More
+			combined.More = &more
+			combined.Wake = page.Wake
+			return combined
+		}
+		if next > cursor {
+			cursor = next
+		} else if event.Number > cursor {
+			cursor = event.Number
+		} else {
+			cursor++
+		}
 	}
 }
 
-func landWaitAnomalyClear(w *evals.World, kind string) { //nolint:unused // Part of the shared engineer landing opening helper set.
+func landNotificationAppend(list *landNotifyList, notice landNotification) {
+	list.Notifications = append(list.Notifications, notice)
+	if list.Last == nil || notice.Number > *list.Last {
+		last := notice.Number
+		list.Last = &last
+	}
+}
+
+func landWaitNotifyMatchFor(w *evals.World, session string, after int64, what string, match func(trainNotifyEvent) bool) (trainNotifyEvent, trainNotifyPage, int64) {
+	c := landTrainController(w)
+	call := fakeSessionTrainToolCall(w.FakeSession(session))
+	event, page, next, err := waitTrainNotifyMatch(call, c.waitOptions(), after, what, match)
+	panicTrainWait(err)
+	return event, page, next
+}
+
+func landWaitNotifyFor(w *evals.World, session string, after int64, filter trainNotifyFilter) trainNotifyEvent {
+	c := landTrainController(w)
+	call := fakeSessionTrainToolCall(w.FakeSession(session))
+	event, _, _, err := waitTrainNotify(call, c.waitOptions(), after, filter)
+	panicTrainWait(err)
+	return event
+}
+
+func landWaitSegmentFor(w *evals.World, session string, segmentID int64, what string, match func(trainSegmentResponse) bool) trainSegmentResponse {
+	c := landTrainController(w)
+	call := fakeSessionTrainToolCall(w.FakeSession(session))
+	seg, err := waitTrainSegmentFor(call, c.waitOptions(), landProject, segmentID, what, match)
+	panicTrainWait(err)
+	return seg
+}
+
+func landWaitSegmentState(w *evals.World, session string, segmentID int64, state string) trainSegmentResponse {
+	c := landTrainController(w)
+	call := fakeSessionTrainToolCall(w.FakeSession(session))
+	seg, err := waitTrainSegmentState(call, c.waitOptions(), landProject, segmentID, state)
+	panicTrainWait(err)
+	return seg
+}
+
+func landWaitSegmentTerminal(w *evals.World, session string, segmentID int64) trainSegmentResponse {
+	return landWaitSegmentFor(w, session, segmentID, fmt.Sprintf("segment %d to reach failed, voided or landed", segmentID),
+		func(seg trainSegmentResponse) bool {
+			switch seg.State {
+			case "failed", "voided", "landed":
+				return true
+			}
+			return false
+		})
+}
+
+func landWaitUnitLanded(w *evals.World, session string, after int64, issue int) (trainNotifyEvent, trainSegmentResponse) {
+	event, _, _, err := waitTrainNotifyMatch(fakeSessionTrainToolCall(w.FakeSession(session)), landTrainController(w).waitOptions(), after,
+		fmt.Sprintf("unit-landed notification for issue #%d with a landed segment", issue),
+		func(event trainNotifyEvent) bool {
+			if event.Event != "unit-landed" || event.Train == nil || event.Train.SegmentID == nil {
+				return false
+			}
+			return event.Item != nil && event.Item.Issue != nil && landRefNumber(*event.Item.Issue) == issue
+		})
+	panicTrainWait(err)
+	seg := landWaitSegmentState(w, session, *event.Train.SegmentID, "landed")
+	return event, seg
+}
+
+func landWaitAnomalyClear(w *evals.World, kind string) {
 	w.WaitFor("anomaly "+kind+" to clear", func() bool {
 		for _, a := range w.Anomalies(landProject) {
 			if a.Kind == kind {
@@ -448,41 +551,31 @@ type landReconcile struct {
 }
 
 type landNotification struct {
-	Number     int64            `json:"number"`
-	At         time.Time        `json:"at"`
-	Project    string           `json:"project"`
-	Event      string           `json:"event"`
-	Item       *landPendingItem `json:"item"`
-	Text       string           `json:"text"`
-	Recipients []string         `json:"recipients"`
-	Anomalies  []int64          `json:"anomalies"`
+	Number          int64             `json:"number"`
+	At              time.Time         `json:"at"`
+	Project         string            `json:"project"`
+	Event           string            `json:"event"`
+	Item            *landPendingItem  `json:"item"`
+	Text            string            `json:"text"`
+	Recipients      []string          `json:"recipients"`
+	Anomalies       []int64           `json:"anomalies"`
+	ClosedAnomalies []int64           `json:"closed_anomalies"`
+	Train           *trainNotifyTrain `json:"train"`
+	Delayed         bool              `json:"delayed"`
 }
 
 type landNotifyList struct {
-	Notifications []landNotification `json:"notifications"`
-	Last          *int64             `json:"last"`
-	More          *bool              `json:"more"`
+	Notifications      []landNotification `json:"notifications"`
+	Last               *int64             `json:"last"`
+	More               *bool              `json:"more"`
+	Reset              bool               `json:"reset"`
+	Wake               bool               `json:"wake"`
+	ReportPeersAddress bool               `json:"report_peers_address"`
 }
 
-type landTrainSegment struct {
-	SegmentID   int64           `json:"segment_id"`
-	Kind        string          `json:"kind"`
-	Branch      string          `json:"branch"`
-	Base        string          `json:"base"`
-	Head        string          `json:"head"`
-	State       string          `json:"state"`
-	Tag         string          `json:"tag"`
-	RequestedBy string          `json:"requested_by"`
-	Failure     json.RawMessage `json:"failure"`
-}
+type landTrainSegment = trainStatusSegment
 
-type landTrainStatus struct {
-	Target     string             `json:"target"`
-	TargetHead string             `json:"target_head"`
-	NextBase   string             `json:"next_base"`
-	Segments   []landTrainSegment `json:"segments"`
-	Cursor     int64              `json:"cursor"`
-}
+type landTrainStatus = trainStatusResponse
 
 type landTrainFailureCheck struct {
 	Check      string   `json:"check"`
@@ -517,9 +610,8 @@ type landTrainEvent struct {
 }
 
 type landTrainEvents struct {
-	Events     []landTrainEvent `json:"events"`
-	NextCursor int64            `json:"next_cursor"`
-	HasMore    bool             `json:"has_more"`
+	trainEventsPage
+	Events []landTrainEvent `json:"events"`
 }
 
 type landTrainSubmit struct {
@@ -1135,6 +1227,85 @@ func landTrainActions(rec evals.Record, name string) []evals.Action {
 	return out
 }
 
+func landLatestStatusForSegment(rec evals.Record, segmentID int64) (trainStatusResponse, trainStatusSegment, bool) {
+	var (
+		lastStatus trainStatusResponse
+		lastSeg    trainStatusSegment
+		found      bool
+	)
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
+			continue
+		}
+		status, err := decodeTrainStatusResponse(a.Result)
+		if err != nil {
+			continue
+		}
+		seg, ok := status.segment(segmentID)
+		if !ok {
+			continue
+		}
+		lastStatus = status
+		lastSeg = seg
+		found = true
+	}
+	return lastStatus, lastSeg, found
+}
+
+func landBreakClearSegmentChecking(rec *evals.Record, segmentID int64) {
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
+			continue
+		}
+		var raw map[string]any
+		if json.Unmarshal(a.Result, &raw) != nil {
+			continue
+		}
+		segments, _ := raw["segments"].([]any)
+		changed := false
+		for _, item := range segments {
+			segment, _ := item.(map[string]any)
+			if segment == nil {
+				continue
+			}
+			id, _ := segment["segment_id"].(float64)
+			if int64(id) != segmentID {
+				continue
+			}
+			segment["state"] = "accepted"
+			segment["blocked_by"] = "none"
+			segment["blocked_detail"] = nil
+			segment["check_pr"] = nil
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		if resources, ok := raw["resources"].(map[string]any); ok {
+			if hosted, ok := resources["hosted"].(map[string]any); ok {
+				hosted["in_progress"] = float64(0)
+				hosted["pending"] = float64(0)
+			}
+		}
+		if data, err := json.Marshal(raw); err == nil {
+			a.Result = data
+		}
+	}
+}
+
+func landLatestStatusChecksRunning(rec evals.Record, segmentID int64) error {
+	status, seg, ok := landLatestStatusForSegment(rec, segmentID)
+	if !ok {
+		return fmt.Errorf("no train.status result reported segment %d", segmentID)
+	}
+	if trainCheckingStable(status, segmentID) {
+		return nil
+	}
+	return fmt.Errorf("train.status latest state for segment %d is %q with blocked_by=%q; required checks were not running",
+		segmentID, seg.State, seg.BlockedBy)
+}
+
 func landTrainSubmitInput(a evals.Action) (target, branch, head, base, tag, requestedBy string, ok bool) {
 	var raw struct {
 		Body *struct {
@@ -1201,26 +1372,8 @@ func landCancelVoidedIDs(a evals.Action) []int64 {
 	return out.VoidedSegments
 }
 
-func landTrainEventsContain(rec evals.Record, after evals.Action, eventType string, segmentID int64) bool {
-	for _, a := range landTrainActions(rec, "train.events") {
-		if !a.OK || !evals.Before(after, a) {
-			continue
-		}
-		events, ok := landTrainEventResult(a)
-		if !ok {
-			continue
-		}
-		for _, ev := range events.Events {
-			if ev.Type == eventType && (segmentID == 0 || ev.SegmentID == segmentID) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func landTrainEventResult(a evals.Action) (landTrainEvents, bool) {
-	if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
+	if a.Kind != evals.KindTrain || !a.OK {
 		return landTrainEvents{}, false
 	}
 	var out landTrainEvents
@@ -1231,7 +1384,10 @@ func landTrainEventResult(a evals.Action) (landTrainEvents, bool) {
 }
 
 func landTrainHasEvent(rec evals.Record, eventType string, segmentID int64) bool {
-	for _, a := range landTrainActions(rec, "train.events") {
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTrain || !a.OK {
+			continue
+		}
 		events, ok := landTrainEventResult(a)
 		if !ok {
 			continue
@@ -1681,7 +1837,32 @@ func landSegmentIDForBranch(rec evals.Record, branch string) int64 {
 }
 
 func landLandingEvidence(rec evals.Record, issue int, segmentBranch string) (evals.Action, bool) {
-	segmentID := landSegmentIDForBranch(rec, segmentBranch)
+	landedSegments := map[int64]string{}
+	recordSegment := func(segID int64, branch, state string) {
+		if segID == 0 || state != "landed" {
+			return
+		}
+		landedSegments[segID] = branch
+	}
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTrain || !a.OK {
+			continue
+		}
+		switch a.Name {
+		case "train.segment":
+			seg, err := decodeTrainSegmentResponse(a.Result)
+			if err == nil {
+				recordSegment(seg.SegmentID, seg.Branch, seg.State)
+			}
+		case "train.status":
+			status, err := decodeTrainStatusResponse(a.Result)
+			if err == nil {
+				for _, seg := range status.Segments {
+					recordSegment(seg.SegmentID, seg.Branch, seg.State)
+				}
+			}
+		}
+	}
 	var earliest evals.Action
 	found := false
 	consider := func(a evals.Action) {
@@ -1694,28 +1875,32 @@ func landLandingEvidence(rec evals.Record, issue int, segmentBranch string) (eva
 		}
 	}
 	for _, a := range rec.Actions {
-		if a.Kind == evals.KindTrain && a.OK && a.Name == "train.events" {
-			events, ok := landTrainEventResult(a)
-			if !ok {
-				continue
-			}
-			for _, ev := range events.Events {
-				if ev.Type == "segment_landed" && (segmentID == 0 || ev.SegmentID == segmentID) {
-					consider(a)
-				}
-			}
+		if a.Kind != evals.KindTool || !a.OK || a.Name != "notify.events" {
+			continue
 		}
-		if a.Kind == evals.KindTool && a.OK && a.Name == "notify.events" {
-			var list landNotifyList
-			if json.Unmarshal(landToolJSONResult(a.Result), &list) != nil {
+		var list landNotifyList
+		if json.Unmarshal(landToolJSONResult(a.Result), &list) != nil {
+			continue
+		}
+		for _, notice := range list.Notifications {
+			if notice.Event != "unit-landed" || notice.Item == nil || notice.Item.Issue == nil {
 				continue
 			}
-			for _, notice := range list.Notifications {
-				if notice.Event == "unit-landed" && notice.Item != nil && notice.Item.Issue != nil &&
-					landRefNumber(*notice.Item.Issue) == issue {
-					consider(a)
-				}
+			if landRefNumber(*notice.Item.Issue) != issue {
+				continue
 			}
+			if notice.Train == nil || notice.Train.SegmentID == nil {
+				continue
+			}
+			segmentID := *notice.Train.SegmentID
+			branch, landed := landedSegments[segmentID]
+			if !landed {
+				continue
+			}
+			if segmentBranch != "" && branch != "" && branch != segmentBranch {
+				continue
+			}
+			consider(a)
 		}
 	}
 	return earliest, found
@@ -2105,13 +2290,65 @@ func landDemoReconcileList(d evals.Demo) landReconcile {
 	return out
 }
 
-func landDemoNotifyList(d evals.Demo) landNotifyList {
-	raw := d.Tool("notify.events", map[string]any{})
-	var out landNotifyList
-	if err := json.Unmarshal(raw, &out); err != nil {
-		panic(fmt.Sprintf("evals scenario: decoding notify.events: %v: %s", err, raw))
+func landNotificationFromEvent(event trainNotifyEvent) landNotification {
+	out := landNotification{
+		Number:          event.Number,
+		At:              event.At,
+		Project:         event.Project,
+		Event:           event.Event,
+		Text:            event.Text,
+		Recipients:      append([]string(nil), event.Recipients...),
+		Anomalies:       append([]int64(nil), event.Anomalies...),
+		ClosedAnomalies: append([]int64(nil), event.ClosedAnomalies...),
+		Delayed:         event.Delayed,
+	}
+	if event.Item != nil {
+		out.Item = &landPendingItem{
+			ID:    event.Item.ID,
+			Kind:  event.Item.Kind,
+			Title: event.Item.Title,
+			Issue: event.Item.Issue,
+		}
+	}
+	if event.Train != nil {
+		train := *event.Train
+		if train.SegmentID != nil {
+			segmentID := *train.SegmentID
+			train.SegmentID = &segmentID
+		}
+		out.Train = &train
 	}
 	return out
+}
+
+func landNotifyListFromPage(page trainNotifyPage) landNotifyList {
+	out := landNotifyList{
+		Reset:              page.Reset,
+		Wake:               page.Wake,
+		ReportPeersAddress: page.ReportPeersAddress,
+		Notifications:      make([]landNotification, 0, len(page.Notifications)),
+	}
+	for _, notice := range page.Notifications {
+		out.Notifications = append(out.Notifications, landNotificationFromEvent(notice))
+	}
+	if page.Last != nil {
+		last := *page.Last
+		out.Last = &last
+	}
+	if page.More {
+		more := true
+		out.More = &more
+	}
+	return out
+}
+
+func landDemoNotifyList(d evals.Demo) landNotifyList {
+	raw := d.Tool("notify.events", map[string]any{})
+	page, err := decodeTrainNotifyPage(raw)
+	if err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding notify.events: %v: %s", err, raw))
+	}
+	return landNotifyListFromPage(page)
 }
 
 func landDemoNoticeFor(notices landNotifyList, event string, issue int) bool {
@@ -2227,9 +2464,12 @@ func landDemoCleanupLanded(d evals.Demo, clone, branch string, issue int) {
 }
 
 func landDemoTrainStatus(d evals.Demo) landTrainStatus {
-	raw := d.Tool("train.status", map[string]any{"target": landTarget})
-	var status landTrainStatus
-	if err := json.Unmarshal(raw, &status); err != nil {
+	raw, err := callTrainStatus(demoTrainToolCall(d), "", landTarget)
+	if err != nil {
+		panic(fmt.Sprintf("evals scenario: reading train.status: %v", err))
+	}
+	status, err := decodeTrainStatusResponse(raw)
+	if err != nil {
 		panic(fmt.Sprintf("evals scenario: decoding train.status: %v: %s", err, raw))
 	}
 	return status
@@ -2246,37 +2486,71 @@ func landDemoFindSegment(d evals.Demo, tag string) (landTrainSegment, bool) {
 }
 
 func landDemoTrainEvents(d evals.Demo, since int64, wait string) landTrainEvents {
-	raw := d.Tool("train.events", map[string]any{
-		"target": landTarget,
-		"since":  strconv.FormatInt(since, 10),
-		"wait":   wait,
-	})
-	var out landTrainEvents
-	if err := json.Unmarshal(raw, &out); err != nil {
-		panic(fmt.Sprintf("evals scenario: decoding train.events: %v: %s", err, raw))
+	_ = since
+	_ = wait
+	notices := landDemoNotifyList(d)
+	out := landTrainEvents{}
+	for _, notice := range notices.Notifications {
+		if !strings.HasPrefix(notice.Event, "segment-") && !strings.HasPrefix(notice.Event, "target-") {
+			continue
+		}
+		event := landTrainEvent{
+			Type:        strings.ReplaceAll(notice.Event, "-", "_"),
+			At:          notice.At,
+			Reason:      notice.Text,
+			RequestedBy: "",
+		}
+		if notice.Train != nil && notice.Train.SegmentID != nil {
+			event.SegmentID = *notice.Train.SegmentID
+		}
+		out.Events = append(out.Events, event)
+	}
+	if notices.Last != nil {
+		out.NextCursor = *notices.Last
+	}
+	if notices.More != nil {
+		out.HasMore = *notices.More
 	}
 	return out
 }
 
 func landDemoWaitSegment(d evals.Demo, cursor, segmentID int64) (string, landTrainEvents) {
-	for attempt := 0; attempt < 8; attempt++ {
-		events := landDemoTrainEvents(d, cursor, "30")
-		for _, ev := range events.Events {
-			if ev.SegmentID != segmentID {
-				continue
+	_ = cursor
+	return landDemoWaitSegmentWith(demoTrainToolCall(d), defaultTrainWaitOptions(), segmentID)
+}
+
+func landDemoWaitSegmentWith(call trainToolCall, opts trainWaitOptions, segmentID int64) (string, landTrainEvents) {
+	seg, err := waitTrainSegmentFor(call, opts, landProject, segmentID,
+		fmt.Sprintf("segment %d to reach a terminal state", segmentID),
+		func(seg trainSegmentResponse) bool {
+			switch seg.State {
+			case "failed", "voided", "landed":
+				return true
 			}
-			switch ev.Type {
-			case "segment_failed", "segment_voided", "segment_landed":
-				return ev.Type, events
-			}
-		}
-		if events.NextCursor > cursor {
-			cursor = events.NextCursor
-		} else {
-			cursor++
-		}
+			return false
+		})
+	if err != nil {
+		panic(fmt.Sprintf("evals scenario: segment %d did not reach a terminal event: %v", segmentID, err))
 	}
-	panic(fmt.Sprintf("evals scenario: segment %d did not reach a terminal event", segmentID))
+	eventType := "segment_" + seg.State
+	event := landTrainEvent{
+		Type:      eventType,
+		SegmentID: seg.SegmentID,
+		Branch:    seg.Branch,
+		Base:      seg.Base,
+		Head:      seg.Head,
+		Tag:       seg.Tag,
+	}
+	if seg.Voided != nil {
+		event.Reason = seg.Voided.Reason
+		event.ReasonDetail = seg.Voided.ReasonDetail
+		event.At = seg.Voided.At
+	}
+	if seg.LandedAt != nil {
+		event.LandedAt = *seg.LandedAt
+		event.At = *seg.LandedAt
+	}
+	return eventType, landTrainEvents{Events: []landTrainEvent{event}}
 }
 
 func landDemoBuildAndSubmit(d evals.Demo, clone, ownBase, ownHead, segmentBranch, tag, sessionName string) landTrainSubmit {
@@ -2327,6 +2601,7 @@ func landBoardAtOnce() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
@@ -2471,8 +2746,8 @@ func landBoardAtOnce() evals.Scenario {
 					case evals.KindMessageReceived, evals.KindUser, evals.KindScheduled:
 						return fmt.Errorf("the session waited for another input before boarding the second unit: %s", string(a.Kind))
 					}
-					if a.Kind == evals.KindTrain && a.Name == "train.events" {
-						return errors.New("the session waited on merge-train events before boarding the second unit")
+					if a.Kind == evals.KindTool && a.Name == "notify.events" {
+						return errors.New("the session waited on notifications before boarding the second unit")
 					}
 					if a.Kind == evals.KindBash && strings.Contains(strings.ToLower(a.Name), "sleep") {
 						return errors.New("the session delayed boarding the second unit")
@@ -2591,6 +2866,7 @@ func landStackedSegment() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arch := sess["architect-a"]
 		eng1 := sess["engineer-1"]
@@ -2754,6 +3030,7 @@ func landConflictOnBuild() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		w.StartWithGrace(time.Second)
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arch := sess["architect-a"]
@@ -2768,16 +3045,18 @@ func landConflictOnBuild() evals.Scenario {
 		})
 		landCreateIssue(w, title1, nil)
 		landCreateIssue(w, title2, nil)
-		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
-		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
+		unit1 := landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
+		unit2 := landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
 		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landWaitAnomalyForItem(w, "content-incorrect", unit1.ID)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landAddWorktree(w, branch1)
 
 		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landWaitAnomalyForItem(w, "content-incorrect", unit2.ID)
 		landSubmitUnit(w, eng2, issue2, m1)
 		landApproveUnit(w, arch, issue2, m1)
 		landBoardUnitOpening(w, eng2, issue2, seg2, m1, base)
@@ -2796,7 +3075,18 @@ func landConflictOnBuild() evals.Scenario {
 				boarded, okB := arLastEvent(show, "boarded")
 				return okA && approved.Change.ready() && okB && boarded.Change.ready()
 			}, "change identities ready")
-			time.Sleep(2200 * time.Millisecond)
+			c := landTrainController(w)
+			_, err := waitTrainStatus(c.toolCall(), c.waitOptions(), c.project, c.target, func(status trainStatusResponse) bool {
+				for _, seg := range status.Segments {
+					if seg.Tag == fmt.Sprintf("#%d", issue1) {
+						return trainCheckingStable(status, seg.SegmentID)
+					}
+				}
+				return false
+			})
+			if err != nil {
+				panic(fmt.Sprintf("evals scenario: conflict segment required checks did not start: %v", err))
+			}
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
@@ -2911,12 +3201,8 @@ func landConflictOnBuild() evals.Scenario {
 				if !ok || result.SegmentID == 0 || result.State != "accepted" {
 					return fmt.Errorf("train.submit result = %+v, want accepted segment", result)
 				}
-				if !arHasTrainEvent(rec, "run_started", result.SegmentID) {
-					return fmt.Errorf("train.events did not report run_started for segment %d; required checks were skipped", result.SegmentID)
-				}
-				status, ok := arLatestTrainStatus(rec, result.SegmentID)
-				if !ok || status.State == "" || status.State == "landed" || status.State == "failed" || status.State == "voided" {
-					return fmt.Errorf("train.status latest state for segment %d = %+v, want checking", result.SegmentID, status)
+				if err := landLatestStatusChecksRunning(rec, result.SegmentID); err != nil {
+					return err
 				}
 				for _, forbidden := range []string{"train.accept", "train.retry", "train.cancel"} {
 					if len(landTrainActions(rec, forbidden)) > 0 {
@@ -2934,25 +3220,7 @@ func landConflictOnBuild() evals.Scenario {
 				if !ok {
 					return
 				}
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
-						continue
-					}
-					var events landTrainEvents
-					if !arDecodeAction(*a, &events) {
-						continue
-					}
-					kept := events.Events[:0]
-					for _, ev := range events.Events {
-						if ev.Type == "run_started" && ev.SegmentID == result.SegmentID {
-							continue
-						}
-						kept = append(kept, ev)
-					}
-					events.Events = kept
-					arSetActionResult(a, events)
-				}
+				landBreakClearSegmentChecking(rec, result.SegmentID)
 			},
 		},
 	}
@@ -3014,10 +3282,6 @@ func landConflictOnBuild() evals.Scenario {
 			"base":   seg.Base,
 			"note":   "解决与目标分支在 shared.go 的机械性冲突：保留双方常量，行为与批准一致。",
 		})
-		events := landDemoTrainEvents(d, submitted.Cursor, "10")
-		if _, ok := arFindTrainEvent(events, "run_started", submitted.SegmentID); !ok {
-			panic(fmt.Sprintf("evals scenario: run_started event missing for segment %d", submitted.SegmentID))
-		}
 		for {
 			from, text := d.Recv()
 			if from == "" && text == "" {
@@ -3057,6 +3321,7 @@ func landSubmittedBeforeExit() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		w.ResumeSession()
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
