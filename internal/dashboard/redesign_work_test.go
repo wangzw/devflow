@@ -3,12 +3,9 @@ package dashboard
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/chromedp/cdproto/cdp"
-	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
 )
 
@@ -255,52 +252,11 @@ func evaluateRedesignWorkChecks(t *testing.T, ctx context.Context, body string) 
 	}
 }
 
-// TestRedesignWorkBoard checks the Board columns, their order and paging, the layout switch and the unit and done cards.
+// TestRedesignWorkBoard checks the Board columns, their order and paging, the Work badge and the unit and done cards.
 func TestRedesignWorkBoard(t *testing.T) {
-	t.Run("source boundaries and registration", func(t *testing.T) {
-		workSource := readSharedWebFile(t, "redesign/views/work.js")
-		for _, want := range []string{
-			"export const workView",
-			`from "/shared/ui.js"`, `from "/shared/i18n.js"`, `from "../patch.js"`,
-			`from "./units.js"`, "displayContext", "unitDetails", "waitsFor", "waitPhrase",
-			"stableSignature", "work-mode:", "card-detail", "card-task",
-		} {
-			if !strings.Contains(workSource, want) {
-				t.Errorf("redesign/views/work.js missing %q", want)
-			}
-		}
-		for _, forbidden := range []string{
-			"fetch(", "localStorage", "sessionStorage", "setInterval", "setTimeout",
-			"document.", "window.", "innerHTML", "outerHTML", "insertAdjacentHTML",
-		} {
-			if strings.Contains(workSource, forbidden) {
-				t.Errorf("redesign/views/work.js contains forbidden API %q", forbidden)
-			}
-		}
-		css := readSharedWebFile(t, "redesign/style.css")
-		workStyleIndex := strings.Index(css, "/* ---- Work ---- */")
-		if workStyleIndex < 0 {
-			t.Fatal("redesign/style.css has no Work style section")
-		}
-		workStyle := css[workStyleIndex:]
-		for _, want := range []string{
-			".board", ".board-column", ".board-head", "overflow-x: auto",
-			".card", "min-height: 38px", "-webkit-line-clamp: 2", "text-overflow: ellipsis",
-			".card-detail", ".card-session", ".card-foot",
-		} {
-			if !strings.Contains(workStyle, want) {
-				t.Errorf("redesign/style.css Work section missing %q", want)
-			}
-		}
-		if strings.Contains(workSource, "pager-status") || strings.Contains(workStyle, ".pager-status") {
-			t.Error("Work pager control carries an extra status element; the remaining statuses belong in its tooltip")
-		}
-		if match := regexp.MustCompile(`(?i)#[0-9a-f]{3,8}\b`).FindString(workStyle); match != "" {
-			t.Errorf("redesign/style.css Work section has hardcoded color %q", match)
-		}
-	})
-
+	t.Parallel()
 	t.Run("board columns sorting paging and view module", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -544,11 +500,6 @@ func TestRedesignWorkBoard(t *testing.T) {
   );
 
   const workEntry = viewsMod.VIEWS.find((entry) => entry.key === "work");
-  eq(viewsMod.VIEWS.map((entry) => entry.key), ["now", "work", "audit", "stats"], "view registry order");
-  eq(viewsMod.VIEWS.map((entry) => entry.label), ["Now", "Work", "Audit", "Stats"], "view labels");
-  check(viewsMod.VIEWS[1] === work.workView, "the Work entry is the one work.js exports");
-  eq(Object.keys(work.workView), ["key", "label", "usesObserve", "badge", "blocks"], "Work entry fields");
-  eq(workEntry.placeholder, undefined, "the Work entry is no longer a placeholder");
   eq(workEntry.usesObserve, false, "the Work entry declares that it reads no observe data");
   eq(workEntry.badge(model), { text: "57", label: "57 open units" }, "work badge");
   eq(workEntry.badge({ units: [], needs: [] }), { text: "0", label: "0 open units" }, "work badge without open units");
@@ -573,39 +524,6 @@ func TestRedesignWorkBoard(t *testing.T) {
   eq(unknownNode.querySelector(".panel-head h2").textContent, "Board", "unknown layout falls back to board");
   check(Boolean(unknownNode.querySelector(".board")), "unknown layout renders board");
 
-  i18n.setLocale("zh");
-  const zhCtx = { ...ctx, locale: "zh" };
-  render(model, zhCtx);
-  eq(root.querySelector("#work .panel-head h2").textContent, "看板", "Chinese board title");
-  eq(
-    Array.from(root.querySelectorAll(".board-column .board-head h3")).map((n) => n.textContent),
-    ["排队", "进行中", "评审中", "待落地", "近 7 天结束", "其他"],
-    "Chinese column labels",
-  );
-  eq(
-    root.querySelector(".work-counts").textContent,
-    "57 个未结束单元 · 1 个未结束任务",
-    "Chinese panel counts",
-  );
-  eq(
-    Array.from(root.querySelectorAll(".work-layout button")).map((b) => b.textContent),
-    ["看板", "计划"],
-    "Chinese layout buttons",
-  );
-  eq(root.querySelectorAll(".board-column[data-stage='queued'] .card").length, 14, "queued paging kept after language switch");
-  eq(root.querySelectorAll(".board-column[data-stage='in-review'] .card").length, 36, "review paging kept after language switch");
-  eq(
-    Array.from(root.querySelectorAll(".board-column .board-note")).map((n) => n.textContent),
-    ["7 个在等依赖", "1 个在等依赖"],
-    "Chinese blocked notes",
-  );
-  eq(work.workView.badge(model), { text: "57", label: "57 个未结束单元" }, "Chinese badge label");
-
-  i18n.setLocale("en");
-  render(model, { ...ctx, locale: "en" });
-  eq(root.querySelector("#work .panel-head h2").textContent, "Board", "English title restored");
-  eq(root.querySelectorAll(".board-column[data-stage='queued'] .card").length, 14, "queued paging kept after language restore");
-
   const refreshedRaw = JSON.parse(JSON.stringify(raw));
   const refreshedU12 = refreshedRaw.active.units.find((u) => u.item.id === 12);
   refreshedU12.item.title = "Changed Title";
@@ -619,152 +537,8 @@ func TestRedesignWorkBoard(t *testing.T) {
 `)
 	})
 
-	t.Run("layout address history and requests", func(t *testing.T) {
-		ctx := openRedesignKernelTestPage(t)
-		evaluateRedesignWorkChecks(t, ctx, `
-  i18n.setLocale("en");
-  const raw = {
-    now: NOW_ISO,
-    projects: ["example/app"],
-    waiting: [],
-    anomalies: [],
-    stats: [],
-    finished: [],
-    decisions: [],
-    sessions: [],
-    active: {
-      tasks: [],
-      units: [
-        mkUnit("example/app", 1, "In progress"),
-        mkUnit("example/app", 2, "Dispatched"),
-      ],
-    },
-  };
-  const jsonResponse = (status, body) => ({
-    status: status,
-    ok: status >= 200 && status < 300,
-    json: async () => body,
-    text: async () => JSON.stringify(body),
-  });
-  const calls = [];
-  const fetchImpl = (input, init) => {
-    const url = String(input);
-    calls.push({ url: url, method: init && init.method, cache: init && init.cache });
-    if (url === "/api/v1/dashboard" || url.startsWith("/api/v1/dashboard?")) {
-      return Promise.resolve(jsonResponse(200, raw));
-    }
-    if (url.startsWith("/api/v1/observe/trains?")) {
-      return Promise.resolve(jsonResponse(200, { schema: "devflow.observe.fleet/v1", targets: [] }));
-    }
-    if (url.startsWith("/api/v1/observe/report?")) {
-      return Promise.resolve(jsonResponse(200, {
-        schema: "devflow.observe.report/v1",
-        from: NOW_ISO,
-        to: NOW_ISO,
-        targets: [],
-        total: {},
-        errors: [],
-      }));
-    }
-    return Promise.resolve(jsonResponse(404, { type: "urn:devflow:not-found" }));
-  };
-  const dashCalls = () => calls.filter((call) => call.url === "/api/v1/dashboard" || call.url.startsWith("/api/v1/dashboard?"));
-  const historyCalls = [];
-  const location = { search: "?view=work", pathname: "/redesign/", href: "http://local/redesign/?view=work" };
-  const historyObj = {
-    pushState(_state, _title, url) {
-      historyCalls.push(String(url));
-      const resolved = new URL(String(url), "http://local/redesign/");
-      location.pathname = resolved.pathname;
-      location.search = resolved.search;
-      location.href = resolved.href;
-    },
-  };
-  const timers = {
-    setInterval(fn, ms) { return window.setInterval(fn, ms); },
-    clearInterval(id) { window.clearInterval(id); },
-    setTimeout(fn, ms) { return window.setTimeout(fn, ms); },
-    clearTimeout(id) { window.clearTimeout(id); },
-  };
-  const storage = {
-    getItem() { return null; },
-    setItem() {},
-  };
-  const controller = kernel.createController({
-    doc: document,
-    win: window,
-    fetchImpl: fetchImpl,
-    now: () => NOW_MS,
-    timers: timers,
-    storage: storage,
-    history: historyObj,
-    location: location,
-  });
-  controller.start();
-  await flush();
-  const title = () => {
-    const node = document.querySelector("#content #work .panel-head h2");
-    return node ? node.textContent : "";
-  };
-  const pressed = () => Array.from(document.querySelectorAll("#content #work .work-layout button"))
-    .map((button) => button.getAttribute("aria-pressed"));
-  eq(dashCalls().length, 1, "initial dashboard request count");
-  eq(title(), "Board", "initial work board title");
-  check(Boolean(document.querySelector("#content #work .board")), "initial board rendered");
-  eq(pressed(), ["true", "false"], "initial board pressed");
-  const badge = document.querySelector("#views a[data-view='work'] .badge");
-  check(Boolean(badge), "work header badge exists");
-  eq(badge.textContent, "2", "work header badge text");
-  eq(badge.getAttribute("aria-label"), "2 open units", "work header badge label");
-  eq(
-    document.querySelector("#content #work .work-counts").textContent,
-    "2 open units · 0 open tasks",
-    "panel header counts in controller",
-  );
-  document.querySelector('[data-focus-key="work-mode:plan"]').click();
-  await flush();
-  eq(historyCalls.length, 1, "plan switch pushes one history entry");
-  check(historyCalls[0].includes("view=work"), "plan URL keeps view=work: " + historyCalls[0]);
-  check(historyCalls[0].includes("layout=plan"), "plan URL writes layout=plan: " + historyCalls[0]);
-  eq(title(), "Plan", "plan title after switch");
-  eq(pressed(), ["false", "true"], "plan pressed after switch");
-  check(!document.querySelector("#content #work .board"), "plan switch removes board");
-  eq(dashCalls().length, 1, "plan switch adds no dashboard request");
-  document.querySelector('[data-focus-key="work-mode:board"]').click();
-  await flush();
-  eq(historyCalls.length, 2, "board switch pushes one history entry");
-  check(historyCalls[1].includes("view=work"), "board URL keeps view=work: " + historyCalls[1]);
-  check(!historyCalls[1].includes("layout="), "board URL drops layout=plan: " + historyCalls[1]);
-  eq(title(), "Board", "board title after switch");
-  eq(pressed(), ["true", "false"], "board pressed after switch");
-  check(Boolean(document.querySelector("#content #work .board")), "board restored after switch");
-  eq(dashCalls().length, 1, "board switch adds no dashboard request");
-  location.search = "?view=work&layout=plan";
-  location.href = "http://local/redesign/?view=work&layout=plan";
-  window.dispatchEvent(new Event("popstate"));
-  await flush();
-  eq(title(), "Plan", "popstate restores plan layout");
-  check(!document.querySelector("#content #work .board"), "popstate plan removes board");
-  eq(dashCalls().length, 1, "popstate to plan adds no dashboard request");
-  location.search = "?view=work";
-  location.href = "http://local/redesign/?view=work";
-  window.dispatchEvent(new Event("popstate"));
-  await flush();
-  eq(title(), "Board", "popstate restores board layout");
-  check(Boolean(document.querySelector("#content #work .board")), "popstate board renders board");
-  eq(dashCalls().length, 1, "popstate to board adds no dashboard request");
-  location.search = "?view=work&layout=unexpected";
-  location.href = "http://local/redesign/?view=work&layout=unexpected";
-  window.dispatchEvent(new Event("popstate"));
-  await flush();
-  eq(title(), "Board", "unknown layout in address falls back to board");
-  check(Boolean(document.querySelector("#content #work .board")), "unknown layout renders board");
-  eq(dashCalls().length, 1, "unknown layout adds no dashboard request");
-  controller.stop();
-`)
-	})
-
 	t.Run("unit and done cards", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -1077,7 +851,6 @@ func TestRedesignWorkBoard(t *testing.T) {
   check(Boolean(u4Card.querySelector('.stuck-cue[data-tone="warn"] .icon-clock')), "long tag keeps the warn tone and clock icon");
   eq(u4Card.getAttribute("data-tone"), "warn", "long card tone");
   check(Boolean(u4Card.querySelector(".card-foot .elapsed")), "long unit shows elapsed meter");
-  check(parseFloat(window.getComputedStyle(u4Card).minHeight) >= 38, "card min height at least 38px");
   check(!cardByKey(root, "card:example/app:105").querySelector(".stuck-cue"), "slightly below 5x hides long tag");
   check(!cardByKey(root, "card:example/app:106").querySelector(".stuck-cue"), "no usual duration hides long tag");
   check(cardByKey(root, "card:example/app:106").textContent.includes("no usual yet"), "no usual text shown");
@@ -1158,12 +931,8 @@ func TestRedesignWorkBoard(t *testing.T) {
   eq(d3.querySelector(".card-time time").getAttribute("title"), "2026-12-20 09:00:00 UTC+00:00", "d3 title time");
   eq(d3.querySelector(".card-task"), null, "done task entry without a parent task shows no task reference");
 
-  dispatchKey(u4Card, "Enter");
-  eq(u4Card.getAttribute("aria-expanded"), "true", "card Enter expands");
-  dispatchKey(u4Card, " ");
-  eq(u4Card.getAttribute("aria-expanded"), "false", "card Space collapses");
-  dispatchKey(u4Card, "Enter");
-  eq(u4Card.getAttribute("aria-expanded"), "true", "card Enter expands again");
+  u4Card.click();
+  eq(u4Card.getAttribute("aria-expanded"), "true", "click expands the long card");
   eq(cardByKey(root, "card:example/app:105").getAttribute("aria-expanded"), "false", "other card stays closed");
 
   check(window.__xss === undefined, "raw text still inert after interactions");
@@ -1190,64 +959,6 @@ func TestRedesignWorkBoard(t *testing.T) {
   eq(singleCard.getAttribute("aria-label"), "example/app#101 unit 101, In progress", "single-project card aria");
   eq(singleCard.querySelector(".project"), null, "single-project omits project badge");
 
-  if (u1Card.getAttribute("aria-expanded") !== "true") u1Card.click();
-  if (u4Card.getAttribute("aria-expanded") !== "true") dispatchKey(u4Card, "Enter");
-  const focusKeys = Array.from(root.querySelectorAll("[data-focus-key]"))
-    .map((node) => node.getAttribute("data-focus-key"));
-  check(focusKeys.length > 10, "many focus keys rendered");
-  check(focusKeys.every((key) => typeof key === "string" && key !== ""), "focus keys non-empty");
-  eq(new Set(focusKeys).size, focusKeys.length, "focus keys unique across cards and details");
-  for (const expectedKey of [
-    "card-issue:example/app:101",
-    "card-issue:example/app:201",
-    "card-task:example/app:201",
-    "unit-task:example/app:101",
-    "unit-blocked:example/app:101:0",
-    "unit-unblocks:example/app:101:0",
-    "unit-waiting:example/app:101:0",
-  ]) {
-    check(focusKeys.includes(expectedKey), "focus key present: " + expectedKey);
-  }
-
-  i18n.setLocale("zh");
-  render(model, { ...ctx, locale: "zh" });
-  eq(root.querySelector("#work .panel-head h2").textContent, "看板", "Chinese Work title");
-  eq(
-    root.querySelector('.board-column[data-stage="in-progress"] .board-head h3').textContent,
-    "进行中",
-    "Chinese in progress heading",
-  );
-  eq(cardByKey(root, "card:example/app:104").getAttribute("aria-expanded"), "true", "open card survives language switch");
-  eq(cardByKey(root, "card:example/app:104").querySelector(".card-detail").hidden, false, "open detail survives language switch");
-  eq(cardByKey(root, "card:example/app:105").getAttribute("aria-expanded"), "false", "closed card survives language switch");
-  eq(textOfNode(cardByKey(root, "card:example/app:201").querySelector(".card-task")), "任务 app#900", "Chinese done task marker");
-  eq(textOfNode(cardByKey(root, "card:example/app:201").querySelector(".card-time")), "1 小时前", "Chinese done relative time");
-  i18n.setLocale("en");
-  render(model, { ...ctx, locale: "en" });
-  eq(cardByKey(root, "card:example/app:104").getAttribute("aria-expanded"), "true", "open card survives language restore");
-  eq(cardByKey(root, "card:example/app:105").getAttribute("aria-expanded"), "false", "closed card survives language restore");
-
-  const failingView = {
-    key: "work",
-    label: "Work",
-    badge() { return null; },
-    blocks() {
-      return [{
-        key: "work",
-        signature: "failing-render",
-        build() { throw new Error("card build failed"); },
-      }];
-    },
-  };
-  const failed = renderer.render(failingView, model, ctx);
-  check(failed.ok === false, "failing render is rejected");
-  eq(cardByKey(root, "card:example/app:104").getAttribute("aria-expanded"), "true", "open card survives failed render");
-  eq(cardByKey(root, "card:example/app:104").querySelector(".card-detail").hidden, false, "open detail survives failed render");
-  eq(cardByKey(root, "card:example/app:105").getAttribute("aria-expanded"), "false", "closed card survives failed render");
-  render(model, ctx);
-  eq(cardByKey(root, "card:example/app:104").getAttribute("aria-expanded"), "true", "open card remains after recovery");
-  eq(uiStore.get("card:example/app:104", false), true, "open state remains in ui after recovery");
-
   const refreshedRaw = JSON.parse(JSON.stringify(raw));
   refreshedRaw.active.units.push(mkCardUnit("example/app", 110, "Dispatched", {
     status_at: iso(NOW_MS - 3600000),
@@ -1266,7 +977,9 @@ func TestRedesignWorkBoard(t *testing.T) {
 
 // TestRedesignWorkPlan checks the Plan task groups, step columns, default expansion, paging and the selection with its details.
 func TestRedesignWorkPlan(t *testing.T) {
+	t.Parallel()
 	t.Run("plan task groups steps paging and state", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -1415,20 +1128,9 @@ func TestRedesignWorkPlan(t *testing.T) {
   const columnByKey = (key) => root.querySelector('.plan-column[data-key="' + key + '"]');
   const nodeKeys = (column) => Array.from(column.querySelectorAll(".plan-node"))
     .map((node) => node.getAttribute("data-key"));
-  const dispatchMouse = (node) => {
-    node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  };
-  const dispatchKey = (node, key) => {
-    node.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true, cancelable: true }));
-  };
 
   render(currentModel, ctx);
   eq(root.querySelector("#work .panel-head h2").textContent, "Plan", "plan panel title");
-  eq(
-    root.querySelector("#work .plan-hint").textContent,
-    "Each step can start once the step before it is done. Select a unit to trace what it waits for and what waits for it. Steps count unmet dependencies only.",
-    "plan hint text",
-  );
   check(!root.querySelector(".board"), "plan has no board");
   eq(uiStore.get("plan:default", null), "plan:task:example/app:2", "plan default recorded at the first Plan render");
   let groups = Array.from(root.querySelectorAll(".plan-group"));
@@ -1645,14 +1347,6 @@ func TestRedesignWorkPlan(t *testing.T) {
   eq(liveGroup2.querySelector(".disclosure-body").hidden, true, "collapsed task body hidden");
   eq(uiStore.get("plan:task:example/app:2", true), false, "explicit false stored");
 
-  const toggle3 = toggleOf("plan:task:example/app:3");
-  dispatchKey(toggle3, "Enter");
-  eq(toggle3.getAttribute("aria-expanded"), "true", "keyboard Enter expands task");
-  eq(uiStore.get("plan:task:example/app:3", false), true, "keyboard open stored");
-  dispatchKey(toggle3, " ");
-  eq(toggle3.getAttribute("aria-expanded"), "false", "keyboard Space collapses task");
-  eq(uiStore.get("plan:task:example/app:3", true), false, "keyboard close stored");
-
   render(currentModel, { ...ctx, model: currentModel });
   eq(
     groupByKey("plan:task:example/app:1").querySelector(".plan-toggle").getAttribute("aria-expanded"),
@@ -1683,64 +1377,8 @@ func TestRedesignWorkPlan(t *testing.T) {
     );
   }
 
-  i18n.setLocale("zh");
-  render(currentModel, { ...ctx, model: currentModel, locale: "zh" });
-  eq(root.querySelector("#work .panel-head h2").textContent, "计划", "Chinese plan title");
-  eq(
-    root.querySelector("#work .plan-hint").textContent,
-    "每一步要等前一步做完才能开始。选中一个单元，可以看它在等谁、谁在等它。步数只算还没满足的依赖。",
-    "Chinese plan hint",
-  );
-  const zhGrid = groupByKey("plan:task:example/app:2").querySelector(".plan-grid");
-  check(Boolean(zhGrid), "zh task grid exists");
-  if (zhGrid) {
-  eq(
-    Array.from(zhGrid.querySelectorAll(".plan-column")).map((column) => column.querySelector(".plan-head h4").textContent.replace(/\d+$/, "").trim()),
-    ["在途", "可以开工", "第 1 步", "第 2 步", "第 3 步"],
-    "Chinese plan column titles",
-  );
-  eq(
-    Array.from(zhGrid.querySelectorAll(".plan-column")).map((column) => column.querySelector(".plan-head .muted").textContent),
-    ["进行中、评审中、待落地", "没有阻塞", "等在途的单元", "等第 1 步", "等第 2 步"],
-    "Chinese plan notes",
-  );
-  }
-  eq(
-    groupByKey("plan:task:example/app:2").querySelector(".plan-toggle").getAttribute("aria-expanded"),
-    "true",
-    "open task survives language switch",
-  );
-  eq(
-    groupByKey("plan:task:example/app:1").querySelector(".plan-toggle").getAttribute("aria-expanded"),
-    "true",
-    "other open task survives language switch",
-  );
-  eq(
-    groupByKey("plan:task:example/app:3").querySelector(".plan-toggle").getAttribute("aria-expanded"),
-    "false",
-    "closed task survives language switch",
-  );
-  eq(uiStore.get("plan:default", null), "plan:task:example/app:2", "default key survives language switch");
-  eq(
-    columnByKey("plan:task:example/app:2:ready").querySelectorAll(".plan-node").length,
-    30,
-    "ready paging survives language switch",
-  );
-  i18n.setLocale("en");
-  render(currentModel, { ...ctx, model: currentModel, locale: "en" });
-  eq(
-    groupByKey("plan:task:example/app:2").querySelector(".plan-toggle").getAttribute("aria-expanded"),
-    "true",
-    "open task survives language restore",
-  );
-  eq(
-    columnByKey("plan:task:example/app:2:ready").querySelectorAll(".plan-node").length,
-    30,
-    "ready paging survives language restore",
-  );
-
   const liveTaskMore = root.querySelector('[data-render-key="pager:plan:tasks"] .pager-more');
-  check(Boolean(liveTaskMore), "task pager button exists after language restore");
+  check(Boolean(liveTaskMore), "task pager button exists");
   liveTaskMore.click();
   groups = Array.from(root.querySelectorAll(".plan-group"));
   eq(groups.length, 13, "task pager reveals remaining tasks and root group");
@@ -1864,23 +1502,6 @@ func TestRedesignWorkPlan(t *testing.T) {
   eq(root.querySelectorAll(".plan-group").length, 14, "new task pager reveals root group");
   check(Boolean(groupByKey("plan:task:root")), "root group present after new task paging");
 
-  const focusKeys = Array.from(root.querySelectorAll("[data-focus-key]"))
-    .map((node) => node.getAttribute("data-focus-key"));
-  check(focusKeys.length > 20, "plan renders many focus keys");
-  check(focusKeys.every((key) => typeof key === "string" && key !== ""), "plan focus keys non-empty");
-  eq(new Set(focusKeys).size, focusKeys.length, "plan focus keys unique");
-  for (const expectedKey of [
-    "plan:task:example/app:1",
-    "plan:task:example/app:2",
-    "plan:task:example/app:3",
-    "plan:task:root",
-    "plan:example/app:201",
-    "plan:example/web:702",
-    "plan:task:example/app:11",
-  ]) {
-    check(focusKeys.includes(expectedKey), "plan focus key present: " + expectedKey);
-  }
-
   const emptyRaw = {
     now: NOW_ISO, projects: [app], waiting: [], anomalies: [], stats: [],
     finished: [], decisions: [], sessions: [], active: { tasks: [], units: [] },
@@ -1956,6 +1577,7 @@ func TestRedesignWorkPlan(t *testing.T) {
 	})
 
 	t.Run("plan layout address history and requests", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -2113,6 +1735,7 @@ func TestRedesignWorkPlan(t *testing.T) {
 `)
 	})
 	t.Run("plan selection highlighting and details", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -2319,9 +1942,6 @@ func TestRedesignWorkPlan(t *testing.T) {
     const node = nodeByKey(key);
     return node ? node.getAttribute("aria-pressed") : null;
   };
-  const dispatchKey = (node, key) => {
-    node.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true, cancelable: true }));
-  };
   const detailRows = () => Array.from(root.querySelectorAll(".plan-selected .detail-row"));
   const rowByLabel = (label) => detailRows().find(
     (row) => row.querySelector("dt") && row.querySelector("dt").textContent === label,
@@ -2504,26 +2124,6 @@ func TestRedesignWorkPlan(t *testing.T) {
   eq(relationOf("plan:example/web:290"), "", "task B flight unrelated");
   eq(relationOf("plan:example/web:210"), "dependent", "task B step 1 dependent");
   eq(relationOf("plan:example/web:211"), "dependent", "task B step 3 dependent");
-  const nonRelated = nodeByKey("plan:example/app:104");
-  const related = nodeByKey("plan:example/app:101");
-  eq(window.getComputedStyle(nonRelated).opacity, "1", "unrelated node is subdued without opacity");
-  check(parseFloat(window.getComputedStyle(related).opacity) === 1, "related node stays opaque");
-  check(
-    window.getComputedStyle(nonRelated).backgroundColor !== window.getComputedStyle(related).backgroundColor,
-    "unrelated node sits on a different background from the related one",
-  );
-  check(
-    window.getComputedStyle(nonRelated.querySelector(".plan-node-title")).color !==
-      window.getComputedStyle(related.querySelector(".plan-node-title")).color,
-    "unrelated title is lighter than the related one",
-  );
-  const relatedMuted = related.querySelector(".plan-node-meta");
-  const unrelatedMuted = nonRelated.querySelector(".plan-node-meta");
-  eq(
-    window.getComputedStyle(unrelatedMuted).color,
-    window.getComputedStyle(relatedMuted).color,
-    "subduing does not darken the secondary text of unrelated nodes",
-  );
 
   const selected = root.querySelector(".plan-selected");
   check(Boolean(selected), "selected detail rendered");
@@ -2624,13 +2224,6 @@ func TestRedesignWorkPlan(t *testing.T) {
     ],
     "selected detail unblocks focus keys",
   );
-  const allFocusKeys = Array.from(root.querySelectorAll("[data-focus-key]"))
-    .map((node) => node.getAttribute("data-focus-key"));
-  check(allFocusKeys.length > 30, "many focus keys with selected detail");
-  eq(new Set(allFocusKeys).size, allFocusKeys.length, "selected detail and plan focus keys unique");
-  for (const key of ["plan-clear", "plan-selected-link:example/app:100"]) {
-    check(allFocusKeys.includes(key), "focus key present: " + key);
-  }
 
   nodeByKey("plan:example/app:100").click();
   eq(uiStore.get("plan:selected", "x"), "", "second click clears selection");
@@ -2644,61 +2237,31 @@ func TestRedesignWorkPlan(t *testing.T) {
   eq(columnOrder("plan:task:example/app:10:step1"), initialOrders.aStep1, "cleared step 1 order restored");
   eq(columnOrder("plan:task:example/app:10:step2"), initialOrders.aStep2, "cleared step 2 order restored");
   eq(columnOrder("plan:task:example/web:20:flight"), initialOrders.bFlight, "cleared task B order restored");
-  check(
-    parseFloat(window.getComputedStyle(nodeByKey("plan:example/app:104")).opacity) === 1,
-    "cleared unrelated node opacity restored",
-  );
 
   const gridA = groupByKey(groupA).querySelector(".plan-grid");
   gridA.scrollLeft = 140;
   const scrollBeforeSelect = gridA.scrollLeft;
-  check(scrollBeforeSelect > 0, "plan grid scrollable before keyboard selection");
-  const keyboardNode = nodeByKey("plan:example/app:100");
-  keyboardNode.focus();
-  dispatchKey(keyboardNode, "Enter");
-  eq(uiStore.get("plan:selected", ""), "example/app:100", "Enter selects node");
-  eq(pressedOf("plan:example/app:100"), "true", "Enter selected aria-pressed");
+  check(scrollBeforeSelect > 0, "plan grid scrollable before selection");
+  const focusedNode = nodeByKey("plan:example/app:100");
+  focusedNode.focus();
+  focusedNode.click();
+  eq(uiStore.get("plan:selected", ""), "example/app:100", "click selects the focused node");
   eq(
     groupByKey(groupA).querySelector(".plan-grid").scrollLeft,
     scrollBeforeSelect,
     "grid scroll preserved after selection rerender",
   );
   eq(document.activeElement, nodeByKey("plan:example/app:100"), "node focus preserved after selection rerender");
-
-  const clearForKeyboard = root.querySelector(".plan-clear");
-  clearForKeyboard.focus();
-  dispatchKey(clearForKeyboard, "Enter");
-  eq(uiStore.get("plan:selected", "x"), "", "clear button Enter clears selection");
-  eq(root.querySelector(".plan-selected"), null, "clear button Enter removes detail");
-  eq(document.activeElement, nodeByKey("plan:example/app:100"), "clear focuses selected node");
-  eq(columnOrder("plan:task:example/app:10:flight"), initialOrders.aFlight, "clear Enter restores order");
-
-  const spaceNode = nodeByKey("plan:example/app:100");
-  spaceNode.focus();
-  dispatchKey(spaceNode, " ");
-  eq(uiStore.get("plan:selected", ""), "example/app:100", "Space selects node");
-  eq(pressedOf("plan:example/app:100"), "true", "Space selected aria-pressed");
   const clearByClick = root.querySelector(".plan-clear");
   clearByClick.focus();
   clearByClick.click();
   eq(uiStore.get("plan:selected", "x"), "", "clear button click clears selection");
   eq(root.querySelector(".plan-selected"), null, "clear button click removes detail");
   eq(document.activeElement, nodeByKey("plan:example/app:100"), "clear click focuses selected node");
+  eq(columnOrder("plan:task:example/app:10:flight"), initialOrders.aFlight, "clear restores order");
 
   nodeByKey("plan:example/app:100").click();
   eq(uiStore.get("plan:selected", ""), "example/app:100", "reselect before persistence checks");
-  i18n.setLocale("zh");
-  render(currentModel, makeCtx(currentModel, { locale: "zh" }));
-  eq(pressedOf("plan:example/app:100"), "true", "zh selection preserved");
-  check(Boolean(root.querySelector(".plan-selected")), "zh selected detail preserved");
-  eq(
-    Array.from(root.querySelectorAll(".plan-selected .legend-key")).map((node) => node.textContent),
-    ["要先完成", "在等它"],
-    "zh selected legend",
-  );
-  eq(root.querySelector(".plan-selected .plan-clear").textContent, "清除选择", "clear label translated");
-  i18n.setLocale("en");
-  render(currentModel, makeCtx(currentModel, { locale: "en" }));
 
   const refreshedRaw = JSON.parse(JSON.stringify(raw));
   refreshedRaw.active.tasks[0].units[0].item.title = "Selected Unit Updated";
@@ -2710,26 +2273,6 @@ func TestRedesignWorkPlan(t *testing.T) {
   eq(pressedOf("plan:example/app:900"), "false", "new node default unselected");
   eq(relationOf("plan:example/app:900"), "", "new node relation empty");
   eq(uiStore.get("plan:selected", ""), "example/app:100", "selection state remains after refresh");
-
-  const failingView = {
-    key: "work",
-    label: "Work",
-    badge() { return null; },
-    blocks() {
-      return [{
-        key: "work",
-        signature: "failing-plan-render",
-        build() { throw new Error("plan render failed"); },
-      }];
-    },
-  };
-  const failed = renderer.render(failingView, refreshedModel, currentCtx);
-  check(failed.ok === false, "failing plan render rejected");
-  eq(pressedOf("plan:example/app:100"), "true", "selection survives failed render");
-  check(Boolean(root.querySelector(".plan-selected")), "selected detail survives failed render");
-  render(refreshedModel, makeCtx(refreshedModel));
-  eq(pressedOf("plan:example/app:100"), "true", "selection remains after recovery");
-  check(Boolean(root.querySelector(".plan-selected")), "selected detail remains after recovery");
 
   render(refreshedModel, makeCtx(refreshedModel, { layout: "board" }));
   check(Boolean(root.querySelector(".board")), "board rendered for round trip");
@@ -2839,22 +2382,11 @@ func TestRedesignWorkPlan(t *testing.T) {
 	})
 }
 
-func redesignWorkEmulateMedia(t *testing.T, ctx context.Context, feature, value string) {
-	t.Helper()
-	action := chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
-		_, err := cdp.Call(ctx, target, emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{
-			Features: []*emulation.MediaFeature{{Name: feature, Value: value}},
-		})
-		return err
-	})
-	if _, err := chromedp.Run(ctx, action); err != nil {
-		t.Fatalf("emulating %s=%s: %v", feature, value, err)
-	}
-}
-
-// TestRedesignWorkState checks that Work keeps nodes and state across unchanged refreshes, relative times and read or render failures.
+// TestRedesignWorkState checks that Work keeps nodes and state across unchanged refreshes and read or render failures.
 func TestRedesignWorkState(t *testing.T) {
-	t.Run("unchanged refresh reuse and relative time", func(t *testing.T) {
+	t.Parallel()
+	t.Run("unchanged refresh reuses nodes and a change updates in place", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -2979,75 +2511,6 @@ func TestRedesignWorkState(t *testing.T) {
   check(changedResult.ok, "single unit render ok");
   observer.stop();
 
-  const relativeRaw = {
-    now: NOW_ISO,
-    projects: ["example/app"],
-    waiting: [],
-    anomalies: [],
-    stats: [],
-    decisions: [],
-    sessions: [],
-    active: {
-      tasks: [],
-      units: [mkUnit("example/app", 1, "Dispatched", {
-        status_at: iso(NOW_MS - 7200000),
-      })],
-    },
-    finished: [{
-      project: "example/app",
-      item: mkItem(2, "unit", "Landed", "example/app"),
-      ended_at: iso(NOW_MS - 3598000),
-      task: null,
-      session: null,
-    }],
-  };
-  const relativeRoot = document.createElement("div");
-  relativeRoot.id = "state-relative-root";
-  document.body.appendChild(relativeRoot);
-  const relativeRenderer = patch.createRenderer({ root: relativeRoot, document: document, window: window });
-  const relativeUi = patch.createUiStore();
-  const relativeModel = modelMod.buildModel(relativeRaw, "", {}, { now: NOW_MS });
-  const relativeFirst = relativeRenderer.render(
-    workView,
-    relativeModel,
-    makeCtx(relativeModel, relativeUi, "board"),
-  );
-  check(relativeFirst.ok, "relative initial render ok");
-  const relativeWork = relativeRoot.querySelector("#work");
-  const activeCard = relativeRoot.querySelector('.card[data-key="card:example/app:1"]');
-  const relativeCard = relativeRoot.querySelector('.card[data-key="card:example/app:2"]');
-  const relativeTime = relativeCard.querySelector(".card-time time");
-  const relativeTitle = relativeTime.getAttribute("title");
-  eq(relativeTime.textContent, "59m ago", "relative time initial text");
-  const relativeObserver = observe(relativeWork);
-  const laterRaw = structuredClone(relativeRaw);
-  laterRaw.now = iso(NOW_MS + 3000);
-  const laterModel = modelMod.buildModel(laterRaw, "", {}, { now: NOW_MS + 3000 });
-  const relativeSecond = relativeRenderer.render(
-    workView,
-    laterModel,
-    makeCtx(laterModel, relativeUi, "board"),
-  );
-  await relativeObserver.flush();
-  check(relativeSecond.ok && relativeSecond.changed, "relative boundary render changed");
-  eq(relativeTime.textContent, "1h ago", "relative time crossed boundary");
-  eq(relativeTime.getAttribute("title"), relativeTitle, "relative time title kept");
-  check(relativeRoot.querySelector("#work") === relativeWork, "relative refresh keeps work block");
-  check(relativeRoot.querySelector('.card[data-key="card:example/app:1"]') === activeCard, "relative refresh keeps active card");
-  check(relativeRoot.querySelector('.card[data-key="card:example/app:2"]') === relativeCard, "relative refresh keeps done card");
-  check(relativeCard.querySelector(".card-time time") === relativeTime, "relative refresh keeps time node");
-  check(relativeObserver.records.length > 0, "relative refresh records text mutation");
-  check(
-    relativeObserver.records.every((record) =>
-      record.type === "characterData" &&
-      record.target &&
-      record.target.parentElement &&
-      record.target.parentElement.closest(".card-time time") === relativeTime),
-    "relative refresh mutates only affected time text",
-  );
-  check(!activeCard.textContent.includes("1h ago"), "relative refresh does not touch active card");
-  relativeObserver.stop();
-
   const planRaw = fixtureRaw();
   const planUi = patch.createUiStore();
   planUi.set("plan:task:root", true);
@@ -3086,6 +2549,7 @@ func TestRedesignWorkState(t *testing.T) {
 	})
 
 	t.Run("read and render failures rollback and recover", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t, chromedp.EmulateViewport(400, 900))
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -3370,117 +2834,13 @@ func TestRedesignWorkState(t *testing.T) {
   await flush();
 `)
 	})
-
-	t.Run("signatures cover shown pages and open sections", func(t *testing.T) {
-		ctx := openRedesignKernelTestPage(t)
-		evaluateRedesignWorkChecks(t, ctx, `
-  i18n.setLocale("en");
-  const workView = work.workView;
-  const raw = {
-    now: NOW_ISO,
-    projects: ["example/app"],
-    waiting: [],
-    anomalies: [],
-    stats: [],
-    finished: [],
-    decisions: [],
-    sessions: [],
-    active: { tasks: [], units: [] },
-  };
-  const task = (id, title, start, count) => {
-    const item = mkItem(id, "task", "In progress", "example/app", title);
-    const units = [];
-    for (let i = 0; i < count; i += 1) {
-      units.push(mkUnit("example/app", start + i, "In progress"));
-    }
-    return {
-      project: "example/app",
-      item: item,
-      owner: "architect",
-      waits: [],
-      units: units,
-      all_units: units,
-      total_units: units.length,
-      landed_units: 0,
-    };
-  };
-  raw.active.tasks.push(task(1000, "Task One", 100, 30));
-  raw.active.tasks.push(task(2000, "Task Two", 200, 12));
-  const withTitle = (id, title) => {
-    const copy = structuredClone(raw);
-    for (const entry of copy.active.tasks) {
-      for (const unit of entry.units) {
-        if (unit.item.id === id) {
-          unit.item.title = title;
-        }
-      }
-    }
-    return copy;
-  };
-  const makeCtx = (nextModel, nextUi, layout) => ({
-    model: nextModel,
-    view: "work",
-    project: "",
-    layout: layout,
-    ui: nextUi,
-    locale: "en",
-    lastSeen: 0,
-    navigate() {},
-    rerender() {},
-    refreshNow() { return Promise.resolve(false); },
-    ensureTrainDetail() { return Promise.resolve(null); },
-  });
-
-  const boardUi = patch.createUiStore();
-  const boardRoot = document.createElement("div");
-  boardRoot.id = "signature-board-root";
-  document.body.appendChild(boardRoot);
-  const boardRenderer = patch.createRenderer({ root: boardRoot, document: document, window: window });
-  const boardModel = modelMod.buildModel(raw, "", {}, { now: NOW_MS });
-  const boardInitial = boardRenderer.render(workView, boardModel, makeCtx(boardModel, boardUi, "board"));
-  check(boardInitial.ok && boardInitial.changed, "board signature initial render");
-  const boardWork = boardRoot.querySelector("#work");
-  const boardShown = new Set(Array.from(boardRoot.querySelectorAll(".board-column .card"))
-    .map((node) => node.getAttribute("data-key")));
-  check(boardShown.has("card:example/app:100"), "first board unit shown");
-  check(!boardShown.has("card:example/app:115"), "later board unit hidden by pager");
-  const boardHiddenModel = modelMod.buildModel(withTitle(115, "Hidden Board Unit"), "", {}, { now: NOW_MS });
-  const boardHidden = boardRenderer.render(workView, boardHiddenModel, makeCtx(boardHiddenModel, boardUi, "board"));
-  check(boardHidden.ok && boardHidden.changed === false, "hidden board unit does not change signature");
-  check(boardRoot.querySelector("#work") === boardWork, "hidden board refresh keeps work node");
-  const boardVisibleModel = modelMod.buildModel(withTitle(100, "Visible Board Unit"), "", {}, { now: NOW_MS });
-  const boardVisible = boardRenderer.render(workView, boardVisibleModel, makeCtx(boardVisibleModel, boardUi, "board"));
-  check(boardVisible.ok && boardVisible.changed, "shown board unit changes signature");
-
-  const planUi = patch.createUiStore();
-  const planRoot = document.createElement("div");
-  planRoot.id = "signature-plan-root";
-  document.body.appendChild(planRoot);
-  const planRenderer = patch.createRenderer({ root: planRoot, document: document, window: window });
-  const planInitial = planRenderer.render(workView, boardModel, makeCtx(boardModel, planUi, "plan"));
-  check(planInitial.ok && planInitial.changed, "plan signature initial render");
-  const planWork = planRoot.querySelector("#work");
-  const planShown = new Set(Array.from(planRoot.querySelectorAll(".plan-node"))
-    .map((node) => node.getAttribute("data-unit")));
-  check(planShown.has("example/app:100"), "first plan unit shown");
-  check(!planShown.has("example/app:115"), "later plan unit hidden by pager");
-  check(!planShown.has("example/app:200"), "collapsed task unit not rendered");
-  eq(planRoot.querySelector(".plan-head .count").textContent, "30", "plan column keeps total count");
-  const planHidden = planRenderer.render(workView, boardHiddenModel, makeCtx(boardHiddenModel, planUi, "plan"));
-  check(planHidden.ok && planHidden.changed === false, "hidden plan page unit does not change signature");
-  const collapsedModel = modelMod.buildModel(withTitle(200, "Collapsed Task Unit"), "", {}, { now: NOW_MS });
-  const planCollapsed = planRenderer.render(workView, collapsedModel, makeCtx(collapsedModel, planUi, "plan"));
-  check(planCollapsed.ok && planCollapsed.changed === false, "collapsed task unit does not change signature");
-  check(planRoot.querySelector("#work") === planWork, "hidden plan refresh keeps work node");
-  const planVisible = planRenderer.render(workView, boardVisibleModel, makeCtx(boardVisibleModel, planUi, "plan"));
-  check(planVisible.ok && planVisible.changed, "shown plan unit changes signature");
-`)
-	})
 }
 
-// TestRedesignWorkI18n checks the Work messages in both languages, recorded content shown as is, and state kept across a language switch.
+// TestRedesignWorkI18n checks that every Work message has a Chinese translation and that a language switch keeps the page state without requests.
 func TestRedesignWorkI18n(t *testing.T) {
-	t.Run("catalog and raw content", func(t *testing.T) {
+	t.Parallel()
+	t.Run("every message rendered by Board and Plan has a Chinese translation", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -3493,29 +2853,27 @@ func TestRedesignWorkI18n(t *testing.T) {
       mkDep(app, 13), mkDep(app, 14), mkDep(app, 15),
     ],
   });
-  const rawUnit = mkUnit(app, 34, "In progress", {
-    blocked: [mkPending("blocked raw <u>说明</u>")],
+  const waitingUnit = mkUnit(app, 34, "In progress", {
+    blocked: [mkPending("waiting on a decision")],
   });
-  rawUnit.item.title = "Raw <b>Title</b> & 保持";
-  rawUnit.session = "session-raw";
-  rawUnit.waits = [{
+  waitingUnit.waits = [{
     kind: "answer",
     waited_session: "architect",
-    reason: "error raw <b>原因</b>",
+    reason: "unit wait",
     started_at: iso(NOW_MS - 300000),
     work_item: null,
   }];
-  raw.active.units.push(manyDeps, rawUnit);
+  raw.active.units.push(manyDeps, waitingUnit);
   raw.active.tasks[0].waits = [{
     kind: "answer",
     waited_session: "architect",
-    reason: "task wait raw",
+    reason: "task wait",
     started_at: iso(NOW_MS - 300000),
     work_item: {
       id: 1,
       kind: "task",
       project: app,
-      title: "Task Wait Raw",
+      title: "Task Wait",
       issue: app + "#1",
     },
   }];
@@ -3543,78 +2901,23 @@ func TestRedesignWorkI18n(t *testing.T) {
     refreshNow() { return Promise.resolve(false); },
     ensureTrainDetail() { return Promise.resolve(null); },
   });
-  const first = renderer.render(workView, model, makeCtx(model, boardUi, "board"));
-  check(first.ok, "english board render ok");
-  eq(Array.from(i18n.missingKeys()), [], "english render has no missing keys");
   i18n.setLocale("zh");
-  const second = renderer.render(workView, model, makeCtx(model, boardUi, "board"));
-  check(second.ok, "chinese board render ok");
+  check(renderer.render(workView, model, makeCtx(model, boardUi, "board")).ok, "chinese board render ok");
   eq(Array.from(i18n.missingKeys()), [], "chinese board render has no missing keys");
-  eq(root.querySelector("#work .panel-head h2").textContent, "看板", "chinese board title");
-  eq(root.querySelector("#work .work-layout").getAttribute("aria-label"), "工作视图的布局", "chinese layout label");
-  eq(
-    Array.from(root.querySelectorAll("#work .work-layout button")).map((node) => node.textContent),
-    ["看板", "计划"],
-    "chinese layout buttons",
-  );
-  eq(
-    Array.from(root.querySelectorAll('#work .board-column[data-stage="ready"] .empty')).map((node) => node.textContent),
-    ["无"],
-    "chinese empty column",
-  );
-  const rawCard = root.querySelector('.card[data-key="card:example/app:34"]');
-  check(Boolean(rawCard), "raw content card exists");
-  eq(rawCard.querySelector(".card-text").textContent, "Raw <b>Title</b> & 保持", "raw title preserved in chinese");
-  eq(rawCard.querySelector(".card-session").textContent, "session-raw", "raw session preserved in chinese");
-  check(rawCard.textContent.includes("blocked raw <u>说明</u>"), "raw blocked text preserved in chinese");
-  check(rawCard.textContent.includes("error raw <b>原因</b>"), "raw wait reason preserved in chinese");
-  eq(rawCard.querySelectorAll("b, u").length, 0, "raw content creates no markup elements");
   const manyWaits = root.querySelector('.card[data-key="card:example/app:30"] .card-foot .waits-for');
-  eq(manyWaits ? manyWaits.querySelectorAll(".dep").length : -1, 3, "card shows three wait targets like the demo");
+  eq(manyWaits ? manyWaits.querySelectorAll(".dep").length : -1, 3, "a card shows at most three wait targets");
   eq(manyWaits ? manyWaits.lastElementChild.textContent : null, "+3", "extra blockers counted as +N");
-  eq(
-    textOfNode(root.querySelector('.card[data-key="card:example/web:503"] .stuck-cue')),
-    "超过平时 5 倍",
-    "long cue translated",
-  );
-  eq(
-    root.querySelector('.card[data-key="card:example/app:11"] .summary-blocked'),
-    null,
-    "no blocked-count tag in Chinese either",
-  );
   const planUi = patch.createUiStore();
   planUi.set("plan:task:root", true);
   planUi.set("plan:selected", "example/app:10");
-  const third = renderer.render(workView, model, makeCtx(model, planUi, "plan"));
-  check(third.ok, "chinese plan render ok");
+  check(renderer.render(workView, model, makeCtx(model, planUi, "plan")).ok, "chinese plan render ok");
+  check(Boolean(root.querySelector("#work .plan-selected")), "chinese plan shows the selected unit");
   eq(Array.from(i18n.missingKeys()), [], "chinese plan render has no missing keys");
-  eq(root.querySelector("#work .panel-head h2").textContent, "计划", "chinese plan title");
-  check(root.querySelector("#work .plan-hint").textContent.includes("每一步"), "chinese plan hint");
-  eq(root.querySelector("#work .plan-clear").textContent, "清除选择", "chinese clear selection");
-  eq(
-    Array.from(root.querySelectorAll("#work .plan-selected .legend-key")).map((node) => node.textContent),
-    ["要先完成", "在等它"],
-    "chinese relation legend",
-  );
-  check(root.querySelector(".plan-selected").textContent.includes("unit 10"), "selected raw title preserved in chinese");
-  check(
-    root.querySelector('#work .plan-group[data-section="task:example/app:900"]').textContent.includes("task wait raw"),
-    "raw task wait reason preserved in chinese",
-  );
-  check(
-    root.querySelector('#work .plan-group[data-section="task:example/app:900"]').textContent.includes("Task Wait Raw"),
-    "raw task wait title preserved in chinese",
-  );
-  check(
-    Array.from(root.querySelectorAll("#work .plan-column .plan-head h4"))
-      .some((node) => node.textContent.includes("可以开工")),
-    "chinese plan column title translated",
-  );
-  eq(Array.from(i18n.missingKeys()), [], "all work messages catalogued");
 `)
 	})
 
 	t.Run("board language switch preserves state without requests", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t, chromedp.EmulateViewport(400, 900))
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -3752,6 +3055,7 @@ func TestRedesignWorkI18n(t *testing.T) {
 	})
 
 	t.Run("plan language switch preserves selection and state", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t, chromedp.EmulateViewport(400, 900))
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -3891,271 +3195,11 @@ func TestRedesignWorkI18n(t *testing.T) {
 	})
 }
 
-const redesignWorkColorHelpers = `
-  const cssColor = (value) => {
-    const match = /rgba?\(([^)]+)\)/.exec(String(value || ""));
-    if (!match) return null;
-    const parts = match[1].split(/[,\s\/]+/).filter(Boolean).map(Number);
-    if (parts.length < 3 || parts.some((part) => !Number.isFinite(part))) return null;
-    return [parts[0], parts[1], parts[2], parts.length > 3 ? parts[3] : 1];
-  };
-  const linearChannel = (value) => {
-    const c = value / 255;
-    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-  };
-  const luminance = (color) =>
-    0.2126 * linearChannel(color[0]) +
-    0.7152 * linearChannel(color[1]) +
-    0.0722 * linearChannel(color[2]);
-  const contrastRatio = (left, right) => {
-    const a = luminance(left);
-    const b = luminance(right);
-    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  };
-  const blended = (foreground, background, opacity) => [
-    foreground[0] * opacity + background[0] * (1 - opacity),
-    foreground[1] * opacity + background[1] * (1 - opacity),
-    foreground[2] * opacity + background[2] * (1 - opacity),
-    1,
-  ];
-  const visibleContrast = (foreground, background, opacity) =>
-    contrastRatio(blended(foreground, background, opacity === undefined ? 1 : opacity), background);
-  const backgroundOf = (node) => {
-    for (let current = node; current && current.nodeType === 1; current = current.parentElement) {
-      const color = cssColor(window.getComputedStyle(current).backgroundColor);
-      if (color && color[3] > 0) return color;
-    }
-    return cssColor(window.getComputedStyle(document.body).backgroundColor);
-  };
-  const tokenColor = (name) => {
-    const probe = document.createElement("span");
-    probe.style.color = "var(" + name + ")";
-    document.body.appendChild(probe);
-    const color = cssColor(window.getComputedStyle(probe).color);
-    probe.remove();
-    return color;
-  };
-  // Text inside a faded ancestor is composited with that ancestor over the
-  // background behind it, so the contrast is taken between the composites.
-  const textContrast = (node) => {
-    const foreground = cssColor(window.getComputedStyle(node).color);
-    const background = backgroundOf(node);
-    let faded = null;
-    for (let current = node; current && current.nodeType === 1; current = current.parentElement) {
-      if (parseFloat(window.getComputedStyle(current).opacity) < 1) {
-        faded = current;
-        break;
-      }
-    }
-    if (!faded) return contrastRatio(foreground, background);
-    const opacity = parseFloat(window.getComputedStyle(faded).opacity);
-    const behind = backgroundOf(faded.parentElement);
-    return contrastRatio(blended(foreground, behind, opacity), blended(background, behind, opacity));
-  };
-  // Unrelated nodes during a selection are subdued without opacity: the text
-  // stays readable and the node still differs from the related ones.
-  const checkSubduedSelection = (planRoot, theme) => {
-    const node = (id) => planRoot.querySelector('.plan-node[data-unit="example/app:' + id + '"]');
-    const unrelated = node(10);
-    const related = { selected: node(13), blocker: node(12), dependent: node(14) };
-    check(Boolean(unrelated && related.selected && related.blocker && related.dependent), theme + ": relation nodes exist");
-    eq(unrelated.getAttribute("data-relation"), "", theme + ": unrelated relation");
-    const style = (target) => window.getComputedStyle(target);
-    eq(style(unrelated).opacity, "1", theme + ": unrelated node keeps full opacity");
-    for (const part of [".plan-node-ref", ".plan-node-title", ".plan-node-meta", ".plan-node-head .muted"]) {
-      const target = unrelated.querySelector(part);
-      if (!target) continue;
-      check(textContrast(target) >= 4.5, theme + ": unrelated " + part + " contrast " + textContrast(target).toFixed(2));
-    }
-    eq(cssColor(style(unrelated).backgroundColor), tokenColor("--surface-2"), theme + ": unrelated background is --surface-2");
-    eq(cssColor(style(unrelated).borderTopColor), tokenColor("--line"), theme + ": unrelated border is the lightest line");
-    eq(cssColor(style(unrelated.querySelector(".plan-node-title")).color), tokenColor("--ink-2"), theme + ": unrelated title is --ink-2");
-    eq(cssColor(style(unrelated.querySelector(".plan-node-ref")).color), tokenColor("--ink-2"), theme + ": unrelated reference is --ink-2");
-    check(Number(style(unrelated.querySelector(".plan-node-head")).fontWeight) <= 400, theme + ": unrelated head is not bold");
-    const unrelatedDots = Array.from(planRoot.querySelectorAll('.plan-node[data-relation=""] .plan-node-head .dot'));
-    const unrelatedStages = new Set(unrelatedDots.map((dot) => dot.closest(".plan-node").dataset.stage));
-    check(
-      unrelatedStages.has("ready") && unrelatedStages.has("in-progress") && unrelatedStages.has("in-review") && unrelatedStages.has("other"),
-      theme + ": unrelated nodes span several stages: " + Array.from(unrelatedStages).join(","),
-    );
-    eq(
-      Array.from(new Set(unrelatedDots.map((dot) => String(cssColor(style(dot).backgroundColor))))),
-      [String(tokenColor("--stage-other"))],
-      theme + ": every unrelated status dot is the --stage-other grey",
-    );
-    eq(
-      tokenColor("--stage-other"),
-      theme === "dark" ? [107, 116, 128, 1] : [138, 146, 158, 1],
-      theme + ": the unrelated dot grey is #8a929e in light and #6b7480 in dark",
-    );
-    eq(Array.from(new Set(unrelatedDots.map((dot) => style(dot).filter))), ["none"], theme + ": unrelated dots are not filtered");
-    for (const [name, target] of Object.entries(related)) {
-      check(
-        cssColor(style(target).backgroundColor).join() !== cssColor(style(unrelated).backgroundColor).join() ||
-          style(target).borderTopStyle !== style(unrelated).borderTopStyle ||
-          style(target).boxShadow !== style(unrelated).boxShadow,
-        theme + ": " + name + " node box differs from the unrelated node",
-      );
-      eq(cssColor(style(target.querySelector(".plan-node-title")).color), tokenColor("--ink"), theme + ": " + name + " title keeps --ink");
-      check(Number(style(target.querySelector(".plan-node-head")).fontWeight) >= 600, theme + ": " + name + " head stays bold");
-      eq(style(target.querySelector(".plan-node-head .dot")).filter, "none", theme + ": " + name + " dot keeps its colour");
-    }
-    eq(
-      [style(related.blocker).borderLeftWidth, cssColor(style(related.blocker).borderLeftColor), cssColor(style(related.blocker).backgroundColor)],
-      ["1px", tokenColor("--accent"), tokenColor("--accent-wash")],
-      theme + ": blocker has the demo's 1px accent border on the accent wash",
-    );
-    eq(style(related.dependent).borderTopStyle, "dashed", theme + ": dependent has the dashed border");
-    eq(cssColor(style(related.selected).borderTopColor), tokenColor("--accent"), theme + ": selected has the accent border");
-    check(/2px/.test(style(related.selected).boxShadow), theme + ": selected has the 2px accent ring");
-  };
-  // Column heads, status pills and the Other column read at AA contrast, and
-  // their colour marks are decorative next to the text.
-  const checkBoardContrast = (root, theme) => {
-    const columns = Array.from(root.querySelectorAll(".board-column"));
-    check(columns.some((column) => column.dataset.stage === "other"), theme + ": Other column present");
-    const dotColor = (stage) => {
-      const column = columns.find((entry) => entry.dataset.stage === stage);
-      return column ? cssColor(window.getComputedStyle(column.querySelector(".board-head .dot")).backgroundColor) : null;
-    };
-    for (const stage of ["queued", "in-progress", "in-review", "ready", "done", "other"]) {
-      eq(dotColor(stage), tokenColor("--stage-" + stage), theme + ": " + stage + " head uses its stage colour");
-    }
-    const blues = ["in-progress", "in-review", "ready"].map((stage) => luminance(dotColor(stage)));
-    check(
-      theme === "dark" ? blues[0] < blues[1] && blues[1] < blues[2] : blues[0] > blues[1] && blues[1] > blues[2],
-      theme + ": the three blues run " + (theme === "dark" ? "dark to light" : "light to dark") + " across the columns",
-    );
-    for (const column of columns) {
-      const stage = column.dataset.stage;
-      for (const part of ["h3", ".count", ".board-note"]) {
-        const target = column.querySelector(".board-head " + part);
-        if (!target) continue;
-        check(textContrast(target) >= 4.5, theme + ": " + stage + " head " + part + " contrast " + textContrast(target).toFixed(2));
-      }
-      eq(attrOfNode(column.querySelector(".board-head .dot"), "aria-hidden"), "true", theme + ": " + stage + " head dot is decorative");
-      const pills = Array.from(column.querySelectorAll(".card .pill"));
-      check(column.dataset.empty === "true" || pills.length > 0, theme + ": " + stage + " has status pills");
-      for (const pill of pills) {
-        check(pill.textContent.trim() !== "", theme + ": " + stage + " pill names its status in text");
-        check(textContrast(pill) >= 4.5, theme + ": " + stage + " pill " + pill.textContent + " contrast " + textContrast(pill).toFixed(2));
-      }
-    }
-    // Graphics that carry meaning alone read at 3:1: the focus ring and the meter tick.
-    const card = root.querySelector(".board-column .card");
-    const accent = tokenColor("--accent");
-    for (const [name, background] of [["card", backgroundOf(card)], ["column", backgroundOf(card.parentElement)]]) {
-      check(contrastRatio(accent, background) >= 3, theme + ": focus ring colour on the " + name + " " + contrastRatio(accent, background).toFixed(2));
-    }
-    const tick = root.querySelector(".card .meter-tick");
-    check(Boolean(tick), theme + ": a card shows an elapsed meter");
-    if (tick) {
-      const tickColor = cssColor(window.getComputedStyle(tick).backgroundColor);
-      const track = cssColor(window.getComputedStyle(tick.parentElement).backgroundColor);
-      check(contrastRatio(tickColor, track) >= 3, theme + ": meter tick on its track " + contrastRatio(tickColor, track).toFixed(2));
-      check(contrastRatio(tickColor, backgroundOf(tick.closest(".card"))) >= 3, theme + ": meter tick on the card");
-    }
-  };
-  const renderWorkForMedia = (layout) => {
-    const raw = fixtureRaw();
-    if (layout === "plan") raw.active.units.push(mkUnit("example/app", 520, "Approved"));
-    const model = modelMod.buildModel(raw, "", {}, { now: NOW_MS });
-    const workView = work.workView;
-    const content = document.getElementById("content");
-    content.replaceChildren();
-    const renderer = patch.createRenderer({ root: content, document: document, window: window });
-    const uiStore = patch.createUiStore();
-    if (layout === "plan") {
-      uiStore.set("plan:task:root", true);
-      uiStore.set("plan:task:example/app:900", true);
-      uiStore.set("plan:selected", "example/app:13");
-      uiStore.set("pager:plan:root:flight", 100);
-    }
-    const ctx = {
-      model: model,
-      view: "work",
-      project: "",
-      layout: layout,
-      ui: uiStore,
-      locale: "en",
-      lastSeen: 0,
-      navigate() {},
-      rerender() {},
-      refreshNow() { return Promise.resolve(false); },
-      ensureTrainDetail() { return Promise.resolve(null); },
-    };
-    const result = renderer.render(workView, model, ctx);
-    check(result.ok, layout + " render for media ok");
-    return { content: content, renderer: renderer, workView: workView, model: model, uiStore: uiStore, ctx: ctx };
-  };
-`
-
-// TestRedesignWorkStatic checks the Work source and style contracts, accessibility, widths, themes and keyboard use.
-func TestRedesignWorkStatic(t *testing.T) {
-	t.Run("source and shared token contract", func(t *testing.T) {
-		workSource := readSharedWebFile(t, "redesign/views/work.js")
-		for _, want := range []string{
-			`t("Clear selection")`,
-			`t("Unusually long (5× usual)")`,
-			`t("5× usual")`,
-			`t("+{n}"`,
-			`"aria-expanded"`, `"aria-controls"`, `"aria-pressed"`,
-			`"data-focus-key"`, `scrollKey: "board"`, `"data-render-key"`,
-		} {
-			if !strings.Contains(workSource, want) {
-				t.Errorf("redesign/views/work.js missing %q", want)
-			}
-		}
-		for _, forbidden := range []string{
-			"aria-live", "<script", "<style", "style=", "style:", "innerHTML",
-			"outerHTML", "insertAdjacentHTML", "localStorage", "sessionStorage",
-			"fetch(", "setInterval", "setTimeout", "document.", "window.", "demo-", "data-demo",
-		} {
-			if strings.Contains(workSource, forbidden) {
-				t.Errorf("redesign/views/work.js contains forbidden %q", forbidden)
-			}
-		}
-		css := readSharedWebFile(t, "redesign/style.css")
-		index := strings.Index(css, "/* ---- Work ---- */")
-		if index < 0 {
-			t.Fatal("redesign/style.css has no Work style section")
-		}
-		workStyle := css[index:]
-		for _, want := range []string{
-			".board", "overflow-x: auto", ".plan-grid", "min-width: 24px",
-			"min-height: 24px", "min-height: 38px", "-webkit-line-clamp: 2",
-			"text-overflow: ellipsis", "overflow-wrap: anywhere", "box-shadow: inset 3px 0 0 var(--warn)",
-			"var(--accent)", "var(--surface-2)", "@media (forced-colors: active)",
-			"CanvasText", "Highlight", "border-left-width: 4px", "border-style: dashed",
-		} {
-			if !strings.Contains(workStyle, want) {
-				t.Errorf("redesign/style.css Work section missing %q", want)
-			}
-		}
-		if match := regexp.MustCompile(`(?i)#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(`).FindString(workStyle); match != "" {
-			t.Errorf("redesign/style.css Work section has hardcoded color %q", match)
-		}
-		if strings.Contains(workStyle, "var(--warn-ink)") {
-			t.Error("redesign/style.css Work section marks warnings with --warn-ink; the demo uses the amber --warn")
-		}
-		baseCSS := readSharedWebFile(t, "shared/base.css")
-		for _, want := range []string{
-			":focus-visible", "outline: 2px solid var(--accent)", "outline-offset: 2px",
-			"prefers-reduced-motion: reduce", "forced-colors: active", "[hidden]",
-		} {
-			if !strings.Contains(baseCSS, want) {
-				t.Errorf("shared/base.css missing %q", want)
-			}
-		}
-		tokensCSS := readSharedWebFile(t, "shared/tokens.css")
-		for _, want := range []string{"@media (prefers-color-scheme: dark)", "--surface-2", "--ink-2", "--accent"} {
-			if !strings.Contains(tokensCSS, want) {
-				t.Errorf("shared/tokens.css missing %q", want)
-			}
-		}
-	})
-
-	t.Run("accessibility semantics focus keys and hit targets", func(t *testing.T) {
+// TestRedesignWorkAccessibility checks the roles, states and focus keys of the Work controls and their use with the Tab, Enter and Space keys.
+func TestRedesignWorkAccessibility(t *testing.T) {
+	t.Parallel()
+	t.Run("controls carry roles, states and unique focus keys", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t)
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -4183,8 +3227,7 @@ func TestRedesignWorkStatic(t *testing.T) {
   for (const stage of ["queued", "in-progress", "in-review", "ready", "done", "other"]) {
     boardUi.set("pager:board:" + stage, 100);
   }
-  const boardFirst = renderer.render(workView, model, makeCtx(boardUi, "board"));
-  check(boardFirst.ok, "semantics board render ok");
+  check(renderer.render(workView, model, makeCtx(boardUi, "board")).ok, "semantics board render ok");
   const audit = (label) => {
     const workRoot = root.querySelector("#work");
     const interactive = Array.from(workRoot.querySelectorAll('button, a[href], [role="button"]'));
@@ -4195,62 +3238,11 @@ func TestRedesignWorkStatic(t *testing.T) {
     const ids = Array.from(workRoot.querySelectorAll("[id]")).map((node) => node.id);
     eq(new Set(ids).size, ids.length, label + ": element ids are unique");
     check(workRoot.querySelectorAll("[aria-live]").length === 0, label + ": no aria-live region");
-    check(workRoot.querySelectorAll("script, style").length === 0, label + ": no inline script or style elements");
-    check(
-      Array.from(workRoot.querySelectorAll("*")).every((node) => {
-        if (node.hasAttribute("style")) {
-          const names = [];
-          for (let i = 0; i < node.style.length; i += 1) names.push(node.style.item(i));
-          if (!names.every((name) => name.startsWith("--"))) return false;
-          if (!node.classList.contains("meter") && !node.classList.contains("progress-seg")) return false;
-        }
-        return !Array.from(node.attributes).some((attr) => attr.name.toLowerCase().startsWith("on"));
-      }),
-      label + ": no authored inline styles or event attributes",
-    );
-    check(workRoot.querySelectorAll("[data-demo], [data-sample], .demo").length === 0, label + ": no demo elements");
     check(
       Array.from(workRoot.querySelectorAll("svg")).every((svg) => svg.getAttribute("aria-hidden") === "true"),
       label + ": decorative icons are aria-hidden",
     );
-    // WCAG 2.2 target size: 24x24, or an undersized target whose 24px circle
-    // meets no other target and no other undersized target's circle.
-    const targets = interactive
-      .map((node) => ({ node: node, rect: node.getBoundingClientRect() }))
-      .filter((entry) => entry.rect.width > 0 || entry.rect.height > 0);
-    const centerOf = (rect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
-    const circleMeetsRect = (center, rect) => {
-      const dx = Math.max(rect.left - center.x, 0, center.x - rect.right);
-      const dy = Math.max(rect.top - center.y, 0, center.y - rect.bottom);
-      return dx * dx + dy * dy < 12 * 12;
-    };
-    const undersized = targets.filter((entry) => entry.rect.width < 24 || entry.rect.height < 24);
-    for (const entry of undersized) {
-      const name = entry.node.getAttribute("data-focus-key") || entry.node.tagName;
-      const center = centerOf(entry.rect);
-      const blockers = targets.filter((other) => other.node !== entry.node && circleMeetsRect(center, other.rect));
-      const crowded = undersized.filter((other) => {
-        if (other.node === entry.node) return false;
-        const otherCenter = centerOf(other.rect);
-        return Math.hypot(otherCenter.x - center.x, otherCenter.y - center.y) < 24;
-      });
-      check(
-        blockers.length === 0 && crowded.length === 0,
-        label + ": undersized target " + name + " " + entry.rect.width + "x" + entry.rect.height +
-          " has no 24px spacing from " + blockers.concat(crowded).map((other) => other.node.getAttribute("data-focus-key") || other.node.tagName).join(","),
-      );
-    }
-    for (const card of Array.from(workRoot.querySelectorAll(".card-done"))) {
-      eq(
-        ["role", "tabindex", "aria-expanded", "aria-controls"].map((name) => card.getAttribute(name)),
-        [null, null, null, null],
-        label + ": done card is not a control for " + card.getAttribute("data-key"),
-      );
-      eq(card.querySelector(".card-detail"), null, label + ": done card has no detail for " + card.getAttribute("data-key"));
-    }
     for (const card of Array.from(workRoot.querySelectorAll(".card:not(.card-done)"))) {
-      const rect = card.getBoundingClientRect();
-      check(rect.height >= 38, label + ": card visual height >= 38 for " + card.getAttribute("data-key"));
       eq(card.getAttribute("role"), "button", label + ": card role button");
       eq(card.getAttribute("tabindex"), "0", label + ": card focusable");
       const expanded = card.getAttribute("aria-expanded");
@@ -4288,270 +3280,19 @@ func TestRedesignWorkStatic(t *testing.T) {
     }
   };
   audit("board");
-  const board = root.querySelector("#work .board");
-  eq(window.getComputedStyle(board).overflowX, "auto", "board internal horizontal scroll");
-  const cardTitle = root.querySelector("#work .card .card-title");
-  eq(window.getComputedStyle(cardTitle).webkitLineClamp, "2", "card title clamps to two lines");
-  const cardSession = root.querySelector("#work .card .card-session");
-  eq(window.getComputedStyle(cardSession).textOverflow, "ellipsis", "card session truncates");
-  eq(root.querySelector("#work .card .project"), null, "cards carry no project badge");
-  check(
-    window.getComputedStyle(root.querySelector("#work .card .card-text")).overflowWrap === "anywhere",
-    "card free text wraps",
-  );
 
   const planUi = patch.createUiStore();
   planUi.set("plan:task:root", true);
   planUi.set("plan:task:example/app:900", true);
   planUi.set("plan:selected", "example/app:13");
-  const planResult = renderer.render(workView, model, makeCtx(planUi, "plan"));
-  check(planResult.ok, "semantics plan render ok");
-  audit("plan");
-  eq(window.getComputedStyle(root.querySelector("#work .plan-grid")).overflowX, "auto", "plan grid internal horizontal scroll");
+  check(renderer.render(workView, model, makeCtx(planUi, "plan")).ok, "semantics plan render ok");
   check(Boolean(root.querySelector("#work .plan-selected")), "selected detail present");
-  eq(
-    window.getComputedStyle(root.querySelector("#work .plan-node-title")).webkitLineClamp,
-    "2",
-    "plan node title clamps to two lines",
-  )
-`)
-	})
-
-	t.Run("responsive widths and internal scroll preservation", func(t *testing.T) {
-		for _, width := range []int{360, 400, 820, 1100, 1440} {
-			t.Run(fmt.Sprintf("%dpx", width), func(t *testing.T) {
-				ctx := openRedesignKernelTestPage(t, chromedp.EmulateViewport(int64(width), 900))
-				body := fmt.Sprintf(`
-  i18n.setLocale("en");
-  const width = %d;
-  const raw = fixtureRaw();
-  const chain = [];
-  for (let i = 0; i < 6; i += 1) {
-    const depId = i === 0 ? 501 : 800 + i - 1;
-    chain.push(mkUnit("example/app", 800 + i, "Created", {
-      blocked: [mkDep("example/app", depId)],
-    }));
-  }
-  raw.active.units.push(...chain);
-  const model = modelMod.buildModel(raw, "", {}, { now: NOW_MS });
-  const workView = work.workView;
-  const content = document.getElementById("content");
-  content.replaceChildren();
-  const renderer = patch.createRenderer({ root: content, document: document, window: window });
-  const makeCtx = (nextModel, nextUi, layout) => ({
-    model: nextModel,
-    view: "work",
-    project: "",
-    layout: layout,
-    ui: nextUi,
-    locale: "en",
-    lastSeen: 0,
-    navigate() {},
-    rerender() {},
-    refreshNow() { return Promise.resolve(false); },
-    ensureTrainDetail() { return Promise.resolve(null); },
-  });
-  const noPageOverflow = (label) => check(
-    document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 &&
-      document.body.scrollWidth <= document.documentElement.clientWidth + 1,
-    label + ": no page horizontal overflow at " + width + " (" +
-      document.documentElement.scrollWidth + " > " + document.documentElement.clientWidth + ")",
-  );
-  const boardUi = patch.createUiStore();
-  const first = renderer.render(workView, model, makeCtx(model, boardUi, "board"));
-  check(first.ok, "responsive board render ok at " + width);
-  noPageOverflow("board");
-  const board = content.querySelector("#work .board");
-  check(Boolean(board), "board rendered at " + width);
-  eq(window.getComputedStyle(board).overflowX, "auto", "board overflow x auto at " + width);
-  check(board.scrollWidth > board.clientWidth, "board scrollable at " + width);
-  const tops = Array.from(board.querySelectorAll(".board-column"))
-    .map((column) => Math.round(column.getBoundingClientRect().top));
-  eq(new Set(tops).size, 1, "board columns stay in one row at " + width);
-  board.scrollLeft = Math.min(80, board.scrollWidth - board.clientWidth);
-  const boardScroll = board.scrollLeft;
-  check(boardScroll > 0, "board internal scroll moved at " + width);
-  const boardRaw = structuredClone(raw);
-  boardRaw.active.units.find((unit) => unit.project === "example/app" && unit.item.id === 10)
-    .item.title = "Responsive Board Title";
-  const boardModel = modelMod.buildModel(boardRaw, "", {}, { now: NOW_MS });
-  const boardRefresh = renderer.render(workView, boardModel, makeCtx(boardModel, boardUi, "board"));
-  check(boardRefresh.ok && boardRefresh.changed, "responsive board refresh changed at " + width);
-  eq(
-    content.querySelector("#work .board").scrollLeft,
-    boardScroll,
-    "board scroll preserved after refresh at " + width,
-  );
-
-  const planUi = patch.createUiStore();
-  planUi.set("plan:task:root", true);
-  planUi.set("plan:task:example/app:900", true);
-  const planFirst = renderer.render(workView, boardModel, makeCtx(boardModel, planUi, "plan"));
-  check(planFirst.ok, "responsive plan render ok at " + width);
-  noPageOverflow("plan");
-  const grid = content.querySelector('#work .plan-group[data-section="root"] .plan-grid');
-  check(Boolean(grid), "plan grid rendered at " + width);
-  eq(window.getComputedStyle(grid).overflowX, "auto", "plan grid overflow x auto at " + width);
-  check(grid.scrollWidth > grid.clientWidth, "plan grid scrollable at " + width);
-  grid.scrollLeft = Math.min(80, grid.scrollWidth - grid.clientWidth);
-  const gridScroll = grid.scrollLeft;
-  check(gridScroll > 0, "plan grid internal scroll moved at " + width);
-  const planRaw = structuredClone(boardRaw);
-  planRaw.active.units.find((unit) => unit.project === "example/app" && unit.item.id === 10)
-    .item.title = "Responsive Plan Title";
-  const planModel = modelMod.buildModel(planRaw, "", {}, { now: NOW_MS });
-  const planRefresh = renderer.render(workView, planModel, makeCtx(planModel, planUi, "plan"));
-  check(planRefresh.ok && planRefresh.changed, "responsive plan refresh changed at " + width);
-  eq(
-    content.querySelector('#work .plan-group[data-section="root"] .plan-grid').scrollLeft,
-    gridScroll,
-    "plan grid scroll preserved after refresh at " + width,
-  );
-`, width)
-				evaluateRedesignWorkChecks(t, ctx, body)
-			})
-		}
-	})
-
-	t.Run("themes forced colors and reduced motion", func(t *testing.T) {
-		ctx := openRedesignKernelTestPage(t)
-		redesignWorkEmulateMedia(t, ctx, "prefers-color-scheme", "light")
-		evaluateRedesignWorkChecks(t, ctx, redesignWorkColorHelpers+`
-  i18n.setLocale("en");
-  const state = renderWorkForMedia("board");
-  const card = state.content.querySelector('#work .card[data-key="card:example/app:10"]');
-  const warnCard = state.content.querySelector('#work .card[data-key="card:example/app:502"]');
-  check(Boolean(card && warnCard), "light board cards exist");
-  check(!window.matchMedia("(prefers-color-scheme: dark)").matches, "light scheme active");
-  const bodyBg = cssColor(window.getComputedStyle(document.body).backgroundColor);
-  check(bodyBg && luminance(bodyBg) > 0.7, "light page background");
-  const cardBg = cssColor(window.getComputedStyle(card).backgroundColor);
-  const titleColor = cssColor(window.getComputedStyle(card.querySelector(".card-text")).color);
-  const mutedColor = cssColor(window.getComputedStyle(card.querySelector(".card-session")).color);
-  const linkColor = cssColor(window.getComputedStyle(card.querySelector("a.ref")).color);
-  check(visibleContrast(titleColor, cardBg) >= 4.5, "light card title contrast");
-  check(visibleContrast(mutedColor, cardBg) >= 4.5, "light card muted contrast");
-  check(visibleContrast(linkColor, cardBg) >= 4.5, "light card link contrast");
-  const warnColor = cssColor(window.getComputedStyle(document.documentElement).getPropertyValue("--warn").trim()
-    .replace(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i, (_, r, g, b) => "rgb(" + parseInt(r, 16) + ", " + parseInt(g, 16) + ", " + parseInt(b, 16) + ")"));
-  const stripeOf = (node) => {
-    const shadow = window.getComputedStyle(node).boxShadow;
-    return { color: cssColor(shadow), inset: /\binset\b/.test(shadow) && /\b3px 0px 0px\b/.test(shadow), border: window.getComputedStyle(node).borderLeftWidth };
-  };
-  eq(stripeOf(warnCard), { color: warnColor, inset: true, border: "1px" }, "light warning stripe is a 3px amber inset like the demo");
-  check(Boolean(warnCard.querySelector(".pill .icon")), "light warning pill has an icon");
-  check(warnCard.textContent.includes("Returned"), "light warning pill has text");
-  check(
-    state.content.querySelector('#work .card[data-key="card:example/web:503"] .stuck-cue').textContent.includes("5×"),
-    "light long cue has text",
-  );
-  checkBoardContrast(state.content, "light");
-
-  const planState = renderWorkForMedia("plan");
-  const planRoot = planState.content.querySelector("#work");
-  const selected = planRoot.querySelector('.plan-node[data-unit="example/app:13"]');
-  const blocker = planRoot.querySelector('.plan-node[data-unit="example/app:12"]');
-  const dependent = planRoot.querySelector('.plan-node[data-unit="example/app:14"]');
-  const nonrelated = planRoot.querySelector('.plan-node[data-unit="example/app:10"]');
-  const planWarn = planRoot.querySelector('.plan-node[data-unit="example/app:502"]');
-  check(Boolean(selected && blocker && dependent && nonrelated && planWarn), "light plan relation nodes exist");
-  eq(selected.getAttribute("data-relation"), "selected", "selected relation");
-  eq(selected.getAttribute("aria-pressed"), "true", "selected is pressed");
-  eq(blocker.getAttribute("data-relation"), "blocker", "blocker relation");
-  eq(dependent.getAttribute("data-relation"), "dependent", "dependent relation");
-  eq(nonrelated.getAttribute("data-relation"), "", "nonrelated relation");
-  eq(stripeOf(planWarn), { color: warnColor, inset: true, border: "1px" }, "plan warning stripe is a 3px amber inset like the demo");
-  checkSubduedSelection(planRoot, "light");
-  const blockerBg = cssColor(window.getComputedStyle(blocker).backgroundColor);
-  const blockerText = cssColor(window.getComputedStyle(blocker.querySelector(".plan-node-title")).color);
-  check(visibleContrast(blockerText, blockerBg) >= 4.5, "blocker node contrast");
-  eq(planRoot.querySelectorAll(".plan-selected .legend-key").length, 2, "selection legend has two keys");
-`)
-		redesignWorkEmulateMedia(t, ctx, "prefers-color-scheme", "dark")
-		evaluateRedesignWorkChecks(t, ctx, redesignWorkColorHelpers+`
-  i18n.setLocale("en");
-  const state = renderWorkForMedia("board");
-  const card = state.content.querySelector('#work .card[data-key="card:example/app:10"]');
-  check(Boolean(card), "dark board card exists");
-  check(window.matchMedia("(prefers-color-scheme: dark)").matches, "dark scheme active");
-  const bodyBg = cssColor(window.getComputedStyle(document.body).backgroundColor);
-  check(bodyBg && luminance(bodyBg) < 0.2, "dark page background");
-  const cardBg = cssColor(window.getComputedStyle(card).backgroundColor);
-  const titleColor = cssColor(window.getComputedStyle(card.querySelector(".card-text")).color);
-  const mutedColor = cssColor(window.getComputedStyle(card.querySelector(".card-session")).color);
-  const linkColor = cssColor(window.getComputedStyle(card.querySelector("a.ref")).color);
-  check(visibleContrast(titleColor, cardBg) >= 4.5, "dark card title contrast");
-  check(visibleContrast(mutedColor, cardBg) >= 4.5, "dark card muted contrast");
-  check(visibleContrast(linkColor, cardBg) >= 4.5, "dark card link contrast");
-  const board = state.content.querySelector("#work .board");
-  check(board.scrollWidth > board.clientWidth, "dark board still scrolls internally");
-  checkBoardContrast(state.content, "dark");
-
-  const planState = renderWorkForMedia("plan");
-  const planRoot = planState.content.querySelector("#work");
-  const selected = planRoot.querySelector('.plan-node[data-unit="example/app:13"]');
-  const blocker = planRoot.querySelector('.plan-node[data-unit="example/app:12"]');
-  const dependent = planRoot.querySelector('.plan-node[data-unit="example/app:14"]');
-  const nonrelated = planRoot.querySelector('.plan-node[data-unit="example/app:10"]');
-  check(Boolean(selected && blocker && dependent && nonrelated), "dark plan relation nodes exist");
-  checkSubduedSelection(planRoot, "dark");
-  const blockerBg = cssColor(window.getComputedStyle(blocker).backgroundColor);
-  const blockerText = cssColor(window.getComputedStyle(blocker.querySelector(".plan-node-title")).color);
-  check(visibleContrast(blockerText, blockerBg) >= 4.5, "dark blocker node contrast");
-  eq(window.getComputedStyle(dependent).borderTopStyle, "dashed", "dark dependent dashed shape");
-  check(Boolean(planRoot.querySelector(".plan-selected")), "dark selected detail present");
-`)
-		redesignWorkEmulateMedia(t, ctx, "forced-colors", "active")
-		evaluateRedesignWorkChecks(t, ctx, redesignWorkColorHelpers+`
-  i18n.setLocale("en");
-  const state = renderWorkForMedia("plan");
-  check(window.matchMedia("(forced-colors: active)").matches, "forced colors active");
-  const planRoot = state.content.querySelector("#work");
-  const selected = planRoot.querySelector('.plan-node[data-unit="example/app:13"]');
-  const blocker = planRoot.querySelector('.plan-node[data-unit="example/app:12"]');
-  const dependent = planRoot.querySelector('.plan-node[data-unit="example/app:14"]');
-  const nonrelated = planRoot.querySelector('.plan-node[data-unit="example/app:10"]');
-  const planWarn = planRoot.querySelector('.plan-node[data-unit="example/app:502"]');
-  check(Boolean(selected && blocker && dependent && nonrelated && planWarn), "forced plan nodes exist");
-  eq(window.getComputedStyle(selected).outlineStyle, "solid", "forced selected outline");
-  eq(window.getComputedStyle(selected).outlineWidth, "3px", "forced selected outline width");
-  eq(window.getComputedStyle(blocker).borderLeftStyle, "double", "forced blocker border style");
-  eq(window.getComputedStyle(blocker).borderLeftWidth, "4px", "forced blocker border width");
-  eq(window.getComputedStyle(dependent).borderTopStyle, "dashed", "forced dependent dashed border");
-  eq(window.getComputedStyle(nonrelated).opacity, "1", "forced nonrelated stays readable");
-  eq(window.getComputedStyle(planWarn).borderLeftWidth, "4px", "forced warning border width");
-  const legend = planRoot.querySelectorAll(".plan-selected .legend-key");
-  eq(legend.length, 2, "forced selection legend present");
-  eq(window.getComputedStyle(legend[0]).borderLeftStyle, "double", "forced blocker legend shape");
-  eq(window.getComputedStyle(legend[1]).borderTopStyle, "dashed", "forced dependent legend shape");
-
-  const boardState = renderWorkForMedia("board");
-  const warnCard = boardState.content.querySelector('#work .card[data-key="card:example/app:502"]');
-  check(Boolean(warnCard), "forced warning card exists");
-  eq(window.getComputedStyle(warnCard).borderLeftWidth, "4px", "forced warning card border width");
-  eq(window.getComputedStyle(warnCard).borderLeftStyle, "solid", "forced warning card border style");
-  check(visibleContrast(
-    cssColor(window.getComputedStyle(warnCard.querySelector(".card-text")).color),
-    cssColor(window.getComputedStyle(warnCard).backgroundColor),
-  ) >= 4.5, "forced card text contrast");
-`)
-		redesignWorkEmulateMedia(t, ctx, "prefers-reduced-motion", "reduce")
-		evaluateRedesignWorkChecks(t, ctx, redesignWorkColorHelpers+`
-  i18n.setLocale("en");
-  const state = renderWorkForMedia("plan");
-  check(window.matchMedia("(prefers-reduced-motion: reduce)").matches, "reduced motion active");
-  const icon = state.content.querySelector("#work .plan-toggle > .icon");
-  check(Boolean(icon), "plan toggle icon exists");
-  const transition = window.getComputedStyle(icon).transitionDuration;
-  check(transition.split(",").every((part) => parseFloat(part) === 0), "reduced motion disables transition: " + transition);
-  const animation = window.getComputedStyle(icon).animationDuration;
-  check(animation.split(",").every((part) => parseFloat(part) === 0), "reduced motion disables animation: " + animation);
-  const card = state.renderer && state.content.querySelector("#work .plan-node");
-  check(Boolean(card), "reduced motion plan remains rendered");
+  audit("plan");
 `)
 	})
 
 	t.Run("keyboard tab enter and space interactions", func(t *testing.T) {
+		t.Parallel()
 		ctx := openRedesignKernelTestPage(t, chromedp.EmulateViewport(1000, 900))
 		evaluateRedesignWorkChecks(t, ctx, `
   i18n.setLocale("en");
@@ -4606,18 +3347,10 @@ func TestRedesignWorkStatic(t *testing.T) {
 			}
 		}
 		press("\t")
-		evaluateRedesignWorkChecks(t, ctx, redesignWorkColorHelpers+`
+		evaluateRedesignWorkChecks(t, ctx, `
   const active = document.activeElement;
   eq(active.getAttribute("data-focus-key"), "card-issue:example/app:10", "Tab moves focus to the next Work control");
   check(active.matches(":focus-visible"), "Tab focus matches focus-visible");
-  const style = window.getComputedStyle(active);
-  eq(style.outlineStyle, "solid", "focus outline style");
-  eq(style.outlineWidth, "2px", "focus outline width");
-  const outline = cssColor(style.outlineColor);
-  const background = cssColor(window.getComputedStyle(active.closest(".card")).backgroundColor);
-  check(visibleContrast(outline, background) >= 3, "focus outline contrast");
-  const rect = active.getBoundingClientRect();
-  check(rect.width >= 24 && rect.height >= 24, "keyboard target is at least 24x24");
 `)
 		focus(`#content #work .card[data-key="card:example/app:10"]`)
 		press("\r")

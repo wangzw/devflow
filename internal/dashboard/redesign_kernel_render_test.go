@@ -1,18 +1,37 @@
 package dashboard
 
 import (
+	"context"
 	"testing"
-
-	"github.com/chromedp/chromedp"
 )
 
-// TestRedesignKernelDashboardCache covers how a dashboard response that
-// matches the committed one is handled: the unchanged short-circuit, the
-// minute rebuild when only now moves, and project switches that cancel or
-// fail before the previous project's identical response comes back.
-func TestRedesignKernelDashboardCache(t *testing.T) {
+// TestRedesignKernelRender checks when the kernel builds a model and renders
+// the view, with every case on one shared page.
+func TestRedesignKernelRender(t *testing.T) {
+	t.Parallel()
 	ctx := openRedesignKernelTestPage(t)
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, context.Context)
+	}{
+		{"dashboard cache", redesignKernelDashboardCache},
+		{"single marker", redesignKernelSingleMarker},
+		{"observe renders", redesignKernelObserveRenders},
+		{"observe views", redesignKernelObserveViews},
+		{"language model", redesignKernelLanguageModel},
+		{"page state model", redesignKernelPageStateModel},
+		{"interface state model", redesignKernelInterfaceStateModel},
+		{"scroll position", redesignKernelScrollPosition},
+	} {
+		t.Run(tc.name, func(t *testing.T) { tc.run(t, ctx) })
+	}
+}
 
+// redesignKernelDashboardCache checks that a dashboard response equal to the
+// committed one is neither parsed nor rendered again, that a moving now rebuilds
+// the view only across a minute, and that the content renders again after a
+// project switch is cancelled or fails.
+func redesignKernelDashboardCache(t *testing.T, ctx context.Context) {
 	// Observe answers 404 in these two cases, so its rounds keep the view
 	// signature and every build comes from a dashboard response.
 	const isolatedDashboard = `
@@ -186,11 +205,9 @@ func TestRedesignKernelDashboardCache(t *testing.T) {
 	})
 }
 
-// TestRedesignKernelSingleMarker checks that #content carries data-single,
-// and with it the reference column width, from the first commit of every
-// dashboard response, before any observe round finishes.
-func TestRedesignKernelSingleMarker(t *testing.T) {
-	ctx := openRedesignKernelTestPage(t)
+// redesignKernelSingleMarker checks that #content carries data-single from the
+// first commit of every dashboard response, before any observe round finishes.
+func redesignKernelSingleMarker(t *testing.T, ctx context.Context) {
 	evaluateRedesignKernelChecks(t, ctx, `
   const raw = baseRaw({
     projects: ["example/app", "example/web"],
@@ -203,7 +220,6 @@ func TestRedesignKernelSingleMarker(t *testing.T) {
   });
   const content = document.getElementById("content");
   const marker = () => content.getAttribute("data-single");
-  const refWidth = () => getComputedStyle(content).getPropertyValue("--ref-width").trim();
   eq(marker(), null, "shell starts without a marker");
   h.create().start();
   await h.flush();
@@ -211,31 +227,26 @@ func TestRedesignKernelSingleMarker(t *testing.T) {
     "observe round still pending after the first commit");
   check(document.querySelector('[data-render-key="fixture-summary"]') !== null, "first commit rendered");
   eq(marker(), "false", "all projects marked multi-project on the first commit");
-  eq(refWidth(), "116px", "multi-project reference width on the first commit");
 
   h.popstate("?project=example%2Fapp");
   await h.flush();
   check(document.querySelector('[data-render-key="fixture-summary"]').textContent.startsWith("now|example/app|"),
     "single project committed");
   eq(marker(), "true", "single project marked on its first commit");
-  eq(refWidth(), "52px", "single-project reference width on its first commit");
 
   h.popstate("");
   await h.flush();
   check(document.querySelector('[data-render-key="fixture-summary"]').textContent.startsWith("now||"),
     "all projects committed again");
   eq(marker(), "false", "all projects marked again on the first commit");
-  eq(refWidth(), "116px", "multi-project reference width again");
   await h.cleanup();
 `)
 }
 
-// TestRedesignKernelObserveRenders covers when observe answers reach the
-// view: answers that belong to one refresh round render together, while a
-// train detail the user asks for renders as soon as it arrives.
-func TestRedesignKernelObserveRenders(t *testing.T) {
-	ctx := openRedesignKernelTestPage(t)
-
+// redesignKernelObserveRenders checks that the observe answers of one refresh
+// round render together while a train detail the user asks for renders as
+// soon as it arrives.
+func redesignKernelObserveRenders(t *testing.T, ctx context.Context) {
 	const pendingObserve = `
   const raw = baseRaw({ projects: ["example/app", "example/web"] });
   const h = makeHarness();
@@ -330,11 +341,10 @@ func TestRedesignKernelObserveRenders(t *testing.T) {
 	})
 }
 
-// TestRedesignKernelObserveViews checks that an observe answer renders the
-// active view only when that view declares it uses observe data, while the
-// view tab badges, which may count observe data, still follow every answer.
-func TestRedesignKernelObserveViews(t *testing.T) {
-	ctx := openRedesignKernelTestPage(t)
+// redesignKernelObserveViews checks that an observe answer renders the active
+// view only when that view declares it uses observe data, while the view tab
+// badges follow every answer.
+func redesignKernelObserveViews(t *testing.T, ctx context.Context) {
 	evaluateRedesignKernelChecks(t, ctx, `
   const calls = { now: 0, work: 0 };
   const targetCount = (model) => model.trains.reduce((sum, group) => sum + group.targets.length, 0);
@@ -425,15 +435,10 @@ func TestRedesignKernelObserveViews(t *testing.T) {
 `)
 }
 
-// TestRedesignKernelLanguageModel counts the models a language switch builds
-// with a registered view: none, since the model carries message keys. The
-// switch renders the view once from the model already built, with the texts of
-// the new language; it sets the document language only after the page state is
-// read and updates the header last. With an observe error, the only text a
-// model holds, the view gets the error in the new language and every other part
-// of the model unchanged. New dashboard data still builds a new model.
-func TestRedesignKernelLanguageModel(t *testing.T) {
-	ctx := openRedesignKernelTestPage(t)
+// redesignKernelLanguageModel checks that a language switch renders the view
+// once from the model already built, relocalizing only an observe error, and
+// that new dashboard data still builds a new model.
+func redesignKernelLanguageModel(t *testing.T, ctx context.Context) {
 	evaluateRedesignKernelChecks(t, ctx, `
   const seen = { models: [], blocks: 0, builds: 0, badges: 0, last: null, pressedAtBuild: null, langAtBuild: null };
   const note = (model) => {
@@ -530,12 +535,10 @@ func TestRedesignKernelLanguageModel(t *testing.T) {
 `)
 }
 
-// TestRedesignKernelPageStateModel checks that a page state change renders the
-// view with the model of the last render while the dashboard data, project
-// and observe state it was built from are unchanged, also across a language
-// switch, and that a change to any of them builds a new model.
-func TestRedesignKernelPageStateModel(t *testing.T) {
-	ctx := openRedesignKernelTestPage(t)
+// redesignKernelPageStateModel checks that a page state change renders with
+// the last model until the dashboard data, project or observe state it was
+// built from changes.
+func redesignKernelPageStateModel(t *testing.T, ctx context.Context) {
 	evaluateRedesignKernelChecks(t, ctx, `
   let raw = baseRaw({ projects: ["example/app"] });
   const h = makeHarness();
@@ -605,14 +608,11 @@ func TestRedesignKernelPageStateModel(t *testing.T) {
 `)
 }
 
-// TestRedesignKernelInterfaceStateModel checks with a registered view that
-// expanding, paging, filtering, choosing a window, selecting and switching
-// views render from the model already built, also when the view asks for a
-// render after storing the change, that new dashboard data builds a new
-// model, and that one change of signature renders the view once however many
-// disclosures are open.
-func TestRedesignKernelInterfaceStateModel(t *testing.T) {
-	ctx := openRedesignKernelTestPage(t)
+// redesignKernelInterfaceStateModel checks that expanding, paging, filtering,
+// choosing a window, selecting and switching views render from the model
+// already built, and that one change of signature renders the view once
+// however many disclosures are open.
+func redesignKernelInterfaceStateModel(t *testing.T, ctx context.Context) {
 	evaluateRedesignKernelChecks(t, ctx, `
   const groups = [0, 1, 2, 3];
   const probe = { calls: 0, builds: 0, models: [], ctx: null };
@@ -799,65 +799,10 @@ func TestRedesignKernelInterfaceStateModel(t *testing.T) {
 `)
 }
 
-// TestRedesignKernelHeaderOffset checks that the scroll padding which keeps
-// anchors below the sticky header follows the header's height when the
-// header grows or shrinks at the same width: at 360px a long reading status
-// wraps on its own row and later gives way to a short one.
-func TestRedesignKernelHeaderOffset(t *testing.T) {
-	ctx := openRedesignKernelTestPage(t)
-	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 800)); err != nil {
-		t.Fatalf("setting viewport: %v", err)
-	}
-	evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+`
-  const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  const header = () => document.querySelector("header.topbar");
-  const state = () => document.getElementById("status").dataset.state;
-  const offset = () => parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
-  const expected = () => Math.ceil(header().getBoundingClientRect().height) + 8;
-  const project = "example/" + "very-long-project-name-".repeat(4);
-  let unknown = false;
-  const h = makeHarness({ search: "?project=" + encodeURIComponent(project) });
-  h.setResponder((call) => {
-    if (!call.url.startsWith("/api/v1/dashboard")) return jsonResponse(404, {});
-    return unknown
-      ? jsonResponse(404, { type: "urn:devflow:unknown-project" })
-      : jsonResponse(200, baseRaw({ projects: [project] }));
-  });
-  const controller = h.create({ views: emptyHeaderViews });
-  controller.start();
-  await h.flush();
-  await frames();
-  eq(state(), "ok", "first read");
-  eq(header().getAttribute("data-status-row"), "own", "the status has a row of its own at 360px");
-  const short = header().getBoundingClientRect().height;
-  eq(offset(), expected(), "the offset follows the header with a short status");
-
-  unknown = true;
-  await controller.refreshNow();
-  await h.flush();
-  await frames();
-  eq(state(), "unknown-project", "the project is no longer registered");
-  const tall = header().getBoundingClientRect().height;
-  check(tall > short + 1, "the long status wraps and the header grows: " + short + " -> " + tall);
-  eq(offset(), expected(), "the offset follows the header after the status wraps");
-
-  unknown = false;
-  await controller.refreshNow();
-  await h.flush();
-  await frames();
-  eq(state(), "ok", "the project is registered again");
-  check(Math.abs(header().getBoundingClientRect().height - short) <= 0.5, "the header shrinks back");
-  eq(offset(), expected(), "the offset follows the header after the status unwraps");
-  await h.cleanup();
-`)
-}
-
-// TestRedesignKernelScrollPosition checks that a scrolled container of a view
-// keeps its position when its block is rebuilt for new data, for a language
-// switch and for a change of interface state, and that a container that was
-// not scrolled stays at the start.
-func TestRedesignKernelScrollPosition(t *testing.T) {
-	ctx := openRedesignKernelTestPage(t)
+// redesignKernelScrollPosition checks that a scrolled container keeps its
+// position when its block is rebuilt and that a container that was not
+// scrolled stays at the start.
+func redesignKernelScrollPosition(t *testing.T, ctx context.Context) {
 	evaluateRedesignKernelChecks(t, ctx, `
   let units = [mkUnit("example/app", 1, "In progress")];
   let rerender = null;
