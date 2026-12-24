@@ -520,6 +520,10 @@ function renderNeeds(body, data, nowParsed, project) {
 
 function renderAnomalies(body, data, nowParsed, project) {
   body.append(makeElement("p", "anomalies-note", ANOMALY_NOTE));
+  const shelved = shelvedChangesView(data);
+  if (shelved.length > 0) {
+    body.append(shelvedChangesNode(shelved));
+  }
   const anomalies = validItems(data.anomalies).filter((entry) => matchesProject(entry, project));
   const summary = anomalySummaryView(data.anomaly_summary);
   if (summary !== null && (anomalies.length > 0 || anomalySummaryNonZero(summary))) {
@@ -535,6 +539,71 @@ function renderAnomalies(body, data, nowParsed, project) {
     body.append(anomalyGroupNode(group, nowParsed, sessions, summary, project));
   }
   return anomalySectionCount(summary, anomalies);
+}
+
+function shelvedChangesView(data) {
+  const changes = [];
+  for (const entry of validItems(data.shelved_changes)) {
+    const source = textOf(entry.source);
+    const sequence = numericOrNull(entry.sequence);
+    const failures = numericOrNull(entry.failures);
+    if (source === "" || sequence === null || failures === null) {
+      continue;
+    }
+    changes.push({
+      source,
+      sequence,
+      failures,
+      lastError: textOf(entry.last_error),
+      firstFailedAt: entry.first_failed_at,
+      lastFailedAt: entry.last_failed_at,
+    });
+  }
+  return changes;
+}
+
+function shelvedChangesNode(changes) {
+  const section = makeElement("div", "shelved-changes");
+  const list = makeElement("ul", "shelved-change-list");
+  for (const change of changes) {
+    const item = makeElement("li", "shelved-change");
+    item.dataset.key = `shelved:${change.source}:${change.sequence}`;
+    item.append(
+      makeElement("span", "shelved-source", change.source),
+      document.createTextNode(" "),
+      makeElement("span", "shelved-sequence", `Sequence: ${change.sequence}`),
+      document.createTextNode(" "),
+      makeElement("span", "shelved-failures", `Failures: ${change.failures}`),
+      document.createTextNode(" "),
+      makeElement(
+        "span",
+        "shelved-last-error multiline",
+        `Last error: ${fallbackText(change.lastError, "None")}`,
+      ),
+      document.createTextNode(" "),
+      makeElement(
+        "span",
+        "shelved-first-failed",
+        `First failed: ${formatLocalTime(change.firstFailedAt, "Time unknown")}`,
+      ),
+      document.createTextNode(" "),
+      makeElement(
+        "span",
+        "shelved-last-failed",
+        `Last failed: ${formatLocalTime(change.lastFailedAt, "Time unknown")}`,
+      ),
+    );
+    list.append(item);
+  }
+  section.append(
+    makeElement(
+      "h3",
+      "shelved-changes-title",
+      `Shelved notification changes without a project (${changes.length})`,
+    ),
+    list,
+  );
+  return section;
 }
 
 function anomalyKindLabel(kind) {
@@ -4259,6 +4328,17 @@ function anomalySummarySig(summary) {
   };
 }
 
+function shelvedChangesSignature(data) {
+  return shelvedChangesView(data).map((change) => ({
+    source: change.source,
+    sequence: change.sequence,
+    failures: change.failures,
+    lastError: change.lastError,
+    firstFailedAt: textOf(change.firstFailedAt),
+    lastFailedAt: textOf(change.lastFailedAt),
+  }));
+}
+
 function anomaliesSignature(data, nowParsed, project) {
   const anomalies = validItems(data.anomalies).filter((entry) => matchesProject(entry, project));
   const summary = anomalySummaryView(data.anomaly_summary);
@@ -4269,6 +4349,7 @@ function anomaliesSignature(data, nowParsed, project) {
     summary: anomalySummarySig(summary),
     count: anomalySectionCount(summary, anomalies),
     empty: anomalies.length === 0,
+    shelvedChanges: shelvedChangesSignature(data),
     groups: groups.map((group) => ({
       key: group.key,
       project: group.project,

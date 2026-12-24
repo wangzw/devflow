@@ -468,6 +468,40 @@ article.item.anomaly {
   font-size: 1rem;
 }
 
+.shelved-changes {
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--warn-border);
+  border-radius: 0.4rem;
+  background: var(--surface-alt);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.shelved-changes-title {
+  margin: 0 0 0.35rem;
+  font-size: 1rem;
+}
+
+.shelved-change-list {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.shelved-change {
+  margin: 0.15rem 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.shelved-change > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .anomaly-window {
   margin-top: 0.5rem;
   padding-top: 0.4rem;

@@ -971,7 +971,8 @@ func TestRenderNullFields(t *testing.T) {
 		"sessions": [{
 			"name": "engineer-new", "owner_units": [], "assignee_units": [],
 			"last_recorded": null, "registered_at": "2026-12-17T09:00:00+08:00"
-		}]
+		}],
+		"shelved_changes": [null, {"source": "ledger", "sequence": null, "failures": 1}]
 	}`
 	renderJSON(t, ctx, []byte(data), "example/app")
 
@@ -1019,6 +1020,9 @@ func TestRenderNullFields(t *testing.T) {
 	wantSessionLabels := []string{"Last recorded", "Name registered", "Last queried", "Wake"}
 	if got := attrTexts(t, ctx, `#sessions [data-name="engineer-new"] dt`); !slices.Equal(got, wantSessionLabels) {
 		t.Errorf("session field labels = %v, want %v", got, wantSessionLabels)
+	}
+	if got := countNodes(t, ctx, "#anomalies .shelved-changes"); got != 0 {
+		t.Errorf("malformed shelved changes nodes = %d, want 0", got)
 	}
 	assertNoNullish(t, ctx)
 }
@@ -1164,6 +1168,12 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 			}},
 			"last_recorded": nil, "registered_at": "2026-12-16T09:00:00+08:00",
 		}},
+		"shelved_changes": []any{map[string]any{
+			"source": "ledger", "sequence": 1, "failures": 2,
+			"last_error":      evilScript + " " + quoted,
+			"first_failed_at": "2026-12-17T09:00:00+08:00",
+			"last_failed_at":  "2026-12-17T09:05:00+08:00",
+		}},
 	}
 	renderValue(t, ctx, data, "example/app")
 
@@ -1189,6 +1199,13 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	}
 	if got := queryText(t, ctx, `#anomalies .anomaly[data-id="1"] .text`); got != evilScript {
 		t.Errorf("anomaly text displayed literally = %q, want %q", got, evilScript)
+	}
+	shelved := queryText(t, ctx, `#anomalies .shelved-changes`)
+	for _, want := range []string{evilScript, quoted} {
+		assertContains(t, shelved, want, "shelved changes escaped text")
+	}
+	if got := countNodes(t, ctx, `#anomalies .shelved-changes script, #anomalies .shelved-changes b`); got != 0 {
+		t.Errorf("HTML in shelved changes inserted %d elements, want 0", got)
 	}
 	if got := queryText(t, ctx, `#units .top-blocker-text`); got != evilImg {
 		t.Errorf("top blocker text displayed literally = %q, want %q", got, evilImg)
