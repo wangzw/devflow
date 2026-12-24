@@ -570,7 +570,7 @@ func wi2SyncProblem(t *testing.T, err error) *apperr.Error {
 	return perr
 }
 
-// TestSyncWaitsForTickAndReturnsPostTickObservedAt checks that Sync waits for the tick and its extension to finish and returns the updated observation time.
+// TestSyncWaitsForTickAndReturnsPostTickObservedAt checks that Sync waits for the tick and its extension to finish and returns the updated observation time. The target row's LastCursor asserted below is persisted event state, not a sync response field.
 func TestSyncWaitsForTickAndReturnsPostTickObservedAt(t *testing.T) {
 	env := newWi2SyncEnv(t, func(_ *Config, gh *wi2SyncGitHub) {
 		gh.setBranch("main", "head-0")

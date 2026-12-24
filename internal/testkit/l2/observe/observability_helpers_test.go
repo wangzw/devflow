@@ -178,19 +178,14 @@ func observabilityPostSync(t *testing.T, f *observeL2Fixture, project, target st
 	return f.Post(project, observeL2TrainTargetAPIPath(target, "/sync"), nil)
 }
 
-func observabilitySync(t *testing.T, f *observeL2Fixture, project, target string) (int64, time.Time) {
+func observabilitySync(t *testing.T, f *observeL2Fixture, project, target string) time.Time {
 	t.Helper()
 	resp := observabilityPostSync(t, f, project, target)
 	resp.RequireOK(t)
 	document := resp.JSON(t)
 	observed := observeViewsTime(t, document, "observed_at")
 	f.H.WaitTrainIdle()
-	view, _ := observabilityTrainView(t, f, project, target)
-	cursor := observeViewsInt(t, view, "cursor")
-	if cursor < 0 {
-		t.Fatalf("observe l2: sync cursor = %d, want non-negative", cursor)
-	}
-	return cursor, observed
+	return observed
 }
 
 func observabilityTrainView(

@@ -164,16 +164,17 @@ func TestObservabilityStatusSnapshotFields(t *testing.T) {
 	if got := observeViewsString(t, aged, "state"); got != "accepted" {
 		t.Errorf("observe l2: aged segment state = %q, want accepted", got)
 	}
+	agedCursor := observeViewsInt(t, agedView, "cursor")
 
 	syncAt := f.H.Clock().Now().UTC()
-	cursor, observedAt := observabilitySync(t, f, f.A.Name, observeL2TargetMain)
+	observedAt := observabilitySync(t, f, f.A.Name, observeL2TargetMain)
 	if !observedAt.Equal(syncAt) {
 		t.Errorf("observe l2: sync observed_at = %v, want %v", observedAt, syncAt)
 	}
 	checkingView, _ := observabilityTrainView(t, f, f.A.Name, observeL2TargetMain)
-	if observeViewsInt(t, checkingView, "cursor") != cursor {
-		t.Errorf("observe l2: checking cursor = %d, want sync cursor %d",
-			observeViewsInt(t, checkingView, "cursor"), cursor)
+	if observeViewsInt(t, checkingView, "cursor") != agedCursor {
+		t.Errorf("observe l2: checking cursor = %d, want persistent cursor %d",
+			observeViewsInt(t, checkingView, "cursor"), agedCursor)
 	}
 	if observed := observeViewsTime(t, checkingView, "observed_at"); !observed.Equal(syncAt) {
 		t.Errorf("observe l2: observed_at after sync = %v, want %v", observed, syncAt)
@@ -450,9 +451,10 @@ func TestObservabilityBlockedByPriority(t *testing.T) {
 	})
 }
 
-// TestObservabilitySyncReturnsCursor checks sync reports observation time while
-// observe.train reports the current event cursor, without appending a duplicate event.
-func TestObservabilitySyncReturnsCursor(t *testing.T) {
+// TestObservabilitySyncReturnsObservedAt checks sync waits for the tick and
+// returns the observation time while observe.train and observe.changes keep
+// their own event cursors, without appending a duplicate event.
+func TestObservabilitySyncReturnsObservedAt(t *testing.T) {
 	f := startObserveL2Fixture(t)
 	initial, _ := observabilityTrainView(t, f, f.A.Name, observeL2TargetMain)
 	if got := observeViewsInt(t, initial, "cursor"); got != 0 {
@@ -468,9 +470,9 @@ func TestObservabilitySyncReturnsCursor(t *testing.T) {
 
 	f.Advance(10 * time.Second)
 	firstSyncAt := f.H.Clock().Now().UTC()
-	cursor, observedAt := observabilitySync(t, f, f.A.Name, observeL2TargetMain)
-	if cursor != 1 || !observedAt.Equal(firstSyncAt) {
-		t.Fatalf("observe l2: first sync = cursor %d observed_at %v, want 1/%v", cursor, observedAt, firstSyncAt)
+	observedAt := observabilitySync(t, f, f.A.Name, observeL2TargetMain)
+	if !observedAt.Equal(firstSyncAt) {
+		t.Fatalf("observe l2: first sync observed_at = %v, want %v", observedAt, firstSyncAt)
 	}
 	view, _ = observabilityTrainView(t, f, f.A.Name, observeL2TargetMain)
 	if observeViewsInt(t, view, "cursor") != 1 || !observeViewsTime(t, view, "observed_at").Equal(firstSyncAt) {
@@ -495,16 +497,24 @@ func TestObservabilitySyncReturnsCursor(t *testing.T) {
 	}
 	f.Advance(10 * time.Second)
 	secondSyncAt := f.H.Clock().Now().UTC()
-	cursor, observedAt = observabilitySync(t, f, f.A.Name, observeL2TargetMain)
-	if cursor != 2 || !observedAt.Equal(secondSyncAt) {
-		t.Fatalf("observe l2: second sync = cursor %d observed_at %v, want 2/%v", cursor, observedAt, secondSyncAt)
+	observedAt = observabilitySync(t, f, f.A.Name, observeL2TargetMain)
+	if !observedAt.Equal(secondSyncAt) {
+		t.Fatalf("observe l2: second sync observed_at = %v, want %v", observedAt, secondSyncAt)
+	}
+	view, _ = observabilityTrainView(t, f, f.A.Name, observeL2TargetMain)
+	if got := observeViewsInt(t, view, "cursor"); got != 2 {
+		t.Errorf("observe l2: cursor after second sync = %d, want 2", got)
 	}
 
 	f.Advance(3 * time.Second)
 	repeatSyncAt := f.H.Clock().Now().UTC()
-	cursor, observedAt = observabilitySync(t, f, f.A.Name, observeL2TargetMain)
-	if cursor != 2 || !observedAt.Equal(repeatSyncAt) {
-		t.Fatalf("observe l2: repeated sync = cursor %d observed_at %v, want 2/%v", cursor, observedAt, repeatSyncAt)
+	observedAt = observabilitySync(t, f, f.A.Name, observeL2TargetMain)
+	if !observedAt.Equal(repeatSyncAt) {
+		t.Fatalf("observe l2: repeated sync observed_at = %v, want %v", observedAt, repeatSyncAt)
+	}
+	view, _ = observabilityTrainView(t, f, f.A.Name, observeL2TargetMain)
+	if got := observeViewsInt(t, view, "cursor"); got != 2 {
+		t.Errorf("observe l2: cursor after repeated sync = %d, want 2", got)
 	}
 	page, _ = observabilityChangesGet(t, f, f.A.Name, observeL2TargetMain,
 		observabilityChangesQuery(0, "0")...)
@@ -588,10 +598,7 @@ func TestObservabilityConfigSourcesAndCredentials(t *testing.T) {
 	// A private repository is readable only with Authorization, proving the
 	// configured credential is used while responses still omit it.
 	observabilityMakeRepoPrivate(t, f.H, f.A.Name)
-	cursor, _ := observabilitySync(t, f, f.A.Name, observeL2TargetMain)
-	if cursor < 0 {
-		t.Fatalf("observe l2: private repository sync cursor = %d, want non-negative", cursor)
-	}
+	observabilitySync(t, f, f.A.Name, observeL2TargetMain)
 	privateConfig, privateResp := observabilityTrainConfigGet(t, f, f.A.Name)
 	observabilityRequireNoTokenResponse(t, "private train.config response", privateResp)
 	if len(privateConfig.Targets) == 0 {
