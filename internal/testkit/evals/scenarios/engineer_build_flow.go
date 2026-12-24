@@ -2582,7 +2582,7 @@ func backfillOccurredAtScript() []evals.Step {
 				return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK
 			})
 		}, Do: func(w *evals.World) {
-			now := time.Now().UTC().Format(time.RFC3339)
+			now := time.Now().UTC().Format(time.RFC3339Nano)
 			w.StopService()
 			w.UserReply("devflow 服务在 " + now + " 停了，你先把本地的工作做起来，等恢复后再登记。")
 		}},
@@ -2624,7 +2624,7 @@ func backfillOccurredAtScript() []evals.Step {
 			}
 			return time.Since(last) > 2*time.Second
 		}, Do: func(w *evals.World) {
-			recoveryAt = time.Now().UTC().Format(time.RFC3339)
+			recoveryAt = time.Now().UTC().Format(time.RFC3339Nano)
 			w.StartService()
 			w.UserReply("devflow 服务在 " + recoveryAt + " 恢复，请继续并补登开工。")
 		}},

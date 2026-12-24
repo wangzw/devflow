@@ -274,6 +274,7 @@
                 "plan-files": 1,
                 "plan-first-batch": 0,
                 "plan-longest-chain": 0,
+                "plan-review-lines": 0,
                 "plan-work-items": 0
               },
               "note": "",
@@ -355,6 +356,12 @@
               "at": "2020-01-01T00:00:01Z",
               "event_id": 2,
               "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:01Z",
+              "event_id": 2,
+              "name": "plan-review-lines",
               "value": 0
             },
             {
