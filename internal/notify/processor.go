@@ -12,6 +12,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/train"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -36,6 +37,11 @@ type nextChange struct {
 	at       time.Time
 	ledger   ledger.Change
 	external external.Change
+	train    train.SourceEvent
+
+	warnTrainGap  bool
+	trainPosition int64
+	oldest        int64
 }
 
 type processor struct {
@@ -75,6 +81,10 @@ func newProcessor(m *module, h handler) *processor {
 	return p
 }
 
+func (p *processor) trainSource() trainSource {
+	return newTrainSource(p.m.train)
+}
+
 func (p *processor) Start(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -90,9 +100,18 @@ func (p *processor) Start(ctx context.Context) {
 	p.cancel = cancel
 	ledgerSignals := p.m.ledger.Subscribe()
 	externalSignals := p.m.external.Subscribe()
-	p.wg.Add(2)
-	go p.watch(runCtx, ledgerSignals)
-	go p.watch(runCtx, externalSignals)
+	source := p.trainSource()
+	if source.enabled() {
+		trainSignals := source.subscribe()
+		p.wg.Add(3)
+		go p.watch(runCtx, ledgerSignals)
+		go p.watch(runCtx, externalSignals)
+		go p.watch(runCtx, trainSignals)
+	} else {
+		p.wg.Add(2)
+		go p.watch(runCtx, ledgerSignals)
+		go p.watch(runCtx, externalSignals)
+	}
 	p.loop.Start(runCtx)
 	p.retryLoop.Start(runCtx)
 }
@@ -213,6 +232,12 @@ func (p *processor) logShelvedPanic(next nextChange, project external.ProjectID,
 }
 
 func (p *processor) apply(ctx context.Context, next nextChange) error {
+	if next.warnTrainGap {
+		p.shelvedLogger().Warn("notify: train position behind retained events",
+			"stream", streamTrain,
+			"position", next.trainPosition,
+			"oldest", next.oldest)
+	}
 	return dbtx.Write(ctx, p.m.db, func(tx *gorm.DB) error {
 		if err := p.handleChange(tx, next); err != nil {
 			return err
@@ -227,10 +252,16 @@ func (p *processor) handleChange(tx *gorm.DB, next nextChange) error {
 		return err
 	}
 	setStoredMetadata(tx, storedMetadata{Delayed: delayed})
-	if next.key.stream == streamLedger {
+	switch next.key.stream {
+	case streamLedger:
 		return p.h.ledgerChange(tx, next.ledger)
+	case streamExternal:
+		return p.h.externalChange(tx, next.external)
+	case streamTrain:
+		return p.h.trainChange(tx, next.train)
+	default:
+		return fmt.Errorf("notify: unknown stream %q", next.key.stream)
 	}
-	return p.h.externalChange(tx, next.external)
 }
 
 func changeIsShelved(tx *gorm.DB, key changeKey) (bool, error) {
@@ -260,7 +291,28 @@ func (p *processor) next(ctx context.Context) (nextChange, bool, error) {
 		if err != nil {
 			return err
 		}
-		chosen, ok = pickNext(ledgerChanges, externalChanges)
+		var trainEvents []train.SourceEvent
+		var oldest int64
+		source := p.trainSource()
+		if source.enabled() {
+			trainEvents, err = source.events(tx, positions[streamTrain], 1)
+			if err != nil {
+				return err
+			}
+			oldest, _, err = source.bounds(tx)
+			if err != nil {
+				return err
+			}
+		}
+		chosen, ok = pickNext(ledgerChanges, externalChanges, trainEvents)
+		if ok && chosen.key.stream == streamTrain && source.enabled() {
+			position := positions[streamTrain]
+			if position != 0 && position+1 < oldest {
+				chosen.warnTrainGap = true
+				chosen.trainPosition = position
+				chosen.oldest = oldest
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -343,28 +395,29 @@ func writePosition(tx *gorm.DB, stream string, seq int64) error {
 	).Error
 }
 
-func pickNext(ledgerChanges []ledger.Change, externalChanges []external.Change) (nextChange, bool) {
-	var ledgerNext, externalNext *nextChange
+func pickNext(ledgerChanges []ledger.Change, externalChanges []external.Change, trainEvents []train.SourceEvent) (nextChange, bool) {
+	var chosen nextChange
+	found := false
+	consider := func(candidate nextChange) {
+		if !found || candidate.at.Before(chosen.at) {
+			chosen = candidate
+			found = true
+		}
+	}
 	if len(ledgerChanges) > 0 {
 		c := ledgerChanges[0]
-		n := nextChange{key: changeKey{stream: streamLedger, seq: c.Seq}, at: c.At, ledger: c}
-		ledgerNext = &n
+		consider(nextChange{key: changeKey{stream: streamLedger, seq: c.Seq}, at: c.At, ledger: c})
 	}
 	if len(externalChanges) > 0 {
 		c := externalChanges[0]
-		n := nextChange{key: changeKey{stream: streamExternal, seq: c.Seq}, at: c.At, external: c}
-		externalNext = &n
+		consider(nextChange{key: changeKey{stream: streamExternal, seq: c.Seq}, at: c.At, external: c})
 	}
-	switch {
-	case ledgerNext == nil && externalNext == nil:
+	if len(trainEvents) > 0 {
+		ev := trainEvents[0]
+		consider(nextChange{key: changeKey{stream: streamTrain, seq: ev.ID}, at: ev.At, train: ev})
+	}
+	if !found {
 		return nextChange{}, false
-	case externalNext == nil:
-		return *ledgerNext, true
-	case ledgerNext == nil:
-		return *externalNext, true
-	case !externalNext.at.Before(ledgerNext.at):
-		return *ledgerNext, true
-	default:
-		return *externalNext, true
 	}
+	return chosen, true
 }

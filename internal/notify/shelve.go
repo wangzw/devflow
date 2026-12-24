@@ -355,6 +355,8 @@ func (p *processor) shelvedProject(tx *gorm.DB, next nextChange) external.Projec
 		return item.Project
 	case streamExternal:
 		return next.external.ProjectID
+	case streamTrain:
+		return next.train.Project
 	default:
 		return 0
 	}
