@@ -23,6 +23,7 @@ const (
 
 var trainTestAt = time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
 
+// TestTrainEventNames checks the ten train notification event names are distinct expected hyphenated strings.
 func TestTrainEventNames(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

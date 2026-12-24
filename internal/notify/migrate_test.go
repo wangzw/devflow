@@ -428,6 +428,7 @@ func countNotifications(t *testing.T, db *gorm.DB) int64 {
 	return count
 }
 
+// TestModuleMigrateTrainWritesLatestPosition checks Migrate writes the latest train source bound when no train position exists.
 func TestModuleMigrateTrainWritesLatestPosition(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{}))
@@ -475,6 +476,7 @@ func TestModuleMigrateTrainWritesLatestPosition(t *testing.T) {
 	}
 }
 
+// TestModuleMigrateTrainKeepsExistingPosition checks Migrate leaves an existing train position unchanged without reading bounds.
 func TestModuleMigrateTrainKeepsExistingPosition(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{}))
@@ -495,6 +497,7 @@ func TestModuleMigrateTrainKeepsExistingPosition(t *testing.T) {
 	}
 }
 
+// TestModuleMigrateTrainEmptyTableWritesZero checks Migrate writes zero train position when the train source has no events.
 func TestModuleMigrateTrainEmptyTableWritesZero(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{}))
@@ -511,6 +514,7 @@ func TestModuleMigrateTrainEmptyTableWritesZero(t *testing.T) {
 	}
 }
 
+// TestModuleMigrateTrainDisabledSkips checks Migrate neither creates nor changes train positions while train is disabled.
 func TestModuleMigrateTrainDisabledSkips(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{}))
@@ -542,6 +546,7 @@ func TestModuleMigrateTrainDisabledSkips(t *testing.T) {
 	}
 }
 
+// TestModuleMigrateTrainBoundsErrorRollsBack checks a SourceBounds error leaves Migrate without a train position.
 func TestModuleMigrateTrainBoundsErrorRollsBack(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{}))
@@ -564,6 +569,7 @@ func TestModuleMigrateTrainBoundsErrorRollsBack(t *testing.T) {
 	}
 }
 
+// TestModuleMigrateTrainWriteErrorRollsBack checks a failed train position write rolls back and retries on the next Migrate.
 func TestModuleMigrateTrainWriteErrorRollsBack(t *testing.T) {
 	t.Parallel()
 	fault := dbtest.NewWriteFault()

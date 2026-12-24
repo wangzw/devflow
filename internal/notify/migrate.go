@@ -61,9 +61,6 @@ func (m *module) migrate(ctx context.Context) error {
 	})
 }
 
-// migratePositions writes the initial train position at the latest train event
-// when no train position exists yet. It is a no-op when train is disabled or a
-// train position row is already present.
 func (m *module) migratePositions(ctx context.Context) error {
 	source := newTrainSource(m.train)
 	if !source.enabled() {

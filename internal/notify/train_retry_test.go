@@ -71,6 +71,7 @@ type trainRetryNoticeRow struct {
 	CreatedAt time.Time `gorm:"column:created_at"`
 }
 
+// TestTrainShelvedRetryResolvesEventAndDelayedMetadata checks retried train events are recomputed from current state and saved with train and delayed metadata.
 func TestTrainShelvedRetryResolvesEventAndDelayedMetadata(t *testing.T) {
 	t.Run("segment event recomputes current state and marks delayed", func(t *testing.T) {
 		e := newProcessorEnv(t)
@@ -216,6 +217,7 @@ func TestTrainShelvedRetryResolvesEventAndDelayedMetadata(t *testing.T) {
 	})
 }
 
+// TestTrainShelvedRetryFailureIncrementsAttempts checks a failed train retry increments attempts without notifications or position change and recovers afterward.
 func TestTrainShelvedRetryFailureIncrementsAttempts(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -282,6 +284,7 @@ func TestTrainShelvedRetryFailureIncrementsAttempts(t *testing.T) {
 	e.requirePosition(t, streamTrain, 71)
 }
 
+// TestTrainShelvedMissingEventFailsUntilSevenDayDrop checks a missing train event keeps failing until it is dropped after seven days.
 func TestTrainShelvedMissingEventFailsUntilSevenDayDrop(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -367,6 +370,7 @@ func TestTrainShelvedMissingEventFailsUntilSevenDayDrop(t *testing.T) {
 	}
 }
 
+// TestTrainDisabledShelvedSkipsAndExpires checks disabled train skips shelved retries on startup and hourly rounds, then drops expired rows with an error log.
 func TestTrainDisabledShelvedSkipsAndExpires(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -449,6 +453,7 @@ func TestTrainDisabledShelvedSkipsAndExpires(t *testing.T) {
 	requireNoShelvedOrRestoredLogs(t, logged)
 }
 
+// TestTrainDisabledReenableRetriesShelved checks a shelved train row is untouched while disabled and retried with delayed metadata once train is re-enabled.
 func TestTrainDisabledReenableRetriesShelved(t *testing.T) {
 	t.Parallel()
 	e := newProcessorEnv(t)
@@ -544,6 +549,7 @@ func trainRetryNoticeRows(t *testing.T, db *gorm.DB) []trainRetryNoticeRow {
 	return rows
 }
 
+// TestTrainShelvedRetryRollsBackOnWriteFaults checks train retry write faults roll back and only the final commit publishes notifications.
 func TestTrainShelvedRetryRollsBackOnWriteFaults(t *testing.T) {
 	fault := dbtest.NewWriteFault()
 	e := newProcessorEnv(t, core.Module{
