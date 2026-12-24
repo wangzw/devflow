@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/vislake/speed/pkg/mcp/eventsclient"
@@ -311,7 +310,7 @@ func TestNotifyEventPaginationNoHoles(t *testing.T) {
 	if active.Cursor != "0" || active.Truncated {
 		t.Fatalf("Active = %+v, want cursor 0 not truncated", active)
 	}
-	events := reader.collectEvents(t, total, subscriptionReadTimeout+5*time.Second)
+	events := reader.collectEvents(t, total, subscriptionCollectTimeout)
 	numbers := requireEventNumberSequence(t, events, 1)
 	if len(numbers) != total || numbers[0] != 1 || numbers[len(numbers)-1] != total {
 		t.Fatalf("paginated numbers = first %d last %d count %d, want 1..%d", numbers[0], numbers[len(numbers)-1], len(numbers), total)

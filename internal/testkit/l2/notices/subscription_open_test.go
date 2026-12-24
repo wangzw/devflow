@@ -175,15 +175,25 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	const recipient = "engineer-read-state"
 	engineer := h.Session(project, recipient)
 
-	publishDirect(t, h, directNotice{
+	deliveredNumber := publishDirect(t, h, directNotice{
 		Event:      "dependency-met",
 		Text:       "existing notice for read state",
 		Recipients: []string{recipient},
 	})
 	page := listNotifications(t, engineer, nil)
-	if len(page.Notifications) != 1 {
-		t.Fatalf("prepared notify.events returned %d notifications, want 1", len(page.Notifications))
+	if len(page.Notifications) != 1 || page.Notifications[0].Number != deliveredNumber {
+		t.Fatalf("prepared notify.events = %+v, want one notification number %d", page, deliveredNumber)
 	}
+	// freshNumber is never queried through notify.events, so its delivered_at
+	// stays NULL unless the push or guard writes it.
+	freshNumber := publishDirect(t, h, directNotice{
+		Event:      "dependency-met",
+		Text:       "unqueried notice for read state",
+		Recipients: []string{recipient},
+	})
+	h.Settle()
+	h.Clock().Advance(time.Minute)
+	h.Settle()
 
 	db := h.DB()
 	readsBefore := notifyStateTableRows(t, db, "notify_reads", "session_id")
@@ -198,6 +208,32 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	if len(notificationsBefore) == 0 {
 		t.Fatal("prepared notifications is empty")
 	}
+	var sessionID int64
+	if err := db.Raw(`SELECT id FROM sessions WHERE name = ?`, recipient).Scan(&sessionID).Error; err != nil || sessionID == 0 {
+		t.Fatalf("resolve session id for %q: id %d err %v", recipient, sessionID, err)
+	}
+	readDeliveredAt := func(number int64) *time.Time {
+		t.Helper()
+		var rows []struct {
+			DeliveredAt *time.Time `gorm:"column:delivered_at"`
+		}
+		if err := db.Raw(
+			`SELECT delivered_at FROM notification_recipients WHERE session_id = ? AND number = ?`,
+			sessionID, number,
+		).Scan(&rows).Error; err != nil {
+			t.Fatalf("read delivered_at for notification %d: %v", number, err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("delivered_at rows for notification %d = %d, want 1", number, len(rows))
+		}
+		return rows[0].DeliveredAt
+	}
+	if got := readDeliveredAt(deliveredNumber); got == nil {
+		t.Fatalf("prepared notification %d delivered_at = NULL, want query time", deliveredNumber)
+	}
+	if got := readDeliveredAt(freshNumber); got != nil {
+		t.Fatalf("prepared unqueried notification %d delivered_at = %v, want NULL", freshNumber, got)
+	}
 
 	sub, _ := subscribe(t, engineer, notifyStreamRequest(cursorString("0")))
 	reader := newSubscriptionReader(t, sub)
@@ -205,10 +241,11 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	if active.Cursor != "0" || active.Truncated {
 		t.Fatalf("Active = %+v, want cursor 0 not truncated", active)
 	}
-	event := reader.awaitEvent(t, subscriptionReadTimeout)
-	notice := decodeEventNotice(t, event)
-	expected := strconv.FormatInt(notice.Number, 10)
-	requireEventCursor(t, event, expected)
+	events := reader.collectEvents(t, 2, subscriptionReadTimeout)
+	numbers := requireEventNumberSequence(t, events, deliveredNumber)
+	if !slices.Equal(numbers, []int64{deliveredNumber, freshNumber}) {
+		t.Fatalf("pushed event numbers = %v, want [%d %d]", numbers, deliveredNumber, freshNumber)
+	}
 
 	readsAfter := notifyStateTableRows(t, db, "notify_reads", "session_id")
 	recipientsAfter := notifyStateTableRows(t, db, "notification_recipients", "session_id, number")
@@ -221,6 +258,12 @@ func TestNotifyEventPushAndGuardKeepReadState(t *testing.T) {
 	}
 	if !reflect.DeepEqual(notificationsAfter, notificationsBefore) {
 		t.Errorf("subscription open/push changed notifications:\nbefore %+v\nafter  %+v", notificationsBefore, notificationsAfter)
+	}
+	if got := readDeliveredAt(freshNumber); got != nil {
+		t.Errorf("push or guard wrote notification %d delivered_at = %v, want NULL", freshNumber, got)
+	}
+	if got := readDeliveredAt(deliveredNumber); got == nil {
+		t.Errorf("push or guard cleared notification %d delivered_at, want query time", deliveredNumber)
 	}
 }
 

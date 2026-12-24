@@ -24,14 +24,16 @@ import (
 )
 
 const (
-	subscriptionReadTimeout   = 10 * time.Second
-	subscriptionNoEventWait   = 400 * time.Millisecond
-	subscriptionShortWait     = 250 * time.Millisecond
-	subscriptionStreamName    = "notify.notifications"
-	subscriptionEventName     = "notify.event"
-	subscriptionDetailsOmit   = "details_omitted"
-	subscriptionPayloadLimit  = 16384
-	subscriptionRecordTimeout = 5 * time.Second
+	subscriptionReadTimeout    = 10 * time.Second
+	subscriptionCollectTimeout = subscriptionReadTimeout + 5*time.Second
+	subscriptionContextTimeout = subscriptionCollectTimeout + subscriptionReadTimeout
+	subscriptionNoEventWait    = 400 * time.Millisecond
+	subscriptionShortWait      = 250 * time.Millisecond
+	subscriptionStreamName     = "notify.notifications"
+	subscriptionEventName      = "notify.event"
+	subscriptionDetailsOmit    = "details_omitted"
+	subscriptionPayloadLimit   = 16384
+	subscriptionRecordTimeout  = 5 * time.Second
 )
 
 type directNotice struct {
@@ -152,7 +154,7 @@ func setAnomalyStates(h *testkit.Harness, states notify.AnomalyStates) {
 // ends its context.
 func subscribe(t *testing.T, s *testkit.FakeSession, req eventsclient.StreamRequest) (*eventsclient.Subscription, context.CancelFunc) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), subscriptionReadTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), subscriptionContextTimeout)
 	sub, err := s.Subscribe(ctx, req)
 	if err != nil {
 		cancel()

@@ -13,7 +13,7 @@ import (
 const (
 	eventArgumentsSchema = `{"type":"object","properties":{},"additionalProperties":false}`
 	eventDescription     = "Notifications sent to the subscribed session. The payload is the same notification object as notify.events. " +
-		"A pushed event is not confirmed by the subscription: confirmation happens only through notify.events with after after the notification is handled. " +
+		"A pushed event is not confirmed by the subscription: confirmation happens only through notify.events and its after parameter after the notification is handled. " +
 		"A payload over 16 KiB is trimmed and marked details_omitted."
 )
 

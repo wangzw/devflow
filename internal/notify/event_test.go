@@ -200,7 +200,7 @@ func TestNotifyEventTypeDeclaration(t *testing.T) {
 		t.Fatal("event description is empty, want an English description")
 	}
 	lowerDescription := strings.ToLower(typ.Description)
-	for _, want := range []string{"notification", "notify.events", "not confirmed", "trimmed", "details_omitted", "16 kib"} {
+	for _, want := range []string{"notification", "notify.events", "not confirmed", "after parameter", "trimmed", "details_omitted", "16 kib"} {
 		if !strings.Contains(lowerDescription, want) {
 			t.Errorf("event description %q does not mention %q", typ.Description, want)
 		}
