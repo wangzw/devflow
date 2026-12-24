@@ -1550,6 +1550,9 @@ func statsStressFixtureJSON(t *testing.T, projects []string, unitCount int) []by
 			"no_telemetry_received": noTelemetry,
 			"last_queried_at":       at(float64((index * 5) % 10)),
 			"wake":                  wake,
+			"unread":                0,
+			"oldest_unread_at":      nil,
+			"oldest_unoffered_at":   nil,
 		})
 	}
 	shelved := make([]any, 0, 6)

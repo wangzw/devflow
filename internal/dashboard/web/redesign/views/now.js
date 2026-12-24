@@ -1764,7 +1764,7 @@ function expandableDisclosure(ui, key, summary, body, idPrefix, onToggle) {
 
 // ---- Sessions ---------------------------------------------------------------
 
-const WAKE_VALUES = new Set(["peers", "ineffective", "none"]);
+const WAKE_VALUES = new Set(["subscription", "peers", "ineffective", "none"]);
 
 function sessionKeys(sessions) {
   const counts = new Map();
@@ -1829,6 +1829,23 @@ function waitFromSnapshot(item) {
     work_item: item.workItemTitle !== "" ? { title: item.workItemTitle } : null,
   };
   return wait;
+}
+
+function unreadMetaItem(entry, now) {
+  const unread = countOrZero(entry.unread);
+  const params = { n: num(unread) };
+  if (unread > 0 && Number.isFinite(entry.oldestUnreadAt)) {
+    const oldest = timeInfo(entry.oldestUnreadAt, now, "");
+    if (oldest.ms !== null) {
+      return {
+        key: "unread",
+        message: "Unread: {n}, oldest {value}",
+        params,
+        time: oldest,
+      };
+    }
+  }
+  return { key: "unread", message: "Unread: {n}", params };
 }
 
 function sessionItemSnapshot(session, key, now, labels) {
@@ -1915,6 +1932,7 @@ function sessionItemSnapshot(session, key, now, labels) {
       text: wake,
     });
   }
+  metaItems.push(unreadMetaItem(entry, now));
   return {
     key,
     name,
@@ -2023,9 +2041,15 @@ function buildSessionMeta(item, labels) {
       appendText(meta, t(" · "));
     }
     if (entry.time) {
-      appendMessageNode(meta, entry.message, {}, "value", timeNode(entry.time, labels.never));
+      appendMessageNode(
+        meta,
+        entry.message,
+        entry.params || {},
+        "value",
+        timeNode(entry.time, labels.never),
+      );
     } else {
-      appendText(meta, t(entry.message, { value: entry.text }));
+      appendText(meta, t(entry.message, entry.params || { value: entry.text }));
     }
   });
   return meta;

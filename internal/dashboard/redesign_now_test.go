@@ -1857,15 +1857,15 @@ func TestRedesignNowOptionalFields(t *testing.T) {
     return meta ? meta.textContent : "";
   };
 
-  eq(metaText("missing"), "telemetry 1m ago", "missing optional fields omitted");
-  eq(metaText("null-query"), "telemetry 1m ago · Last queried: Never", "null last queried shows Never");
-  eq(metaText("valid"), "telemetry 1m ago · Last queried: 2m ago · Wake: peers",
+  eq(metaText("missing"), "telemetry 1m ago · Unread: 0", "missing optional fields omitted");
+  eq(metaText("null-query"), "telemetry 1m ago · Last queried: Never · Unread: 0", "null last queried shows Never");
+  eq(metaText("valid"), "telemetry 1m ago · Last queried: 2m ago · Wake: peers · Unread: 0",
     "valid optional fields shown");
-  eq(metaText("invalid"), "telemetry 1m ago", "invalid optional fields omitted");
-  eq(metaText("none-wake"), "telemetry 1m ago · Last queried: 1m ago · Wake: none",
+  eq(metaText("invalid"), "telemetry 1m ago · Unread: 0", "invalid optional fields omitted");
+  eq(metaText("none-wake"), "telemetry 1m ago · Last queried: 1m ago · Wake: none · Unread: 0",
     "wake none raw");
   eq(metaText("ineffective-wake"),
-    "telemetry 1m ago · Last queried: 1m ago · Wake: ineffective",
+    "telemetry 1m ago · Last queried: 1m ago · Wake: ineffective · Unread: 0",
     "wake ineffective raw");
 
   const shelved = document.querySelector('.banner [data-key="attention:shelved"]');

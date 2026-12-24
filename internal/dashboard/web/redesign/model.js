@@ -8,7 +8,8 @@ import { STAGES, WARN_STATUSES, stageOf, statusRank } from "/shared/ui.js";
 
 const ACTIVITY_LIMIT = 12;
 const TIME_CACHE_LIMIT = 20000;
-const WAKE_STATES = new Set(["peers", "ineffective", "none"]);
+const UNOFFERED_STALE_MS = 10 * 60 * 1000;
+const WAKE_STATES = new Set(["subscription", "peers", "ineffective", "none"]);
 const DECISION_CATEGORIES = new Set(["user", "agent", "anomaly_dismissal"]);
 const TRAIN_TONES = {
   paused: "warn",
@@ -369,7 +370,12 @@ function sessionStatusOrder(status) {
   return index === -1 ? STAGES.length * 10 + rank : index * 10 + rank;
 }
 
-function normSession(rawSession, matchesProject) {
+function finiteTimeOrNull(value) {
+  const parsed = cachedTime(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function normSession(rawSession, matchesProject, now) {
   const owner = list(rawSession.owner_units).filter(matchesProject);
   const assignee = list(rawSession.assignee_units).filter(matchesProject);
   const waits = list(rawSession.waits).filter(matchesProject);
@@ -397,6 +403,16 @@ function normSession(rawSession, matchesProject) {
   if (bounced) {
     reasons.push(messageLabel("{n} returned or unboarded", { n: bounced }));
   }
+  const unread = Math.max(0, Math.floor(finiteNumber(rawSession.unread)));
+  const oldestUnreadAt = finiteTimeOrNull(rawSession.oldest_unread_at);
+  const oldestUnofferedAt = finiteTimeOrNull(rawSession.oldest_unoffered_at);
+  const unofferedOverdue =
+    oldestUnofferedAt !== null &&
+    Number.isFinite(now) &&
+    now - oldestUnofferedAt > UNOFFERED_STALE_MS;
+  if (unofferedOverdue) {
+    reasons.push(messageLabel("Notifications not offered for over 10m"));
+  }
   let lastQueried;
   if (hasOwn(rawSession, "last_queried_at")) {
     if (rawSession.last_queried_at === null) {
@@ -423,6 +439,10 @@ function normSession(rawSession, matchesProject) {
     lastReceived: cachedTime(rawSession.last_received),
     lastQueried,
     wake,
+    unread,
+    oldestUnreadAt,
+    oldestUnofferedAt,
+    unofferedOverdue,
     noTelemetry: rawSession.no_telemetry_received === true,
     reasons,
     flagged: reasons.length > 0,
@@ -890,7 +910,7 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
     .sort(compareNeeds);
 
   const sessions = list(root.sessions)
-    .map((session, index) => ({ session: normSession(session, matchesProject), index }))
+    .map((session, index) => ({ session: normSession(session, matchesProject, now), index }))
     .sort(
       (left, right) =>
         Number(right.session.flagged) - Number(left.session.flagged) || left.index - right.index,
