@@ -474,8 +474,8 @@ engineer 不得为发现合并段的结果、目标分支的变化或满员的�
 
 ### REQ-engineer-060
 
-engineer 在实施中发现实际体量明显超出计划，或者送审前对照计划报的 `plan-code-lines`、`plan-review-lines` 和 `plan-files` 三个预计数发现超出时，必须尽早把实际代码行数、评审体量和文件数发给条目的 owner，说明是哪些测试、金样、文档或界面工作导致，请 owner 决定拆分或调整计划；需要等答复才能继续的部分登记 `answer` 等待记录，`waited_session` 写 owner，其余部分照常做。engineer 不得自行拆分、合并或改写单元；收到 `replanned` 或拆分安排后，必须按新计划实施，不继续原计划的范围。
+engineer 在实施中发现实际体量明显超出计划，或者送审前对照计划报的四个数（`plan-declared-items`、`plan-code-lines`、`plan-review-lines` 和 `plan-files`）发现超出时，必须尽早把实际代码行数、评审体量和文件数发给条目的 owner，说明是哪些测试、金样、文档或界面工作导致，请 owner 决定拆分或调整计划；需要等答复才能继续的部分登记 `answer` 等待记录，`waited_session` 写 owner，其余部分照常做。engineer 不得自行拆分、合并或改写单元；收到 `replanned` 或拆分安排后，必须按新计划实施，不继续原计划的范围。
 
-- **验收**：engineer 实施中发现测试、金样或文档工作使实际体量明显超出计划，或者送审前对照三个预计数发现超出，立即把实际代码行数、评审体量和文件数报告给 owner 并请它决定，需要等答复的部分登记 `answer` 等待记录且 `waited_session` 写 owner，其余工作照常进行，没有自行拆分或改写单元；收到 architect 登记的 `replanned` 或拆分安排后，engineer 按新计划实施，不继续原单元或原计划的范围。
+- **验收**：engineer 实施中发现测试、金样、文档或界面工作使实际体量明显超出计划，或者送审前对照计划报的四个数发现超出，立即把实际代码行数、评审体量和文件数报告给 owner 并请它决定，需要等答复的部分登记 `answer` 等待记录且 `waited_session` 写 owner，其余工作照常进行，没有自行拆分或改写单元；收到 architect 登记的 `replanned` 或拆分安排后，engineer 按新计划实施，不继续原单元或原计划的范围。
 - **状态**：已实现
 - **端到端测试**：未实现
