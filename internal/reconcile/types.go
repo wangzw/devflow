@@ -190,4 +190,8 @@ type Service interface {
 	// computing findings. It skips change sizes when the window has no
 	// candidate event and returns errors from its ledger queries.
 	ContentQualityFingerprint(tx *gorm.DB, projects []external.ProjectID, since time.Time) (string, error)
+	// Closed returns the IDs among ids whose anomaly is cleared or dismissed,
+	// in ascending order. IDs absent from the list are not returned. It reads
+	// in the caller's transaction without writing.
+	Closed(tx *gorm.DB, ids []int64) ([]int64, error)
 }
