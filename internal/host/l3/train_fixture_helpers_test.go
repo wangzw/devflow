@@ -142,8 +142,8 @@ func withTrainProcessConfig(update func(*processConfig)) trainFixtureOption {
 	}
 }
 
-// withTrainFixtureTimeout sets the real-time limit for WaitFor, WaitTrainIdle
-// and WaitForEvent. A non-positive duration keeps the default.
+// withTrainFixtureTimeout sets the real-time limit for WaitFor, WaitTrainIdle,
+// WaitNotification and WaitSegment. A non-positive duration keeps the default.
 func withTrainFixtureTimeout(timeout time.Duration) trainFixtureOption {
 	return func(o *trainFixtureSettings) {
 		if timeout > 0 {
@@ -171,6 +171,9 @@ type trainFixture struct {
 	processes []*testProcess
 	started   bool
 	db        *sql.DB
+
+	notifyMu       sync.Mutex
+	notifySessions map[string]*testkit.FakeSession
 }
 
 // newTrainFixture builds the sandbox environment, FakeGitHub server, devflow
@@ -247,6 +250,7 @@ func newTrainFixture(t *testing.T, opts ...trainFixtureOption) *trainFixture {
 		projects:       map[string]*sandbox.Repo{},
 		writable:       settings.writable,
 		registered:     map[string]string{},
+		notifySessions: map[string]*testkit.FakeSession{},
 	}
 	t.Cleanup(f.closeDB)
 	writable := make([]string, 0, len(settings.writable))
@@ -982,40 +986,150 @@ func (f *trainFixture) Events(project, target string, since int64, limit int) tr
 	}
 }
 
-// WaitForEvent returns the first event of project and target matching pred,
-// scanning retained events in ascending cursor order and polling new events
-// until the fixture timeout. It fails the test on timeout or missing events.
-func (f *trainFixture) WaitForEvent(project, target string, pred func(testkit.Event) bool) testkit.Event {
+// NotifySession returns a FakeSession registered with project that owns a
+// ledger task, so target and segment notifications can reach it. It must be
+// called before the action whose notification is awaited.
+func (f *trainFixture) NotifySession(project string) *testkit.FakeSession {
 	f.t.Helper()
-	if pred == nil {
-		f.t.Fatalf("trainFixture.WaitForEvent requires a predicate")
-		return testkit.Event{}
+	f.notifyMu.Lock()
+	defer f.notifyMu.Unlock()
+	if session := f.notifySessions[project]; session != nil {
+		return session
 	}
-	target = f.resolveTarget(project, target)
+	name := "notify-watcher-" + strings.NewReplacer("/", "-", "~", "-").Replace(strings.ToLower(project))
+	session := f.Session(project, name)
+	var created struct {
+		Items []struct {
+			ID int64 `json:"id"`
+		} `json:"items"`
+	}
+	session.Do(f.t, "ledger.create", map[string]any{
+		"project": project,
+		"items":   []map[string]any{{"kind": "task", "title": "Notification observer"}},
+	}, &created)
+	if len(created.Items) != 1 || created.Items[0].ID == 0 {
+		f.t.Fatalf("ledger.create for notification session %q returned %+v, want one task with an id", name, created)
+	}
+	f.notifySessions[project] = session
+	return session
+}
+
+// WaitNotification polls session's notify.events after *after until a
+// notification matches pred and returns it. It advances *after to the last
+// consumed notification number so later waits resume after the match.
+func (f *trainFixture) WaitNotification(session *testkit.FakeSession, after *int64, what string, pred func(testkit.Notification) bool) testkit.Notification {
+	f.t.Helper()
+	if session == nil {
+		f.t.Fatalf("trainFixture.WaitNotification requires a session")
+		return testkit.Notification{}
+	}
+	if after == nil {
+		f.t.Fatalf("trainFixture.WaitNotification requires an after cursor")
+		return testkit.Notification{}
+	}
+	if pred == nil {
+		f.t.Fatalf("trainFixture.WaitNotification requires a predicate")
+		return testkit.Notification{}
+	}
 	deadline := time.Now().Add(f.wait)
+	for {
+		list := session.Notifications(*after)
+		if len(list.Notifications) > 0 {
+			for _, notification := range list.Notifications {
+				if pred(notification) {
+					*after = notification.Number
+					return notification
+				}
+			}
+			if list.Last > *after {
+				*after = list.Last
+			}
+			if list.More {
+				if !time.Now().Before(deadline) {
+					f.t.Fatalf("timed out after %s waiting for %s notification; last=%d", f.wait, what, *after)
+					return testkit.Notification{}
+				}
+				continue
+			}
+		}
+		if !time.Now().Before(deadline) {
+			f.t.Fatalf("timed out after %s waiting for %s notification; last=%d", f.wait, what, *after)
+			return testkit.Notification{}
+		}
+		time.Sleep(trainFixturePollInterval)
+	}
+}
+
+// trainNotificationForTarget reports whether n is a train notification of
+// event for project and target.
+func trainNotificationForTarget(n testkit.Notification, project, target, event string) bool {
+	return n.Project == project && n.Event == event && n.Train != nil && n.Train.Target == target
+}
+
+// SegmentForNotification fetches train.segment for the segment id carried by
+// the notification's train metadata.
+func (f *trainFixture) SegmentForNotification(project string, notification testkit.Notification) train.SegmentResponse {
+	f.t.Helper()
+	if notification.Train == nil || notification.Train.SegmentID == nil {
+		f.t.Fatalf("notification %d (%s) has no train segment id", notification.Number, notification.Event)
+		return train.SegmentResponse{}
+	}
+	return f.Segment(project, *notification.Train.SegmentID)
+}
+
+// EventForNotification fetches the observe.changes event named by the
+// notification's train event id.
+func (f *trainFixture) EventForNotification(project string, notification testkit.Notification) train.Event {
+	f.t.Helper()
+	if notification.Train == nil || notification.Train.EventID <= 0 {
+		f.t.Fatalf("notification %d (%s) has no train event id", notification.Number, notification.Event)
+		return train.Event{}
+	}
+	event := f.Event(project, notification.Train.Target, notification.Train.EventID)
+	if event.ID != notification.Train.EventID {
+		f.t.Fatalf("event %d for notification %d (%s) has id %d", notification.Train.EventID, notification.Number, notification.Event, event.ID)
+	}
+	return event
+}
+
+// Event fetches one event for project and target through observe.changes.
+func (f *trainFixture) Event(project, target string, id int64) train.Event {
+	f.t.Helper()
 	var since int64
 	for {
 		page := f.Events(project, target, since, 1000)
 		for _, event := range page.Events {
-			if pred(event) {
+			if event.ID == id {
 				return event
 			}
 		}
-		if page.HasMore {
-			if page.NextCursor <= since {
-				f.t.Fatalf("observe.changes cursor did not advance: since=%d next=%d", since, page.NextCursor)
-				return testkit.Event{}
-			}
-			since = page.NextCursor
-			continue
+		if !page.HasMore {
+			break
+		}
+		if page.NextCursor <= since {
+			f.t.Fatalf("observe.changes cursor did not advance: since=%d next=%d", since, page.NextCursor)
+			return train.Event{}
 		}
 		since = page.NextCursor
-		if !time.Now().Before(deadline) {
-			f.t.Fatalf("timed out after %s waiting for a train event in project %q target %q", f.wait, project, target)
-			return testkit.Event{}
-		}
-		time.Sleep(trainFixturePollInterval)
 	}
+	f.t.Fatalf("train event %d for %s/%s not found in observe.changes", id, project, target)
+	return train.Event{}
+}
+
+// WaitSegment polls train.segment until pred accepts the segment or the
+// fixture timeout expires.
+func (f *trainFixture) WaitSegment(project string, id int64, what string, pred func(train.SegmentResponse) bool) train.SegmentResponse {
+	f.t.Helper()
+	if pred == nil {
+		f.t.Fatalf("trainFixture.WaitSegment requires a predicate")
+		return train.SegmentResponse{}
+	}
+	var got train.SegmentResponse
+	f.WaitFor(fmt.Sprintf("segment %d %s", id, what), func() bool {
+		got = f.Segment(project, id)
+		return pred(got)
+	})
+	return got
 }
 
 // WaitFor waits until cond returns true or the fixture timeout expires.

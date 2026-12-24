@@ -271,6 +271,8 @@ func TestTrainFixtureProcessLifecycle(t *testing.T) {
 		t.Errorf("Target(%s) after Register = %q, want main", project, got)
 	}
 	session := f.Session(project, "engineer-1")
+	watcher := f.NotifySession(project)
+	var notifyAfter int64
 
 	tools, err := session.Tools()
 	if err != nil {
@@ -366,11 +368,12 @@ func TestTrainFixtureProcessLifecycle(t *testing.T) {
 	if pauseResult.Err != nil || pauseResult.Status != http.StatusOK {
 		t.Fatalf("MCP train.pause = %+v, want 200", pauseResult)
 	}
-	pausedEvent := f.WaitForEvent(project, "main", func(event testkit.Event) bool {
-		return event.Type == "target_paused" && event.Reason == "hold"
+	pausedNotif := f.WaitNotification(watcher, &notifyAfter, "target paused hold", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, project, "main", "target-paused")
 	})
-	if pausedEvent.ID <= 0 || pausedEvent.Target != "main" {
-		t.Errorf("paused event = %+v, want positive id and target main", pausedEvent)
+	pausedEvent := f.EventForNotification(project, pausedNotif)
+	if pausedEvent.ID <= 0 || pausedEvent.Target != "main" || pausedEvent.Type != "target_paused" || pausedEvent.Reason != "hold" {
+		t.Errorf("paused event = %+v, want positive id, target main and reason hold", pausedEvent)
 	}
 	if st := f.Status(project, "main"); !st.Paused.Paused || st.Paused.Reason != "hold" {
 		t.Errorf("status after pause = %+v, want paused hold", st.Paused)
@@ -384,11 +387,12 @@ func TestTrainFixtureProcessLifecycle(t *testing.T) {
 	if resumeRes.Status != http.StatusOK {
 		t.Fatalf("HTTP resume answered %d: %s", resumeRes.Status, resumeRes.Body)
 	}
-	resumedEvent := f.WaitForEvent(project, "main", func(event testkit.Event) bool {
-		return event.Type == "target_resumed" && event.Reason == "go"
+	resumedNotif := f.WaitNotification(watcher, &notifyAfter, "target resumed go", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, project, "main", "target-resumed")
 	})
-	if resumedEvent.ID <= 0 {
-		t.Errorf("resumed event = %+v, want positive id", resumedEvent)
+	resumedEvent := f.EventForNotification(project, resumedNotif)
+	if resumedEvent.ID <= 0 || resumedEvent.Type != "target_resumed" || resumedEvent.Reason != "go" {
+		t.Errorf("resumed event = %+v, want positive id and reason go", resumedEvent)
 	}
 	if st := f.Status(project, "main"); st.Paused.Paused {
 		t.Errorf("status after resume = %+v, want not paused", st.Paused)
@@ -401,9 +405,13 @@ func TestTrainFixtureProcessLifecycle(t *testing.T) {
 	if crashPause.Err != nil || crashPause.Status != http.StatusOK {
 		t.Fatalf("second MCP train.pause = %+v, want 200", crashPause)
 	}
-	f.WaitForEvent(project, "main", func(event testkit.Event) bool {
-		return event.Type == "target_paused" && event.Reason == "before crash"
+	crashNotif := f.WaitNotification(watcher, &notifyAfter, "target paused before crash", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, project, "main", "target-paused")
 	})
+	crashEvent := f.EventForNotification(project, crashNotif)
+	if crashEvent.Type != "target_paused" || crashEvent.Reason != "before crash" {
+		t.Fatalf("second paused event = %+v, want reason before crash", crashEvent)
+	}
 	f.WaitTrainIdle()
 	f.AssertNoCredentialLeak(initializeResult, pauseResult.Body, resumeRes.Body)
 
@@ -465,6 +473,8 @@ func TestTrainFixtureTwoProjectIsolation(t *testing.T) {
 
 	alphaSession := f.Session(alpha, "alpha-engineer")
 	betaSession := f.Session(beta, "beta-engineer")
+	alphaWatcher := f.NotifySession(alpha)
+	var alphaAfter int64
 	var alphaStatus, betaStatus train.StatusResponse
 	alphaSession.Do(t, "train.status", map[string]any{"target": "main"}, &alphaStatus)
 	betaSession.Do(t, "train.status", map[string]any{"target": "main"}, &betaStatus)
@@ -486,9 +496,13 @@ func TestTrainFixtureTwoProjectIsolation(t *testing.T) {
 	if st := f.Status(beta, "main"); st.Paused.Paused {
 		t.Errorf("beta status after alpha pause = %+v, want not paused", st.Paused)
 	}
-	f.WaitForEvent(alpha, "main", func(event testkit.Event) bool {
-		return event.Type == "target_paused" && event.Reason == "alpha hold"
+	pauseNotif := f.WaitNotification(alphaWatcher, &alphaAfter, "alpha target paused", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, alpha, "main", "target-paused")
 	})
+	pauseEvent := f.EventForNotification(alpha, pauseNotif)
+	if pauseEvent.Type != "target_paused" || pauseEvent.Reason != "alpha hold" {
+		t.Fatalf("alpha paused event = %+v, want reason alpha hold", pauseEvent)
+	}
 	betaEvents := f.Events(beta, "main", 0, 1000)
 	for _, event := range betaEvents.Events {
 		if event.Type == "target_paused" && event.Reason == "alpha hold" {

@@ -638,6 +638,8 @@ func TestTrainHostDaemonManagedAndLayout(t *testing.T) {
 	f.Start()
 	f.Register(wi445Alpha, wi445Target)
 	f.SyncTrain(wi445Alpha, wi445Target)
+	watcher := f.NotifySession(wi445Alpha)
+	var notifyAfter int64
 	pauseRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Alpha), nil, map[string]any{
 		"reason":       "layout hold",
 		"requested_by": "operator-445",
@@ -645,9 +647,13 @@ func TestTrainHostDaemonManagedAndLayout(t *testing.T) {
 	if pauseRes.Status != http.StatusOK {
 		t.Fatalf("pause answered %d: %s", pauseRes.Status, pauseRes.Body)
 	}
-	f.WaitForEvent(wi445Alpha, wi445Target, func(event testkit.Event) bool {
-		return event.Type == "target_paused" && event.Reason == "layout hold"
+	pauseNotif := f.WaitNotification(watcher, &notifyAfter, "target paused layout hold", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, wi445Alpha, wi445Target, "target-paused")
 	})
+	pauseEvent := f.EventForNotification(wi445Alpha, pauseNotif)
+	if pauseEvent.Type != "target_paused" || pauseEvent.Reason != "layout hold" {
+		t.Fatalf("layout paused event = %+v, want reason layout hold", pauseEvent)
+	}
 	resumeRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/resume", wi445Alpha), nil, map[string]any{
 		"reason":       "layout go",
 		"requested_by": "operator-445",
@@ -655,9 +661,13 @@ func TestTrainHostDaemonManagedAndLayout(t *testing.T) {
 	if resumeRes.Status != http.StatusOK {
 		t.Fatalf("resume answered %d: %s", resumeRes.Status, resumeRes.Body)
 	}
-	f.WaitForEvent(wi445Alpha, wi445Target, func(event testkit.Event) bool {
-		return event.Type == "target_resumed" && event.Reason == "layout go"
+	resumeNotif := f.WaitNotification(watcher, &notifyAfter, "target resumed layout go", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, wi445Alpha, wi445Target, "target-resumed")
 	})
+	resumeEvent := f.EventForNotification(wi445Alpha, resumeNotif)
+	if resumeEvent.Type != "target_resumed" || resumeEvent.Reason != "layout go" {
+		t.Fatalf("layout resumed event = %+v, want reason layout go", resumeEvent)
+	}
 
 	proc := f.Process()
 	lock := f.waitStartupLock(t, proc.cmd.Process.Pid)
@@ -790,6 +800,8 @@ func TestTrainHostLockAndMigrate(t *testing.T) {
 	firstLock := f.waitStartupLock(t, first.cmd.Process.Pid)
 	f.Register(wi445Alpha, wi445Target)
 	f.SyncTrain(wi445Alpha, wi445Target)
+	watcher := f.NotifySession(wi445Alpha)
+	var notifyAfter int64
 	pausePath := trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Alpha)
 	pauseRes := f.Request(http.MethodPost, pausePath, nil, map[string]any{
 		"reason":       "lock hold",
@@ -798,9 +810,13 @@ func TestTrainHostLockAndMigrate(t *testing.T) {
 	if pauseRes.Status != http.StatusOK {
 		t.Fatalf("pause answered %d: %s", pauseRes.Status, pauseRes.Body)
 	}
-	f.WaitForEvent(wi445Alpha, wi445Target, func(event testkit.Event) bool {
-		return event.Type == "target_paused" && event.Reason == "lock hold"
+	pauseNotif := f.WaitNotification(watcher, &notifyAfter, "target paused lock hold", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, wi445Alpha, wi445Target, "target-paused")
 	})
+	pauseEvent := f.EventForNotification(wi445Alpha, pauseNotif)
+	if pauseEvent.Type != "target_paused" || pauseEvent.Reason != "lock hold" {
+		t.Fatalf("lock paused event = %+v, want reason lock hold", pauseEvent)
+	}
 	fingerprintPath := filepath.Join(f.dataDir, "schema.fingerprint")
 	fingerprintBefore, err := os.ReadFile(fingerprintPath)
 	if err != nil {
@@ -875,9 +891,13 @@ func TestTrainHostLockAndMigrate(t *testing.T) {
 	if resumeRes.Status != http.StatusOK {
 		t.Fatalf("resume after restart answered %d: %s", resumeRes.Status, resumeRes.Body)
 	}
-	f.WaitForEvent(wi445Alpha, wi445Target, func(event testkit.Event) bool {
-		return event.Type == "target_resumed" && event.Reason == "lock clear"
+	resumeNotif := f.WaitNotification(watcher, &notifyAfter, "target resumed lock clear", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, wi445Alpha, wi445Target, "target-resumed")
 	})
+	resumeEvent := f.EventForNotification(wi445Alpha, resumeNotif)
+	if resumeEvent.Type != "target_resumed" || resumeEvent.Reason != "lock clear" {
+		t.Fatalf("lock resumed event = %+v, want reason lock clear", resumeEvent)
+	}
 	if status := f.Status(wi445Alpha, wi445Target); status.Paused.Paused {
 		t.Errorf("status after resume = %+v, want not paused", status.Paused)
 	}
@@ -1546,7 +1566,7 @@ func TestTrainProjectIsolation(t *testing.T) {
 	f.GitHub().SetChecks(wi445Beta, betaHead, fakegithub.CheckRun{ID: 9445202, Name: "unit", AppID: 1, Status: "completed", Conclusion: "success", CheckSuiteID: 9445502})
 	betaPatchesBeforeAlphaLand := wi445RequestCount(f, http.MethodPatch, "/repos/"+wi445Beta+"/git/refs/heads/"+wi445Target)
 	f.SyncTrain(wi445Alpha, wi445Target)
-	wi445WaitSegmentState(t, f, alphaSubmitted.SegmentID, "landed")
+	wi445WaitSegmentState(t, f, wi445Alpha, alphaSubmitted.SegmentID, "landed")
 	if got := wi445RequestCount(f, http.MethodPatch, "/repos/"+wi445Beta+"/git/refs/heads/"+wi445Target); got != betaPatchesBeforeAlphaLand {
 		t.Errorf("beta main patch requests changed from %d to %d while landing alpha", betaPatchesBeforeAlphaLand, got)
 	}
@@ -1575,7 +1595,7 @@ func TestTrainProjectIsolation(t *testing.T) {
 	}
 
 	f.SyncTrain(wi445Beta, wi445Target)
-	wi445WaitSegmentState(t, f, betaSubmitted.SegmentID, "landed")
+	wi445WaitSegmentState(t, f, wi445Beta, betaSubmitted.SegmentID, "landed")
 	if head, ok := betaRepo.RemoteHead(wi445Target); !ok || head != betaHead {
 		t.Errorf("beta remote main = %s (ok=%v), want beta head %s", head, ok, betaHead)
 	}
@@ -1948,14 +1968,10 @@ func wi445WaitChecking(t *testing.T, f *trainFixture, project string, id int64) 
 	return train.SegmentStatus{}
 }
 
-func wi445WaitSegmentState(t *testing.T, f *trainFixture, id int64, want string) {
+func wi445WaitSegmentState(t *testing.T, f *trainFixture, project string, id int64, want string) {
 	t.Helper()
-	f.WaitFor(fmt.Sprintf("segment %d state %s", id, want), func() bool {
-		var state string
-		if err := f.DB().QueryRow("SELECT state FROM train_segments WHERE id = ?", id).Scan(&state); err != nil {
-			return false
-		}
-		return state == want
+	f.WaitSegment(project, id, "state "+want, func(segment train.SegmentResponse) bool {
+		return segment.State == want
 	})
 }
 

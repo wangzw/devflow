@@ -322,6 +322,8 @@ func TestIsolationGlobalDirectoriesAndRelocation(t *testing.T) {
 		f := newTrainFixture(t, withTrainWritable(wi445Alpha), withTrainFixtureTimeout(20*time.Second))
 		f.Start()
 		f.Register(wi445Alpha, wi445Target)
+		watcher := f.NotifySession(wi445Alpha)
+		var notifyAfter int64
 		pauseRes := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/targets/main/pause", wi445Alpha), nil, map[string]any{
 			"reason":       "relocation hold",
 			"requested_by": "operator-460",
@@ -329,9 +331,13 @@ func TestIsolationGlobalDirectoriesAndRelocation(t *testing.T) {
 		if pauseRes.Status != http.StatusOK {
 			t.Fatalf("pause answered %d: %s", pauseRes.Status, pauseRes.Body)
 		}
-		f.WaitForEvent(wi445Alpha, wi445Target, func(event testkit.Event) bool {
-			return event.Type == "target_paused" && event.Reason == "relocation hold"
+		pauseNotif := f.WaitNotification(watcher, &notifyAfter, "target paused relocation hold", func(n testkit.Notification) bool {
+			return trainNotificationForTarget(n, wi445Alpha, wi445Target, "target-paused")
 		})
+		pauseEvent := f.EventForNotification(wi445Alpha, pauseNotif)
+		if pauseEvent.Type != "target_paused" || pauseEvent.Reason != "relocation hold" {
+			t.Fatalf("relocation paused event = %+v, want reason relocation hold", pauseEvent)
+		}
 		f.Stop()
 
 		newDir := filepath.Join(t.TempDir(), "relocated-data")
@@ -451,6 +457,8 @@ func TestIsolationNoGitHubCredentials(t *testing.T) {
 	ghProbe := trainHostInstallGHProbe(t)
 	f.Start()
 	f.Register(wi445Alpha, wi445Target)
+	watcher := f.NotifySession(wi445Alpha)
+	var notifyAfter int64
 	if calls := trainHostGHProbeCount(t, ghProbe); calls == 0 {
 		t.Fatal("service did not invoke the sandbox fake gh for GitHub authentication")
 	}
@@ -479,16 +487,24 @@ func TestIsolationNoGitHubCredentials(t *testing.T) {
 		"reason":       "credential scan hold",
 		"requested_by": "operator-460",
 	}), http.StatusOK, "train.pause")
-	f.WaitForEvent(wi445Alpha, wi445Target, func(event testkit.Event) bool {
-		return event.Type == "target_paused" && event.Reason == "credential scan hold"
+	pauseNotif := f.WaitNotification(watcher, &notifyAfter, "target paused credential scan hold", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, wi445Alpha, wi445Target, "target-paused")
 	})
+	pauseEvent := f.EventForNotification(wi445Alpha, pauseNotif)
+	if pauseEvent.Type != "target_paused" || pauseEvent.Reason != "credential scan hold" {
+		t.Fatalf("credential scan paused event = %+v, want reason credential scan hold", pauseEvent)
+	}
 	collect(f.Request(http.MethodPost, resumePath, nil, map[string]any{
 		"reason":       "credential scan done",
 		"requested_by": "operator-460",
 	}), http.StatusOK, "train.resume")
-	f.WaitForEvent(wi445Alpha, wi445Target, func(event testkit.Event) bool {
-		return event.Type == "target_resumed" && event.Reason == "credential scan done"
+	resumeNotif := f.WaitNotification(watcher, &notifyAfter, "target resumed credential scan done", func(n testkit.Notification) bool {
+		return trainNotificationForTarget(n, wi445Alpha, wi445Target, "target-resumed")
 	})
+	resumeEvent := f.EventForNotification(wi445Alpha, resumeNotif)
+	if resumeEvent.Type != "target_resumed" || resumeEvent.Reason != "credential scan done" {
+		t.Fatalf("credential scan resumed event = %+v, want reason credential scan done", resumeEvent)
+	}
 	collect(f.Request(http.MethodGet, statusPath, nil, nil), http.StatusOK, "train.status")
 	collect(f.Request(http.MethodGet, configPath, nil, nil), http.StatusOK, "train.config")
 	collect(f.Request(http.MethodGet, eventsPath, nil, nil), http.StatusOK, "observe.changes")

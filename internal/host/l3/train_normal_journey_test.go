@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/train"
 )
@@ -68,7 +69,8 @@ func normalStatus(f *trainFixture) train.StatusResponse {
 
 func normalSubmit(t *testing.T, f *trainFixture, branch, head, base, tag, requestedBy string) train.SubmitResponse {
 	t.Helper()
-	res := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/submit", normalProject), nil, normalSubmitRequest{
+	headers := map[string]string{"Devflow-Session": f.NotifySession(normalProject).Key()}
+	res := f.Request(http.MethodPost, trainFixtureProjectPath("/api/v1/trains/submit", normalProject), headers, normalSubmitRequest{
 		Target:      "main",
 		Branch:      branch,
 		Head:        head,
@@ -138,17 +140,10 @@ func normalRequireEvent(t *testing.T, events []train.Event, typ string, match fu
 	return train.Event{}
 }
 
-func normalSegmentState(f *trainFixture, id int64) (string, error) {
-	var state string
-	err := f.DB().QueryRow("SELECT state FROM train_segments WHERE id = ?", id).Scan(&state)
-	return state, err
-}
-
 func normalWaitSegmentState(t *testing.T, f *trainFixture, id int64, want string) {
 	t.Helper()
-	f.WaitFor(fmt.Sprintf("segment %d state %s", id, want), func() bool {
-		state, err := normalSegmentState(f, id)
-		return err == nil && state == want
+	f.WaitSegment(normalProject, id, "state "+want, func(segment train.SegmentResponse) bool {
+		return segment.State == want
 	})
 }
 
@@ -402,6 +397,8 @@ func TestNormalJourney(t *testing.T) {
 
 	t.Run("journey land a change", func(t *testing.T) {
 		f, base := normalStart(t)
+		watcher := f.NotifySession(normalProject)
+		var notifyAfter int64
 		clone := normalClone(t, f)
 		status := normalStatus(f)
 		if status.TargetHead != base || status.NextBase != base || len(status.Segments) != 0 {
@@ -435,8 +432,11 @@ func TestNormalJourney(t *testing.T) {
 		})
 		normalSync(t, f)
 
-		started := f.WaitForEvent(normalProject, "main", func(event train.Event) bool {
-			return event.Type == "run_started"
+		f.WaitSegment(normalProject, submitted.SegmentID, "checking after run start", func(segment train.SegmentResponse) bool {
+			return segment.State == "checking"
+		})
+		started := normalRequireEvent(t, normalEvents(t, f).Events, "run_started", func(event train.Event) bool {
+			return event.SegmentID == submitted.SegmentID
 		})
 		if started.SegmentID != submitted.SegmentID || started.RunID != 9401 ||
 			started.Trigger != "initial" || started.RunURL != runURL {
@@ -486,9 +486,24 @@ func TestNormalJourney(t *testing.T) {
 		if count := normalRequestCount(f, http.MethodGet, "/repos/"+normalProject+"/actions/jobs/9501/logs"); count == 0 {
 			t.Fatalf("service did not read failed job log 9501")
 		}
-		f.WaitForEvent(normalProject, "main", func(event train.Event) bool {
-			return event.Type == "segment_failed" && event.SegmentID == submitted.SegmentID
-		})
+		failedNotif := f.WaitNotification(watcher, &notifyAfter,
+			fmt.Sprintf("segment %d segment-failed notification", submitted.SegmentID),
+			func(n testkit.Notification) bool {
+				return n.Project == normalProject && n.Event == "segment-failed" && n.Train != nil &&
+					n.Train.Target == "main" && n.Train.SegmentID != nil && *n.Train.SegmentID == submitted.SegmentID
+			})
+		failedSegment := f.SegmentForNotification(normalProject, failedNotif)
+		if failedSegment.SegmentID != submitted.SegmentID || failedSegment.State != "failed" {
+			t.Fatalf("segment from segment-failed notification = %+v, want segment %d failed", failedSegment, submitted.SegmentID)
+		}
+		failedEvent := f.EventForNotification(normalProject, failedNotif)
+		if failedEvent.Type != "segment_failed" || failedEvent.SegmentID != submitted.SegmentID {
+			t.Fatalf("event for segment-failed notification = %+v, want segment_failed for segment %d", failedEvent, submitted.SegmentID)
+		}
+		if failedNotif.Train == nil || failedEvent.ID != failedNotif.Train.EventID ||
+			failedNotif.Train.SegmentID == nil || *failedNotif.Train.SegmentID != submitted.SegmentID {
+			t.Fatalf("segment-failed notification %+v does not match event %+v", failedNotif, failedEvent)
+		}
 
 		retried := normalRetry(t, f, submitted.SegmentID, "engineer/session-a")
 		if retried.State != "checking" {
@@ -514,8 +529,8 @@ func TestNormalJourney(t *testing.T) {
 		normalSync(t, f)
 		normalWaitSegmentState(t, f, submitted.SegmentID, "landed")
 
-		landed := f.WaitForEvent(normalProject, "main", func(event train.Event) bool {
-			return event.Type == "segment_landed"
+		landed := normalRequireEvent(t, normalEvents(t, f).Events, "segment_landed", func(event train.Event) bool {
+			return event.SegmentID == submitted.SegmentID
 		})
 		if landed.SegmentID != submitted.SegmentID || landed.Base != base || landed.Head != head {
 			t.Fatalf("step 9 landing event = %+v, want %s..%s", landed, base, head)
