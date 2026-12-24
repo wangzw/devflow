@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -657,17 +658,21 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	closePostRead()
 
 	// First serve runs notify.Migrate, ensures CI baselines and reads external
-	// state. The initial CI list request fails so the baseline-35d starting
-	// position remains observable before a later round advances ci.since.
-	f.github.Inject(fakegithub.Fault{
-		Endpoint: "GET /repos/example/old-history/actions/runs",
-		Status:   500, Body: `{"message":"injected first-round CI failure"}`, Times: 100000,
-	})
-	f.github.Inject(fakegithub.Fault{
-		Endpoint: "GET /repos/example/no-position/actions/runs",
-		Status:   500, Body: `{"message":"injected first-round CI failure"}`, Times: 100000,
-	})
-	defer f.github.ClearFaults()
+	// state. Hold the initial CI list requests before they respond so the
+	// baseline-35d starting position remains observable before a successful
+	// round advances ci.since, without counting failures toward outages.
+	releaseCI := make(chan struct{})
+	var releaseCIOnce sync.Once
+	releaseCIRounds := func() {
+		releaseCIOnce.Do(func() { close(releaseCI) })
+	}
+	defer releaseCIRounds()
+	holdCI := func() bool {
+		<-releaseCI
+		return false
+	}
+	f.github.AbortAt("GET /repos/example/old-history/actions/runs", fakegithub.HookBefore, holdCI)
+	f.github.AbortAt("GET /repos/example/no-position/actions/runs", fakegithub.HookBefore, holdCI)
 	firstStart := time.Now().UTC().Add(-2 * time.Second)
 	proc := f.startServeReady(t)
 	firstReady := time.Now().UTC()
@@ -712,7 +717,7 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	if got, want := posB.Positions["ci.since"], baseB.Add(-35*24*time.Hour).UTC().Format(u22TimeLayout); got != want {
 		t.Errorf("project B ci.since = %q, want baseline minus 35 days %q", got, want)
 	}
-	f.github.ClearFaults()
+	releaseCIRounds()
 	u22Wait(t, "first CI rounds to finish and clear recheck", func() bool {
 		a, okA := u22ReadGithubPosition(t, readDB, projectAID)
 		b, okB := u22ReadGithubPosition(t, readDB, projectBID)
@@ -989,7 +994,9 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	if got := afterStop.Positions["comments.baseline"]; got != beforeStop.Positions["comments.baseline"] {
 		t.Errorf("comments.baseline after restart = %q, want unchanged %q", got, beforeStop.Positions["comments.baseline"])
 	}
-	if got := afterStop.Positions["comments.since"]; got != "" && beforeCommentsSince != "" {
+	if got := afterStop.Positions["comments.since"]; got == "" || beforeCommentsSince == "" {
+		t.Errorf("comments.since after restart = %q (before %q), want both present", got, beforeCommentsSince)
+	} else {
 		before, errBefore := time.Parse(time.RFC3339, beforeCommentsSince)
 		after, errAfter := time.Parse(time.RFC3339, got)
 		if errBefore != nil || errAfter != nil || after.Before(before) {
@@ -1304,7 +1311,7 @@ func TestRestartNotificationShelvingProjectZeroAndTrainDisabled(t *testing.T) {
 		trainRow, trainOK := u22FindShelvedRow(rows, "train", 901)
 		missingRow, missingOK := u22FindShelvedRow(rows, "external", 999998)
 		return trainOK && u22ShelvedEqual(trainRow, recentTrainBaseline) &&
-			missingOK && missingRow.ProjectID == 0 && missingRow.Attempts >= 3 &&
+			missingOK && missingRow.ProjectID == 0 && missingRow.Attempts == 3 &&
 			strings.Contains(missingRow.LastError, "external change 999998")
 	})
 	u22WaitScheduledRounds(t, f.logPath, roundsBeforeSecond, 2)
@@ -1342,22 +1349,31 @@ func TestRestartNotificationShelvingProjectZeroAndTrainDisabled(t *testing.T) {
 	}
 	assertServeOutputClean(t, stop)
 
-	// Clearing the project's shelving rows clears only its anomaly without a
+	// Expiring the project's train row while train is disabled drops it through
+	// the unregistered-source expiry path and clears only its anomaly without a
 	// new notification; the remaining Project=0 row stays retained and silent.
 	writeDB, closeWrite = u22OpenWritable(t, f.dataDir)
-	u22Exec(t, writeDB, `DELETE FROM notify_shelved WHERE stream = 'train' AND seq = 901`)
+	u22Exec(t, writeDB,
+		`UPDATE notify_shelved SET first_failed_at = ?, last_failed_at = ? WHERE stream = 'train' AND seq = 901`,
+		now.Add(-8*24*time.Hour), now.Add(-7*24*time.Hour-time.Hour))
 	closeWrite()
 	roundsBeforeThird := u22ScheduledRoundCount(t, f.logPath)
 	proc = restartRestartServe(t, f, nil)
 	session = testkit.Connect(t, baseURL, sessionKey)
-	u22Wait(t, "only unresolved Project=0 row remains after clearing", func() bool {
+	u22Wait(t, "only unresolved Project=0 row remains after project train expiry", func() bool {
 		rows := u22ReadShelvedRows(t, readDB)
 		if len(rows) != 1 {
 			return false
 		}
 		row := rows[0]
 		return row.ProjectID == 0 && row.Stream == "external" && row.Seq == 999998 &&
-			row.Attempts >= 4 && strings.Contains(row.LastError, "external change 999998")
+			row.Attempts == 4 && strings.Contains(row.LastError, "external change 999998")
+	})
+	u22Wait(t, "expired project train drop log", func() bool {
+		count, err := u22CountLogRecords(f.logPath, "notify: dropped shelved change after 7 days", func(record map[string]any) bool {
+			return u22LogMatches(record, "train", 901, projectID, "train recent failure")
+		})
+		return err == nil && count == 1
 	})
 	u22Wait(t, "project anomaly cleared after shelving rows removed", func() bool {
 		return len(u22ReconcileList(t, session, project)) == 0
@@ -1395,8 +1411,8 @@ func TestRestartNotificationShelvingProjectZeroAndTrainDisabled(t *testing.T) {
 		{"notify: dropped shelved change after 7 days", 1, func(record map[string]any) bool {
 			return u22LogMatches(record, "external", 999999, 0, "") && u22LogErrorContains(record, "external change 999999")
 		}},
-		{"notify: restored shelved change", 0, func(record map[string]any) bool {
-			return fmt.Sprint(record["stream"]) == "train" && fmt.Sprint(record["seq"]) == "901"
+		{"notify: dropped shelved change after 7 days", 1, func(record map[string]any) bool {
+			return u22LogMatches(record, "train", 901, projectID, "train recent failure")
 		}},
 		{"notify: dropped shelved change after 7 days", 0, func(record map[string]any) bool {
 			return fmt.Sprint(record["stream"]) == "external" && fmt.Sprint(record["seq"]) == "999998"

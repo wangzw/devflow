@@ -355,8 +355,8 @@ issue 被关闭或重开，系统不得作为通知发出。
 因反复失败而被[搁置](../../glossary.md)的事，系统必须定期并在每次服务启动时再处理一次，处理成功之后照常通知它的接收者。合并列车关闭期间，系统不得再处理来自合并列车的搁置的事，合并列车重新启用之后必须照常再处理。
 
 - **验收**：单元 12 落地这件事持续处理失败、搁置之后，去掉故障并重启服务，engineer-1 收到单元 12 落地的通知。合并段 31 检查失败这件事被搁置之后，关闭合并列车并去掉故障、重启服务，没有会话收到这条通知，它仍是搁置的；重新启用合并列车并重启服务之后，engineer-1 收到这条通知。
-- **状态**：已实现
-- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingTransitionsAndFaults`、`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyIssueCommentsBeforeShelving`、`internal/host/l3/upgrade_external_shelving_test.go` `TestRestartNotificationShelvingProjectZeroAndTrainDisabled`、`internal/notify/processor_test.go` `TestModuleShelvingStartupHourlyIdleAndStop`；`TestRestartNotificationShelvingProjectZeroAndTrainDisabled` 用预置来源为 `train` 的搁置行验证合并列车关闭期间不重试，自然 train 事件路径归 N3
+- **状态**：未实现
+- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingTransitionsAndFaults`、`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyIssueCommentsBeforeShelving`、`internal/host/l3/upgrade_external_shelving_test.go` `TestRestartNotificationShelvingProjectZeroAndTrainDisabled`、`internal/notify/processor_test.go` `TestModuleShelvingStartupHourlyIdleAndStop`；这些测试覆盖反复失败后搁置、去掉故障后定期或启动重试成功，以及用预置来源为 `train` 的项目范围搁置行验证合并列车关闭期间不重试和 7 天到期丢弃；重新启用合并列车后重试 `train` 来源的搁置行及自然 train 事件路径尚未实现，由 N3 收口
 
 ### REQ-notice-051
 
@@ -372,7 +372,7 @@ issue 被关闭或重开，系统不得作为通知发出。
 
 - **验收**：系统已经读到 issue 上的三条评论之后，architect-a 登记对应的单元，收到一条通知，写明 3 条和最近一条的时间；通知没有积压时，一条在登记之前写下、系统在登记之后才读到的评论，architect-a 收到逐条的新评论通知，汇总里没有它；之后的新评论同样逐条通知；把 issue 从单元上去掉再写回来，没有再收到这些评论的汇总。单元带着 issue 时，一条新评论的处理被搁置，期间 issue 从单元上去掉，这条评论随后重新处理成功，没有逐条通知；把 issue 再写回单元，architect-a 收到的汇总计入了这条评论。服务升级之前，issue `example/app#41` 上的两条评论在单元带着它时已经逐条通知，之后 #41 从单元上去掉；issue `example/app#42` 上有一条评论，当时没有条目带着它。升级之后把 #41 写回单元、登记一个带着 #42 的单元，architect-a 没有收到这三条评论的汇总，#41 的两条评论也没有再逐条通知；升级之后才写下的评论照常逐条通知。
 - **状态**：已实现
-- **端到端测试**：`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyExternalCommentsHistory`、`TestNotifyIssueCommentsBeforeShelving`、`internal/testkit/l2/notices/notices_test.go` `TestNoticeDeliveryFields`、`internal/host/l3/upgrade_external_shelving_test.go` `TestUpgradeExternalHistoryOfflineMigrate`、`internal/notify/migrate_test.go` `TestNotifyMigrateBackfillsIssueMarksAndKeepsExisting`、`TestNotifyMigrateSQLOnlyKeepsMarkerThenBackfills`
+- **端到端测试**：`internal/testkit/scenarios/notices/comments_history_test.go` `TestNotifyExternalCommentsHistory`、`TestNotifyIssueCommentsBeforeShelving`、`internal/testkit/l2/notices/notices_test.go` `TestNoticeDeliveryFields`、`internal/host/l3/upgrade_external_shelving_test.go` `TestUpgradeExternalHistoryOfflineMigrate`、`internal/notify/comments_test.go` `TestIssueCommentScenarioShelvedC0C1C2`、`internal/notify/migrate_test.go` `TestNotifyMigrateBackfillsIssueMarksAndKeepsExisting`、`TestNotifyMigrateSQLOnlyKeepsMarkerThenBackfills`
 
 ### REQ-notice-053
 
