@@ -200,6 +200,8 @@ type browserProc struct {
 	closing      atomic.Bool
 	dead         atomic.Bool
 	watchOnce    sync.Once
+	shutdownOnce sync.Once
+	shutdownErr  error
 
 	mu    sync.Mutex
 	users map[*state]struct{}
@@ -215,10 +217,52 @@ var sharedBrowser struct {
 	current  *browserProc
 	starting *startAttempt
 	waiting  int
+	// keep leaves the current process running when its last context ends.
+	keep bool
+}
+
+// Main runs the tests of m with the shared browser process kept open between tests, so tests that run one after another reuse one process instead of starting one each.
+// It closes the process after the last test and returns the exit code of m.Run, or 1 when the tests passed but closing the browser failed.
+func Main(m *testing.M) int {
+	closeKept := keepOpen()
+	code := m.Run()
+	if err := closeKept(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to close the shared browser: %v\n", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	return code
+}
+
+// keepOpen keeps the shared process running when its last context ends until the returned function is called; that function closes the process if no context uses it.
+func keepOpen() func() error {
+	sharedBrowser.mu.Lock()
+	sharedBrowser.keep = true
+	sharedBrowser.mu.Unlock()
+	return func() error {
+		sharedBrowser.mu.Lock()
+		sharedBrowser.keep = false
+		proc := sharedBrowser.current
+		idle := false
+		if proc != nil {
+			proc.mu.Lock()
+			idle = len(proc.users) == 0
+			proc.mu.Unlock()
+			if idle {
+				sharedBrowser.current = nil
+			}
+		}
+		sharedBrowser.mu.Unlock()
+		if !idle {
+			return nil
+		}
+		return proc.shutdown()
+	}
 }
 
 // New returns a chromedp context for t on the headless browser process shared by this test process and closes its page when t ends.
-// The first live New starts the shared browser in a private user data directory; the last live context closes the browser and removes that directory, and a later New starts a new process.
+// The first live New starts the shared browser in a private user data directory; the last live context closes the browser and removes that directory, and a later New starts a new process, except under Main, which closes the browser after the last test.
 // Each New gets a separate browser context and page, so storage, cookies, cache, exception and Content Security Policy listeners, and manual timers belong only to that test.
 // A failed or timed-out start is retried once; failure names both attempts and includes the browser output. If the browser exits while t uses it, t fails with the reason and a later New starts a new process.
 // It uses PUPPETEER_EXECUTABLE_PATH when set and otherwise lets chromedp find a browser, failing t with a message that names the variable when no browser starts and names the sandbox when the sandbox cannot start.
@@ -339,12 +383,17 @@ func releaseShared(proc *browserProc, st *state) error {
 	proc.mu.Lock()
 	delete(proc.users, st)
 	remaining := len(proc.users)
+	kept := false
 	if remaining == 0 && sharedBrowser.current == proc {
-		sharedBrowser.current = nil
+		if sharedBrowser.keep {
+			kept = true
+		} else {
+			sharedBrowser.current = nil
+		}
 	}
 	proc.mu.Unlock()
 	sharedBrowser.mu.Unlock()
-	if remaining > 0 {
+	if remaining > 0 || kept {
 		return nil
 	}
 	return proc.shutdown()
@@ -524,6 +573,10 @@ func (p *browserProc) handleUnexpectedExit() {
 	for _, st := range users {
 		st.reportExit(reason)
 	}
+	// A kept process that exits with no users has no last release left to remove its user data directory.
+	if len(users) == 0 {
+		_ = p.shutdown()
+	}
 }
 
 func (p *browserProc) exitReason() string {
@@ -544,7 +597,15 @@ func (p *browserProc) exitReason() string {
 	return reason
 }
 
+// shutdown closes the process once; later calls return the result of the first.
 func (p *browserProc) shutdown() error {
+	p.shutdownOnce.Do(func() {
+		p.shutdownErr = p.close()
+	})
+	return p.shutdownErr
+}
+
+func (p *browserProc) close() error {
 	p.closing.Store(true)
 	var closeErr error
 	if !p.dead.Load() {

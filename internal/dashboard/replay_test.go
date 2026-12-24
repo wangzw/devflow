@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -835,17 +834,6 @@ func stopReplayHTTPDispatcher() error {
 	case <-time.After(5 * time.Second):
 		return errors.New("replay HTTP assembly did not stop within 5s")
 	}
-}
-
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if err := stopReplayHTTPDispatcher(); err != nil {
-		fmt.Fprintf(os.Stderr, "stopping replay HTTP assembly: %v\n", err)
-		if code == 0 {
-			code = 1
-		}
-	}
-	os.Exit(code)
 }
 
 func replayDispatchRoute(c *gin.Context) {

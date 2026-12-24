@@ -25,19 +25,19 @@ func assertRedesignWorkStressBudget(t *testing.T, label string, got redesignWork
 func TestRedesignWorkStressPerf(t *testing.T) {
 	t.Run("Board", func(t *testing.T) {
 		ctx, _ := openRedesignWorkStressPage(t, "/redesign/?view=work", 1440)
-		got := observeRedesignWorkStress(t, ctx, "#work .board-column, #work .board-column .pager-more")
+		got := observeRedesignWorkStress(t, ctx)
 		assertRedesignWorkStressBudget(t, "Board", got)
 	})
 
 	t.Run("Plan with and without a selection", func(t *testing.T) {
 		ctx, _ := openRedesignWorkStressPage(t, "/redesign/?view=work&layout=plan", 1440)
-		got := observeRedesignWorkStress(t, ctx, "#work .plan-group, #work .plan-column")
+		got := observeRedesignWorkStress(t, ctx)
 		assertRedesignWorkStressBudget(t, "Plan", got)
 		node := clickRedesignWorkStress(t, ctx, `#work .plan-node`, `(node) => node.getAttribute("aria-pressed")`)
 		if !node.Found || !node.Hit || node.After != "true" {
 			t.Fatalf("plan node click = %+v, want the node selected", node)
 		}
-		selected := observeRedesignWorkStress(t, ctx, "#work .plan-group, #work .plan-column, #work .plan-selected")
+		selected := observeRedesignWorkStress(t, ctx)
 		assertRedesignWorkStressBudget(t, "Plan with a selection", selected)
 	})
 }

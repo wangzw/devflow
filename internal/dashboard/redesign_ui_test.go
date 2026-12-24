@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"context"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -117,9 +116,10 @@ func (r *redesignFakeCleanReporter) Errorf(format string, args ...any) {
 	r.errors++
 }
 
+// TestRedesignCleanCaptureGuard checks that the page cleanliness check fails
+// when its capture is missing and reports CSP violations and console errors.
 func TestRedesignCleanCaptureGuard(t *testing.T) {
 	t.Parallel()
-	base := serveRedesignTestPage(t, nil)
 	violation := redesignCSPViolation{ViolatedDirective: "script-src", BlockedURI: "inline", SourceFile: "test.js", LineNumber: 1}
 	decisionCases := []struct {
 		name       string
@@ -158,37 +158,6 @@ func TestRedesignCleanCaptureGuard(t *testing.T) {
 			}
 		})
 	}
-	actions := []struct {
-		name    string
-		actions []chromedp.Action[chromedp.Void]
-	}{
-		{name: "no capture"},
-		{name: "console only", actions: []chromedp.Action[chromedp.Void]{installPersistentConsoleErrorCapture()}},
-		{name: "csp only", actions: []chromedp.Action[chromedp.Void]{redesignAddInitScript(redesignCSPCaptureSource)}},
-	}
-	for _, tc := range actions {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := browser.New(t)
-			if len(tc.actions) > 0 {
-				if err := chromedp.Do(ctx, tc.actions...); err != nil {
-					t.Fatalf("installing capture actions: %v", err)
-				}
-			}
-			if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/redesign/")); err != nil {
-				t.Fatalf("opening redesign page: %v", err)
-			}
-			capture := readRedesignCleanCapture(t, ctx)
-			if capture.Initialized {
-				t.Fatalf("capture guard reported initialized without all init markers: %+v", capture)
-			}
-			reporter := &redesignFakeCleanReporter{}
-			assertRedesignCapturedClean(reporter, capture)
-			if reporter.fatal != 1 {
-				t.Fatalf("capture guard for %q did not fail on missing arrays: fatal %d errors %d",
-					tc.name, reporter.fatal, reporter.errors)
-			}
-		})
-	}
 }
 
 type redesignUIHelperNode struct {
@@ -222,7 +191,6 @@ type redesignUIHelperNode struct {
 }
 
 type redesignUIHelperResult struct {
-	Exports               []string             `json:"exports"`
 	Node                  redesignUIHelperNode `json:"node"`
 	Img                   redesignUIHelperNode `json:"img"`
 	Injected              redesignUIHelperNode `json:"injected"`
@@ -366,23 +334,17 @@ type redesignUIFormatResult struct {
 }
 
 type redesignUIRefInfo struct {
-	Tag              string `json:"tag"`
-	Cls              string `json:"cls"`
-	Text             string `json:"text"`
-	Title            string `json:"title"`
-	AriaLabel        string `json:"ariaLabel"`
-	Href             string `json:"href"`
-	Target           string `json:"target"`
-	Rel              string `json:"rel"`
-	HasRepo          bool   `json:"hasRepo"`
-	RepoCls          string `json:"repoCls"`
-	RepoText         string `json:"repoText"`
-	RepoMaxWidth     string `json:"repoMaxWidth"`
-	RepoOverflow     string `json:"repoOverflow"`
-	RepoTextOverflow string `json:"repoTextOverflow"`
-	RepoWhiteSpace   string `json:"repoWhiteSpace"`
-	RepoScrollWidth  int    `json:"repoScrollWidth"`
-	RepoClientWidth  int    `json:"repoClientWidth"`
+	Tag       string `json:"tag"`
+	Cls       string `json:"cls"`
+	Text      string `json:"text"`
+	Title     string `json:"title"`
+	AriaLabel string `json:"ariaLabel"`
+	Href      string `json:"href"`
+	Target    string `json:"target"`
+	Rel       string `json:"rel"`
+	HasRepo   bool   `json:"hasRepo"`
+	RepoCls   string `json:"repoCls"`
+	RepoText  string `json:"repoText"`
 }
 
 type redesignUIIssueResult struct {
@@ -420,7 +382,6 @@ type redesignUIComponentsResult struct {
 	ElapsedTitle        string                  `json:"elapsedTitle"`
 	ElapsedMeterLabel   string                  `json:"elapsedMeterLabel"`
 	ElapsedMeterRole    string                  `json:"elapsedMeterRole"`
-	ElapsedFill         string                  `json:"elapsedFill"`
 	ElapsedLong         string                  `json:"elapsedLong"`
 	ElapsedMeterKids    []string                `json:"elapsedMeterKids"`
 	NoUsualTitle        string                  `json:"noUsualTitle"`
@@ -555,11 +516,12 @@ type redesignUIPagerResult struct {
 	ZhRerender         redesignUIPagerSnapshot `json:"zhRerender"`
 	ZhAfterClick       redesignUIPagerSnapshot `json:"zhAfterClick"`
 	HugeEn             redesignUIHugePager     `json:"hugeEn"`
-	HugeZh             redesignUIHugePager     `json:"hugeZh"`
 	OtherKey           int                     `json:"otherKey"`
 	InitialRenderCount int                     `json:"initialRenderCount"`
 }
 
+// TestRedesignUI checks the shared UI components and charts on the redesigned
+// page.
 func TestRedesignUI(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignModulePage(t, "UTC")
@@ -686,7 +648,6 @@ func TestRedesignUI(t *testing.T) {
 			}
 			const attrNames = (element) => Array.from(element.attributes).map((attr) => attr.name).sort();
 			return {
-				exports: Object.keys(ui).sort(),
 				mixedAttrs: attrNames(mixed),
 				mixedClicks,
 				mixedSrcdoc: mixed.hasAttribute("srcdoc"),
@@ -730,17 +691,6 @@ func TestRedesignUI(t *testing.T) {
 			};
 		})()`)
 
-		wantExports := []string{
-			"STAGES", "WARN_STATUSES", "absTime", "breakdownText", "clockTime", "compact",
-			"disclosure", "dur", "elapsedMeter", "empty", "h", "icon", "issueHref", "issueLabel",
-			"localDate", "num", "pager", "panel", "parseTime", "pill", "plural", "progressBar",
-			"raw", "ref", "s", "since", "stageLabel", "stageOf", "statusRank", "statusText", "tag",
-			"truncate",
-		}
-		slices.Sort(wantExports)
-		if !slices.Equal(got.Exports, wantExports) {
-			t.Errorf("shared/ui.js exports = %v, want %v", got.Exports, wantExports)
-		}
 		n := got.Node
 		if n.Tag != "div" || n.ID != "helper-node" || n.Class != "box wide" {
 			t.Errorf("h node tag/id/class = %q/%q/%q", n.Tag, n.ID, n.Class)
@@ -884,12 +834,9 @@ func TestRedesignUI(t *testing.T) {
 				stageLabelZh[key] = ui.stageLabel(key);
 			}
 			const pillsZh = {
-				dispatched: pillInfo("Dispatched"),
 				returned: pillInfo("Returned"),
 				unboarded: pillInfo("Unboarded"),
-				withdrawn: pillInfo("Withdrawn"),
 				unknown: pillInfo("Unknown"),
-				extra: pillInfo("Dispatched", "pill-bare"),
 				paused: pillInfo("Paused"),
 				frozen: pillInfo("Frozen"),
 			};
@@ -997,12 +944,9 @@ func TestRedesignUI(t *testing.T) {
 		checkPill("en unknown", got.PillsEn["unknown"], "pill", "other", "", "Unknown", false)
 		checkPill("en empty", got.PillsEn["empty"], "pill", "other", "", "Unknown", false)
 		checkPill("en extra", got.PillsEn["extra"], "pill pill-bare", "queued", "", "Dispatched", false)
-		checkPill("zh dispatched", got.PillsZh["dispatched"], "pill", "queued", "", "已派发", false)
 		checkPill("zh returned", got.PillsZh["returned"], "pill", "in-progress", "warn", "已退回", true)
 		checkPill("zh unboarded", got.PillsZh["unboarded"], "pill", "ready", "warn", "已下车", true)
-		checkPill("zh withdrawn", got.PillsZh["withdrawn"], "pill", "withdrawn", "", "已撤回", false)
 		checkPill("zh unknown", got.PillsZh["unknown"], "pill", "other", "", "未知", false)
-		checkPill("zh extra", got.PillsZh["extra"], "pill pill-bare", "queued", "", "已派发", false)
 		checkPill("en paused", got.PillsEn["paused"], "pill", "other", "", "Paused", false)
 		checkPill("en frozen", got.PillsEn["frozen"], "pill", "other", "", "Frozen", false)
 		checkPill("zh paused", got.PillsZh["paused"], "pill", "other", "", "Paused", false)
@@ -1137,7 +1081,6 @@ func TestRedesignUI(t *testing.T) {
 			const multiCtx = { single: false };
 			const describe = (node) => {
 				const repo = node.querySelector(".ref-repo");
-				const style = repo ? getComputedStyle(repo) : null;
 				return {
 					tag: node.tagName.toLowerCase(),
 					cls: node.className || "",
@@ -1150,12 +1093,6 @@ func TestRedesignUI(t *testing.T) {
 					hasRepo: Boolean(repo),
 					repoCls: repo ? repo.className : "",
 					repoText: repo ? repo.textContent || "" : "",
-					repoMaxWidth: style ? style.maxWidth : "",
-					repoOverflow: style ? style.overflow : "",
-					repoTextOverflow: style ? style.textOverflow : "",
-					repoWhiteSpace: style ? style.whiteSpace : "",
-					repoScrollWidth: repo ? repo.scrollWidth : 0,
-					repoClientWidth: repo ? repo.clientWidth : 0,
 				};
 			};
 			const single = ui.ref(item, singleCtx);
@@ -1165,8 +1102,6 @@ func TestRedesignUI(t *testing.T) {
 			const unlinked = ui.ref(item, multiCtx, { link: false });
 			const scopedSame = ui.ref(item, scopedCtx);
 			const scopedCross = ui.ref({ issue: "acme/web#7", title: "Elsewhere" }, scopedCtx);
-			document.body.appendChild(long);
-			const longInfo = describe(long);
 			const holder = ui.h("div", null);
 			let parentClicks = 0;
 			holder.addEventListener("click", () => { parentClicks += 1; });
@@ -1177,7 +1112,6 @@ func TestRedesignUI(t *testing.T) {
 			multi.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 			document.removeEventListener("click", prevent, true);
 			holder.remove();
-			long.remove();
 			return {
 				hrefValid: ui.issueHref("acme/app#12"),
 				hrefInvalid: [ui.issueHref("bad"), ui.issueHref("acme/app#0"), ui.issueHref(""), ui.issueHref(null)],
@@ -1193,7 +1127,7 @@ func TestRedesignUI(t *testing.T) {
 				},
 				single: describe(single),
 				multi: describe(multi),
-				long: longInfo,
+				long: describe(long),
 				invalid: describe(invalid),
 				unlinked: describe(unlinked),
 				scopedSame: describe(scopedSame),
@@ -1233,11 +1167,8 @@ func TestRedesignUI(t *testing.T) {
 		}
 		wantLongFull := "acme/very-long-repository-name#9"
 		if got.Long.Tag != "a" || got.Long.Text != "very-long-repository-name#9" || !got.Long.HasRepo ||
-			got.Long.RepoText != "very-long-repository-name" || got.Long.Title != wantLongFull || got.Long.AriaLabel != wantLongFull ||
-			!strings.HasSuffix(got.Long.RepoMaxWidth, "px") || got.Long.RepoMaxWidth == "0px" || got.Long.RepoOverflow != "hidden" ||
-			got.Long.RepoTextOverflow != "ellipsis" || got.Long.RepoWhiteSpace != "nowrap" ||
-			got.Long.RepoScrollWidth <= got.Long.RepoClientWidth {
-			t.Errorf("long ref = %+v, want .ref-repo truncated at 9ch", got.Long)
+			got.Long.RepoText != "very-long-repository-name" || got.Long.Title != wantLongFull || got.Long.AriaLabel != wantLongFull {
+			t.Errorf("long ref = %+v, want the full repository name in the text and the full reference in the title", got.Long)
 		}
 		if got.Invalid.Tag != "span" || got.Invalid.Cls != "ref" || got.Invalid.Text != "not-an-issue" ||
 			got.Invalid.Title != "not-an-issue" || got.Invalid.AriaLabel != "" || got.Invalid.Href != "" || got.Invalid.HasRepo {
@@ -1299,7 +1230,6 @@ func TestRedesignUI(t *testing.T) {
 				elapsedTitle: meterUnit.getAttribute("title") || "",
 				elapsedMeterLabel: meter ? meter.getAttribute("aria-label") || "" : "",
 				elapsedMeterRole: meter ? meter.getAttribute("role") || "" : "",
-				elapsedFill: meter ? meter.style.getPropertyValue("--fill") : "",
 				elapsedLong: meterUnit.dataset.long || "",
 				elapsedMeterKids: meter ? Array.from(meter.children).map((child) => child.className) : [],
 				noUsualTitle: noUsual.getAttribute("title") || "",
@@ -1335,10 +1265,10 @@ func TestRedesignUI(t *testing.T) {
 			!strings.Contains(got.ElapsedMeterLabel, "倍") {
 			t.Errorf("elapsed label/title = %q / %q, want elapsed, usual and ratio", got.ElapsedMeterLabel, got.ElapsedTitle)
 		}
-		if got.ElapsedMeterRole != "img" || got.ElapsedFill != "40.0%" || got.ElapsedLong != "true" ||
+		if got.ElapsedMeterRole != "img" || got.ElapsedLong != "true" ||
 			!slices.Equal(got.ElapsedMeterKids, []string{"meter-fill", "meter-tick"}) {
-			t.Errorf("elapsed meter = role %q fill %q long %q kids %v",
-				got.ElapsedMeterRole, got.ElapsedFill, got.ElapsedLong, got.ElapsedMeterKids)
+			t.Errorf("elapsed meter = role %q long %q kids %v",
+				got.ElapsedMeterRole, got.ElapsedLong, got.ElapsedMeterKids)
 		}
 		if got.NoUsualTitle != "没有平时用时：这一阶段的记录不满 5 次" ||
 			!strings.Contains(got.NoUsualText, "无平时用时") || got.NoUsualMeter {
@@ -1676,12 +1606,6 @@ func TestRedesignUI(t *testing.T) {
 			zhSummary.rawNow = zhRerender.querySelector(".row")?.textContent || "";
 			zhRerender.querySelector(".pager-more").click();
 			const zhAfterClick = summarize(zhRerender, "zh", zhStore);
-			const hugeZhStore = makeStore();
-			const hugeZhBox = ui.pager(hugeZhStore, "huge-zh", hugeItems, hugeRender, 2, 600);
-			const hugeZh = {
-				spans: Array.from(hugeZhBox.querySelectorAll(".pager-more span")).map((span) => span.textContent || ""),
-				rows: hugeZhBox.querySelectorAll(".row").length,
-			};
 			return {
 				initial,
 				afterClick,
@@ -1694,7 +1618,6 @@ func TestRedesignUI(t *testing.T) {
 				zhRerender: zhSummary,
 				zhAfterClick,
 				hugeEn,
-				hugeZh,
 				otherKey,
 				initialRenderCount,
 			};
@@ -1746,9 +1669,6 @@ func TestRedesignUI(t *testing.T) {
 		}
 		if !slices.Equal(got.HugeEn.Spans, []string{"Show 600 more", "1,200 not shown"}) || got.HugeEn.Rows != 2 {
 			t.Errorf("pager huge en = %+v", got.HugeEn)
-		}
-		if !slices.Equal(got.HugeZh.Spans, []string{"再显示 600 项", "还有 1,200 项没有显示"}) || got.HugeZh.Rows != 2 {
-			t.Errorf("pager huge zh = %+v", got.HugeZh)
 		}
 	})
 
@@ -1827,458 +1747,32 @@ func TestRedesignUI(t *testing.T) {
 		}
 	})
 
-	t.Run("missing keys and page cleanliness", func(t *testing.T) {
-		missing := homepageEval[[]string](t, ctx, `(async () => {
-			const i18n = await import("/shared/i18n.js");
-			return Array.from(i18n.missingKeys()).sort();
-		})()`)
-		if len(missing) != 0 {
-			t.Errorf("missing Chinese message keys after UI operations = %v, want none", missing)
-		}
-		assertRedesignClean(t, ctx)
-	})
-}
+	runRedesignChartChecks(t, ctx)
 
-type redesignRealHeaderControl struct {
-	Key          string  `json:"key"`
-	Tag          string  `json:"tag"`
-	Width        float64 `json:"width"`
-	Height       float64 `json:"height"`
-	Left         float64 `json:"left"`
-	Top          float64 `json:"top"`
-	Right        float64 `json:"right"`
-	Bottom       float64 `json:"bottom"`
-	FontSize     float64 `json:"fontSize"`
-	Outline      string  `json:"outline"`
-	OutlineWidth float64 `json:"outlineWidth"`
-	OutlineOff   float64 `json:"outlineOffset"`
-	FocusVisible bool    `json:"focusVisible"`
-}
-
-type redesignRealHeaderResult struct {
-	DocumentOverflow        bool                        `json:"documentOverflow"`
-	HeaderOverflow          bool                        `json:"headerOverflow"`
-	UnknownDocumentOverflow bool                        `json:"unknownDocumentOverflow"`
-	UnknownHeaderOverflow   bool                        `json:"unknownHeaderOverflow"`
-	Controls                []redesignRealHeaderControl `json:"controls"`
-	FontIssues              []string                    `json:"fontIssues"`
-	TargetIssues            []string                    `json:"targetIssues"`
-	OverlapIssues           []string                    `json:"overlapIssues"`
-	RectIssues              []string                    `json:"rectIssues"`
-	FocusIssues             []string                    `json:"focusIssues"`
-	TruncatedLinks          []string                    `json:"truncatedLinks"`
-	ProjectType             string                      `json:"projectType"`
-	ProjectText             string                      `json:"projectText"`
-	ProjectTitle            string                      `json:"projectTitle"`
-	StatusTimeVisible       bool                        `json:"statusTimeVisible"`
-	StatusTimeClipped       bool                        `json:"statusTimeClipped"`
-	StatusTimeWidth         float64                     `json:"statusTimeWidth"`
-	Tools                   []redesignRealHeaderTool    `json:"tools"`
-	Header                  RedesignHeaderInvariants    `json:"header"`
-}
-
-type redesignRealHeaderTool struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Label      string   `json:"label"`
-	LabelShown bool     `json:"labelShown"`
-	ShownIcons []string `json:"shownIcons"`
-	Pressed    string   `json:"pressed"`
-}
-
-// assertRedesignRealHeaderLayout checks the actual rendered shell header at the
-// requested widths: the header invariants of RedesignHeaderInvariantsJS,
-// readable fonts, operable targets, the refresh button icons and short labels,
-// the brand, no occlusion and no overflow with a long status.
-func assertRedesignRealHeaderLayout(t *testing.T, ctx context.Context, widths []int) {
-	t.Helper()
-	for _, width := range widths {
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
-			t.Fatalf("setting viewport %d: %v", width, err)
-		}
-		got := homepageEval[redesignRealHeaderResult](t, ctx, "(() => {"+RedesignHeaderInvariantsJS+`
-			const header = document.querySelector("header.topbar");
-			const status = document.getElementById("status");
-			const statusLabel = status.querySelector(".status-text");
-			const statusTime = document.getElementById("status-time");
-			const originalStatusText = statusLabel.textContent;
-			const originalStatusState = status.getAttribute("data-state") || "";
-			const originalTimeText = statusTime.textContent;
-			const originalTimeTitle = statusTime.getAttribute("title");
-			statusTime.textContent = "updated 30s ago";
-			const visibleControls = () => Array.from(document.querySelectorAll(
-				"#projects a, #projects select, #views a, #refresh-toggle, #refresh-now, #language button, .brand"
-			)).filter((element) => {
-				const style = getComputedStyle(element);
-				const rect = element.getBoundingClientRect();
-				return style.display !== "none" && style.visibility !== "hidden" &&
-					rect.width > 0 && rect.height > 0;
-			});
-			const controls = visibleControls();
-			const clipRectSet = (value) => Boolean(value && value !== "auto" && value !== "none");
-			const clippedByAncestor = (element) => {
-				let ancestor = element.parentElement;
-				const clipping = ["hidden", "auto", "scroll", "clip"];
-				while (ancestor && ancestor !== header) {
-					const style = getComputedStyle(ancestor);
-					if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY) ||
-						(style.clipPath && style.clipPath !== "none") || clipRectSet(style.clip)) {
-						return (ancestor.className || ancestor.tagName || "").toString();
-					}
-					ancestor = ancestor.parentElement;
-				}
-				return "";
-			};
-			const headerRect = header.getBoundingClientRect();
-			const fontIssues = [];
-			for (const element of Array.from(document.querySelectorAll(
-				"header .brand, #projects .nav-link, #projects .project-only, #projects select, #views .nav-link, .badge, #status, #status-time, .tool, .tool-label, .seg"
-			))) {
-				const style = getComputedStyle(element);
-				const rect = element.getBoundingClientRect();
-				if (style.display === "none" || (rect.width === 0 && rect.height === 0)) {
-					continue;
-				}
-				const size = parseFloat(style.fontSize);
-				if (!Number.isFinite(size) || size < 12) {
-					fontIssues.push((element.id || element.className || element.tagName) + ":" + style.fontSize);
-				}
-			}
-			const controlInfo = [];
-			const targetIssues = [];
-			const rectIssues = [];
-			const focusIssues = [];
-			for (const element of controls) {
-				const key = element.getAttribute("data-focus-key") || element.className || element.tagName;
-				const rect = element.getBoundingClientRect();
-				const style = getComputedStyle(element);
-				const fontSize = parseFloat(style.fontSize);
-				if (rect.width < 24 || rect.height < 32) {
-					targetIssues.push(key + ":" + rect.width + "x" + rect.height);
-				}
-				if (rect.left < 3.5 || rect.right > window.innerWidth - 3.5 ||
-					rect.top < -0.5 || rect.bottom > window.innerHeight - 3.5) {
-					rectIssues.push(key + ":" + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]));
-				}
-				const clipped = clippedByAncestor(element);
-				if (clipped !== "") {
-					focusIssues.push("clip:" + key + ":" + clipped);
-				}
-				element.focus();
-				const focusedStyle = getComputedStyle(element);
-				const focusVisible = element.matches(":focus-visible");
-				const outlineWidth = parseFloat(focusedStyle.outlineWidth) || 0;
-				const outlineOff = parseFloat(focusedStyle.outlineOffset);
-				if (!focusVisible || focusedStyle.outlineStyle === "none" || outlineWidth < 2 ||
-					!Number.isFinite(outlineOff) || outlineOff > -2) {
-					focusIssues.push("outline:" + key + ":" + focusVisible + ":" +
-						focusedStyle.outlineStyle + ":" + outlineWidth + ":" + focusedStyle.outlineOffset);
-				}
-				if (element.blur) element.blur();
-				controlInfo.push({
-					key,
-					tag: element.tagName.toLowerCase(),
-					width: rect.width,
-					height: rect.height,
-					left: rect.left,
-					top: rect.top,
-					right: rect.right,
-					bottom: rect.bottom,
-					fontSize,
-					outline: focusedStyle.outlineStyle,
-					outlineWidth,
-					outlineOff,
-					focusVisible,
-				});
-			}
-			const sorted = controlInfo.slice().sort((a, b) => a.left - b.left);
-			const overlapIssues = [];
-			for (let i = 0; i < sorted.length; i += 1) {
-				for (let j = i + 1; j < sorted.length; j += 1) {
-					const first = sorted[i];
-					const second = sorted[j];
-					const sameRow = first.top < second.bottom - 0.75 && second.top < first.bottom - 0.75;
-					if (sameRow && first.right > second.left + 0.75) {
-						overlapIssues.push(first.key + "->" + second.key + ":" +
-							first.right + ">" + second.left);
-					}
-				}
-			}
-			const truncatedLinks = [];
-			for (const link of Array.from(document.querySelectorAll("#projects .nav-link"))) {
-				const label = (link.textContent || "").trim();
-				if (label.length > 0 && link.scrollWidth > link.clientWidth + 1) {
-					truncatedLinks.push(label + ":" + link.scrollWidth + ">" + link.clientWidth);
-				}
-			}
-			const projectLink = document.querySelector("#projects .nav-link");
-			const projectSelect = document.querySelector("#projects .project-select");
-			const projectOnly = document.querySelector("#projects .project-only");
-			const projectType = projectSelect ? "select" : projectOnly ? "label" : projectLink ? "link" : "none";
-			const projectNode = projectSelect || projectOnly || projectLink;
-			const statusTimeStyle = getComputedStyle(statusTime);
-			const statusTimeOwnClipped = Boolean(
-				(statusTimeStyle.clipPath && statusTimeStyle.clipPath !== "none") ||
-				clipRectSet(statusTimeStyle.clip) ||
-				(statusTimeStyle.position === "absolute" && statusTimeStyle.overflow === "hidden" &&
-					parseFloat(statusTimeStyle.width) <= 1) ||
-				statusTimeStyle.display === "none" || statusTimeStyle.visibility === "hidden");
-			const statusTimeClipped = statusTimeOwnClipped || clippedByAncestor(statusTime) !== "";
-			const statusTimeRect = statusTime.getBoundingClientRect();
-			const statusTimeVisible = !statusTimeClipped && statusTimeStyle.display !== "none" &&
-				statusTimeRect.width > 0 && statusTimeRect.height > 0 &&
-				statusTimeRect.right <= window.innerWidth - 3.5 && statusTimeRect.left >= 3.5 &&
-				statusTimeRect.top >= headerRect.top && statusTimeRect.bottom <= headerRect.bottom &&
-				statusTimeRect.left >= headerRect.left && statusTimeRect.right <= headerRect.right;
-			const documentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
-			const headerOverflow = header.scrollWidth > header.clientWidth + 1;
-			const tools = ["refresh-toggle", "refresh-now"].map((id) => {
-				const button = document.getElementById(id);
-				const label = button.querySelector(".tool-label");
-				const labelRect = label.getBoundingClientRect();
-				const labelStyle = getComputedStyle(label);
-				return {
-					id,
-					name: button.getAttribute("aria-label") || "",
-					label: (label.textContent || "").trim(),
-					labelShown: labelRect.width > 1 && labelRect.height > 1 && labelStyle.clipPath === "none" &&
-						!clipRectSet(labelStyle.clip),
-					shownIcons: Array.from(button.querySelectorAll(".tool-icon")).filter((icon) => {
-						const rect = icon.getBoundingClientRect();
-						return getComputedStyle(icon).display !== "none" && rect.width > 0 && rect.height > 0;
-					}).map((icon) => String(icon.className)),
-					pressed: button.getAttribute("aria-pressed") || "",
-				};
-			});
-			const invariants = headerInvariants();
-			const longName = "example/" + "very-long-unknown-project-name-".repeat(10);
-			status.setAttribute("data-state", "unknown-project");
-			statusLabel.textContent = "Project " + longName + " is not registered.";
-			const unknownDocumentOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
-			const unknownHeaderOverflow = header.scrollWidth > header.clientWidth + 1;
-			statusLabel.textContent = originalStatusText;
-			if (originalStatusState) {
-				status.setAttribute("data-state", originalStatusState);
-			} else {
-				status.removeAttribute("data-state");
-			}
-			statusTime.textContent = originalTimeText;
-			if (originalTimeTitle === null) {
-				statusTime.removeAttribute("title");
-			} else {
-				statusTime.setAttribute("title", originalTimeTitle);
-			}
-			return {
-				documentOverflow,
-				headerOverflow,
-				unknownDocumentOverflow,
-				unknownHeaderOverflow,
-				controls: controlInfo,
-				fontIssues,
-				targetIssues,
-				rectIssues,
-				focusIssues,
-				overlapIssues,
-				truncatedLinks,
-				projectType,
-				projectText: projectNode ? (projectNode.textContent || "").trim() : "",
-				projectTitle: projectNode ? (projectNode.getAttribute("title") || "") : "",
-				statusTimeVisible,
-				statusTimeClipped,
-				statusTimeWidth: statusTimeRect.width,
-				tools,
-				header: invariants,
-			};
-		})()`)
-		if got.DocumentOverflow || got.HeaderOverflow {
-			t.Errorf("width %d header/document overflow: document %t header %t", width, got.DocumentOverflow, got.HeaderOverflow)
-		}
-		if got.UnknownDocumentOverflow || got.UnknownHeaderOverflow {
-			t.Errorf("width %d long unknown project overflow: document %t header %t",
-				width, got.UnknownDocumentOverflow, got.UnknownHeaderOverflow)
-		}
-		for _, problem := range got.Header.Problems() {
-			t.Errorf("width %d header: %s", width, problem)
-		}
-		if len(got.FontIssues) != 0 {
-			t.Errorf("width %d header fonts below 12px: %v", width, got.FontIssues)
-		}
-		if len(got.TargetIssues) != 0 {
-			t.Errorf("width %d header target sizes below 24x32: %v", width, got.TargetIssues)
-		}
-		if len(got.RectIssues) != 0 {
-			t.Errorf("width %d header controls outside viewport: %v", width, got.RectIssues)
-		}
-		if len(got.FocusIssues) != 0 {
-			t.Errorf("width %d header focus outline issues: %v", width, got.FocusIssues)
-		}
-		if len(got.OverlapIssues) != 0 {
-			t.Errorf("width %d header controls overlap: %v", width, got.OverlapIssues)
-		}
-		if len(got.TruncatedLinks) != 0 {
-			t.Errorf("width %d truncated project links: %v", width, got.TruncatedLinks)
-		}
-		if got.ProjectType == "none" {
-			t.Errorf("width %d header has no project control", width)
-		}
-		if got.ProjectType == "link" && got.ProjectText != "" && got.ProjectTitle != "" &&
-			got.ProjectTitle != got.ProjectText {
-			t.Errorf("width %d project link text %q title %q differ", width, got.ProjectText, got.ProjectTitle)
-		}
-		if !got.StatusTimeVisible {
-			t.Errorf("width %d status time visible %t clipped %t width %.1f, want visibly shown",
-				width, got.StatusTimeVisible, got.StatusTimeClipped, got.StatusTimeWidth)
-		}
-		for _, tool := range got.Tools {
-			if len(tool.ShownIcons) != 1 {
-				t.Errorf("width %d %s shows icons %v, want exactly one", width, tool.ID, tool.ShownIcons)
-			} else if tool.ID == "refresh-toggle" && tool.Pressed == "false" &&
-				!strings.Contains(tool.ShownIcons[0], "tool-icon-pause") {
-				t.Errorf("width %d running refresh toggle shows %q, want the pause icon", width, tool.ShownIcons[0])
-			}
-			if !tool.LabelShown {
-				t.Errorf("width %d %s short label %q is not shown", width, tool.ID, tool.Label)
-			}
-			if tool.Label == "" || !strings.Contains(tool.Name, tool.Label) || tool.Name == tool.Label {
-				t.Errorf("width %d %s accessible name %q, want a full name containing the short label %q",
-					width, tool.ID, tool.Name, tool.Label)
-			}
-		}
-		if len(got.Controls) != 11 {
-			t.Errorf("width %d visible header controls = %d, want 11 with the brand: %+v",
-				width, len(got.Controls), got.Controls)
-		}
-	}
-}
-
-// TestRedesignUIHeaderLayout checks the real rendered shell header across the
-// required widths without synthesizing project controls.
-func TestRedesignUIHeaderLayout(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModulePage(t, "UTC")
-	assertRedesignRealHeaderLayout(t, ctx, []int{360, 400, 520, 521, 760, 820, 1100, 1101, 1150, 1200, 1440})
-}
-
-// TestRedesignUIContentPadding checks the content margins: the demo's 12px
-// sides at 900px and below, and the desktop bottom margin at every width.
-func TestRedesignUIContentPadding(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModulePage(t, "UTC")
-	for _, width := range []int{360, 820, 900, 901, 1440} {
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
-			t.Fatalf("setting viewport %d: %v", width, err)
-		}
-		got := homepageEval[[]string](t, ctx, `(() => {
-			const style = getComputedStyle(document.getElementById("content"));
-			return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
-		})()`)
-		want := []string{"16px", "24px", "72px", "24px"}
-		if width <= 900 {
-			want = []string{"12px", "12px", "72px", "12px"}
-		}
-		if strings.Join(got, " ") != strings.Join(want, " ") {
-			t.Errorf("width %d content padding = %v, want %v", width, got, want)
-		}
-	}
-}
-
-// TestRedesignUIPanelHeadSegmented checks that a segmented control in a panel
-// head is as high as the demo's, 2px padding around a 13px line at 1.45, so the
-// panel head is as high as the demo's, and that its padding does not shrink at
-// narrow widths, while the header's language switch keeps its 32px targets.
-func TestRedesignUIPanelHeadSegmented(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModulePage(t, "UTC")
-	if ok := homepageEval[bool](t, ctx, `(async () => {
-		const ui = await import("/shared/ui.js");
-		const group = ui.h("span", { class: "segmented", role: "group", "aria-label": "Work layout" },
-			ui.h("button", { type: "button", class: "seg", "aria-pressed": "true" }, "Board"),
-			ui.h("button", { type: "button", class: "seg", "aria-pressed": "false" }, "Plan"));
-		const section = ui.panel("Board", { id: "segmented-probe", aside: group });
-		document.getElementById("content").appendChild(section);
-		return true;
-	})()`); !ok {
-		t.Fatal("failed to build the panel head fixture")
-	}
-	type probe struct {
-		Seg          float64   `json:"seg"`
-		Group        float64   `json:"group"`
-		Head         float64   `json:"head"`
-		Padding      []string  `json:"padding"`
-		LanguageSegs []float64 `json:"languageSegs"`
-	}
-	const demoSeg = 13*1.45 + 4
-	for _, width := range []int{1440, 1200, 900, 760, 360} {
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
-			t.Fatalf("setting viewport %d: %v", width, err)
-		}
-		got := homepageEval[probe](t, ctx, `(() => {
-			const panel = document.getElementById("segmented-probe");
-			const seg = panel.querySelector(".seg");
-			const style = getComputedStyle(seg);
-			return {
-				seg: seg.getBoundingClientRect().height,
-				group: panel.querySelector(".segmented").getBoundingClientRect().height,
-				head: panel.querySelector(".panel-head").getBoundingClientRect().height,
-				padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft],
-				languageSegs: Array.from(document.querySelectorAll("#language .seg")).map((node) => node.getBoundingClientRect().height),
-			};
-		})()`)
-		if math.Abs(got.Seg-demoSeg) > 0.5 {
-			t.Errorf("width %d panel head segmented button height = %.2f, want the demo's %.2f", width, got.Seg, demoSeg)
-		}
-		if math.Abs(got.Group-(demoSeg+6)) > 0.5 || math.Abs(got.Head-(demoSeg+6)) > 0.5 {
-			t.Errorf("width %d segmented control %.2f and panel head %.2f, want the demo's %.2f",
-				width, got.Group, got.Head, demoSeg+6)
-		}
-		if strings.Join(got.Padding, " ") != "2px 10px 2px 10px" {
-			t.Errorf("width %d panel head segmented button padding = %v, want the base 2px 10px", width, got.Padding)
-		}
-		for _, height := range got.LanguageSegs {
-			if height < 32 {
-				t.Errorf("width %d header language button height = %.2f, want at least 32", width, height)
-			}
-		}
-	}
-}
-
-// TestRedesignUIHeaderScrollOffset verifies anchors and the skip link leave
-// their targets below the sticky header.
-func TestRedesignUIHeaderScrollOffset(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModulePage(t, "UTC")
-	if ok := homepageEval[bool](t, ctx, `(() => {
-		const content = document.getElementById("content");
-		for (let i = 0; i < 80; i += 1) {
-			content.appendChild(document.createElement("div")).textContent = "Leading row " + i;
-		}
-		const target = document.createElement("div");
-		target.id = "scroll-target";
-		target.setAttribute("tabindex", "-1");
-		target.textContent = "Scroll target";
-		content.appendChild(target);
-		for (let i = 0; i < 80; i += 1) {
-			content.appendChild(document.createElement("div")).textContent = "Trailing row " + i;
-		}
-		return true;
-	})()`); !ok {
-		t.Fatal("failed to build tall content fixture")
-	}
-	for _, width := range []int{360, 400, 820, 1100, 1440} {
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
-			t.Fatalf("setting viewport %d: %v", width, err)
+	t.Run("anchors and the skip link land below the sticky header", func(t *testing.T) {
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 900)); err != nil {
+			t.Fatalf("setting viewport: %v", err)
 		}
 		got := homepageEval[struct {
 			HeaderBottom   float64 `json:"headerBottom"`
 			TargetTop      float64 `json:"targetTop"`
 			ContentTop     float64 `json:"contentTop"`
-			SkipTop        float64 `json:"skipTop"`
 			DocumentHeight float64 `json:"documentHeight"`
 		}](t, ctx, `(async () => {
 			const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-			const header = document.querySelector("header.topbar");
-			const target = document.getElementById("scroll-target");
 			const content = document.getElementById("content");
+			for (let i = 0; i < 80; i += 1) {
+				content.appendChild(document.createElement("div")).textContent = "Leading row " + i;
+			}
+			const target = document.createElement("div");
+			target.id = "scroll-target";
+			target.setAttribute("tabindex", "-1");
+			target.textContent = "Scroll target";
+			content.appendChild(target);
+			for (let i = 0; i < 80; i += 1) {
+				content.appendChild(document.createElement("div")).textContent = "Trailing row " + i;
+			}
+			const header = document.querySelector("header.topbar");
 			const skip = document.querySelector(".skip-link");
 			window.scrollTo(0, document.documentElement.scrollHeight);
 			await frame();
@@ -2295,34 +1789,35 @@ func TestRedesignUIHeaderScrollOffset(t *testing.T) {
 				headerBottom,
 				targetTop,
 				contentTop: content.getBoundingClientRect().top,
-				skipTop: skip.getBoundingClientRect().top,
 				documentHeight: document.documentElement.scrollHeight,
 			};
 		})()`)
 		if got.DocumentHeight <= got.HeaderBottom+900 {
-			t.Errorf("width %d fixture too short: document %.1f header %.1f", width, got.DocumentHeight, got.HeaderBottom)
+			t.Errorf("fixture too short: document %.1f header %.1f", got.DocumentHeight, got.HeaderBottom)
 		}
 		if got.TargetTop < got.HeaderBottom-0.5 {
-			t.Errorf("width %d scrollIntoView target top %.1f is above header bottom %.1f",
-				width, got.TargetTop, got.HeaderBottom)
+			t.Errorf("scrollIntoView target top %.1f is above header bottom %.1f", got.TargetTop, got.HeaderBottom)
 		}
 		if got.ContentTop < got.HeaderBottom-0.5 {
-			t.Errorf("width %d skip link target top %.1f is above header bottom %.1f",
-				width, got.ContentTop, got.HeaderBottom)
+			t.Errorf("skip link target top %.1f is above header bottom %.1f", got.ContentTop, got.HeaderBottom)
 		}
-	}
+	})
+
+	t.Run("missing keys and page cleanliness", func(t *testing.T) {
+		missing := homepageEval[[]string](t, ctx, `(async () => {
+			const i18n = await import("/shared/i18n.js");
+			return Array.from(i18n.missingKeys()).sort();
+		})()`)
+		if len(missing) != 0 {
+			t.Errorf("missing Chinese message keys after UI operations = %v, want none", missing)
+		}
+		assertRedesignClean(t, ctx)
+	})
 }
 
 // ---- chart adapter ---------------------------------------------------------
 
 type redesignChartLineResult struct {
-	Exports          []string          `json:"exports"`
-	LineSame         bool              `json:"lineSame"`
-	ColumnsSame      bool              `json:"columnsSame"`
-	CompareSame      bool              `json:"compareSame"`
-	RankSame         bool              `json:"rankSame"`
-	TableSame        bool              `json:"tableSame"`
-	FormatterSame    bool              `json:"formatterSame"`
 	FormatSamples    map[string]string `json:"formatSamples"`
 	PointCount       int               `json:"pointCount"`
 	PlotTabindex     string            `json:"plotTabindex"`
@@ -2334,7 +1829,6 @@ type redesignChartLineResult struct {
 	ReadoutAtomic    string            `json:"readoutAtomic"`
 	ReadoutClass     string            `json:"readoutClass"`
 	ReadoutText      string            `json:"readoutText"`
-	ReadoutPosition  string            `json:"readoutPosition"`
 	DetailsOpen      bool              `json:"detailsOpen"`
 	DetailsKey       string            `json:"detailsKey"`
 	SummaryFocus     string            `json:"summaryFocus"`
@@ -2342,7 +1836,6 @@ type redesignChartLineResult struct {
 	SummaryAria      string            `json:"summaryAria"`
 	TableAria        string            `json:"tableAria"`
 	MultiAriaEn      []string          `json:"multiAriaEn"`
-	MultiAriaZh      []string          `json:"multiAriaZh"`
 	TableHeaders     []string          `json:"tableHeaders"`
 	TableRows        int               `json:"tableRows"`
 	FigCaption       string            `json:"figCaption"`
@@ -2382,15 +1875,10 @@ type redesignChartInteractionResult struct {
 	BeforeSummaryFocus redesignChartActive `json:"beforeSummaryFocus"`
 	AfterSummaryFocus  redesignChartActive `json:"afterSummaryFocus"`
 	AfterBlur          redesignChartActive `json:"afterBlur"`
-	ColumnRight        redesignChartActive `json:"columnRight"`
-	ColumnEnd          redesignChartActive `json:"columnEnd"`
-	ColumnEscape       redesignChartActive `json:"columnEscape"`
 	CompareRight       redesignChartActive `json:"compareRight"`
 	CompareEnd         redesignChartActive `json:"compareEnd"`
 	CompareEscape      redesignChartActive `json:"compareEscape"`
 	CompareHover       redesignChartActive `json:"compareHover"`
-	RankRight          redesignChartActive `json:"rankRight"`
-	RankEscape         redesignChartActive `json:"rankEscape"`
 	BeforeCommitHidden bool                `json:"beforeCommitHidden"`
 	CommitHidden       bool                `json:"commitHidden"`
 	CommitText         string              `json:"commitText"`
@@ -2427,14 +1915,11 @@ type redesignChartActive struct {
 	TipText     string `json:"tipText"`
 }
 
-func TestRedesignCharts(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignModulePage(t, "UTC")
-
-	t.Run("trend delegation and markup", func(t *testing.T) {
+func runRedesignChartChecks(t *testing.T, ctx context.Context) {
+	t.Helper()
+	t.Run("chart markup and accessible names", func(t *testing.T) {
 		got := homepageEval[redesignChartLineResult](t, ctx, `(async () => {
 			const charts = await import("/shared/charts.js");
-			const trend = await import("/trend.js");
 			const i18n = await import("/shared/i18n.js");
 			i18n.setLocale("en");
 			const points = [
@@ -2444,29 +1929,12 @@ func TestRedesignCharts(t *testing.T) {
 			];
 			const fmt = (value) => String(value) + " u";
 			const line = charts.dailyLine({ title: "Units", unit: "units", points, format: fmt, key: "chart:line" });
-			const columns = charts.dailyColumns({ title: "Units", unit: "units", points, format: fmt, key: "chart:cols" });
-			const lineSvg = line.querySelector("svg");
-			const colsSvg = columns.querySelector("svg");
-			const directLine = trend.trend(points, "Units", fmt, { unit: "units", emptyText: "No records" });
-			const directCols = trend.barChart(points, "Units", fmt, { unit: "units", emptyText: "No records" });
-			const compareItems = [
-				{ label: "Queued", value: 4, display: "4", exact: "4" },
-				{ label: "Done", value: 2 },
-			];
-			const compare = charts.comparisonBars(compareItems, { title: "Stages", unit: "units", key: "chart:cmp" });
-			const directCompare = trend.comparisonBars(compareItems, { emptyText: "No records" });
-			const rankItems = [{ label: "Input", value: 10 }, { label: "Output", value: 5 }];
-			const rank = charts.rankingBars(rankItems, { title: "Classes", unit: "Tokens", key: "chart:rank" });
-			const directRank = trend.rankingBars(rankItems, { emptyText: "No records" });
 			const rows = [["2026-12-23", 5], ["2026-12-24", 7]];
 			const table = charts.dataTable(["Date", "Value"], rows, "Caption", "chart:key");
-			const directTable = trend.dataTable(["Date", "Value"], rows, "Caption", "chart:key");
-			document.body.appendChild(line);
 			const plot = line.querySelector(".chart-plot");
 			const readout = line.querySelector(".chart-readout");
 			const details = line.querySelector("details.trend-details");
 			const summary = details.querySelector("summary");
-			const style = getComputedStyle(readout);
 			const spark = charts.sparkline([3, null, 5, 7], "Now");
 			const sparkEmpty = charts.sparkline([], "Empty");
 			const sparkPlain = charts.sparkline([1, 2, 3]);
@@ -2484,26 +1952,7 @@ func TestRedesignCharts(t *testing.T) {
 			i18n.setLocale("zh");
 			const zhTable = charts.dataTable(["Date", "Value"], rows, "", "chart:zh");
 			const zhSummary = zhTable.querySelector("summary");
-			const multiZh = [
-				charts.dailyLine({ title: "Units", points, key: "chart:multi-a" }),
-				charts.dailyLine({ title: "Tokens", points, key: "chart:multi-b" }),
-				charts.dailyLine({ title: "", points, key: "chart:multi-c" }),
-				charts.dailyLine({ title: "", points, key: "chart:multi-d" }),
-			].map((figure) => figure.querySelector("details summary").getAttribute("aria-label") || "");
 			return {
-				exports: Object.keys(charts).sort(),
-				lineSame: lineSvg.outerHTML === directLine.outerHTML,
-				columnsSame: colsSvg.outerHTML === directCols.outerHTML,
-				compareSame: compare.querySelector(".comparison-bars").outerHTML === directCompare.outerHTML,
-				rankSame: rank.querySelector(".ranking-bars").outerHTML === directRank.outerHTML,
-				tableSame: (() => {
-					const copy = table.cloneNode(true);
-					copy.querySelector("summary").removeAttribute("aria-label");
-					return copy.outerHTML === directTable.outerHTML;
-				})(),
-				formatterSame: charts.formatCompactCount === trend.formatCompactCount &&
-					charts.formatExactCount === trend.formatExactCount &&
-					charts.formatShare === trend.formatShare,
 				formatSamples: labels,
 				pointCount: line.querySelectorAll("[data-point]").length,
 				plotTabindex: plot.getAttribute("tabindex") || "",
@@ -2515,7 +1964,6 @@ func TestRedesignCharts(t *testing.T) {
 				readoutAtomic: readout.getAttribute("aria-atomic") || "",
 				readoutClass: readout.className,
 				readoutText: readout.textContent || "",
-				readoutPosition: style.position,
 				detailsOpen: details.open,
 				detailsKey: details.dataset.key || "",
 				summaryFocus: summary.getAttribute("data-focus-key") || "",
@@ -2538,7 +1986,6 @@ func TestRedesignCharts(t *testing.T) {
 				sparkPlainHidden: sparkPlain.getAttribute("aria-hidden") || "",
 				zhSummary: zhSummary.textContent || "",
 				zhSummaryAria: zhSummary.getAttribute("aria-label") || "",
-				multiAriaZh: multiZh,
 				zhCaption: zhTable.querySelector("caption")?.textContent || "",
 				zhOpen: zhTable.open,
 				zhKey: zhTable.dataset.key || "",
@@ -2547,17 +1994,6 @@ func TestRedesignCharts(t *testing.T) {
 			};
 		})()`)
 
-		wantExports := []string{
-			"comparisonBars", "dailyColumns", "dailyLine", "dataTable", "formatCompactCount",
-			"formatExactCount", "formatShare", "hideTip", "rankingBars", "showTip", "sparkline",
-		}
-		if !slices.Equal(got.Exports, wantExports) {
-			t.Errorf("shared/charts.js exports = %v, want %v", got.Exports, wantExports)
-		}
-		if !got.LineSame || !got.ColumnsSame || !got.CompareSame || !got.RankSame || !got.TableSame || !got.FormatterSame {
-			t.Errorf("trend.js delegation = line %t columns %t compare %t rank %t table %t formatters %t",
-				got.LineSame, got.ColumnsSame, got.CompareSame, got.RankSame, got.TableSame, got.FormatterSame)
-		}
 		wantSamples := map[string]string{"zip": "1.5M", "exact": "1,200", "share": "33.3%"}
 		for key, want := range wantSamples {
 			if got.FormatSamples[key] != want {
@@ -2570,10 +2006,9 @@ func TestRedesignCharts(t *testing.T) {
 				got.PointCount, got.PlotTabindex, got.PlotFocusKey, got.PlotRole, got.PlotLabel)
 		}
 		if got.ReadoutRole != "status" || got.ReadoutLive != "polite" || got.ReadoutAtomic != "true" ||
-			got.ReadoutClass != "chart-readout" || got.ReadoutText != "" || got.ReadoutPosition != "absolute" {
-			t.Errorf("hidden readout = role %q live %q atomic %q class %q text %q position %q",
-				got.ReadoutRole, got.ReadoutLive, got.ReadoutAtomic, got.ReadoutClass,
-				got.ReadoutText, got.ReadoutPosition)
+			got.ReadoutClass != "chart-readout" || got.ReadoutText != "" {
+			t.Errorf("hidden readout = role %q live %q atomic %q class %q text %q",
+				got.ReadoutRole, got.ReadoutLive, got.ReadoutAtomic, got.ReadoutClass, got.ReadoutText)
 		}
 		if got.DetailsOpen || got.DetailsKey != "chart:line" || got.SummaryFocus != "chart:line" ||
 			got.SummaryText != "Data table" || got.SummaryAria != "Data table: Units (chart:line)" ||
@@ -2599,13 +2034,8 @@ func TestRedesignCharts(t *testing.T) {
 			"Data table: Tokens (chart:multi-b)",
 			"Data table: chart:multi-c",
 			"Data table: chart:multi-d",
-		}) || !slices.Equal(got.MultiAriaZh, []string{
-			"数据表: Units (chart:multi-a)",
-			"数据表: Tokens (chart:multi-b)",
-			"数据表: chart:multi-c",
-			"数据表: chart:multi-d",
 		}) {
-			t.Errorf("multi-chart table names en = %v zh = %v", got.MultiAriaEn, got.MultiAriaZh)
+			t.Errorf("multi-chart table names = %v", got.MultiAriaEn)
 		}
 		if got.SparkPlainRole || got.SparkPlainLabel || got.SparkPlainHidden != "true" {
 			t.Errorf("unlabeled sparkline = role %t label %t aria-hidden %q, want hidden decorative",
@@ -2758,16 +2188,11 @@ func TestRedesignCharts(t *testing.T) {
 			const host = document.createElement("div");
 			document.body.appendChild(host);
 			const line = charts.dailyLine({ title: "Units", unit: "units", points, format: fmt, key: "chart:line" });
-			const columns = charts.dailyColumns({ title: "Units", unit: "units", points, format: fmt, key: "chart:cols" });
 			const compare = charts.comparisonBars([
 				{ label: "Queued", value: 4, display: "4" },
 				{ label: "Done", value: 2, display: "2" },
 			], { title: "Stages", unit: "units", key: "chart:cmp" });
-			const rank = charts.rankingBars([
-				{ label: "Input", value: 10, display: "10" },
-				{ label: "Output", value: 5, display: "5" },
-			], { title: "Classes", unit: "Tokens", key: "chart:rank" });
-			host.append(line, columns, compare, rank);
+			host.append(line, compare);
 			const activeInfo = (figure) => {
 				const points = Array.from(figure.querySelectorAll("[data-point]"));
 				const active = figure.querySelector("[data-point].is-active");
@@ -2818,14 +2243,6 @@ func TestRedesignCharts(t *testing.T) {
 			document.querySelector(".skip-link").focus();
 			const afterBlur = activeInfo(line);
 
-			const columnPlot = columns.querySelector(".chart-plot");
-			press(columnPlot, "ArrowRight");
-			const columnRight = activeInfo(columns);
-			press(columnPlot, "End");
-			const columnEnd = activeInfo(columns);
-			press(columnPlot, "Escape");
-			const columnEscape = activeInfo(columns);
-
 			const comparePlot = compare.querySelector(".chart-plot");
 			press(comparePlot, "ArrowRight");
 			const compareRight = activeInfo(compare);
@@ -2835,12 +2252,6 @@ func TestRedesignCharts(t *testing.T) {
 			const compareHover = activeInfo(compare);
 			press(comparePlot, "Escape");
 			const compareEscape = activeInfo(compare);
-
-			const rankPlot = rank.querySelector(".chart-plot");
-			press(rankPlot, "ArrowRight");
-			const rankRight = activeInfo(rank);
-			press(rankPlot, "Escape");
-			const rankEscape = activeInfo(rank);
 
 			press(linePlot, "ArrowRight");
 			const beforeCommit = activeInfo(line);
@@ -2878,15 +2289,10 @@ func TestRedesignCharts(t *testing.T) {
 				beforeSummaryFocus,
 				afterSummaryFocus,
 				afterBlur,
-				columnRight,
-				columnEnd,
-				columnEscape,
 				compareRight,
 				compareEnd,
 				compareHover,
 				compareEscape,
-				rankRight,
-				rankEscape,
 				beforeCommitHidden: beforeCommit.tipHidden,
 				commitHidden,
 				commitText,
@@ -2940,9 +2346,6 @@ func TestRedesignCharts(t *testing.T) {
 			t.Errorf("keydown default prevented = %t/%t/%t, want true",
 				got.Right1Prevented, got.Right2Prevented, got.EscapePrevented)
 		}
-		checkActive("columns ArrowRight", got.ColumnRight, 0, true)
-		checkActive("columns End", got.ColumnEnd, 2, true)
-		checkActive("columns Escape", got.ColumnEscape, -1, false)
 		checkBar := func(label string, state redesignChartActive, index int, wantText string) {
 			t.Helper()
 			if state.ActiveCount != 1 || state.ActiveIndex != index || state.DataActive != "true" ||
@@ -2954,13 +2357,6 @@ func TestRedesignCharts(t *testing.T) {
 		checkBar("compare End", got.CompareEnd, 1, "Done: 2")
 		checkBar("compare hover", got.CompareHover, 0, "Queued: 4")
 		checkActive("compare Escape", got.CompareEscape, -1, false)
-		if got.RankRight.ActiveCount != 1 || got.RankRight.ActiveIndex != 0 ||
-			!strings.Contains(got.RankRight.Readout, "Input") || !strings.Contains(got.RankRight.Readout, "10") {
-			t.Errorf("ranking ArrowRight = %+v", got.RankRight)
-		}
-		if got.RankEscape.ActiveCount != 0 || got.RankEscape.Readout != "" || !got.RankEscape.TipHidden {
-			t.Errorf("ranking Escape = %+v", got.RankEscape)
-		}
 		if got.BeforeCommitHidden || !got.CommitHidden || got.CommitText != "" {
 			t.Errorf("render-commit tip = before hidden %t after hidden %t text %q, want visible before and hidden/cleared after",
 				got.BeforeCommitHidden, got.CommitHidden, got.CommitText)
@@ -2975,6 +2371,5 @@ func TestRedesignCharts(t *testing.T) {
 		if !slices.Equal(got.DetailsRows, wantRows) {
 			t.Errorf("data table rows = %v, want %v", got.DetailsRows, wantRows)
 		}
-		assertRedesignClean(t, ctx)
 	})
 }

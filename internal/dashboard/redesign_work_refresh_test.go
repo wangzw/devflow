@@ -62,7 +62,9 @@ const redesignWorkControllerHelpers = `
 
 // TestRedesignWorkRefresh checks that content revealed after a refresh shows current data and that refresh rounds update times and the header.
 func TestRedesignWorkRefresh(t *testing.T) {
+	t.Parallel()
 	t.Run("rows revealed by a pager show current data", func(t *testing.T) {
+		t.Parallel()
 		evaluateRedesignWorkLayout(t, `
   i18n.setLocale("en");
   const app = "example/app";
@@ -101,6 +103,7 @@ func TestRedesignWorkRefresh(t *testing.T) {
 	})
 
 	t.Run("collapsed cards and plan groups open with current data", func(t *testing.T) {
+		t.Parallel()
 		evaluateRedesignWorkLayout(t, `
   i18n.setLocale("en");
   const app = "example/app";
@@ -151,6 +154,7 @@ func TestRedesignWorkRefresh(t *testing.T) {
 	})
 
 	t.Run("plan default stays on the task first shown", func(t *testing.T) {
+		t.Parallel()
 		evaluateRedesignWorkLayout(t, `
   i18n.setLocale("en");
   const app = "example/app";
@@ -185,6 +189,7 @@ func TestRedesignWorkRefresh(t *testing.T) {
 	})
 
 	t.Run("relative times move on the refresh timer", func(t *testing.T) {
+		t.Parallel()
 		evaluateRedesignWorkLayout(t, redesignWorkControllerHelpers+`
   i18n.setLocale("en");
   const app = "example/app";
@@ -221,6 +226,7 @@ func TestRedesignWorkRefresh(t *testing.T) {
 	})
 
 	t.Run("observe round while Work is shown refreshes the header badge", func(t *testing.T) {
+		t.Parallel()
 		evaluateRedesignWorkLayout(t, redesignWorkControllerHelpers+`
   i18n.setLocale("en");
   const app = "example/app";

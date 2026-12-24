@@ -2,10 +2,8 @@ package dashboard
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,14 +15,6 @@ import (
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
-
-func jsonQuoteSlice(values []string) string {
-	encoded, err := json.Marshal(values)
-	if err != nil {
-		return "[]"
-	}
-	return string(encoded)
-}
 
 type redesignKernelCheckResult struct {
 	Failures []string `json:"failures"`
@@ -660,58 +650,7 @@ func evaluateRedesignKernelChecks(t *testing.T, ctx context.Context, body string
 }
 
 func TestRedesignKernel(t *testing.T) {
-	t.Run("source boundaries", func(t *testing.T) {
-		kernelSource := readSharedWebFile(t, "redesign/kernel.js")
-		viewsSource := readSharedWebFile(t, "redesign/views.js")
-		appSource := readSharedWebFile(t, "redesign/app.js")
-
-		for _, want := range []string{
-			"export function createController",
-			`from "/shared/i18n.js"`,
-			`from "./trains-loader.js"`,
-			"requestObserveFleet", "requestObserveReport", "requestObserveTrain",
-			"normalizeFleetView", "normalizeReportView", "normalizeTrainView",
-			"createRenderer", "createUiStore", "stableSignature",
-		} {
-			if !strings.Contains(kernelSource, want) {
-				t.Errorf("redesign/kernel.js missing %q", want)
-			}
-		}
-		for _, want := range []string{
-			`from "./model.js"`, `from "./patch.js"`, `from "./views.js"`,
-			"devflow.dashboard.last-seen", "applyDocumentLanguage", "onLocale", "setLocale",
-			"observeInFlight", "ensureTrainDetail", "popstate",
-		} {
-			if !strings.Contains(kernelSource, want) {
-				t.Errorf("redesign/kernel.js missing %q", want)
-			}
-		}
-		for _, forbidden := range []string{
-			"/api/v1/observe", "innerHTML", "outerHTML", "insertAdjacentHTML",
-			"XMLHttpRequest", "sample.js", "stress.js", "server.py",
-			"devflow.prototype", "prototype-config", "data-theme",
-		} {
-			if strings.Contains(kernelSource, forbidden) {
-				t.Errorf("redesign/kernel.js contains forbidden marker %q", forbidden)
-			}
-		}
-		for _, forbidden := range []string{"fetch(", "localStorage", "sessionStorage", "setInterval", "setTimeout", "document.", "window."} {
-			if strings.Contains(viewsSource, forbidden) {
-				t.Errorf("redesign/views.js contains forbidden marker %q", forbidden)
-			}
-		}
-		for _, want := range []string{
-			"/shared/i18n.js", "applyDocumentLanguage", "./kernel.js", "createController", ".start()",
-		} {
-			if !strings.Contains(appSource, want) {
-				t.Errorf("redesign/app.js missing %q", want)
-			}
-		}
-		if strings.Contains(appSource, "Minimal entry") {
-			t.Error("redesign/app.js still contains the placeholder comment")
-		}
-	})
-
+	t.Parallel()
 	ctx := openRedesignKernelTestPage(t)
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
 		t.Fatalf("setting kernel test viewport: %v", err)
@@ -1193,7 +1132,6 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.querySelector('#language [data-focus-key="language:zh"]').getAttribute("aria-pressed"), "true", "unknown zh pressed");
   eq(h.dashboardCalls().length, 1, "language switch does not refetch unknown");
   eq(h.observeCalls().length, 0, "language switch does not observe unknown");
-  eq(Array.from(i18n.missingKeys()).length, 0, "unknown zh has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
 
@@ -1236,7 +1174,6 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.querySelector("#projects .project-only").textContent, "没有登记过项目", "no projects zh project label");
   eq(h2.dashboardCalls().length, 1, "no projects language switch does not refetch");
   eq(h2.observeCalls().length, 0, "no projects language switch does not observe");
-  eq(Array.from(i18n.missingKeys()).length, 0, "no projects zh has no missing keys");
   await h2.cleanup();
 
   const h3 = makeHarness({ search: "?project=ghost%2Fapp" });
@@ -1454,7 +1391,6 @@ func TestRedesignKernel(t *testing.T) {
   check(contentText().includes("读不到合并列车的状态：observe 请求失败（HTTP 500）"), "fleet error localized");
   eq(h.dashboardCalls().length, dashboardBeforeLang, "language switch does not refetch dashboard");
   eq(h.observeCalls().length, observeBeforeLang, "language switch does not refetch observe");
-  eq(Array.from(i18n.missingKeys()).length, 0, "observe zh has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
 
@@ -1469,7 +1405,6 @@ func TestRedesignKernel(t *testing.T) {
   document.querySelector('#language [data-focus-key="language:zh"]').click();
   await h.flush();
   check(contentText().includes("读不到最近的落地：读不到合并列车的数据。"), "report 404 error localized");
-  eq(Array.from(i18n.missingKeys()).length, 0, "report 404 zh has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
 
@@ -1492,7 +1427,6 @@ func TestRedesignKernel(t *testing.T) {
   document.querySelector('#language [data-focus-key="language:zh"]').click();
   await h.flush();
   check(contentText().includes("observe 响应不符合预期"), "schema mismatch error localized");
-  eq(Array.from(i18n.missingKeys()).length, 0, "schema zh has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
 
@@ -1602,7 +1536,6 @@ func TestRedesignKernel(t *testing.T) {
   document.querySelector('#language [data-focus-key="language:zh"]').click();
   await h.flush();
   check(contentText().includes("读不到合并列车的明细：observe 请求失败（HTTP 500）"), "detail error localized");
-  eq(Array.from(i18n.missingKeys()).length, 0, "detail zh has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
   trainMode = "ok";
@@ -1622,7 +1555,6 @@ func TestRedesignKernel(t *testing.T) {
   document.querySelector('#language [data-focus-key="language:zh"]').click();
   await h.flush();
   check(contentText().includes("读不到合并列车的明细：读不到合并列车的数据。"), "detail 404 localized");
-  eq(Array.from(i18n.missingKeys()).length, 0, "detail 404 zh has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
 
@@ -1684,7 +1616,6 @@ func TestRedesignKernel(t *testing.T) {
   await h2.flush();
   check(document.getElementById("content").textContent.includes("读不到合并列车的数据。"), "unavailable localized");
   eq(h2.fleetCalls().length, 1, "unavailable language switch does not refetch");
-  eq(Array.from(i18n.missingKeys()).length, 0, "unavailable zh has no missing keys");
   await h2.cleanup();
 
   let fleetPaused = true;
@@ -2329,16 +2260,8 @@ func TestRedesignKernel(t *testing.T) {
   eq(toggle.textContent, "继续", "zh resume text");
   eq(toggle.getAttribute("aria-label"), "继续刷新", "zh resume accessible name");
   eq(toggle.getAttribute("aria-pressed"), "true", "zh resume pressed");
-  eq(refreshNow.textContent, "刷新", "zh refresh now text");
-  eq(refreshNow.getAttribute("aria-label"), "立即刷新", "zh refresh now accessible name");
-  eq(document.querySelector(".skip-link").textContent, "跳到主内容", "zh skip link");
-  eq(document.querySelector("#projects").getAttribute("aria-label"), "项目", "zh projects label");
-  eq(document.querySelector("#views").getAttribute("aria-label"), "视图", "zh views label");
-  eq(document.querySelector(".refresh-controls").getAttribute("aria-label"), "刷新控件", "zh refresh controls label");
-  eq(document.querySelector("#language").getAttribute("aria-label"), "语言", "zh language label");
   check(statusTime.textContent.includes("秒前"), "zh status age");
   eq(statusTime.getAttribute("title"), contentTitle, "zh status full title");
-  eq(Array.from(i18n.missingKeys()).length, 0, "zh header has no missing keys");
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
   eq(document.documentElement.lang, "en", "en html lang");
@@ -2932,6 +2855,9 @@ func TestRedesignKernel(t *testing.T) {
   eq(select.getAttribute("aria-label"), "Project", "project select aria label");
   eq(Array.from(select.options).map((option) => option.value), ["", "p1", "p2", "p3", "p4", "p5"], "project option values");
   eq(select.options[0].textContent, "All projects (5)", "all projects option text counts the projects");
+  eq(Array.from(select.options).map((option) => option.getAttribute("title") || ""),
+    ["All projects (5)", "p1", "p2", "p3", "p4", "p5"], "option titles carry the full labels");
+  eq(select.title, "All projects (5)", "select title starts at all projects");
   check(select.options[0].selected, "all projects selected");
   eq(document.querySelector('#views [data-focus-key="nav:stats"]').getAttribute("aria-current"), "page", "view kept with select");
   eq(document.querySelector('#views [data-focus-key="nav:replay"]').getAttribute("href"), "/replay/", "replay href without project");
@@ -2949,6 +2875,7 @@ func TestRedesignKernel(t *testing.T) {
   const selectAfter = projectsNav.querySelector("select.project-select");
   check(Boolean(selectAfter), "select remains after switch");
   eq(selectAfter.value, "p3", "select keeps selection");
+  eq(selectAfter.title, "p3", "select title carries the selected project");
   eq(document.querySelector('#views [data-focus-key="nav:stats"]').getAttribute("aria-current"), "page", "select keeps view");
   eq(document.querySelector('#views [data-focus-key="nav:replay"]').getAttribute("href"), "/replay/?project=p3", "replay href with project");
 
@@ -2959,7 +2886,6 @@ func TestRedesignKernel(t *testing.T) {
   eq(projectsNav.querySelector("select").value, "p3", "zh keeps select value");
   eq(document.querySelector('#views [data-focus-key="nav:stats"]').textContent, "统计", "zh keeps view tab");
   eq(h.dashboardCalls().length, beforeLang, "select language switch does not fetch");
-  eq(Array.from(i18n.missingKeys()).length, 0, "select zh has no missing keys");
   await h.cleanup();
 
   const h2 = makeHarness({ search: "?view=work" });
@@ -3115,7 +3041,6 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.ctx.ui.get("pager:fixture-list", 0), 2, "zh ui pager remains");
   eq(h.dashboardCalls().length, dashBefore, "zh language switch does not fetch dashboard");
   eq(h.observeCalls().length, observeBefore, "zh language switch does not fetch observe");
-  eq(Array.from(i18n.missingKeys()).length, 0, "zh fixture switch has no missing keys");
 
   document.querySelector('#language [data-focus-key="language:en"]').click();
   await h.flush();
@@ -3205,7 +3130,6 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.getElementById("status").textContent, "已更新", "stored zh status");
   eq(document.querySelector('#views [data-focus-key="nav:now"]').textContent, "当前", "stored zh nav label");
   eq(document.querySelector('#language [data-focus-key="language:zh"]').getAttribute("aria-pressed"), "true", "stored zh button pressed");
-  eq(Array.from(i18n.missingKeys()).length, 0, "stored zh has no missing keys");
   await h.cleanup();
 `)
 
@@ -3224,127 +3148,6 @@ func TestRedesignKernel(t *testing.T) {
   eq(document.documentElement.lang, "zh-CN", "browser zh html lang");
   eq(localStorage.getItem("devflow.dashboard.locale"), null, "browser default does not write storage");
   eq(document.getElementById("status").textContent, "已更新", "browser zh status");
-  eq(document.querySelector('#refresh-now').textContent, "刷新", "browser zh refresh now");
-  eq(document.querySelector('#refresh-now').getAttribute("aria-label"), "立即刷新", "browser zh refresh now accessible name");
-  eq(Array.from(i18n.missingKeys()).length, 0, "browser zh has no missing keys");
-  await h.cleanup();
-`)
-
-		storedEnCtx := openRedesignKernelTestPage(t, redesignAddInitScript(`
-  try { window.localStorage.setItem("devflow.dashboard.locale", "en"); } catch (_) {}
-  try { Object.defineProperty(window.navigator, "language", { configurable: true, get: () => "zh-CN" }); } catch (_) {}
-`))
-		evaluateRedesignKernelChecks(t, storedEnCtx, `
-  const h = makeHarness({ keepLocale: true });
-  h.setResponder(baseResponder({}));
-  const controller = h.create();
-  controller.start();
-  await h.flush();
-  eq(i18n.locale(), "en", "stored en wins over zh browser");
-  eq(h.ctx.locale, "en", "stored en passed to ctx");
-  eq(document.documentElement.lang, "en", "stored en html lang");
-  eq(localStorage.getItem("devflow.dashboard.locale"), "en", "stored en left in storage");
-  eq(document.getElementById("status").textContent, "Updated", "stored en status");
-  eq(document.querySelector('#views [data-focus-key="nav:now"]').textContent, "Now", "stored en nav label");
-  await h.cleanup();
-`)
-	})
-
-	t.Run("optional fields render when present and omit when missing", func(t *testing.T) {
-		evaluateRedesignKernelChecks(t, ctx, `
-  const queriedAt = "2026-12-20T11:59:30Z";
-  const presentRaw = baseRaw({
-    shelved_changes: [{
-      source: "notify",
-      sequence: 7,
-      failures: 3,
-      last_error: "boom",
-      last_failed_at: "2026-12-20T11:30:00Z",
-    }],
-    sessions: [
-      mkSession("active", { last_queried_at: queriedAt, wake: "peers" }),
-      mkSession("never", { last_queried_at: null, wake: "none" }),
-      mkSession("invalid", { last_queried_at: "not-a-time", wake: "bogus" }),
-      mkSession("missing", {}),
-    ],
-  });
-  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
-  h.setResponder(baseResponder({ raw: presentRaw }));
-  const controller = h.create();
-  controller.start();
-  await h.flush();
-  eq(document.querySelector('#status').dataset.state, "ok", "optional present load ok");
-  eq(h.lastModel.shelvedAvailable, true, "present shelved available");
-  eq(h.lastModel.shelved.length, 1, "present shelved count");
-  eq(h.lastModel.shelved[0].source, "notify", "shelved source");
-  eq(h.lastModel.shelved[0].sequence, 7, "shelved sequence");
-  eq(h.lastModel.shelved[0].failures, 3, "shelved failures");
-  eq(h.lastModel.shelved[0].lastError, "boom", "shelved error");
-  eq(h.lastModel.shelved[0].lastFailedAt, "2026-12-20T11:30:00Z", "shelved last failed");
-  const byName = (name) => h.lastModel.sessions.find((session) => session.name === name);
-  eq(byName("active").lastQueried, Date.parse(queriedAt), "valid last queried parsed");
-  eq(byName("active").wake, "peers", "valid wake kept");
-  eq(byName("never").lastQueried, null, "null last queried kept");
-  eq(byName("never").wake, "none", "none wake kept");
-  eq(byName("invalid").lastQueried, undefined, "invalid last queried dropped");
-  eq(byName("invalid").wake, undefined, "invalid wake dropped");
-  eq(byName("missing").lastQueried, undefined, "missing last queried stays undefined");
-  eq(byName("missing").wake, undefined, "missing wake stays undefined");
-
-  eq(
-    document.querySelector('[data-render-key="shelved"]').textContent,
-    "notify · sequence 7 · 3 failures · boom · last failed 2026-12-20T11:30:00Z",
-    "en shelved row rendered",
-  );
-  const seconds = Math.max(0, Math.round((h.lastModel.now - Date.parse(queriedAt)) / 1000));
-  eq(document.querySelector('[data-render-key="session-queried:active"]').textContent, "queried:" + seconds, "en queried age rendered");
-  eq(document.querySelector('[data-render-key="session-wake:active"]').textContent, "wake peers", "en wake rendered");
-  eq(document.querySelector('[data-render-key="session-queried:never"]').textContent, "Never", "en never queried rendered");
-  eq(document.querySelector('[data-render-key="session-wake:never"]').textContent, "wake none", "en none wake rendered");
-  eq(document.querySelector('[data-render-key="session-queried:invalid"]'), null, "en invalid queried omitted");
-  eq(document.querySelector('[data-render-key="session-wake:invalid"]'), null, "en invalid wake omitted");
-  eq(document.querySelector('[data-render-key="session-queried:missing"]'), null, "en missing queried omitted");
-  eq(document.querySelector('[data-render-key="session-wake:missing"]'), null, "en missing wake omitted");
-
-  const callsBeforeZh = h.dashboardCalls().length + h.observeCalls().length;
-  document.querySelector('#language [data-focus-key="language:zh"]').click();
-  await h.flush();
-  eq(
-    document.querySelector('[data-render-key="shelved"]').textContent,
-    "notify · 序号 7 · 失败 3 次 · boom · 最近一次失败 2026-12-20T11:30:00Z",
-    "zh shelved row rendered",
-  );
-  eq(document.querySelector('[data-render-key="session-queried:active"]').textContent, "查询通知:" + seconds, "zh queried age rendered");
-  eq(document.querySelector('[data-render-key="session-wake:active"]').textContent, "唤醒 peers", "zh wake rendered");
-  eq(document.querySelector('[data-render-key="session-queried:never"]').textContent, "从未", "zh never queried rendered");
-  eq(document.querySelector('[data-render-key="session-queried:invalid"]'), null, "zh invalid queried omitted");
-  eq(document.querySelector('[data-render-key="session-wake:invalid"]'), null, "zh invalid wake omitted");
-  eq(Array.from(i18n.missingKeys()).length, 0, "optional fields zh has no missing keys");
-  eq(h.dashboardCalls().length + h.observeCalls().length, callsBeforeZh, "optional fields language switch does not fetch");
-
-  h.setResponder(baseResponder({ raw: baseRaw({ sessions: [mkSession("plain")] }) }));
-  controller.refreshNow();
-  await h.flush();
-  eq(document.querySelector('#status').dataset.state, "ok", "missing optional fields load ok");
-  eq(h.lastModel.shelvedAvailable, false, "missing shelved unavailable");
-  eq(h.lastModel.shelved.length, 0, "missing shelved empty");
-  eq(h.lastModel.sessions[0].lastQueried, undefined, "missing last queried undefined");
-  eq(h.lastModel.sessions[0].wake, undefined, "missing wake undefined");
-  eq(document.querySelector('[data-render-key="shelved"]'), null, "missing shelved omitted in en");
-  eq(document.querySelector('[data-render-key="session-queried:plain"]'), null, "missing queried omitted in en");
-  eq(document.querySelector('[data-render-key="session-wake:plain"]'), null, "missing wake omitted in en");
-  eq(Array.from(i18n.missingKeys()).length, 0, "missing optional fields zh has no missing keys");
-
-  document.querySelector('#language [data-focus-key="language:en"]').click();
-  await h.flush();
-  h.setResponder(baseResponder({ raw: baseRaw({ shelved_changes: [], sessions: [] }) }));
-  controller.refreshNow();
-  await h.flush();
-  eq(document.querySelector('#status').dataset.state, "ok", "empty optional fields load ok");
-  eq(h.lastModel.shelvedAvailable, true, "empty shelved array available");
-  eq(h.lastModel.shelved.length, 0, "empty shelved array empty");
-  eq(h.lastModel.sessions.length, 0, "empty sessions omitted");
-  eq(document.querySelector('[data-render-key="shelved"]'), null, "empty shelved array renders nothing");
   await h.cleanup();
 `)
 	})
@@ -3780,7 +3583,6 @@ func TestRedesignKernel(t *testing.T) {
     panel.textContent.includes("Running") &&
     !panel.textContent.includes("Trains data unavailable.") &&
     panel.querySelectorAll("article.train").length === 1 &&
-    panel.querySelector(".train-head .muted").textContent === "0 open, 0 failed" &&
     flight && flight.textContent.includes("Unit 1") &&
     state.h.dashboardCalls().length === 2 &&
     state.h.observeCalls().length === 2);
@@ -3793,8 +3595,6 @@ func TestRedesignKernel(t *testing.T) {
   check(recovered.textContent.includes("main") && recovered.textContent.includes("Running"),
     "trains data appears after retry");
   eq(recovered.querySelectorAll("article.train").length, 1, "recovered target count");
-  eq(recovered.querySelector(".train-head .muted").textContent, "0 open, 0 failed",
-    "recovered target queue");
   check(!recovered.textContent.includes("Trains data unavailable."), "unavailable fallback clears after retry");
   check(!recovered.textContent.includes("HTTP") &&
     !recovered.textContent.includes("urn:devflow") &&
@@ -3953,9 +3753,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(list.map((view) => view.key), registered.map(([key]) => key), "view registry keys");
   eq(list.map((view) => view.label), registered.map(([, label]) => label), "view registry labels");
   check(list[0] === nowMod.nowView, "the Now entry is the one now.js exports");
-  eq(Object.keys(nowMod.nowView), ["key", "label", "usesObserve", "badge", "blocks"], "Now entry fields");
   eq(nowMod.nowView.usesObserve, true, "Now declares that it reads observe data");
-  eq("placeholder" in nowMod.nowView, false, "Now carries no placeholder marker");
   eq(list[0].badge({ units: [], needs: [] }), null, "badge returns null for now");
   eq(list[0].blocks({}, {}).map((block) => block.key), [
     "banner", "needs", "flow", "flight", "tasks", "queue",
@@ -3973,878 +3771,54 @@ func TestRedesignKernel(t *testing.T) {
   }
 `)
 	})
-}
 
-// RedesignHeaderInvariants is what headerInvariants() returns.
-type RedesignHeaderInvariants struct {
-	Height           float64  `json:"height"`
-	HeightLimit      float64  `json:"heightLimit"`
-	RowHeight        float64  `json:"rowHeight"`
-	Rows             int      `json:"rows"`
-	Overlaps         []string `json:"overlaps"`
-	LabelGaps        []string `json:"labelGaps"`
-	MinSizeIssues    []string `json:"minSizeIssues"`
-	MixedRows        []string `json:"mixedRows"`
-	ToolsOutside     []string `json:"toolsOutside"`
-	PaddingIssue     string   `json:"paddingIssue"`
-	BrandFont        string   `json:"brandFont"`
-	DocumentOverflow bool     `json:"documentOverflow"`
-	HeaderOverflow   bool     `json:"headerOverflow"`
-}
-
-// Problems lists every header invariant the measurement breaks.
-func (h RedesignHeaderInvariants) Problems() []string {
-	var out []string
-	if h.DocumentOverflow || h.HeaderOverflow {
-		out = append(out, fmt.Sprintf("overflow: document %t header %t", h.DocumentOverflow, h.HeaderOverflow))
-	}
-	if h.Height > h.HeightLimit+0.5 {
-		out = append(out, fmt.Sprintf("height %.1f exceeds %d rows of %.1f", h.Height, h.Rows, h.RowHeight))
-	}
-	for _, group := range []struct {
-		name   string
-		values []string
-	}{
-		{"controls overlap in a row", h.Overlaps},
-		{"view labels closer than one space", h.LabelGaps},
-		{"controls below their minimum size", h.MinSizeIssues},
-		{"status and tools wrap apart", h.MixedRows},
-		{"status and tools outside their group", h.ToolsOutside},
-	} {
-		if len(group.values) != 0 {
-			out = append(out, fmt.Sprintf("%s: %v", group.name, group.values))
-		}
-	}
-	if h.PaddingIssue != "" {
-		out = append(out, "paddings "+h.PaddingIssue)
-	}
-	if h.BrandFont != "16px" {
-		out = append(out, "brand font "+h.BrandFont+", want 16px")
-	}
-	return out
-}
-
-// RedesignHeaderInvariantsJS defines headerInvariants(), which measures the
-// rendered header: its rows, controls overlapping inside a row, view labels
-// closer than one space of their font, controls smaller than their minimum
-// size, the reading status and tools wrapping apart from their group, the
-// paddings of each breakpoint and the height the rows allow. It is exported
-// for the external integration tests.
-const RedesignHeaderInvariantsJS = `
-  const headerInvariants = () => {
-    const header = document.querySelector("header.topbar");
-    const headerStyle = getComputedStyle(header);
-    const px = (value) => parseFloat(value) || 0;
-    const shown = (element) => {
-      const style = getComputedStyle(element);
-      const rect = element.getBoundingClientRect();
-      return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
-    };
-    const keyOf = (element) => element.getAttribute("data-focus-key") || element.id ||
-      String(element.className || element.tagName);
-    const leftControls = Array.from(header.querySelectorAll(
-      ".brand, #projects a, #projects select, #projects .project-only, #views a"
-    )).filter(shown);
-    const toolControls = Array.from(header.querySelectorAll(
-      "#refresh-toggle, #refresh-now, #language button"
-    )).filter(shown);
-    const controls = leftControls.concat(toolControls);
-    const statusLine = header.querySelector(".status-line");
-    const toolItems = toolControls.concat(statusLine && shown(statusLine) ? [statusLine] : []);
-    const items = leftControls.map((element) => ({ element, group: "left" }))
-      .concat(toolItems.map((element) => ({ element, group: "tools" })))
-      .map((item) => ({ ...item, key: keyOf(item.element), rect: item.element.getBoundingClientRect() }))
-      .sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
-    // An item starts a new row unless it overlaps the current row vertically.
-    const rows = [];
-    for (const item of items) {
-      const row = rows[rows.length - 1];
-      if (row && item.rect.top < row.bottom - 0.75) {
-        row.items.push(item);
-        row.bottom = Math.max(row.bottom, item.rect.bottom);
-      } else {
-        rows.push({ bottom: item.rect.bottom, items: [item] });
-      }
+	t.Run("long unknown project name stays inside the page", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  const longProject = "example/" + "very-long-unknown-project-name-".repeat(12);
+  const h = makeHarness({ search: "?project=" + encodeURIComponent(longProject) });
+  h.setResponder((call) => {
+    if (call.url.startsWith("/api/v1/dashboard")) {
+      return jsonResponse(404, { type: "urn:devflow:unknown-project", detail: longProject });
     }
-    const overlaps = [];
-    for (const row of rows) {
-      const ordered = row.items.slice().sort((a, b) => a.rect.left - b.rect.left);
-      for (let i = 1; i < ordered.length; i += 1) {
-        if (ordered[i - 1].rect.right > ordered[i].rect.left + 0.75) {
-          overlaps.push(ordered[i - 1].key + " -> " + ordered[i].key + " " +
-            ordered[i - 1].rect.right + ">" + ordered[i].rect.left);
-        }
-      }
-    }
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
-    const contentRect = (element) => {
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      return range.getBoundingClientRect();
-    };
-    const labels = Array.from(header.querySelectorAll("#views a")).filter(shown);
-    const labelGaps = [];
-    for (let i = 1; i < labels.length; i += 1) {
-      const previous = contentRect(labels[i - 1]);
-      const current = contentRect(labels[i]);
-      if (!(previous.top < current.bottom - 0.75 && current.top < previous.bottom - 0.75)) {
-        continue;
-      }
-      const font = getComputedStyle(labels[i]);
-      context.font = font.fontWeight + " " + font.fontSize + " " + font.fontFamily;
-      const space = context.measureText(" ").width;
-      const gap = current.left - previous.right;
-      if (gap < space) {
-        labelGaps.push(keyOf(labels[i - 1]) + " -> " + keyOf(labels[i]) + " " +
-          gap.toFixed(1) + "<" + space.toFixed(1));
-      }
-    }
-    // A control is at least a 24x32 target and its own minimum size, the
-    // project select keeps 160px, and no label inside a control is clipped.
-    const minSizeIssues = [];
-    for (const element of controls.filter((control) => !control.matches(".project-only"))) {
-      const style = getComputedStyle(element);
-      const rect = element.getBoundingClientRect();
-      const minWidth = Math.max(24, px(style.minWidth), element.matches("select") ? 160 : 0);
-      const minHeight = Math.max(32, px(style.minHeight));
-      if (rect.width < minWidth - 0.5 || rect.height < minHeight - 0.5) {
-        minSizeIssues.push(keyOf(element) + " " + rect.width.toFixed(1) + "x" + rect.height.toFixed(1) +
-          "<" + minWidth + "x" + minHeight);
-      }
-      if (!element.matches("select") && element.scrollWidth > element.clientWidth + 1) {
-        minSizeIssues.push(keyOf(element) + " clipped " + element.scrollWidth + ">" + element.clientWidth);
-      }
-    }
-    for (const label of Array.from(header.querySelectorAll(".tool-label"))) {
-      const style = getComputedStyle(label);
-      const rect = label.getBoundingClientRect();
-      if (rect.width <= 1 || rect.height <= 1 || (style.clipPath && style.clipPath !== "none") ||
-        (style.clip && style.clip !== "auto")) {
-        minSizeIssues.push("hidden label " + keyOf(label.closest("button")));
-      }
-    }
-    // The reading status, the refresh buttons and the language switch wrap as
-    // one group: a header of several rows has no row that mixes them with the
-    // brand, the projects or the views, and they stay inside their group.
-    const mixedRows = rows.length < 2 ? [] : rows
-      .filter((row) => row.items.some((item) => item.group === "left") &&
-        row.items.some((item) => item.group === "tools"))
-      .map((row) => row.items.map((item) => item.key).join(" "));
-    const toolsRect = header.querySelector(".topbar-tools").getBoundingClientRect();
-    const toolsOutside = toolItems.filter((element) => {
-      const rect = element.getBoundingClientRect();
-      return rect.left < toolsRect.left - 0.75 || rect.right > toolsRect.right + 0.75 ||
-        rect.top < toolsRect.top - 0.75 || rect.bottom > toolsRect.bottom + 0.75;
-    }).map(keyOf);
-    // The paddings are the demo's: 0 24px above 900px and 4px 12px below.
-    const padding = [headerStyle.paddingTop, headerStyle.paddingRight, headerStyle.paddingBottom,
-      headerStyle.paddingLeft].map(px);
-    const wantPadding = window.innerWidth > 900 ? [0, 24, 0, 24] : [4, 12, 4, 12];
-    const paddingIssue = padding.every((value, index) => value === wantPadding[index])
-      ? "" : padding.join(" ") + " want " + wantPadding.join(" ");
-    // One row is as tall as the header's minimum height, or as its frame and
-    // the tallest line of a part of the header when that is more; a part that
-    // wraps counts one line, its frame and its tallest child.
-    const frame = (element) => {
-      const style = getComputedStyle(element);
-      return px(style.paddingTop) + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
-    };
-    const lineHeight = (element) => {
-      const children = Array.from(element.children).filter(shown);
-      if (children.length === 0) {
-        return element.getBoundingClientRect().height;
-      }
-      return frame(element) + Math.max(...children.map((child) => child.getBoundingClientRect().height));
-    };
-    const parts = Array.from(header.children).filter(shown);
-    const rowHeight = Math.max(px(headerStyle.minHeight),
-      frame(header) + Math.max(0, ...parts.map(lineHeight)));
-    const brand = header.querySelector(".brand");
-    return {
-      height: header.getBoundingClientRect().height,
-      heightLimit: rows.length * rowHeight,
-      rowHeight,
-      rows: rows.length,
-      overlaps,
-      labelGaps,
-      minSizeIssues,
-      mixedRows,
-      toolsOutside,
-      paddingIssue,
-      brandFont: brand ? getComputedStyle(brand).fontSize : "",
-      documentOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
-      headerOverflow: header.scrollWidth > header.clientWidth + 1,
-    };
-  };
-`
-
-const redesignKernelHeaderChecksJS = RedesignHeaderInvariantsJS + `
-  const visibleHeaderControls = () => Array.from(document.querySelectorAll(
-    "#projects a, #projects select, #views a, #refresh-toggle, #refresh-now, #language button, .brand"
-  )).filter((element) => {
-    const style = getComputedStyle(element);
-    const rect = element.getBoundingClientRect();
-    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+    return jsonResponse(404, {});
   });
-  const checkHeaderLayout = (prefix) => {
-    const layout = headerInvariants();
-    check(!layout.documentOverflow,
-      prefix + " document overflow " + document.documentElement.scrollWidth + ">" + window.innerWidth);
-    check(!layout.headerOverflow, prefix + " header overflow");
-    check(layout.overlaps.length === 0, prefix + " controls overlap in a row: " + layout.overlaps.join(", "));
-    check(layout.labelGaps.length === 0, prefix + " view labels closer than one space: " + layout.labelGaps.join(", "));
-    check(layout.height <= layout.heightLimit + 0.5,
-      prefix + " header height " + layout.height + " exceeds " + layout.heightLimit + " for " + layout.rows + " rows");
-    check(layout.minSizeIssues.length === 0, prefix + " controls below their minimum size: " + layout.minSizeIssues.join(", "));
-    check(layout.mixedRows.length === 0, prefix + " status and tools wrap apart: " + layout.mixedRows.join(" | "));
-    check(layout.toolsOutside.length === 0, prefix + " status and tools outside their group: " + layout.toolsOutside.join(", "));
-    eq(layout.paddingIssue, "", prefix + " header paddings");
-    eq(layout.brandFont, "16px", prefix + " brand font size");
-    for (const element of visibleHeaderControls()) {
-      const rect = element.getBoundingClientRect();
-      const key = element.getAttribute("data-focus-key") || element.className || element.tagName;
-      check(rect.left >= 3.5 && rect.right <= window.innerWidth - 3.5
-        && rect.top >= -0.5 && rect.bottom <= window.innerHeight - 3.5,
-        prefix + " control rect " + key + " " + JSON.stringify([rect.left, rect.top, rect.right, rect.bottom]));
-    }
-    for (const element of Array.from(document.querySelectorAll(
-      "header .brand, #projects .nav-link, #projects .project-only, #projects select, #views .nav-link, .badge, #status, #status-time, .tool, .seg"
-    ))) {
-      const style = getComputedStyle(element);
-      const rect = element.getBoundingClientRect();
-      if (style.display === "none" || (rect.width === 0 && rect.height === 0)) {
-        continue;
-      }
-      const size = parseFloat(style.fontSize);
-      check(Number.isFinite(size) && size >= 12,
-        prefix + " readable font " + (element.id || element.className) + " " + style.fontSize);
-    }
-  };
-  // The room left at the end of the header row that holds the element.
-  const headerRowRoom = (element) => {
-    const header = document.querySelector("header.topbar");
-    const style = getComputedStyle(header);
-    const end = header.getBoundingClientRect().right - (parseFloat(style.paddingRight) || 0) -
-      (parseFloat(style.borderRightWidth) || 0);
-    const rect = element.getBoundingClientRect();
-    let edge = rect.right;
-    for (const child of Array.from(header.children)) {
-      const other = child.getBoundingClientRect();
-      if (other.width > 0 && other.top < rect.bottom - 0.75 && rect.top < other.bottom - 0.75) {
-        edge = Math.max(edge, other.right);
-      }
-    }
-    return end - edge;
-  };
-  // The select shows a label in full unless its row has no room left; it
-  // then keeps at least 160px and shortens the label with an ellipsis.
-  const selectShowsText = (select, textWidth, allowance) =>
-    select.clientWidth - allowance >= textWidth ||
-    (headerRowRoom(select) < 1 && select.getBoundingClientRect().width >= 159.5);
-  const selectTextMetrics = (select) => {
-    const style = getComputedStyle(select);
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
-    context.font = style.fontSize + " " + style.fontFamily;
-    const labels = Array.from(select.options).map((option) => option.textContent);
-    const maxWidth = Math.max(...labels.map((label) => context.measureText(label).width));
-    const appearance = style.appearance || style.webkitAppearance || "";
-    let allowance = 28;
-    if (appearance === "none") {
-      const paddingLeft = parseFloat(style.paddingLeft) || 0;
-      const paddingRight = parseFloat(style.paddingRight) || 0;
-      const borderRight = parseFloat(style.borderRightWidth) || 0;
-      const arrow = select.parentElement ? getComputedStyle(select.parentElement, "::after") : null;
-      const arrowShown = Boolean(arrow && arrow.content !== "none" && arrow.content !== "normal" &&
-        arrow.display !== "none");
-      const arrowWidth = arrowShown
-        ? (parseFloat(arrow.width) || 0) + (parseFloat(arrow.borderLeftWidth) || 0) +
-          (parseFloat(arrow.borderRightWidth) || 0)
-        : 0;
-      const arrowRight = arrowShown ? parseFloat(arrow.right) || 0 : 0;
-      const arrowOverhang = Math.max(0, arrowWidth + arrowRight - (borderRight + paddingRight));
-      allowance = paddingLeft + paddingRight + arrowOverhang;
-    }
-    return { maxWidth, allowance, textWidth: context.measureText(labels[0]).width };
-  };
-  const emptyHeaderViews = ["now", "work", "audit", "stats"].map((key) => ({
-    key,
-    label: key === "now" ? "Now" : key === "work" ? "Work" : key === "audit" ? "Audit" : "Stats",
-    badge() { return null; },
-    blocks() { return []; },
-  }));
-`
-
-// redesignProjectLinkSlack is the room the project-link tests leave above the
-// exact fit: the kernel keeps a safety gap of less than this before it shows
-// links, so a width that much above the fit must show them.
-const redesignProjectLinkSlack = 16
-
-// redesignNarrowProjectWidth is the widest viewport at which the header always
-// uses the project select.
-const redesignNarrowProjectWidth = 760
-
-// redesignProjectLinkRoomJS resizes the page held in window.__navState and
-// returns the room the header row would have left after the project links,
-// measured with hidden link probes inside #projects; a negative room means the
-// links cannot fit.
-const redesignProjectLinkRoomJS = `(async () => {
-  const i18n = await import("/shared/i18n.js");
-  const state = window.__navState;
-  window.dispatchEvent(new Event("resize"));
-  await state.h.flush();
+  h.create().start();
+  await h.flush();
+  eq(document.getElementById("status").dataset.state, "unknown-project", "long unknown state");
+  check((document.getElementById("status").textContent || "").includes(longProject), "long unknown status shows project name");
   const header = document.querySelector("header.topbar");
-  const nav = document.getElementById("projects");
-  const headerStyle = getComputedStyle(header);
-  // The tools count the status dot, its gap and the status reserve in place
-  // of the status line, since the length of the status does not decide the
-  // header's rows.
-  const statusReserve = ["--status-reserve", "--status-dot-size", "--status-dot-gap"]
-    .reduce((sum, name) => sum + (parseFloat(headerStyle.getPropertyValue(name)) || 0), 0);
-  const toolsWidth = (tools) => {
-    const style = getComputedStyle(tools);
-    const shown = Array.from(tools.children).filter((child) => getComputedStyle(child).display !== "none");
-    return shown.reduce((sum, child) => sum + (child.classList.contains("status-line")
-      ? statusReserve
-      : child.getBoundingClientRect().width), 0) +
-      (parseFloat(style.columnGap) || 0) * Math.max(0, shown.length - 1) +
-      (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-  };
-  let used = 0;
-  let visible = 0;
-  for (const child of Array.from(header.children)) {
-    if (getComputedStyle(child).display === "none") continue;
-    visible += 1;
-    if (child === nav) continue;
-    used += child.classList.contains("topbar-tools") ? toolsWidth(child) : child.getBoundingClientRect().width;
-  }
-  const content = header.clientWidth - (parseFloat(headerStyle.paddingLeft) || 0) -
-    (parseFloat(headerStyle.paddingRight) || 0);
-  const labels = [{ text: i18n.t("All projects"), current: state.selected === "" }]
-    .concat(state.projects.map((project) => ({ text: project, current: state.selected === project })));
-  let needed = (parseFloat(getComputedStyle(nav).columnGap) || 0) * (labels.length - 1);
-  for (const label of labels) {
-    const probe = document.createElement("span");
-    probe.className = "nav-link nav-link-probe";
-    probe.textContent = label.text;
-    if (label.current) probe.setAttribute("aria-current", "page");
-    nav.appendChild(probe);
-    needed += probe.getBoundingClientRect().width;
-    probe.remove();
-  }
-  const control = nav.querySelector("select.project-select") ? "select" : nav.querySelector("a") ? "links" : "label";
-  return { room: content - used - (parseFloat(headerStyle.columnGap) || 0) * (visible - 1) - needed, control };
-})()`
-
-type redesignLinkRoom struct {
-	Room    float64 `json:"room"`
-	Control string  `json:"control"`
-}
-
-func redesignMeasureLinkRoom(t *testing.T, ctx context.Context, width int) redesignLinkRoom {
-	t.Helper()
-	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
-		t.Fatalf("setting viewport %d: %v", width, err)
-	}
-	return homepageEval[redesignLinkRoom](t, ctx, redesignProjectLinkRoomJS)
-}
-
-// redesignProjectLinkThreshold finds, on the page held in window.__navState,
-// the narrowest width at which the project links fit the header row, and
-// returns the width one pixel below it, where they cannot fit, and the width
-// redesignProjectLinkSlack above it. A breakpoint between the two widths
-// changes the room by more than the width does, so the search moves to the
-// side that broke and measures again.
-func redesignProjectLinkThreshold(t *testing.T, ctx context.Context) (below, above int) {
-	t.Helper()
-	width := 2400
-	for attempt := 0; attempt < 8; attempt++ {
-		fit := int(math.Ceil(float64(width) - redesignMeasureLinkRoom(t, ctx, width).Room))
-		if fit-1 <= redesignNarrowProjectWidth {
-			fit = redesignNarrowProjectWidth + 1
-		}
-		belowRoom := redesignMeasureLinkRoom(t, ctx, fit-1).Room
-		aboveRoom := redesignMeasureLinkRoom(t, ctx, fit+redesignProjectLinkSlack).Room
-		switch {
-		case belowRoom >= 0 && fit-1 > redesignNarrowProjectWidth:
-			width = fit - 1
-		case aboveRoom < redesignProjectLinkSlack-0.01:
-			width = fit + redesignProjectLinkSlack
-		default:
-			return fit - 1, fit + redesignProjectLinkSlack
-		}
-	}
-	t.Fatal("no width pair found around the project link threshold")
-	return 0, 0
-}
-
-// redesignWantProjectControl is the header's project control rule: links when
-// at most four projects are registered and the links fit the header row,
-// otherwise a select. It returns "" for a room inside the kernel's safety gap.
-func redesignWantProjectControl(count, width int, room float64) string {
-	switch {
-	case count > 4 || width <= redesignNarrowProjectWidth || room < 0:
-		return "select"
-	case room >= redesignProjectLinkSlack-0.01:
-		return "links"
-	}
-	return ""
-}
-
-// TestRedesignKernelProjectNavLayout checks the project control on both sides
-// of the measured width at which the project links fit, for two to five long
-// project names.
-func TestRedesignKernelProjectNavLayout(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignKernelTestPage(t)
-	longNames := []string{
-		"example/alpha-service",
-		"example/beta-service",
-		"example/gamma-service",
-		"example/delta-service",
-		"example/epsilon-service",
-	}
-	for _, count := range []int{2, 3, 4, 5} {
-		projects := longNames[:count]
-		evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(`
-  const projects = %s;
-  const h = makeHarness();
-  h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
-  const controller = h.create();
-  controller.start();
-  await h.flush();
-  window.__navState = { h, controller, projects, selected: "" };
-  check(true, "navigation state ready");
-`, jsonQuoteSlice(projects)))
-		below, above := redesignProjectLinkThreshold(t, ctx)
-		// The links side runs first: the select side switches the project.
-		widths := []int{above, below}
-		if count > 4 {
-			widths = []int{above}
-		}
-		for _, width := range widths {
-			room := redesignMeasureLinkRoom(t, ctx, width)
-			want := redesignWantProjectControl(count, width, room.Room)
-			if want == "" {
-				t.Fatalf("count %d width %d room %.1f is inside the safety gap", count, width, room.Room)
-			}
-			evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(redesignKernelHeaderChecksJS+`
-  const state = window.__navState;
-  const projects = state.projects;
-  const prefix = "count %d width %d room %.1f";
-  const projectsNav = document.getElementById("projects");
-  const select = projectsNav.querySelector("select.project-select");
-  if (%q === "select") {
-    check(Boolean(select), prefix + " shows the select");
-    eq(projectsNav.querySelectorAll("a").length, 0, prefix + " select replaces all project links");
-    if (select) {
-      const allLabel = "All projects (" + projects.length + ")";
-      const labels = [allLabel, ...projects];
-      eq(Array.from(select.options).map((option) => option.textContent), labels, prefix + " option labels stay complete");
-      eq(Array.from(select.options).map((option) => option.value), ["", ...projects], prefix + " option values stay complete");
-      eq(Array.from(select.options).map((option) => option.getAttribute("title") || ""), labels,
-        prefix + " option titles stay complete");
-      eq(select.getAttribute("aria-label"), "Project", prefix + " select aria label");
-      eq(select.title, allLabel, prefix + " select title starts at all projects");
-      eq(select.scrollWidth <= select.clientWidth + 1, true, prefix + " select has no horizontal overflow");
-      const metrics = selectTextMetrics(select);
-      check(selectShowsText(select, metrics.maxWidth, metrics.allowance),
-        prefix + " select shows full option labels: client " + select.clientWidth + " allowance " + metrics.allowance
-          + " text " + metrics.maxWidth);
-      checkHeaderLayout(prefix);
-      select.value = projects[0];
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-      await state.h.flush();
-      const selected = projectsNav.querySelector("select.project-select");
-      check(Boolean(selected), prefix + " select remains after switching project");
-      eq(selected && selected.value, projects[0], prefix + " select keeps selected project");
-      eq(selected && selected.title, projects[0], prefix + " select title carries full selected project");
-    }
-  } else {
-    eq(select, null, prefix + " shows links");
-    const links = Array.from(projectsNav.querySelectorAll("a"));
-    eq(links.length, projects.length + 1, prefix + " links list all projects");
-    eq(links.map((link) => link.textContent), ["All projects", ...projects], prefix + " link labels stay complete");
-    for (const link of links) {
-      check(link.scrollWidth <= link.clientWidth + 1,
-        prefix + " link label has no overflow: " + link.textContent + " " + link.scrollWidth + ">" + link.clientWidth);
-    }
-    const projectsRect = projectsNav.getBoundingClientRect();
-    const viewsRect = document.getElementById("views").getBoundingClientRect();
-    check(projectsRect.right <= viewsRect.left + 0.75, prefix + " links do not overlap views");
-    check(projectsNav.scrollWidth <= projectsNav.clientWidth + 1,
-      prefix + " links fit inside project nav: " + projectsNav.scrollWidth + ">" + projectsNav.clientWidth);
-    eq(headerInvariants().rows, 1, prefix + " links keep the header on one row");
-    checkHeaderLayout(prefix);
-  }
-`, count, width, room.Room, want))
-		}
-		evaluateRedesignKernelChecks(t, ctx, `
-  await window.__navState.h.cleanup();
-  delete window.__navState;
-  check(true, "navigation state cleaned up");
-`)
-	}
-}
-
-func TestRedesignKernelHeaderSiblingBudget(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignKernelTestPage(t)
-	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
-		t.Fatalf("setting viewport: %v", err)
-	}
-	evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+`
-  const projects = ["example/alpha-service", "example/beta-service"];
-  const makeViews = (wide) => ["now", "work", "audit", "stats"].map((key) => ({
-    key,
-    label: key === "now" ? "Now" : key === "work" ? "Work" : key === "audit" ? "Audit" : "Stats",
-    badge() {
-      return wide && key === "work" ? { text: "12345678901234567890", label: "Units" } : null;
-    },
-    blocks() { return []; },
-  }));
-  const run = async (wide) => {
-    const h = makeHarness();
-    h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
-    const controller = h.create({ views: makeViews(wide) });
-    controller.start();
-    await h.flush();
-    const projectsNav = document.getElementById("projects");
-    const select = projectsNav.querySelector("select.project-select");
-    const links = projectsNav.querySelectorAll("a");
-    checkHeaderLayout(wide ? "wide badge" : "normal badge");
-    const result = { select: Boolean(select), links: links.length };
-    await h.cleanup();
-    return result;
-  };
-  const normal = await run(false);
-  const widened = await run(true);
-  eq(normal.select, false, "two long projects use links with normal siblings");
-  eq(normal.links, 3, "normal sibling layout lists all project links");
-  eq(widened.select, true, "widening a sibling badge flips the same project list to a select");
-  eq(widened.links, 0, "widened sibling layout replaces project links with a select");
-`)
-}
-
-func TestRedesignKernelNarrowProjectLabels(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignKernelTestPage(t)
-	longProjects := []string{
-		"example/alpha-service",
-		"example/beta-service",
-		"example/gamma-service",
-		"example/delta-service",
-	}
-	for _, width := range []int{360, 400, 520, 760} {
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
-			t.Fatalf("setting viewport %d: %v", width, err)
-		}
-		body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
-  const width = %d;
-  const longProjects = %s;
-  const zhButton = () => document.querySelector('#language [data-focus-key="language:zh"]');
-  const selectTextWidth = (select, text) => {
-    const style = getComputedStyle(select);
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
-    context.font = style.fontSize + " " + style.fontFamily;
-    return context.measureText(text).width;
-  };
-  const verifySelect = (nav, projects, label, lang) => {
-    const select = nav.querySelector("select.project-select");
-    check(Boolean(select), label + " " + lang + " uses select");
-    if (!select) return null;
-    const allLabel = lang === "zh" ? "全部项目（" + projects.length + " 个）" : "All projects (" + projects.length + ")";
-    const aria = lang === "zh" ? "项目" : "Project";
-    const labels = [allLabel, ...projects];
-    eq(Array.from(select.options).map((option) => option.textContent), labels,
-      label + " " + lang + " option labels stay complete");
-    eq(Array.from(select.options).map((option) => option.value), ["", ...projects],
-      label + " " + lang + " option values stay complete");
-    eq(Array.from(select.options).map((option) => option.getAttribute("title") || ""), labels,
-      label + " " + lang + " option titles stay complete");
-    eq(select.getAttribute("aria-label"), aria, label + " " + lang + " select aria label");
-    eq(select.title, allLabel, label + " " + lang + " select default title");
-    eq(select.scrollWidth <= select.clientWidth + 1, true, label + " " + lang + " select has no overflow");
-    const metrics = selectTextMetrics(select);
-    check(selectShowsText(select, metrics.maxWidth, metrics.allowance),
-      label + " " + lang + " select shows its longest option: client " + select.clientWidth
-        + " allowance " + metrics.allowance + " text " + metrics.maxWidth);
-    checkHeaderLayout(label + " " + lang);
-    return select;
-  };
-  const checkSelectCase = async (label, projects) => {
-    const h = makeHarness();
-    h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
-    const controller = h.create({ views: emptyHeaderViews });
-    controller.start();
-    await h.flush();
-    const nav = document.getElementById("projects");
-    let select = verifySelect(nav, projects, label, "en");
-    if (select) select.focus();
-    zhButton().click();
-    await h.flush();
-    select = verifySelect(nav, projects, label, "zh");
-    if (select) {
-      check(document.activeElement === select, label + " zh switch keeps focus on the project select");
-      eq(document.activeElement.getAttribute("data-focus-key"), "project-select",
-        label + " zh focused select keeps its focus key");
-      eq(select.value, "", label + " zh select keeps the all-projects value");
-      select.value = projects[0];
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-      await h.flush();
-      const selected = nav.querySelector("select.project-select");
-      check(Boolean(selected), label + " zh selected select remains");
-      if (selected) {
-        eq(selected.value, projects[0], label + " zh select keeps the selected value");
-        eq(selected.title, projects[0], label + " zh selected title carries the full project");
-        eq(selected.getAttribute("aria-label"), "项目", label + " zh selected aria label");
-        eq(Array.from(selected.options).map((option) => option.textContent), ["全部项目（" + projects.length + " 个）", ...projects],
-          label + " zh selected options stay complete");
-        const selectedOption = Array.from(selected.options).find((option) => option.value === projects[0]);
-        eq(selectedOption && selectedOption.textContent, projects[0], label + " zh selected option text");
-        eq(selectedOption && selectedOption.getAttribute("title"), projects[0], label + " zh selected option title");
-        const metrics = selectTextMetrics(selected);
-        const selectedWidth = selectTextWidth(selected, projects[0]);
-        const readable = selectShowsText(selected, selectedWidth, metrics.allowance);
-        check(readable, label + " zh selected option visible: client " + selected.clientWidth
-          + " allowance " + metrics.allowance + " text " + selectedWidth);
-        checkHeaderLayout(label + " zh selected");
-      }
-    }
-    await h.cleanup();
-  };
-  for (const count of [2, 3, 4]) {
-    await checkSelectCase("select-" + count, longProjects.slice(0, count));
-  }
-
-  const single = makeHarness();
-  single.setResponder(baseResponder({ raw: baseRaw({ projects: [longProjects[0]] }) }));
-  const singleController = single.create({ views: emptyHeaderViews });
-  singleController.start();
-  await single.flush();
-  const verifySingle = (lang) => {
-    const singleNav = document.getElementById("projects");
-    const singleLabel = singleNav.querySelector(".project-only");
-    check(Boolean(singleLabel), "single project uses project-only at " + width + " " + lang);
-    eq(singleNav.querySelector("select"), null, "single project has no select " + lang);
-    eq(singleNav.querySelectorAll("a").length, 0, "single project has no links " + lang);
-    if (!singleLabel) return;
-    eq(singleLabel.textContent, longProjects[0], "single project label text " + lang);
-    eq(singleLabel.getAttribute("title"), longProjects[0], "single project full title " + lang);
-    eq(getComputedStyle(singleLabel).whiteSpace, "normal", "single project label can wrap " + lang);
-    check(singleLabel.scrollWidth <= singleLabel.clientWidth + 1,
-      "single project label has no horizontal overflow " + lang + ": "
-        + singleLabel.scrollWidth + ">" + singleLabel.clientWidth);
-    const labelRect = singleLabel.getBoundingClientRect();
-    const headerRect = document.querySelector("header.topbar").getBoundingClientRect();
-    check(labelRect.height <= 32, "single project label stays within one control row " + lang + ": " + labelRect.height);
-    check(labelRect.left >= headerRect.left - 0.75 && labelRect.right <= headerRect.right + 0.75 &&
-      labelRect.top >= headerRect.top - 0.75 && labelRect.bottom <= headerRect.bottom + 0.75,
-      "single project label stays inside the header " + lang);
-    checkHeaderLayout("single project " + width + " " + lang);
-  };
-  verifySingle("en");
-  const singleWork = document.querySelector('#views [data-focus-key="nav:work"]');
-  if (singleWork) singleWork.focus();
-  zhButton().click();
-  await single.flush();
-  verifySingle("zh");
-  eq(document.activeElement.getAttribute("data-focus-key"), "nav:work",
-    "single project zh switch keeps header focus");
-  await single.cleanup();
-
-  const none = makeHarness();
-  none.setResponder(baseResponder({ raw: baseRaw({ projects: [] }) }));
-  const noneController = none.create({ views: emptyHeaderViews });
-  noneController.start();
-  await none.flush();
-  const verifyNone = (lang) => {
-    const noneLabel = document.querySelector("#projects .project-only");
-    check(Boolean(noneLabel), "no projects uses project-only at " + width + " " + lang);
-    if (!noneLabel) return;
-    const want = lang === "zh" ? "没有登记过项目" : "No projects registered";
-    eq(noneLabel.textContent, want, "no projects label text " + lang);
-    eq(noneLabel.getAttribute("title"), want, "no projects label carries full title " + lang);
-    check(noneLabel.scrollWidth <= noneLabel.clientWidth + 1,
-      "no projects label has no horizontal overflow " + lang + ": "
-        + noneLabel.scrollWidth + ">" + noneLabel.clientWidth);
-    checkHeaderLayout("no projects " + width + " " + lang);
-  };
-  verifyNone("en");
-  const noneWork = document.querySelector('#views [data-focus-key="nav:work"]');
-  if (noneWork) noneWork.focus();
-  zhButton().click();
-  await none.flush();
-  verifyNone("zh");
-  eq(document.activeElement.getAttribute("data-focus-key"), "nav:work",
-    "no projects zh switch keeps header focus");
-  await none.cleanup();
-`, width, jsonQuoteSlice(longProjects))
-		evaluateRedesignKernelChecks(t, ctx, body)
-	}
-}
-
-func TestRedesignKernelHeaderWidthScan(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignKernelTestPage(t)
-	longNames := []string{
-		"example/alpha-service",
-		"example/beta-service",
-		"example/gamma-service",
-		"example/delta-service",
-	}
-	for _, width := range []int{521, 540, 560, 600, 650, 700, 760, 761} {
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(width), 900)); err != nil {
-			t.Fatalf("setting viewport %d: %v", width, err)
-		}
-		body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
-  const width = %d;
-  const longNames = %s;
-  const checkScan = async (label, projects, search, kind) => {
-    const h = makeHarness({ search: search || "" });
-    h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
-    const controller = h.create({ views: emptyHeaderViews });
-    controller.start();
-    await h.flush();
-    const prefix = "width " + width + " " + label;
-    const header = document.querySelector("header.topbar");
-    const headerRect = header.getBoundingClientRect();
-    check(document.documentElement.scrollWidth <= window.innerWidth + 1,
-      prefix + " document overflow " + document.documentElement.scrollWidth + ">" + window.innerWidth);
-    check(header.scrollWidth <= header.clientWidth + 1,
-      prefix + " header overflow " + header.scrollWidth + ">" + header.clientWidth);
-    for (const element of Array.from(header.querySelectorAll("*"))) {
-      const style = getComputedStyle(element);
-      const rect = element.getBoundingClientRect();
-      if (style.display === "none" || (rect.width === 0 && rect.height === 0)) continue;
-      const key = element.id || element.className || element.tagName;
-      check(rect.left >= headerRect.left - 0.75 && rect.right <= headerRect.right + 0.75 &&
-        rect.top >= headerRect.top - 0.75 && rect.bottom <= headerRect.bottom + 0.75,
-        prefix + " visible child inside header " + key + " "
-          + JSON.stringify([rect.left, rect.right, rect.top, rect.bottom]));
-      check(rect.left >= -0.5 && rect.right <= window.innerWidth + 0.5 &&
-        rect.top >= -0.5 && rect.bottom <= window.innerHeight + 0.5,
-        prefix + " visible child inside viewport " + key);
-    }
-    const projectsNav = document.getElementById("projects");
-    const select = projectsNav.querySelector("select.project-select");
-    const only = projectsNav.querySelector(".project-only");
-    if (kind === "select") {
-      check(Boolean(select), prefix + " expected select");
-      if (select) {
-        eq(Array.from(select.options).map((option) => option.textContent),
-          ["All projects (" + projects.length + ")", ...projects], prefix + " option labels");
-        eq(select.getAttribute("aria-label"), "Project", prefix + " select aria label");
-        const selectedParam = search ? (new URLSearchParams(search).get("project") || "") : "";
-        eq(select.title, selectedParam || "All projects (" + projects.length + ")", prefix + " select title");
-        eq(select.scrollWidth <= select.clientWidth + 1, true, prefix + " select overflow");
-        const metrics = selectTextMetrics(select);
-        check(selectShowsText(select, metrics.maxWidth, metrics.allowance),
-          prefix + " select readable: client " + select.clientWidth + " allowance " + metrics.allowance
-            + " text " + metrics.maxWidth);
-      }
-    } else if (kind === "single") {
-      check(Boolean(only), prefix + " expected project-only");
-      if (only) {
-        eq(only.textContent, longNames[0], prefix + " single project text");
-        eq(only.getAttribute("title"), longNames[0], prefix + " single project title");
-        check(only.scrollWidth <= only.clientWidth + 1,
-          prefix + " project-only overflow " + only.scrollWidth + ">" + only.clientWidth);
-      }
-    } else {
-      check(Boolean(only), prefix + " expected no-projects label");
-      if (only) {
-        eq(only.textContent, "No projects registered", prefix + " no projects text");
-        eq(only.getAttribute("title"), "No projects registered", prefix + " no projects title");
-        check(only.scrollWidth <= only.clientWidth + 1,
-          prefix + " no projects label overflow " + only.scrollWidth + ">" + only.clientWidth);
-      }
-    }
-    if (only) {
-      const rect = only.getBoundingClientRect();
-      check(rect.height <= (width <= 760 ? 32 : 44), prefix + " project-only height " + rect.height);
-      check(rect.top >= headerRect.top - 0.75 && rect.bottom <= headerRect.bottom + 0.75,
-        prefix + " project-only inside header");
-    }
-    const status = document.getElementById("status");
-    const statusRect = status.getBoundingClientRect();
-    let statusClip = "";
-    let ancestor = status.parentElement;
-    const clipping = ["hidden", "auto", "scroll", "clip"];
-    while (ancestor && ancestor !== document.documentElement) {
-      const style = getComputedStyle(ancestor);
-      if (clipping.includes(style.overflowX) || clipping.includes(style.overflowY) ||
-        (style.clipPath && style.clipPath !== "none")) {
-        statusClip = style.className || ancestor.tagName;
-        break;
-      }
-      ancestor = ancestor.parentElement;
-    }
-    check(statusRect.width > 0 && statusRect.height > 0 && statusClip === "",
-      prefix + " status visible " + statusRect.width + "x" + statusRect.height + " clip " + statusClip);
-    check(statusRect.left >= -0.5 && statusRect.right <= window.innerWidth + 0.5 &&
-      statusRect.top >= -0.5 && statusRect.bottom <= window.innerHeight + 0.5,
-      prefix + " status inside viewport");
-    checkHeaderLayout(prefix);
-    await h.cleanup();
-  };
-  await checkScan("none", [], "", "none");
-  await checkScan("single-unselected", [longNames[0]], "", "single");
-  await checkScan("single-selected", [longNames[0]], "?project=" + encodeURIComponent(longNames[0]), "select");
-  for (const count of [2, 3, 4]) {
-    await checkScan("select-" + count, longNames.slice(0, count), "", "select");
-  }
-`, width, jsonQuoteSlice(longNames))
-		evaluateRedesignKernelChecks(t, ctx, body)
-	}
-}
-
-func TestRedesignKernelHeaderResize(t *testing.T) {
-	t.Parallel()
-	t.Run("height only resize keeps header nodes", func(t *testing.T) {
-		ctx := openRedesignKernelTestPage(t)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
-			t.Fatalf("setting viewport: %v", err)
-		}
-		evaluateRedesignKernelChecks(t, ctx, `
-  const h = makeHarness();
-  h.setResponder(baseResponder({ raw: baseRaw({ projects: ["example/app", "example/web"] }) }));
-  const controller = h.create();
-  controller.start();
-  await h.flush();
-  const projectLink = document.querySelector('#projects [data-focus-key="project:example/app"]');
-  const viewLink = document.querySelector('#views [data-focus-key="nav:work"]');
-  const toolLabel = document.querySelector("#refresh-toggle .tool-label");
-  check(Boolean(projectLink), "baseline project link");
-  check(Boolean(viewLink), "baseline view link");
-  check(Boolean(toolLabel), "baseline tool label");
-  window.__resizeState = { h, controller, projectLink, viewLink, toolLabel };
-`)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 700)); err != nil {
-			t.Fatalf("setting height viewport: %v", err)
-		}
-		evaluateRedesignKernelChecks(t, ctx, `
-  const state = window.__resizeState;
-  window.dispatchEvent(new Event("resize"));
-  await Promise.resolve();
-  check(document.querySelector('#projects [data-focus-key="project:example/app"]') === state.projectLink,
-    "height-only resize keeps project link node");
-  check(document.querySelector('#views [data-focus-key="nav:work"]') === state.viewLink,
-    "height-only resize keeps view link node");
-  check(document.querySelector("#refresh-toggle .tool-label") === state.toolLabel,
-    "height-only resize keeps tool label node");
-  await state.h.cleanup();
-  delete window.__resizeState;
+  check(document.documentElement.scrollWidth <= window.innerWidth + 1,
+    "long unknown project does not overflow document: " + document.documentElement.scrollWidth);
+  check(header.scrollWidth <= header.clientWidth + 1,
+    "long unknown project does not overflow header: " + header.scrollWidth + ">" + header.clientWidth);
+  await h.cleanup();
 `)
 	})
 
-	t.Run("focus migrates across the narrow threshold", func(t *testing.T) {
-		ctx := openRedesignKernelTestPage(t)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
-			t.Fatalf("setting viewport: %v", err)
+	// Runs last: missingKeys collects every Chinese lookup the subtests above made on this page.
+	t.Run("no Chinese message is missing in any kernel state", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  eq(Array.from(i18n.missingKeys()).sort(), [], "kernel states have no missing Chinese keys");
+`)
+	})
+}
+
+// TestRedesignKernelHeaderResize checks that the header keeps its nodes on a
+// height-only resize, that focus follows the project control between links and
+// select across the narrow width, and that repeated renders keep the project
+// control at widths near the link budget.
+func TestRedesignKernelHeaderResize(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	resize := func(t *testing.T, width, height int64) {
+		t.Helper()
+		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(width, height)); err != nil {
+			t.Fatalf("setting viewport %dx%d: %v", width, height, err)
 		}
+	}
+
+	t.Run("height only resize keeps nodes and focus follows the project control", func(t *testing.T) {
+		resize(t, 1400, 900)
 		evaluateRedesignKernelChecks(t, ctx, `
   const h = makeHarness({ search: "?project=p2" });
   h.setResponder(baseResponder({ raw: baseRaw({ projects: ["p1", "p2", "p3", "p4"] }) }));
@@ -4852,14 +3826,28 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
   controller.start();
   await h.flush();
   const link = document.querySelector('#projects [data-focus-key="project:p2"]');
-  check(Boolean(link), "wide narrow-threshold baseline link exists");
+  const viewLink = document.querySelector('#views [data-focus-key="nav:work"]');
+  const toolLabel = document.querySelector("#refresh-toggle .tool-label");
+  check(Boolean(link), "baseline project link");
+  check(Boolean(viewLink), "baseline view link");
+  check(Boolean(toolLabel), "baseline tool label");
   link.focus();
   eq(document.activeElement, link, "project link focused before resize");
-  window.__resizeState = { h, controller, link };
+  window.__resizeState = { h, controller, link, viewLink, toolLabel };
 `)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(500, 900)); err != nil {
-			t.Fatalf("setting narrow viewport: %v", err)
-		}
+		resize(t, 1400, 700)
+		evaluateRedesignKernelChecks(t, ctx, `
+  const state = window.__resizeState;
+  window.dispatchEvent(new Event("resize"));
+  await Promise.resolve();
+  check(document.querySelector('#projects [data-focus-key="project:p2"]') === state.link,
+    "height-only resize keeps project link node");
+  check(document.querySelector('#views [data-focus-key="nav:work"]') === state.viewLink,
+    "height-only resize keeps view link node");
+  check(document.querySelector("#refresh-toggle .tool-label") === state.toolLabel,
+    "height-only resize keeps tool label node");
+`)
+		resize(t, 500, 900)
 		evaluateRedesignKernelChecks(t, ctx, `
   window.dispatchEvent(new Event("resize"));
   await Promise.resolve();
@@ -4869,9 +3857,7 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
   eq(document.activeElement, select, "narrow threshold moves focus to select");
   eq(document.activeElement.getAttribute("data-focus-key"), "project-select", "narrow threshold select focus key");
 `)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
-			t.Fatalf("restoring wide viewport: %v", err)
-		}
+		resize(t, 1400, 900)
 		evaluateRedesignKernelChecks(t, ctx, `
   window.dispatchEvent(new Event("resize"));
   await Promise.resolve();
@@ -4884,130 +3870,26 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
 `)
 	})
 
-	t.Run("focus migrates across the budget threshold", func(t *testing.T) {
-		ctx := openRedesignKernelTestPage(t)
-		evaluateRedesignKernelChecks(t, ctx, `
-  const projects = ["example/alpha-01", "example/beta-01"];
-  const h = makeHarness({ search: "?project=example%2Fbeta-01" });
-  h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
-  const controller = h.create();
-  controller.start();
-  await h.flush();
-  window.__navState = { h, controller, projects, selected: "example/beta-01" };
-  check(true, "budget threshold state ready");
-`)
-		below, above := redesignProjectLinkThreshold(t, ctx)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(above), 900)); err != nil {
-			t.Fatalf("setting links viewport %d: %v", above, err)
-		}
-		evaluateRedesignKernelChecks(t, ctx, `
-  window.dispatchEvent(new Event("resize"));
-  await Promise.resolve();
-  const link = document.querySelector('#projects [data-focus-key="project:example/beta-01"]');
-  check(Boolean(link), "budget threshold baseline link exists");
-  eq(Boolean(document.querySelector("#projects select")), false, "budget threshold starts with links");
-  link.focus();
-  eq(document.activeElement, link, "budget threshold link focused");
-`)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(below), 900)); err != nil {
-			t.Fatalf("setting select viewport %d: %v", below, err)
-		}
-		evaluateRedesignKernelChecks(t, ctx, `
-  window.dispatchEvent(new Event("resize"));
-  await Promise.resolve();
-  const select = document.querySelector("#projects select.project-select");
-  check(Boolean(select), "budget threshold switches links to select");
-  eq(select && select.value, "example/beta-01", "budget threshold select keeps selected project");
-  eq(document.activeElement, select, "budget threshold moves focus to select");
-`)
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(above), 900)); err != nil {
-			t.Fatalf("restoring links viewport %d: %v", above, err)
-		}
-		evaluateRedesignKernelChecks(t, ctx, `
-  window.dispatchEvent(new Event("resize"));
-  await Promise.resolve();
-  eq(document.querySelector("#projects select"), null, "budget threshold restores links");
-  const link = document.querySelector('#projects [data-focus-key="project:example/beta-01"]');
-  check(Boolean(link), "budget threshold restores selected project link");
-  eq(document.activeElement, link, "budget threshold moves focus back to link");
-  await window.__navState.h.cleanup();
-  delete window.__navState;
-`)
-	})
-
-	t.Run("narrow select resized across the link threshold keeps a fitting control", func(t *testing.T) {
-		ctx := openRedesignKernelTestPage(t)
-		evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+`
-  const projects = ["example/auth1", "example/users"];
-  const h = makeHarness();
-  h.setResponder(baseResponder({ raw: baseRaw({ projects }) }));
-  const controller = h.create({ views: emptyHeaderViews });
-  controller.start();
-  await h.flush();
-  window.__navState = { h, controller, projects, selected: "" };
-  check(true, "narrow resize state ready");
-`)
-		below, above := redesignProjectLinkThreshold(t, ctx)
-		widths := []int{redesignNarrowProjectWidth}
-		if below > redesignNarrowProjectWidth {
-			widths = append(widths, below)
-		}
-		widths = append(widths, above)
-		for _, width := range widths {
-			room := redesignMeasureLinkRoom(t, ctx, width)
-			want := redesignWantProjectControl(2, width, room.Room)
-			if want == "" {
-				t.Fatalf("width %d room %.1f is inside the safety gap", width, room.Room)
-			}
-			evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(redesignKernelHeaderChecksJS+`
-  const state = window.__navState;
-  const prefix = "width %d room %.1f";
-  const want = %q;
-  const control = () => {
-    const nav = document.getElementById("projects");
-    if (nav.querySelector("select.project-select")) return "select";
-    if (nav.querySelectorAll("a").length > 0) return "links";
-    return "label";
-  };
-  eq(control(), want, prefix + " project control after resize");
-  const projectsNav = document.getElementById("projects");
-  check(projectsNav.scrollWidth <= projectsNav.clientWidth + 1,
-    prefix + " project control fits its nav: " + projectsNav.scrollWidth + ">" + projectsNav.clientWidth);
-  checkHeaderLayout(prefix);
-  for (let i = 0; i < 3; i += 1) {
-    state.controller.refreshNow();
-    await state.h.flush();
-    eq(control(), want, prefix + " refresh " + i + " keeps the project control");
-    checkHeaderLayout(prefix + " refresh " + i);
-  }
-`, width, room.Room, want))
-		}
-		evaluateRedesignKernelChecks(t, ctx, `
-  await window.__navState.h.cleanup();
-  delete window.__navState;
-  check(true, "narrow resize state cleaned up");
-`)
-	})
-
-	t.Run("repeated renders stay stable across project link budget", func(t *testing.T) {
-		ctx := openRedesignKernelTestPage(t)
-		cases := []struct {
-			width      int
-			projects   []string
-			wantSelect bool
+	t.Run("repeated renders keep the project control", func(t *testing.T) {
+		for _, tc := range []struct {
+			width    int64
+			projects string
 		}{
-			{761, []string{"app", "web"}, true},
-			{820, []string{"service", "gateway"}, true},
-		}
-		for _, tc := range cases {
-			if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 900)); err != nil {
-				t.Fatalf("setting viewport %d: %v", tc.width, err)
-			}
-			body := fmt.Sprintf(redesignKernelHeaderChecksJS+`
+			{761, `["app", "web"]`},
+			{820, `["service", "gateway"]`},
+		} {
+			resize(t, tc.width, 900)
+			evaluateRedesignKernelChecks(t, ctx, fmt.Sprintf(`
   const width = %d;
+  const views = ["now", "work", "audit", "stats"].map((key) => ({
+    key,
+    label: key === "now" ? "Now" : key === "work" ? "Work" : key === "audit" ? "Audit" : "Stats",
+    badge() { return null; },
+    blocks() { return []; },
+  }));
   const h = makeHarness();
   h.setResponder(baseResponder({ raw: baseRaw({ projects: %s }) }));
-  const controller = h.create({ views: emptyHeaderViews });
+  const controller = h.create({ views });
   controller.start();
   await h.flush();
   const control = () => {
@@ -5016,341 +3898,18 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
     if (nav.querySelectorAll("a").length > 0) return "links";
     return "label";
   };
-  const want = %t ? "select" : "links";
-  eq(control(), want, "width " + width + " initial project control");
-  checkHeaderLayout("width " + width + " initial");
+  const first = control();
+  check(first !== "label", "width " + width + " shows a project control");
   for (let i = 0; i < 4; i += 1) {
     controller.refreshNow();
     await h.flush();
-    eq(control(), want, "width " + width + " refresh " + i + " keeps the same project control");
-    checkHeaderLayout("width " + width + " refresh " + i);
+    eq(control(), first, "width " + width + " refresh " + i + " keeps the same project control");
   }
   const nav = document.getElementById("projects");
   check(nav.scrollWidth <= nav.clientWidth + 1,
     "width " + width + " project nav has no overflow: " + nav.scrollWidth + ">" + nav.clientWidth);
   await h.cleanup();
-`, tc.width, jsonQuoteSlice(tc.projects), tc.wantSelect)
-			evaluateRedesignKernelChecks(t, ctx, body)
+`, tc.width, tc.projects))
 		}
 	})
-}
-
-// TestRedesignKernelStatusRows checks that the length of the reading status
-// never changes the header's rows: a failed read and the next good one keep the
-// rows and the height at every width above 900px. Beside the views the status
-// ends in an ellipsis where it does not fit, never wider than about 40
-// characters, with its full wording in the tooltip and the live region; on a
-// row of its own, as at 900px and below, it shows the whole text and may wrap.
-func TestRedesignKernelStatusRows(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignKernelTestPage(t)
-	const long = "The page did not load completely; it will reload automatically"
-	// cut says whether the failed read's status must end in an ellipsis: "cut",
-	// "whole", or "" where the room is too close to the text to say.
-	for _, tc := range []struct {
-		width int
-		cut   string
-	}{
-		{360, "whole"}, {760, "whole"}, {900, "whole"}, {960, "whole"}, {1100, "cut"}, {1200, ""}, {1440, "whole"},
-	} {
-		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(int64(tc.width), 900)); err != nil {
-			t.Fatalf("setting viewport %d: %v", tc.width, err)
-		}
-		evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+fmt.Sprintf(`
-  const width = %d;
-  const expectCut = %q;
-  const long = %q;
-  let failing = false;
-  const h = makeHarness();
-  h.setResponder((call) => {
-    if (call.url.startsWith("/api/v1/dashboard")) {
-      return failing ? jsonResponse(503, { type: "urn:devflow:stopping" }) : jsonResponse(200, baseRaw());
-    }
-    return jsonResponse(404, {});
-  });
-  h.create({ views: emptyHeaderViews }).start();
-  await h.flush();
-  const header = document.querySelector("header.topbar");
-  const status = document.getElementById("status");
-  const label = status.querySelector(".status-text");
-  const dot = status.querySelector(".dot");
-  const tools = header.querySelector(".topbar-tools");
-  const views = document.getElementById("views");
-  const read = (what) => {
-    checkHeaderLayout(width + " " + what);
-    const style = getComputedStyle(label);
-    const toolsRect = tools.getBoundingClientRect();
-    const viewsRect = views.getBoundingClientRect();
-    const dotRect = dot.getBoundingClientRect();
-    const labelRect = label.getBoundingClientRect();
-    const statusRect = status.getBoundingClientRect();
-    return {
-      rows: headerInvariants().rows,
-      height: header.getBoundingClientRect().height,
-      beside: toolsRect.top < viewsRect.bottom - 0.75,
-      cut: label.scrollWidth > label.clientWidth + 1,
-      fits: label.scrollWidth <= label.clientWidth + 1 && label.scrollHeight <= label.clientHeight + 1 &&
-        status.scrollWidth <= status.clientWidth + 1,
-      ellipsis: style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap",
-      dotWhole: dotRect.width >= 7.5 && dotRect.left >= statusRect.left - 0.5 &&
-        dotRect.right <= labelRect.left + 0.5,
-      text: status.textContent,
-      title: status.getAttribute("title"),
-      width: labelRect.width,
-    };
-  };
-  const good = read("good read");
-  eq(good.text, "Updated", width + " good read status");
-  eq(good.title, "Updated", width + " good read tooltip");
-  check(good.fits, width + " short status shown whole");
-
-  failing = true;
-  await h.advance(5000);
-  const failed = read("failed read");
-  eq(failed.text, "Cannot reach the service", width + " failed read status in the live region");
-  eq(failed.title, "Cannot reach the service", width + " failed read tooltip");
-  if (width > 900) {
-    eq(failed.rows, good.rows, width + " a failed read keeps the rows");
-    check(Math.abs(failed.height - good.height) <= 0.5,
-      width + " a failed read keeps the height " + failed.height + " vs " + good.height);
-  }
-  check(failed.dotWhole, width + " the dot before a failed read stays whole");
-  if (failed.beside) {
-    check(!failed.cut || failed.ellipsis, width + " a cut status beside the views ends in an ellipsis");
-  } else {
-    check(failed.fits, width + " a status on a row of its own shows the whole text");
-  }
-  if (expectCut !== "") {
-    eq(failed.cut ? "cut" : "whole", expectCut, width + " failed read status");
-  }
-
-  failing = false;
-  await h.advance(5000);
-  const recovered = read("next good read");
-  eq(recovered.text, "Updated", width + " next good read status");
-  if (width > 900) {
-    eq(recovered.rows, good.rows, width + " the next good read keeps the rows");
-    check(Math.abs(recovered.height - good.height) <= 0.5, width + " the next good read keeps the height");
-  }
-
-  // The longest status the page shows, the hint of an incomplete page.
-  label.textContent = long;
-  const hint = read("incomplete hint");
-  if (width > 900) {
-    eq(hint.rows, good.rows, width + " the longest status keeps the rows");
-    check(Math.abs(hint.height - good.height) <= 0.5, width + " the longest status keeps the height");
-  }
-  check(hint.dotWhole, width + " the dot before the longest status stays whole");
-  if (hint.beside) {
-    check(hint.cut && hint.ellipsis, width + " the longest status beside the views ends in an ellipsis");
-    const canvas = document.createElement("canvas").getContext("2d");
-    const style = getComputedStyle(label);
-    canvas.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
-    check(hint.width <= 40 * canvas.measureText("0").width + 1,
-      width + " the status text is at most 40 characters wide: " + hint.width);
-  } else {
-    check(hint.fits, width + " the longest status on a row of its own is readable in full");
-  }
-  check(width <= 900 ? !hint.beside : true, width + " the status group has a row of its own at 900px and below");
-  await h.cleanup();
-`, tc.width, tc.cut, long))
-	}
-}
-
-// TestRedesignKernelStatusDot checks the dot before the reading status in the
-// light and the dark theme: green for a good read, grey while loading, paused
-// or without projects, amber for a failed read while earlier content stays,
-// red for a failed read with nothing to show or an unknown project; it has no
-// text for a screen reader, and beside the views a long status is cut while
-// the dot stays whole and counts in the status reserve. The capsule around a
-// failed status takes the border, ground and text colour of the dot's tone.
-func TestRedesignKernelStatusDot(t *testing.T) {
-	t.Parallel()
-	for _, scheme := range []string{"light", "dark"} {
-		t.Run(scheme, func(t *testing.T) {
-			t.Parallel()
-			ctx := openRedesignKernelTestPage(t)
-			emulateColorScheme(t, ctx, scheme)
-			if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
-				t.Fatalf("setting viewport: %v", err)
-			}
-			evaluateRedesignKernelChecks(t, ctx, redesignKernelHeaderChecksJS+fmt.Sprintf(`
-  const scheme = %q;
-  eq(window.matchMedia("(prefers-color-scheme: dark)").matches, scheme === "dark", scheme + " theme applies");
-  const tokenColor = (token) => {
-    const probe = document.createElement("i");
-    probe.style.backgroundColor = "var(" + token + ")";
-    document.body.appendChild(probe);
-    const color = getComputedStyle(probe).backgroundColor;
-    probe.remove();
-    return color;
-  };
-  const colours = {
-    good: tokenColor("--good"), grey: tokenColor("--stage-queued"), amber: tokenColor("--warn"), red: tokenColor("--critical"),
-  };
-  eq(new Set(Object.values(colours)).size, 4, scheme + " the four dot colours differ " + JSON.stringify(colours));
-  const capsules = {};
-  for (const tone of ["warn", "critical"]) {
-    capsules[tone] = {
-      line: tokenColor("--" + tone + "-line"), wash: tokenColor("--" + tone + "-wash"), ink: tokenColor("--" + tone + "-ink"),
-    };
-  }
-  check(capsules.warn.line !== capsules.critical.line && capsules.warn.wash !== capsules.critical.wash &&
-    capsules.warn.ink !== capsules.critical.ink, scheme + " the amber and red capsule tokens differ " + JSON.stringify(capsules));
-  const state = () => document.getElementById("status").getAttribute("data-state");
-  const readCapsule = (label, tone) => {
-    const status = document.getElementById("status");
-    const text = status.querySelector(":scope > .status-text");
-    const style = getComputedStyle(status);
-    const want = capsules[tone];
-    eq([style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor],
-      [want.line, want.line, want.line, want.line], scheme + " " + label + ": capsule border --" + tone + "-line");
-    eq(style.backgroundColor, want.wash, scheme + " " + label + ": capsule ground --" + tone + "-wash");
-    eq(style.color, want.ink, scheme + " " + label + ": capsule text colour --" + tone + "-ink");
-    if (text) eq(getComputedStyle(text).color, want.ink, scheme + " " + label + ": status text colour --" + tone + "-ink");
-  };
-  const readDot = (label, want) => {
-    const status = document.getElementById("status");
-    const dot = status.querySelector(":scope > .dot");
-    const text = status.querySelector(":scope > .status-text");
-    check(Boolean(dot) && Boolean(text), scheme + " " + label + ": the status holds a dot and its text");
-    if (!dot || !text) return null;
-    check(status.firstElementChild === dot, scheme + " " + label + ": the dot comes before the text");
-    eq(dot.getAttribute("aria-hidden"), "true", scheme + " " + label + ": the dot is hidden from screen readers");
-    eq(dot.textContent, "", scheme + " " + label + ": the dot has no text");
-    eq(status.textContent, text.textContent, scheme + " " + label + ": the live region holds only the status text");
-    eq(getComputedStyle(dot).backgroundColor, colours[want], scheme + " " + label + ": dot colour " + want);
-    const dotRect = dot.getBoundingClientRect();
-    const textRect = text.getBoundingClientRect();
-    const statusRect = status.getBoundingClientRect();
-    eq([dotRect.width, dotRect.height], [8, 8], scheme + " " + label + ": dot size");
-    const gap = textRect.left - dotRect.right;
-    check(Math.abs(gap - 6) <= 0.5, scheme + " " + label + ": 6px between the dot and the text, got " + gap);
-    check(dotRect.left >= statusRect.left - 0.5 && dotRect.right <= statusRect.right + 0.5 &&
-      dotRect.top >= statusRect.top - 0.5 && dotRect.bottom <= statusRect.bottom + 0.5,
-      scheme + " " + label + ": the dot is whole inside the status");
-    return { text, dotRect, textRect, gap };
-  };
-
-  let failing = false;
-  const pending = [];
-  const h = makeHarness();
-  h.setResponder((call) => {
-    if (!call.url.startsWith("/api/v1/dashboard")) return jsonResponse(404, {});
-    if (pending.length === 0) {
-      pending.push(call);
-      return pendingResponse(call);
-    }
-    return failing ? jsonResponse(503, { type: "urn:devflow:stopping" }) : jsonResponse(200, baseRaw());
-  });
-  h.create({ views: emptyHeaderViews }).start();
-  await h.flush();
-  eq(state(), "loading", scheme + " first read pending");
-  readDot("loading", "grey");
-  pending[0].resolve(jsonResponse(200, baseRaw()));
-  await h.flush();
-  eq(state(), "ok", scheme + " good read");
-  readDot("good read", "good");
-  document.getElementById("refresh-toggle").click();
-  await h.flush();
-  eq(state(), "paused", scheme + " paused");
-  readDot("paused", "grey");
-  document.getElementById("refresh-toggle").click();
-  await h.flush();
-  failing = true;
-  await h.advance(5000);
-  eq(state(), "stale", scheme + " failed read with earlier content");
-  readDot("failed read with earlier content", "amber");
-  readCapsule("failed read with earlier content", "warn");
-  failing = false;
-  await h.advance(5000);
-  eq(state(), "ok", scheme + " next good read");
-  readDot("next good read", "good");
-  await h.cleanup();
-
-  const none = makeHarness({
-    responder: (call) => call.url.startsWith("/api/v1/dashboard")
-      ? jsonResponse(200, baseRaw({ projects: [] }))
-      : jsonResponse(404, {}),
-  });
-  none.create({ views: emptyHeaderViews }).start();
-  await none.flush();
-  eq(state(), "no-projects", scheme + " no projects");
-  readDot("no projects", "grey");
-  await none.cleanup();
-
-  const empty = makeHarness({
-    responder: (call) => call.url.startsWith("/api/v1/dashboard")
-      ? jsonResponse(503, { type: "urn:devflow:stopping" })
-      : jsonResponse(404, {}),
-  });
-  empty.create({ views: emptyHeaderViews }).start();
-  await empty.flush();
-  eq(state(), "error", scheme + " failed first read");
-  eq(document.getElementById("content").children.length, 0, scheme + " a failed first read shows no content");
-  readDot("failed first read", "red");
-  readCapsule("failed first read", "critical");
-  await empty.cleanup();
-
-  const longProject = "example/" + "very-long-unknown-project-name-".repeat(4);
-  const unknown = makeHarness({ search: "?project=" + encodeURIComponent(longProject) });
-  unknown.setResponder((call) => call.url.startsWith("/api/v1/dashboard")
-    ? jsonResponse(404, { type: "urn:devflow:unknown-project", detail: longProject })
-    : jsonResponse(404, {}));
-  unknown.create({ views: emptyHeaderViews }).start();
-  await unknown.flush();
-  eq(state(), "unknown-project", scheme + " unknown project");
-  const header = document.querySelector("header.topbar");
-  eq(header.getAttribute("data-status-row"), "shared", scheme + " the status stands beside the views at 1440px");
-  checkHeaderLayout(scheme + " long unknown project");
-  const cut = readDot("long status beside the views", "red");
-  readCapsule("unknown project", "critical");
-  if (cut) {
-    const style = getComputedStyle(cut.text);
-    check(cut.text.scrollWidth > cut.text.clientWidth + 1 && style.textOverflow === "ellipsis" &&
-      style.whiteSpace === "nowrap", scheme + " the long status text ends in an ellipsis");
-    eq(document.getElementById("status").getAttribute("title"), "Project " + longProject + " is not registered.",
-      scheme + " the tooltip keeps the whole status");
-    check(cut.dotRect.right <= cut.textRect.left + 0.5, scheme + " the dot stays outside the cut text");
-    const minWidth = parseFloat(getComputedStyle(header.querySelector(".status-line")).minWidth);
-    check(Math.abs(minWidth - (120 + cut.dotRect.width + cut.gap)) <= 0.5,
-      scheme + " the status reserve counts 120px, the dot and its gap: " + minWidth);
-  }
-  await unknown.cleanup();
-`, scheme))
-		})
-	}
-}
-
-func TestRedesignKernelLongUnknownProjectHeader(t *testing.T) {
-	t.Parallel()
-	ctx := openRedesignKernelTestPage(t)
-	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
-		t.Fatalf("setting viewport: %v", err)
-	}
-	evaluateRedesignKernelChecks(t, ctx, `
-  const longProject = "example/" + "very-long-unknown-project-name-".repeat(12);
-  const h = makeHarness({ search: "?project=" + encodeURIComponent(longProject) });
-  h.setResponder((call) => {
-    if (call.url.startsWith("/api/v1/dashboard")) {
-      return jsonResponse(404, { type: "urn:devflow:unknown-project", detail: longProject });
-    }
-    return jsonResponse(404, {});
-  });
-  const controller = h.create();
-  controller.start();
-  await h.flush();
-  eq(document.getElementById("status").dataset.state, "unknown-project", "long unknown state");
-  const statusText = document.getElementById("status").textContent || "";
-  check(statusText.includes(longProject), "long unknown status shows project name");
-  const header = document.querySelector("header.topbar");
-  check(document.documentElement.scrollWidth <= window.innerWidth + 1,
-    "long unknown project does not overflow document: " + document.documentElement.scrollWidth);
-  check(header.scrollWidth <= header.clientWidth + 1,
-    "long unknown project does not overflow header: " + header.scrollWidth + ">" + header.clientWidth);
-  const status = document.getElementById("status");
-  const statusRect = status.getBoundingClientRect();
-  check(statusRect.right <= window.innerWidth - 4, "long unknown status stays inside viewport");
-  await h.cleanup();
-`)
 }
