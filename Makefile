@@ -87,7 +87,7 @@ check-go-l1:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/l1/...
 
 check-go-l2:
-	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/... ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/changelogtest ./internal/testkit/l2/... ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
 
 check-go-l2-dashboard-1:
 	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/l2/dashboard -run '^(TestDashboardConcurrentRequests|TestDataNoProjects|TestDataReconcileAnomalyLifetime|TestDataStats|TestDataTelemetryMarker|TestDataTelemetryRenameAndCrossProject|TestDataTelemetryStaleBeforeReRegistration|TestDataWaits|TestPageAutoRefresh|TestPageContentSecurityPolicy|TestPageLocalTimeUsesBrowserTimezone|TestPageSectionOrder|TestPageWaits|TestReplayErrorsProblems|TestReplayPageBoardedApprovedPhase|TestReplayPageBusyLevelsSample|TestReplayPageEntryStatesAndAddress|TestReplayPageEventsAndFilters|TestReplayPagePlaybackJumpsAndCounts|TestReplayPageWaitOverlay|TestReplayPagingSessionLimits|TestReplayRetentionLongerRetentionKeepsWatermark|TestReplayTimelineDataSide|TestReplayTimelineDecisionCorrections|TestReplayTimelineEventCauses|TestReplayTimelineSessionSources|TestReportedContentQueryFailureDoesNotCache|TestReportedContentRealSQLDeleteAndWorkItems|TestReportedContentZeroValues)$$'
@@ -99,7 +99,7 @@ check-go-l2-train:
 	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/l2/train
 
 check-go-l2-rest:
-	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/contract ./internal/testkit/l2/notices ./internal/testkit/l2/observe ./internal/testkit/l2/query ./internal/testkit/l2/session ./internal/testkit/l2/stats ./internal/testkit/l2/telemetry ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
+	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/changelogtest ./internal/testkit/l2/contract ./internal/testkit/l2/notices ./internal/testkit/l2/observe ./internal/testkit/l2/query ./internal/testkit/l2/session ./internal/testkit/l2/stats ./internal/testkit/l2/telemetry ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
 
 check-go-services:
 	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host ./internal/notify/... ./internal/peers/... ./internal/session ./internal/stats/... ./internal/telemetry ./internal/testkit/browser ./internal/worker
