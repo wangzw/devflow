@@ -23,11 +23,11 @@ func TestNotifyEventPayloadSchemaGeneration(t *testing.T) {
 
 	name := filepath.Join("openapi", "notify_event_payload.json")
 	if os.Getenv("UPDATE") == "1" {
-		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
-			t.Fatalf("creating openapi directory: %v", err)
+		if mkdirErr := os.MkdirAll(filepath.Dir(name), 0o755); mkdirErr != nil {
+			t.Fatalf("creating openapi directory: %v", mkdirErr)
 		}
-		if err := os.WriteFile(name, generated, 0o644); err != nil {
-			t.Fatalf("writing %s: %v", name, err)
+		if writeErr := os.WriteFile(name, generated, 0o644); writeErr != nil {
+			t.Fatalf("writing %s: %v", name, writeErr)
 		}
 		return
 	}
@@ -44,8 +44,8 @@ func TestNotifyEventPayloadSchemaGeneration(t *testing.T) {
 	}
 
 	var payloadSchema, notificationSchema map[string]any
-	if err := json.Unmarshal(generated, &payloadSchema); err != nil {
-		t.Fatalf("decoding payload schema: %v", err)
+	if decodeErr := json.Unmarshal(generated, &payloadSchema); decodeErr != nil {
+		t.Fatalf("decoding payload schema: %v", decodeErr)
 	}
 	notificationRaw, err := eventsgen.Schema(notifyNotification{})
 	if err != nil {
@@ -69,8 +69,8 @@ func TestNotifyEventPayloadSchemaGeneration(t *testing.T) {
 			len(payloadProps), len(notificationProps))
 	}
 	for name, want := range notificationProps {
-		got, ok := payloadProps[name]
-		if !ok {
+		got, found := payloadProps[name]
+		if !found {
 			t.Errorf("payload schema has no property %q", name)
 			continue
 		}
@@ -82,7 +82,7 @@ func TestNotifyEventPayloadSchemaGeneration(t *testing.T) {
 		if name == "details_omitted" {
 			continue
 		}
-		if _, ok := notificationProps[name]; !ok {
+		if _, exists := notificationProps[name]; !exists {
 			t.Errorf("payload schema has unexpected property %q", name)
 		}
 	}

@@ -115,9 +115,9 @@ func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page,
 	}
 	result.Notifications = notifications
 	if len(chosen) == 0 {
-		more, err := hasNotificationAfter(tx, id, after)
-		if err != nil {
-			return page{}, err
+		more, moreErr := hasNotificationAfter(tx, id, after)
+		if moreErr != nil {
+			return page{}, moreErr
 		}
 		result.More = more
 		return result, nil
@@ -139,17 +139,17 @@ func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, 
 	}
 	result := page{Notifications: make([]notifyNotification, 0, min(len(chosen), maxPageNotifications))}
 	if len(chosen) == 0 {
-		more, err := hasNotificationAfter(tx, id, after)
-		if err != nil {
-			return page{}, err
+		more, moreErr := hasNotificationAfter(tx, id, after)
+		if moreErr != nil {
+			return page{}, moreErr
 		}
 		result.More = more
 		return result, nil
 	}
 	for _, row := range chosen {
-		notification, err := notificationFromRow(row)
-		if err != nil {
-			return page{}, err
+		notification, rowErr := notificationFromRow(row)
+		if rowErr != nil {
+			return page{}, rowErr
 		}
 		result.Notifications = append(result.Notifications, notification)
 	}

@@ -167,7 +167,7 @@ func TestNotifyEventTypeDeclaration(t *testing.T) {
 	} else if len(argumentProperties) != 0 {
 		t.Errorf("event arguments properties = %v, want empty", argumentProperties)
 	}
-	if additional, ok := arguments["additionalProperties"].(bool); !ok || additional {
+	if additional, isBool := arguments["additionalProperties"].(bool); !isBool || additional {
 		t.Errorf("event arguments additionalProperties = %#v, want false", arguments["additionalProperties"])
 	}
 

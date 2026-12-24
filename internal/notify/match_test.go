@@ -553,23 +553,23 @@ func TestMatchEventIDAndPayload(t *testing.T) {
 	}
 
 	newCreatedAt := createdAt.Add(time.Second)
-	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
-		if err := tx.Exec(`DELETE FROM notification_recipients WHERE number = ?`, number).Error; err != nil {
-			return err
+	if writeErr := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+		if deleteErr := tx.Exec(`DELETE FROM notification_recipients WHERE number = ?`, number).Error; deleteErr != nil {
+			return deleteErr
 		}
 		return tx.Exec(`DELETE FROM notifications WHERE number = ?`, number).Error
-	}); err != nil {
-		t.Fatalf("delete notification for reload: %v", err)
+	}); writeErr != nil {
+		t.Fatalf("delete notification for reload: %v", writeErr)
 	}
-	if _, err := insertPageRowCommand(t.Context(), f.db, pageInsert{
+	if _, insertErr := insertPageRowCommand(t.Context(), f.db, pageInsert{
 		Number:     number,
 		Event:      recipients.EventUnitLanded,
 		At:         at,
 		Text:       "recreated body",
 		CreatedAt:  newCreatedAt,
 		Recipients: []session.SessionID{7},
-	}); err != nil {
-		t.Fatalf("reinsert notification: %v", err)
+	}); insertErr != nil {
+		t.Fatalf("reinsert notification: %v", insertErr)
 	}
 	recreated, ok, err := f.svc.matchEntry(t.Context(), 7, "key", make(chan struct{}), func() bool { return false }, entry)
 	if err != nil || !ok {

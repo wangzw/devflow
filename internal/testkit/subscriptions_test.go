@@ -204,12 +204,13 @@ func TestFakeSessionListEvents(t *testing.T) {
 		}
 		for name, raw := range map[string]json.RawMessage{"inputSchema": event.InputSchema, "payloadSchema": event.PayloadSchema} {
 			var schema map[string]any
-			if err := json.Unmarshal(raw, &schema); err != nil || schema["type"] != "object" {
+			if decodeErr := json.Unmarshal(raw, &schema); decodeErr != nil || schema["type"] != "object" {
 				t.Errorf("%s = %s, want an object schema", name, raw)
 			}
 		}
 
-		nilResult, err := session.ListEvents(nil)
+		var nilCtx context.Context
+		nilResult, err := session.ListEvents(nilCtx)
 		if err != nil {
 			t.Fatalf("ListEvents(nil): %v", err)
 		}
@@ -351,7 +352,8 @@ func TestFakeSessionSubscribeAndExit(t *testing.T) {
 		session := newSubscriptionsTestSession(t, server, key)
 		ctx := subscriptionsTestContext(t)
 
-		sub, err := session.Subscribe(nil, eventsclient.StreamRequest{
+		var nilCtx context.Context
+		sub, err := session.Subscribe(nilCtx, eventsclient.StreamRequest{
 			Name:      "notify.event",
 			Arguments: json.RawMessage(`{"project":"p"}`),
 		})
@@ -383,7 +385,7 @@ func TestFakeSessionSubscribeAndExit(t *testing.T) {
 			t.Errorf("Event = %+v, want id 1-1700000000000000000 cursor 1 time %s", event, wantTime)
 		}
 		var data map[string]any
-		if err := json.Unmarshal(event.Data, &data); err != nil || data["event"] != "item.done" {
+		if dataErr := json.Unmarshal(event.Data, &data); dataErr != nil || data["event"] != "item.done" {
 			t.Errorf("Event.Data = %s, want item.done payload", event.Data)
 		}
 		frame, err = sub.Next()
@@ -394,11 +396,11 @@ func TestFakeSessionSubscribeAndExit(t *testing.T) {
 		if !ok || final.ResultType != eventsclient.ResultTypeComplete {
 			t.Fatalf("third frame = %#v, want Final complete", frame)
 		}
-		if frame, err := sub.Next(); frame != nil || !errors.Is(err, io.EOF) {
-			t.Errorf("Next after Final = %#v, %v, want nil and io.EOF", frame, err)
+		if nextFrame, nextErr := sub.Next(); nextFrame != nil || !errors.Is(nextErr, io.EOF) {
+			t.Errorf("Next after Final = %#v, %v, want nil and io.EOF", nextFrame, nextErr)
 		}
-		if err := sub.Close(); err != nil {
-			t.Errorf("closing finished subscription: %v", err)
+		if closeErr := sub.Close(); closeErr != nil {
+			t.Errorf("closing finished subscription: %v", closeErr)
 		}
 
 		openSub, err := session.Subscribe(ctx, eventsclient.StreamRequest{Name: "blocked"})

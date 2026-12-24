@@ -54,7 +54,8 @@ func (m *module) logMatchError(position int64, err error) {
 // a notification row removed by retention is skipped silently; any other read
 // or render error is logged and returned so the source retries it.
 func (m *module) matchEntry(ctx context.Context, sid session.SessionID, key string,
-	displaced <-chan struct{}, closed func() bool, e changelog.Entry) (eventsource.Item, bool, error) {
+	displaced <-chan struct{}, closed func() bool, e changelog.Entry,
+) (eventsource.Item, bool, error) {
 	if closed != nil && closed() {
 		return eventsource.Item{}, false, nil
 	}
@@ -81,22 +82,22 @@ func (m *module) matchEntry(ctx context.Context, sid session.SessionID, key stri
 	)
 	err = dbtx.Read(ctx, m.db, func(tx *gorm.DB) error {
 		var rows []pageRow
-		if err := tx.Raw(
+		if queryErr := tx.Raw(
 			`SELECT n.number, n.item_id, n.event, n.at, n.text, n.data, n.created_at FROM notifications n WHERE n.number = ?`,
 			e.Position,
-		).Scan(&rows).Error; err != nil {
-			return err
+		).Scan(&rows).Error; queryErr != nil {
+			return queryErr
 		}
 		if len(rows) == 0 {
 			return nil
 		}
-		notifications, err := m.renderRows(tx, rows)
-		if err != nil {
-			return err
+		notifications, renderErr := m.renderRows(tx, rows)
+		if renderErr != nil {
+			return renderErr
 		}
-		payload, err := trimEventPayload(notifications[0])
-		if err != nil {
-			return err
+		payload, trimErr := trimEventPayload(notifications[0])
+		if trimErr != nil {
+			return trimErr
 		}
 		found = true
 		item = eventsource.Item{
