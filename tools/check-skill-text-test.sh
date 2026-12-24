@@ -82,8 +82,20 @@ sed -i "s/${tick}ledger\.show${tick}/${tick}ledger.shwo${tick}/g" "$case_dir/SKI
 expect_failure "misspelled tool name in backticks" "$case_dir/SKILL.md" "tool name ledger.shwo is not in the interface list"
 
 new_case unknown-notify-tool
-sed -i "s/${tick}notify\.events${tick}/${tick}notify.event${tick}/g" "$case_dir/SKILL.md"
-expect_failure "notify.event is not a tool" "$case_dir/SKILL.md" "tool name notify.event is not in the interface list"
+sed -i "s/${tick}notify\.events${tick}/${tick}notify.plain${tick}/g" "$case_dir/SKILL.md"
+expect_failure "unknown notify tool" "$case_dir/SKILL.md" "tool name notify.plain is not in the interface list"
+
+new_case notify-event-source
+printf '\n%s\n' "${tick}notify.event${tick}" >> "$case_dir/SKILL.md"
+if ! notify_event_output=$("$check" "$case_dir" 2>&1); then
+  echo "Case notify-event-source should pass but failed:" >&2
+  printf '%s\n' "$notify_event_output" >&2
+  failures=$((failures + 1))
+fi
+
+new_case notify-event-display-name
+printf '\n%s\n' "${tick}mcp__devflow__notify_event${tick}" >> "$case_dir/SKILL.md"
+expect_failure "notify.event display name" "$case_dir/SKILL.md" "display name mcp__devflow__notify_event is not in the interface list"
 
 new_case removed-notify-tool
 sed -i "s/${tick}notify\.events${tick}/${tick}notify.list${tick}/g" "$case_dir/SKILL.md"

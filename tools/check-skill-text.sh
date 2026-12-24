@@ -38,8 +38,11 @@ add_error() {
 # Tool names come from the external interface contract sections of
 # docs/design/modules/design-session.md, docs/design/modules/design-ledger.md,
 # docs/design/modules/design-notify.md, docs/design/modules/design-reconcile.md,
-# and docs/design/modules/design-train.md; the config items reconcile.rules and
-# peers.enabled come from the configuration section of docs/design/modules/design-host.md.
+# and docs/design/modules/design-train.md; the event source name notify.event comes
+# from the notify.event section of docs/design/modules/design-notify.md and is not
+# an MCP tool, so it is allowed as a dotted name only and has no display name;
+# the config items reconcile.rules and peers.enabled come from the configuration
+# section of docs/design/modules/design-host.md.
 allowed_tools=(
   session.register session.rename
   ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.correct ledger.raise ledger.resolve ledger.start_wait ledger.end_wait ledger.link_agent ledger.unlink_agent ledger.show
@@ -65,6 +68,9 @@ for tool in "${allowed_peer_tools[@]}"; do
 done
 allowed_tool_set["reconcile.rules"]=1
 allowed_tool_set["peers.enabled"]=1
+# notify.event is the MCP event source from design-notify.md, not a tool; keep it out
+# of allowed_tools and allowed_display_set so mcp__devflow__notify_event is rejected.
+allowed_tool_set["notify.event"]=1
 for identifier in \
   train.enabled train.allowed-targets train.max-targets train.train-capacity \
   train.poll-interval train.failure-timeout train.max-concurrent-jobs \
