@@ -87,6 +87,61 @@ func (m *module) migratePositions(ctx context.Context) error {
 	})
 }
 
+func (m *module) migrateStream(ctx context.Context) error {
+	var seq int64
+	if err := dbtx.Read(ctx, m.db, func(tx *gorm.DB) error {
+		var err error
+		seq, err = readNotificationsSequence(tx)
+		return err
+	}); err != nil {
+		return fmt.Errorf("notify: read notifications sequence: %w", err)
+	}
+	if seq == 0 {
+		return nil
+	}
+	if m.changelogLog == nil || m.changelogStarter == nil {
+		return fmt.Errorf("notify: migrate stream %q: changelog capabilities are unavailable", streamNotifications)
+	}
+	if err := dbtx.Write(ctx, m.db, func(tx *gorm.DB) error {
+		latest, err := m.changelogLog.Latest(tx, streamNotifications)
+		if err != nil {
+			return fmt.Errorf("notify: read latest position of stream %q: %w", streamNotifications, err)
+		}
+		switch {
+		case latest == 0:
+			if err := m.changelogStarter.StartAfter(tx, streamNotifications, seq); err != nil {
+				return fmt.Errorf("notify: start stream %q after position %d: %w", streamNotifications, seq, err)
+			}
+			return nil
+		case latest >= seq:
+			return nil
+		default:
+			return fmt.Errorf(
+				"notify: stream %q latest position %d is behind notifications sequence %d",
+				streamNotifications, latest, seq,
+			)
+		}
+	}); err != nil {
+		return fmt.Errorf("notify: continue stream %q from notifications sequence %d: %w",
+			streamNotifications, seq, err)
+	}
+	return nil
+}
+
+func readNotificationsSequence(tx *gorm.DB) (int64, error) {
+	var seq int64
+	err := tx.Raw(
+		`SELECT seq FROM sqlite_sequence WHERE name = 'notifications'`,
+	).Row().Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
 func readIssueMark(tx *gorm.DB, projectID int64, issue int) (int64, bool, error) {
 	var seq int64
 	err := tx.Raw(

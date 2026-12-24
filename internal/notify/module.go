@@ -92,7 +92,10 @@ func Module(o Options) core.Module {
 			if err := m.migrate(ctx); err != nil {
 				return err
 			}
-			return m.migratePositions(ctx)
+			if err := m.migratePositions(ctx); err != nil {
+				return err
+			}
+			return m.migrateStream(ctx)
 		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {
 			m, ok := instance.(*module)
