@@ -1711,7 +1711,7 @@ func TestNotifyModuleOptionalPeersAndTrain(t *testing.T) {
 	t.Run("peers resolution error propagates", func(t *testing.T) {
 		_, err := newModuleFrom(t,
 			[]*fakeNotifyPeersService{{}, {}},
-			[]*fakeNotifyTrainManager{&fakeNotifyTrainManager{}},
+			[]*fakeNotifyTrainManager{{}},
 		)
 		if !errors.Is(err, core.ErrAmbiguousProvider) {
 			t.Errorf("New error = %v, want ErrAmbiguousProvider", err)
