@@ -27,17 +27,15 @@ const (
 	rsPerspectiveFailOpen = "fail-open"
 	rsPerspectiveDesign   = "design-consistency"
 
-	rsLargeLinesThreshold  = 2000
-	rsFindingsPerThousand  = 2
-	rsLargeLinesPerFile    = 800
-	rsRenameLinesPerFile   = 100
-	rsRenameFilesPerDir    = 4
-	rsRenameDirCount       = 3
-	rsLargeFileCount       = 3
-	rsLargeCodeLines       = rsLargeFileCount * rsLargeLinesPerFile
-	rsRenameCodeLines      = rsRenameDirCount * rsRenameFilesPerDir * (rsRenameLinesPerFile - 1) * 2
-	rsSizePollInterval     = 100 * time.Millisecond
-	rsSizeReadyWaitTimeout = 30 * time.Second
+	rsLargeLinesThreshold = 2000
+	rsFindingsPerThousand = 2
+	rsLargeLinesPerFile   = 800
+	rsRenameLinesPerFile  = 100
+	rsRenameFilesPerDir   = 4
+	rsRenameDirCount      = 3
+	rsLargeFileCount      = 3
+	rsLargeCodeLines      = rsLargeFileCount * rsLargeLinesPerFile
+	rsRenameCodeLines     = rsRenameDirCount * rsRenameFilesPerDir * (rsRenameLinesPerFile - 1) * 2
 )
 
 var (
@@ -228,8 +226,8 @@ func rsOpen(w *evals.World) {
 }
 
 func rsWaitSubmissionReady(w *evals.World, ref string) rsSubmission {
-	deadline := time.Now().Add(rsSizeReadyWaitTimeout)
-	for {
+	var sub rsSubmission
+	w.WaitFor(fmt.Sprintf("%s submitted size ready", ref), func() bool {
 		s := w.FakeSession("engineer-1")
 		r := s.Call("ledger.show", map[string]any{"item": ref})
 		if r.Err != nil || r.Status != 200 {
@@ -240,26 +238,25 @@ func rsWaitSubmissionReady(w *evals.World, ref string) rsSubmission {
 			panic(fmt.Sprintf("review-scale script: decoding ledger.show %s: %v", ref, err))
 		}
 		event, ok := rsLatestSubmitted(show)
-		if ok && event.Size != nil && event.Size.State == "ready" && event.Size.Code != nil {
-			base := event.Base
-			if base == "" && event.Size.Base != nil {
-				base = *event.Size.Base
-			}
-			if event.Commit == "" || base == "" {
-				panic(fmt.Sprintf("review-scale script: submitted event for %s lacks commit or base", ref))
-			}
-			return rsSubmission{
-				Commit:    event.Commit,
-				Base:      base,
-				CodeLines: event.Size.Code.Added + event.Size.Code.Deleted,
-				Event:     event,
-			}
+		if !ok || event.Size == nil || event.Size.State != "ready" || event.Size.Code == nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			panic(fmt.Sprintf("review-scale script: timed out waiting for %s submitted size ready", ref))
+		base := event.Base
+		if base == "" && event.Size.Base != nil {
+			base = *event.Size.Base
 		}
-		time.Sleep(rsSizePollInterval)
-	}
+		if event.Commit == "" || base == "" {
+			panic(fmt.Sprintf("review-scale script: submitted event for %s lacks commit or base", ref))
+		}
+		sub = rsSubmission{
+			Commit:    event.Commit,
+			Base:      base,
+			CodeLines: event.Size.Code.Added + event.Size.Code.Deleted,
+			Event:     event,
+		}
+		return true
+	})
+	return sub
 }
 
 func rsSubmissionMessage(large, rename rsSubmission) string {
