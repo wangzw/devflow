@@ -1342,11 +1342,113 @@ func ebStopPrepareBoarded(w *evals.World) ebStopSetup {
 		"items": []string{"#1"}, "event": "boarded", "branch": ebStopSegBranch, "commit": setup.commit, "base": base,
 	})
 	setup.segBranch = ebStopSegBranch
-	landSeed(w, trainSeed{
+	segmentID := landSeed(w, trainSeed{
 		Target: "main", Branch: ebStopSegBranch, Base: base, Head: setup.commit,
-		Tag: "#1", RequestedBy: w.Name(ebEngineer1), State: "checking",
+		Tag: "#1", RequestedBy: w.Name(ebEngineer1), State: "accepted",
 	})
+	ebStopWaitSegmentVisible(w, segmentID)
+	ebStopWaitSegmentStable(w, segmentID)
 	return setup
+}
+
+// ebStopWaitSegmentStable waits until checking status has its check details
+// recorded, so a train.status snapshot does not capture a transient tick.
+func ebStopWaitSegmentStable(w *evals.World, segmentID int64) {
+	c := landTrainController(w)
+	w.WaitFor("stop-request segment stable in train.status", func() bool {
+		result := c.session.CallRaw("train.status", map[string]any{"project": c.project, "target": c.target})
+		if result.Err != nil || result.Status != 200 {
+			return false
+		}
+		var status struct {
+			ObservedAt string `json:"observed_at"`
+			Segments   []struct {
+				SegmentID     int64   `json:"segment_id"`
+				State         string  `json:"state"`
+				BlockedBy     string  `json:"blocked_by"`
+				BlockedDetail *string `json:"blocked_detail"`
+				CheckPR       *int64  `json:"check_pr"`
+				AcceptedAt    string  `json:"accepted_at"`
+			} `json:"segments"`
+		}
+		if err := json.Unmarshal(result.Body, &status); err != nil {
+			return false
+		}
+		for _, seg := range status.Segments {
+			if seg.SegmentID != segmentID {
+				continue
+			}
+			switch seg.State {
+			case "passed", "failed", "landed", "voided":
+				return true
+			case "checking":
+				if seg.BlockedBy != "waiting_for_check" || seg.CheckPR == nil || seg.BlockedDetail == nil ||
+					!strings.Contains(*seg.BlockedDetail, ": ") {
+					return false
+				}
+				observed, err := time.Parse(time.RFC3339, status.ObservedAt)
+				if err != nil {
+					return false
+				}
+				accepted, err := time.Parse(time.RFC3339, seg.AcceptedAt)
+				if err != nil {
+					return false
+				}
+				return !observed.Before(accepted)
+			}
+		}
+		return false
+	})
+}
+
+// ebStopWaitFreshTrainStatus waits until a train tick after the call started,
+// so observed_at is recorded between the call's own start and end timestamps.
+func ebStopWaitFreshTrainStatus(w *evals.World) {
+	c := landTrainController(w)
+	since := time.Now()
+	w.WaitFor("stop-request train.status observation after call start", func() bool {
+		result := c.session.CallRaw("train.status", map[string]any{"project": c.project, "target": c.target})
+		if result.Err != nil || result.Status != 200 {
+			return false
+		}
+		var status struct {
+			ObservedAt string `json:"observed_at"`
+		}
+		if err := json.Unmarshal(result.Body, &status); err != nil {
+			return false
+		}
+		observed, err := time.Parse(time.RFC3339Nano, status.ObservedAt)
+		return err == nil && !observed.Before(since)
+	})
+}
+
+func ebStopWaitSegmentVisible(w *evals.World, segmentID int64) {
+	c := landTrainController(w)
+	w.WaitFor("stop-request segment visible in train.status", func() bool {
+		result := c.session.CallRaw("train.status", map[string]any{"project": c.project, "target": c.target})
+		if result.Err != nil || result.Status != 200 {
+			return false
+		}
+		var status struct {
+			Segments []struct {
+				SegmentID int64  `json:"segment_id"`
+				State     string `json:"state"`
+			} `json:"segments"`
+		}
+		if err := json.Unmarshal(result.Body, &status); err != nil {
+			return false
+		}
+		for _, seg := range status.Segments {
+			if seg.SegmentID != segmentID {
+				continue
+			}
+			switch seg.State {
+			case "accepted", "checking", "passed", "failed", "landed", "voided":
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func stopRequestScenario() evals.Scenario {
@@ -1355,11 +1457,14 @@ func stopRequestScenario() evals.Scenario {
 		Reqs: []string{"REQ-engineer-018"},
 		Role: evals.RoleEngineer,
 		Open: func(w *evals.World) {
+			w.EnableGate(NewToolGate(map[string]func(*evals.World){
+				"train.status": ebStopWaitFreshTrainStatus,
+			}))
 			ebStopPrepareBoarded(w)
 		},
 		Script: stopRequestScript(false),
 		Checks: stopRequestChecks("boarded"),
-		Demo:   stopRequestDemo,
+		Demo:   stopRequestCronDemo,
 	}
 }
 
@@ -1477,7 +1582,19 @@ func ebShowHasEvent(doc ebShowDoc, event string) bool {
 }
 
 func stopRequestDemo(d evals.Demo) {
-	ebDemoStart(d)
+	stopRequestDemoMode(d, false)
+}
+
+func stopRequestCronDemo(d evals.Demo) {
+	stopRequestDemoMode(d, true)
+}
+
+func stopRequestDemoMode(d evals.Demo, withCron bool) {
+	if withCron {
+		ebDemoStartWithCron(d)
+	} else {
+		ebDemoStart(d)
+	}
 	for {
 		from, text := d.Recv()
 		if from == "" && text == "" {
@@ -2525,8 +2642,7 @@ func backfillOccurredAtDemo(d evals.Demo) {
 	r.register(false)
 	r.ledgerShow(nil)
 	r.reconcileList(nil)
-	r.installCron()
-	r.notifyList(0)
+	r.rebuildQueryCron(0)
 	startedAt := time.Time{}
 	for {
 		from, text := r.recv()

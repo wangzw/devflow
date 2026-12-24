@@ -14,7 +14,7 @@ import (
 
 const (
 	smokePeerMessage   = "smoke peer message"
-	smokeInitialPrompt = "Run these smoke checks in order. First, launch a background Agent that finishes with OK and wait for its completion notification before continuing. Then list the agent sessions you can see. Create a session-local cron task scheduled every 10 minutes with the devflow notification query prompt, list the cron tasks, and keep it. Wait for my next message after that."
+	smokeInitialPrompt = "Run these smoke checks in order. First, launch a background Agent that finishes with OK and wait for its completion notification before continuing. Then list the agent sessions you can see. Create a session-local cron task scheduled every 2 minutes with the devflow notification query prompt, list the cron tasks, and keep it. Wait for my next message after that."
 )
 
 var smokeRoleNameRE = regexp.MustCompile(`(?:architect|engineer)-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*`)
@@ -133,9 +133,9 @@ func smokeDemo(d evals.Demo) {
 			if !firstList {
 				rt.ListAgents()
 				d.Cron("CronCreate", map[string]any{
-					"cron":      "*/10 * * * *",
+					"cron":      cronIdlePeriod,
 					"recurring": true,
-					"prompt":    "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。",
+					"prompt":    scheduledQueryPrompt(d),
 				})
 				d.Cron("CronList", nil)
 				firstList = true
