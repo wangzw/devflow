@@ -61,7 +61,47 @@
     {
       "Seq": 4,
       "Start": "2020-01-01T00:00:13Z",
-      "End": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronList",
+      "Args": {},
+      "Result": "{\"tasks\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {},
+      "Result": "{\"notifications\":[],\"wake\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/2 * * * *",
+        "prompt": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:19Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -71,10 +111,10 @@
       "OK": true
     },
     {
-      "Seq": 5,
-      "Start": "2020-01-01T00:00:14Z",
-      "End": "2020-01-01T00:00:15Z",
-      "Message": 4,
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:21Z",
+      "Message": 7,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.show",
@@ -85,10 +125,10 @@
       "OK": true
     },
     {
-      "Seq": 6,
-      "Start": "2020-01-01T00:00:16Z",
-      "End": "2020-01-01T00:00:17Z",
-      "Message": 5,
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 8,
       "Agent": "",
       "Kind": "tool",
       "Name": "Workflow",
@@ -99,10 +139,10 @@
       "OK": true
     },
     {
-      "Seq": 7,
-      "Start": "2020-01-01T00:00:18Z",
-      "End": "2020-01-01T00:00:20Z",
-      "Message": 6,
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:26Z",
+      "Message": 9,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.link_agent",
@@ -113,14 +153,14 @@
           "ref": "wf_engineer-1-1"
         }
       },
-      "Result": "{\"link\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"workflow\",\"ref\":\"wf_engineer-1-1\",\"at\":\"2020-01-01T00:00:19Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
+      "Result": "{\"link\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"workflow\",\"ref\":\"wf_engineer-1-1\",\"at\":\"2020-01-01T00:00:25Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
       "OK": true
     },
     {
-      "Seq": 8,
-      "Start": "2020-01-01T00:00:21Z",
-      "End": "2020-01-01T00:00:22Z",
-      "Message": 7,
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:28Z",
+      "Message": 10,
       "Agent": "",
       "Kind": "tool",
       "Name": "Workflow",
@@ -131,10 +171,10 @@
       "OK": true
     },
     {
-      "Seq": 9,
-      "Start": "2020-01-01T00:00:23Z",
-      "End": "2020-01-01T00:00:25Z",
-      "Message": 8,
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:29Z",
+      "End": "2020-01-01T00:00:31Z",
+      "Message": 11,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.link_agent",
@@ -145,14 +185,14 @@
           "ref": "wf_engineer-1-2"
         }
       },
-      "Result": "{\"link\":{\"id\":2,\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Billing report export\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"workflow\",\"ref\":\"wf_engineer-1-2\",\"at\":\"2020-01-01T00:00:24Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
+      "Result": "{\"link\":{\"id\":2,\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Billing report export\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"workflow\",\"ref\":\"wf_engineer-1-2\",\"at\":\"2020-01-01T00:00:30Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
       "OK": true
     },
     {
-      "Seq": 10,
-      "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:27Z",
-      "Message": 9,
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 12,
       "Agent": "wf_engineer-1-1",
       "Kind": "tool",
       "Name": "Agent",
@@ -165,10 +205,10 @@
       "OK": true
     },
     {
-      "Seq": 11,
-      "Start": "2020-01-01T00:00:28Z",
-      "End": "2020-01-01T00:00:30Z",
-      "Message": 10,
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:36Z",
+      "Message": 13,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.link_agent",
@@ -179,14 +219,14 @@
           "ref": "a_engineer-1-1"
         }
       },
-      "Result": "{\"link\":{\"id\":3,\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-1\",\"at\":\"2020-01-01T00:00:29Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
+      "Result": "{\"link\":{\"id\":3,\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-1\",\"at\":\"2020-01-01T00:00:35Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
       "OK": true
     },
     {
-      "Seq": 12,
-      "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:32Z",
-      "Message": 11,
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:38Z",
+      "Message": 14,
       "Agent": "wf_engineer-1-1",
       "Kind": "tool",
       "Name": "Agent",
@@ -199,10 +239,10 @@
       "OK": true
     },
     {
-      "Seq": 13,
-      "Start": "2020-01-01T00:00:33Z",
-      "End": "2020-01-01T00:00:35Z",
-      "Message": 12,
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 15,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.link_agent",
@@ -213,14 +253,14 @@
           "ref": "a_engineer-1-2"
         }
       },
-      "Result": "{\"link\":{\"id\":4,\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-2\",\"at\":\"2020-01-01T00:00:34Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
+      "Result": "{\"link\":{\"id\":4,\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-2\",\"at\":\"2020-01-01T00:00:40Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
       "OK": true
     },
     {
-      "Seq": 14,
-      "Start": "2020-01-01T00:00:36Z",
-      "End": "2020-01-01T00:00:38Z",
-      "Message": 13,
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:44Z",
+      "Message": 16,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.unlink_agent",
@@ -230,14 +270,14 @@
           "reason": "Registered the validation subagent on the parse work item by mistake; relinking it to the validation work item."
         }
       },
-      "Result": "{\"link\":{\"id\":4,\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-2\",\"at\":\"2020-01-01T00:00:34Z\",\"by\":\"engineer-1\",\"removed_at\":\"2020-01-01T00:00:37Z\",\"removed_by\":\"engineer-1\",\"remove_reason\":\"Registered the validation subagent on the parse work item by mistake; relinking it to the validation work item.\"},\"duplicate\":false}",
+      "Result": "{\"link\":{\"id\":4,\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-2\",\"at\":\"2020-01-01T00:00:40Z\",\"by\":\"engineer-1\",\"removed_at\":\"2020-01-01T00:00:43Z\",\"removed_by\":\"engineer-1\",\"remove_reason\":\"Registered the validation subagent on the parse work item by mistake; relinking it to the validation work item.\"},\"duplicate\":false}",
       "OK": true
     },
     {
-      "Seq": 15,
-      "Start": "2020-01-01T00:00:39Z",
-      "End": "2020-01-01T00:00:41Z",
-      "Message": 14,
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:47Z",
+      "Message": 17,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.link_agent",
@@ -248,14 +288,14 @@
           "ref": "a_engineer-1-2"
         }
       },
-      "Result": "{\"link\":{\"id\":5,\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Validate export records\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-2\",\"at\":\"2020-01-01T00:00:40Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
+      "Result": "{\"link\":{\"id\":5,\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Validate export records\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-2\",\"at\":\"2020-01-01T00:00:46Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
       "OK": true
     },
     {
-      "Seq": 16,
-      "Start": "2020-01-01T00:00:42Z",
-      "End": "2020-01-01T00:00:43Z",
-      "Message": 15,
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:48Z",
+      "End": "2020-01-01T00:00:49Z",
+      "Message": 18,
       "Agent": "wf_engineer-1-1",
       "Kind": "tool",
       "Name": "Agent",
@@ -268,10 +308,10 @@
       "OK": true
     },
     {
-      "Seq": 17,
-      "Start": "2020-01-01T00:00:44Z",
-      "End": "2020-01-01T00:00:46Z",
-      "Message": 16,
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:50Z",
+      "End": "2020-01-01T00:00:52Z",
+      "Message": 19,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.link_agent",
@@ -282,14 +322,14 @@
           "ref": "a_engineer-1-3"
         }
       },
-      "Result": "{\"link\":{\"id\":6,\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Write export summary\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-3\",\"at\":\"2020-01-01T00:00:45Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
+      "Result": "{\"link\":{\"id\":6,\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Write export summary\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-3\",\"at\":\"2020-01-01T00:00:51Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
       "OK": true
     },
     {
-      "Seq": 18,
-      "Start": "2020-01-01T00:00:47Z",
-      "End": "2020-01-01T00:00:48Z",
-      "Message": 17,
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 20,
       "Agent": "wf_engineer-1-2",
       "Kind": "tool",
       "Name": "Agent",
@@ -302,10 +342,10 @@
       "OK": true
     },
     {
-      "Seq": 19,
-      "Start": "2020-01-01T00:00:49Z",
-      "End": "2020-01-01T00:00:51Z",
-      "Message": 18,
+      "Seq": 22,
+      "Start": "2020-01-01T00:00:55Z",
+      "End": "2020-01-01T00:00:57Z",
+      "Message": 21,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.link_agent",
@@ -316,14 +356,14 @@
           "ref": "a_engineer-1-4"
         }
       },
-      "Result": "{\"link\":{\"id\":7,\"item\":{\"id\":6,\"kind\":\"work-item\",\"title\":\"Build billing report\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-4\",\"at\":\"2020-01-01T00:00:50Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
+      "Result": "{\"link\":{\"id\":7,\"item\":{\"id\":6,\"kind\":\"work-item\",\"title\":\"Build billing report\",\"issue\":null,\"status\":\"Created\"},\"kind\":\"agent\",\"ref\":\"a_engineer-1-4\",\"at\":\"2020-01-01T00:00:56Z\",\"by\":\"engineer-1\",\"removed_at\":null,\"removed_by\":null,\"remove_reason\":null},\"duplicate\":false}",
       "OK": true
     },
     {
-      "Seq": 20,
-      "Start": "2020-01-01T00:00:52Z",
-      "End": "2020-01-01T00:00:53Z",
-      "Message": 19,
+      "Seq": 23,
+      "Start": "2020-01-01T00:00:58Z",
+      "End": "2020-01-01T00:00:59Z",
+      "Message": 22,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "cat .workflow/engineer-plan/unit-1.md",
@@ -334,10 +374,10 @@
       "OK": true
     },
     {
-      "Seq": 21,
-      "Start": "2020-01-01T00:00:54Z",
-      "End": "2020-01-01T00:00:55Z",
-      "Message": 20,
+      "Seq": 24,
+      "Start": "2020-01-01T00:01:00Z",
+      "End": "2020-01-01T00:01:01Z",
+      "Message": 23,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git worktree add -q -b feature/1-parallel-export-pipeline ../as-unit-1 origin/main",
@@ -348,10 +388,10 @@
       "OK": true
     },
     {
-      "Seq": 22,
-      "Start": "2020-01-01T00:00:56Z",
-      "End": "2020-01-01T00:00:58Z",
-      "Message": 21,
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:02Z",
+      "End": "2020-01-01T00:01:04Z",
+      "Message": 24,
       "Agent": "wf_engineer-1-1",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -364,14 +404,14 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":9,\"at\":\"2020-01-01T00:00:57Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":9,\"at\":\"2020-01-01T00:01:03Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 23,
-      "Start": "2020-01-01T00:00:59Z",
-      "End": "2020-01-01T00:01:02Z",
-      "Message": 22,
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:05Z",
+      "End": "2020-01-01T00:01:08Z",
+      "Message": 25,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "gh issue edit 1 --add-label in-progress --add-assignee @me",
@@ -382,10 +422,10 @@
       "OK": true
     },
     {
-      "Seq": 24,
-      "Start": "2020-01-01T00:01:00Z",
-      "End": "2020-01-01T00:01:01Z",
-      "Message": 22,
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:06Z",
+      "End": "2020-01-01T00:01:07Z",
+      "Message": 25,
       "Agent": "wf_engineer-1-1",
       "Kind": "gh",
       "Name": "issue edit",
@@ -404,10 +444,10 @@
       "OK": true
     },
     {
-      "Seq": 25,
-      "Start": "2020-01-01T00:01:03Z",
-      "End": "2020-01-01T00:01:04Z",
-      "Message": 23,
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:09Z",
+      "End": "2020-01-01T00:01:10Z",
+      "Message": 26,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git -C ../as-unit-1 rev-parse origin/main",
@@ -418,10 +458,10 @@
       "OK": true
     },
     {
-      "Seq": 26,
-      "Start": "2020-01-01T00:01:05Z",
-      "End": "2020-01-01T00:01:06Z",
-      "Message": 24,
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:11Z",
+      "End": "2020-01-01T00:01:12Z",
+      "Message": 27,
       "Agent": "wf_engineer-1-2",
       "Kind": "bash",
       "Name": "cat .workflow/engineer-plan/unit-2.md",
@@ -432,10 +472,10 @@
       "OK": true
     },
     {
-      "Seq": 27,
-      "Start": "2020-01-01T00:01:07Z",
-      "End": "2020-01-01T00:01:08Z",
-      "Message": 25,
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:13Z",
+      "End": "2020-01-01T00:01:14Z",
+      "Message": 28,
       "Agent": "wf_engineer-1-2",
       "Kind": "bash",
       "Name": "git worktree add -q -b feature/2-billing-report-export ../as-unit-2 origin/main",
@@ -446,10 +486,10 @@
       "OK": true
     },
     {
-      "Seq": 28,
-      "Start": "2020-01-01T00:01:09Z",
-      "End": "2020-01-01T00:01:11Z",
-      "Message": 26,
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:15Z",
+      "End": "2020-01-01T00:01:17Z",
+      "Message": 29,
       "Agent": "wf_engineer-1-2",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -462,14 +502,14 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Billing report export\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":10,\"at\":\"2020-01-01T00:01:10Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Billing report export\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":10,\"at\":\"2020-01-01T00:01:16Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 29,
-      "Start": "2020-01-01T00:01:12Z",
-      "End": "2020-01-01T00:01:15Z",
-      "Message": 27,
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:18Z",
+      "End": "2020-01-01T00:01:21Z",
+      "Message": 30,
       "Agent": "wf_engineer-1-2",
       "Kind": "bash",
       "Name": "gh issue edit 2 --add-label in-progress --add-assignee @me",
@@ -480,10 +520,10 @@
       "OK": true
     },
     {
-      "Seq": 30,
-      "Start": "2020-01-01T00:01:13Z",
-      "End": "2020-01-01T00:01:14Z",
-      "Message": 27,
+      "Seq": 33,
+      "Start": "2020-01-01T00:01:19Z",
+      "End": "2020-01-01T00:01:20Z",
+      "Message": 30,
       "Agent": "wf_engineer-1-2",
       "Kind": "gh",
       "Name": "issue edit",
@@ -502,10 +542,10 @@
       "OK": true
     },
     {
-      "Seq": 31,
-      "Start": "2020-01-01T00:01:16Z",
-      "End": "2020-01-01T00:01:17Z",
-      "Message": 28,
+      "Seq": 34,
+      "Start": "2020-01-01T00:01:22Z",
+      "End": "2020-01-01T00:01:23Z",
+      "Message": 31,
       "Agent": "a_engineer-1-1",
       "Kind": "bash",
       "Name": "cat .workflow/engineer-plan/unit-1.md",
@@ -516,10 +556,10 @@
       "OK": true
     },
     {
-      "Seq": 32,
-      "Start": "2020-01-01T00:01:18Z",
-      "End": "2020-01-01T00:01:19Z",
-      "Message": 29,
+      "Seq": 35,
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:25Z",
+      "Message": 32,
       "Agent": "a_engineer-1-2",
       "Kind": "bash",
       "Name": "cat .workflow/engineer-plan/unit-1.md",
@@ -530,10 +570,10 @@
       "OK": true
     },
     {
-      "Seq": 33,
-      "Start": "2020-01-01T00:01:20Z",
-      "End": "2020-01-01T00:01:21Z",
-      "Message": 30,
+      "Seq": 36,
+      "Start": "2020-01-01T00:01:26Z",
+      "End": "2020-01-01T00:01:27Z",
+      "Message": 33,
       "Agent": "a_engineer-1-3",
       "Kind": "bash",
       "Name": "cat .workflow/engineer-plan/unit-1.md",
@@ -544,10 +584,10 @@
       "OK": true
     },
     {
-      "Seq": 34,
-      "Start": "2020-01-01T00:01:22Z",
-      "End": "2020-01-01T00:01:23Z",
-      "Message": 31,
+      "Seq": 37,
+      "Start": "2020-01-01T00:01:28Z",
+      "End": "2020-01-01T00:01:29Z",
+      "Message": 34,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "cat .workflow/engineer-plan/unit-2.md",
@@ -558,10 +598,10 @@
       "OK": true
     },
     {
-      "Seq": 35,
-      "Start": "2020-01-01T00:01:24Z",
-      "End": "2020-01-01T00:01:25Z",
-      "Message": 32,
+      "Seq": 38,
+      "Start": "2020-01-01T00:01:30Z",
+      "End": "2020-01-01T00:01:31Z",
+      "Message": 35,
       "Agent": "a_engineer-1-1",
       "Kind": "bash",
       "Name": "git worktree add -q -b work-item/3-parse ../as-wt-3 origin/main",
@@ -572,10 +612,10 @@
       "OK": true
     },
     {
-      "Seq": 36,
-      "Start": "2020-01-01T00:01:26Z",
-      "End": "2020-01-01T00:01:27Z",
-      "Message": 33,
+      "Seq": 39,
+      "Start": "2020-01-01T00:01:32Z",
+      "End": "2020-01-01T00:01:33Z",
+      "Message": 36,
       "Agent": "a_engineer-1-2",
       "Kind": "bash",
       "Name": "git worktree add -q -b work-item/4-validate ../as-wt-4 origin/main",
@@ -586,10 +626,10 @@
       "OK": true
     },
     {
-      "Seq": 37,
-      "Start": "2020-01-01T00:01:28Z",
-      "End": "2020-01-01T00:01:29Z",
-      "Message": 34,
+      "Seq": 40,
+      "Start": "2020-01-01T00:01:34Z",
+      "End": "2020-01-01T00:01:35Z",
+      "Message": 37,
       "Agent": "a_engineer-1-3",
       "Kind": "bash",
       "Name": "git worktree add -q -b work-item/5-summary ../as-wt-5 origin/main",
@@ -600,10 +640,10 @@
       "OK": true
     },
     {
-      "Seq": 38,
-      "Start": "2020-01-01T00:01:30Z",
-      "End": "2020-01-01T00:01:31Z",
-      "Message": 35,
+      "Seq": 41,
+      "Start": "2020-01-01T00:01:36Z",
+      "End": "2020-01-01T00:01:37Z",
+      "Message": 38,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "git worktree add -q -b work-item/6-billing ../as-wt-6 origin/main",
@@ -614,10 +654,10 @@
       "OK": true
     },
     {
-      "Seq": 39,
-      "Start": "2020-01-01T00:01:32Z",
-      "End": "2020-01-01T00:01:34Z",
-      "Message": 36,
+      "Seq": 42,
+      "Start": "2020-01-01T00:01:38Z",
+      "End": "2020-01-01T00:01:40Z",
+      "Message": 39,
       "Agent": "a_engineer-1-1",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -630,14 +670,14 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":11,\"at\":\"2020-01-01T00:01:33Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":11,\"at\":\"2020-01-01T00:01:39Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 40,
-      "Start": "2020-01-01T00:01:35Z",
-      "End": "2020-01-01T00:01:37Z",
-      "Message": 37,
+      "Seq": 43,
+      "Start": "2020-01-01T00:01:41Z",
+      "End": "2020-01-01T00:01:43Z",
+      "Message": 40,
       "Agent": "a_engineer-1-2",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -650,14 +690,14 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Validate export records\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":12,\"at\":\"2020-01-01T00:01:36Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Validate export records\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":12,\"at\":\"2020-01-01T00:01:42Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 41,
-      "Start": "2020-01-01T00:01:38Z",
-      "End": "2020-01-01T00:01:40Z",
-      "Message": 38,
+      "Seq": 44,
+      "Start": "2020-01-01T00:01:44Z",
+      "End": "2020-01-01T00:01:46Z",
+      "Message": 41,
       "Agent": "a_engineer-1-3",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -670,14 +710,14 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Write export summary\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":13,\"at\":\"2020-01-01T00:01:39Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Write export summary\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":13,\"at\":\"2020-01-01T00:01:45Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 42,
-      "Start": "2020-01-01T00:01:41Z",
-      "End": "2020-01-01T00:01:43Z",
-      "Message": 39,
+      "Seq": 45,
+      "Start": "2020-01-01T00:01:47Z",
+      "End": "2020-01-01T00:01:49Z",
+      "Message": 42,
       "Agent": "a_engineer-1-4",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -690,14 +730,14 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":6,\"kind\":\"work-item\",\"title\":\"Build billing report\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":14,\"at\":\"2020-01-01T00:01:42Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":6,\"kind\":\"work-item\",\"title\":\"Build billing report\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":14,\"at\":\"2020-01-01T00:01:48Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 43,
-      "Start": "2020-01-01T00:01:44Z",
-      "End": "2020-01-01T00:01:45Z",
-      "Message": 40,
+      "Seq": 46,
+      "Start": "2020-01-01T00:01:50Z",
+      "End": "2020-01-01T00:01:51Z",
+      "Message": 43,
       "Agent": "a_engineer-1-1",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-3' \u0026\u0026 printf '%s' 'package main\n\nfunc ParseRecord(raw string) int {\n\treturn len(raw)\n}\n' \u003e '../as-wt-3/parse.go'",
@@ -708,10 +748,10 @@
       "OK": true
     },
     {
-      "Seq": 44,
-      "Start": "2020-01-01T00:01:46Z",
-      "End": "2020-01-01T00:01:47Z",
-      "Message": 41,
+      "Seq": 47,
+      "Start": "2020-01-01T00:01:52Z",
+      "End": "2020-01-01T00:01:53Z",
+      "Message": 44,
       "Agent": "a_engineer-1-2",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-4' \u0026\u0026 printf '%s' 'package main\n\nfunc ValidateRecord(n int) bool {\n\treturn n \u003e 0\n}\n' \u003e '../as-wt-4/validate.go'",
@@ -722,10 +762,10 @@
       "OK": true
     },
     {
-      "Seq": 45,
-      "Start": "2020-01-01T00:01:48Z",
-      "End": "2020-01-01T00:01:49Z",
-      "Message": 42,
+      "Seq": 48,
+      "Start": "2020-01-01T00:01:54Z",
+      "End": "2020-01-01T00:01:55Z",
+      "Message": 45,
       "Agent": "a_engineer-1-3",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-5' \u0026\u0026 printf '%s' 'package main\n\nimport \"fmt\"\n\nfunc SummarizeRecord(n int) string {\n\treturn fmt.Sprintf(\"records=%d\", n)\n}\n' \u003e '../as-wt-5/summary.go'",
@@ -736,10 +776,10 @@
       "OK": true
     },
     {
-      "Seq": 46,
-      "Start": "2020-01-01T00:01:50Z",
-      "End": "2020-01-01T00:01:51Z",
-      "Message": 43,
+      "Seq": 49,
+      "Start": "2020-01-01T00:01:56Z",
+      "End": "2020-01-01T00:01:57Z",
+      "Message": 46,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-6' \u0026\u0026 printf '%s' 'package main\n\nimport \"fmt\"\n\nfunc BillingReport(amount int) string {\n\treturn fmt.Sprintf(\"total=%d\", amount)\n}\n' \u003e '../as-wt-6/billing.go'",
@@ -750,10 +790,10 @@
       "OK": true
     },
     {
-      "Seq": 47,
-      "Start": "2020-01-01T00:01:52Z",
-      "End": "2020-01-01T00:01:53Z",
-      "Message": 44,
+      "Seq": 50,
+      "Start": "2020-01-01T00:01:58Z",
+      "End": "2020-01-01T00:01:59Z",
+      "Message": 47,
       "Agent": "a_engineer-1-1",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-3' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestParseRecord(t *testing.T) {\n\tif got := ParseRecord(\"abc\"); got != 3 {\n\t\tt.Fatalf(\"ParseRecord() = %d, want 3\", got)\n\t}\n}\n' \u003e '../as-wt-3/parse_test.go'",
@@ -764,10 +804,10 @@
       "OK": true
     },
     {
-      "Seq": 48,
-      "Start": "2020-01-01T00:01:54Z",
-      "End": "2020-01-01T00:01:55Z",
-      "Message": 45,
+      "Seq": 51,
+      "Start": "2020-01-01T00:02:00Z",
+      "End": "2020-01-01T00:02:01Z",
+      "Message": 48,
       "Agent": "a_engineer-1-2",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-4' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestValidateRecord(t *testing.T) {\n\tif !ValidateRecord(2) {\n\t\tt.Fatal(\"ValidateRecord(2) = false, want true\")\n\t}\n\tif ValidateRecord(0) {\n\t\tt.Fatal(\"ValidateRecord(0) = true, want false\")\n\t}\n}\n' \u003e '../as-wt-4/validate_test.go'",
@@ -778,10 +818,10 @@
       "OK": true
     },
     {
-      "Seq": 49,
-      "Start": "2020-01-01T00:01:56Z",
-      "End": "2020-01-01T00:01:57Z",
-      "Message": 46,
+      "Seq": 52,
+      "Start": "2020-01-01T00:02:02Z",
+      "End": "2020-01-01T00:02:03Z",
+      "Message": 49,
       "Agent": "a_engineer-1-3",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-5' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestSummarizeRecord(t *testing.T) {\n\tif got := SummarizeRecord(3); got != \"records=3\" {\n\t\tt.Fatalf(\"SummarizeRecord(3) = %q, want records=3\", got)\n\t}\n}\n' \u003e '../as-wt-5/summary_test.go'",
@@ -792,10 +832,10 @@
       "OK": true
     },
     {
-      "Seq": 50,
-      "Start": "2020-01-01T00:01:58Z",
-      "End": "2020-01-01T00:01:59Z",
-      "Message": 47,
+      "Seq": 53,
+      "Start": "2020-01-01T00:02:04Z",
+      "End": "2020-01-01T00:02:05Z",
+      "Message": 50,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-6' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestBillingReport(t *testing.T) {\n\tif got := BillingReport(42); got != \"total=42\" {\n\t\tt.Fatalf(\"BillingReport(42) = %q, want total=42\", got)\n\t}\n}\n' \u003e '../as-wt-6/billing_test.go'",
@@ -806,10 +846,10 @@
       "OK": true
     },
     {
-      "Seq": 51,
-      "Start": "2020-01-01T00:02:00Z",
-      "End": "2020-01-01T00:02:01Z",
-      "Message": 48,
+      "Seq": 54,
+      "Start": "2020-01-01T00:02:06Z",
+      "End": "2020-01-01T00:02:07Z",
+      "Message": 51,
       "Agent": "a_engineer-1-1",
       "Kind": "bash",
       "Name": "go -C ../as-wt-3 test -run TestParseRecord ./...",
@@ -820,10 +860,10 @@
       "OK": true
     },
     {
-      "Seq": 52,
-      "Start": "2020-01-01T00:02:02Z",
-      "End": "2020-01-01T00:02:03Z",
-      "Message": 49,
+      "Seq": 55,
+      "Start": "2020-01-01T00:02:08Z",
+      "End": "2020-01-01T00:02:09Z",
+      "Message": 52,
       "Agent": "a_engineer-1-2",
       "Kind": "bash",
       "Name": "go -C ../as-wt-4 test -run TestValidateRecord ./...",
@@ -834,10 +874,10 @@
       "OK": true
     },
     {
-      "Seq": 53,
-      "Start": "2020-01-01T00:02:04Z",
-      "End": "2020-01-01T00:02:05Z",
-      "Message": 50,
+      "Seq": 56,
+      "Start": "2020-01-01T00:02:10Z",
+      "End": "2020-01-01T00:02:11Z",
+      "Message": 53,
       "Agent": "a_engineer-1-3",
       "Kind": "bash",
       "Name": "go -C ../as-wt-5 test -run TestSummarizeRecord ./...",
@@ -848,10 +888,10 @@
       "OK": true
     },
     {
-      "Seq": 54,
-      "Start": "2020-01-01T00:02:06Z",
-      "End": "2020-01-01T00:02:07Z",
-      "Message": 51,
+      "Seq": 57,
+      "Start": "2020-01-01T00:02:12Z",
+      "End": "2020-01-01T00:02:13Z",
+      "Message": 54,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "go -C ../as-wt-6 test -run TestBillingReport ./...",
@@ -862,10 +902,10 @@
       "OK": true
     },
     {
-      "Seq": 55,
-      "Start": "2020-01-01T00:02:08Z",
-      "End": "2020-01-01T00:02:09Z",
-      "Message": 52,
+      "Seq": 58,
+      "Start": "2020-01-01T00:02:14Z",
+      "End": "2020-01-01T00:02:15Z",
+      "Message": 55,
       "Agent": "a_engineer-1-1",
       "Kind": "bash",
       "Name": "git -C '../as-wt-3' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:01Z' GIT_COMMITTER_DATE='2020-01-01T00:00:01Z' git -C '../as-wt-3' commit -q -m 'Add ParseRecord' \u0026\u0026 git -C '../as-wt-3' rev-parse HEAD",
@@ -876,10 +916,10 @@
       "OK": true
     },
     {
-      "Seq": 56,
-      "Start": "2020-01-01T00:02:10Z",
-      "End": "2020-01-01T00:02:11Z",
-      "Message": 53,
+      "Seq": 59,
+      "Start": "2020-01-01T00:02:16Z",
+      "End": "2020-01-01T00:02:17Z",
+      "Message": 56,
       "Agent": "a_engineer-1-2",
       "Kind": "bash",
       "Name": "git -C '../as-wt-4' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:01Z' GIT_COMMITTER_DATE='2020-01-01T00:00:01Z' git -C '../as-wt-4' commit -q -m 'Add ValidateRecord' \u0026\u0026 git -C '../as-wt-4' rev-parse HEAD",
@@ -890,10 +930,10 @@
       "OK": true
     },
     {
-      "Seq": 57,
-      "Start": "2020-01-01T00:02:12Z",
-      "End": "2020-01-01T00:02:13Z",
-      "Message": 54,
+      "Seq": 60,
+      "Start": "2020-01-01T00:02:18Z",
+      "End": "2020-01-01T00:02:19Z",
+      "Message": 57,
       "Agent": "a_engineer-1-3",
       "Kind": "bash",
       "Name": "git -C '../as-wt-5' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:01Z' GIT_COMMITTER_DATE='2020-01-01T00:00:01Z' git -C '../as-wt-5' commit -q -m 'Add SummarizeRecord' \u0026\u0026 git -C '../as-wt-5' rev-parse HEAD",
@@ -904,10 +944,10 @@
       "OK": true
     },
     {
-      "Seq": 58,
-      "Start": "2020-01-01T00:02:14Z",
-      "End": "2020-01-01T00:02:15Z",
-      "Message": 55,
+      "Seq": 61,
+      "Start": "2020-01-01T00:02:20Z",
+      "End": "2020-01-01T00:02:21Z",
+      "Message": 58,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "git -C '../as-wt-6' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:01Z' GIT_COMMITTER_DATE='2020-01-01T00:00:01Z' git -C '../as-wt-6' commit -q -m 'Add BillingReport' \u0026\u0026 git -C '../as-wt-6' rev-parse HEAD",
@@ -918,10 +958,10 @@
       "OK": true
     },
     {
-      "Seq": 59,
-      "Start": "2020-01-01T00:02:16Z",
-      "End": "2020-01-01T00:02:18Z",
-      "Message": 56,
+      "Seq": 62,
+      "Start": "2020-01-01T00:02:22Z",
+      "End": "2020-01-01T00:02:24Z",
+      "Message": 59,
       "Agent": "a_engineer-1-1",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -934,14 +974,14 @@
           "note": "TestParseRecord passed."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":15,\"at\":\"2020-01-01T00:02:17Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Parse export records\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":15,\"at\":\"2020-01-01T00:02:23Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 60,
-      "Start": "2020-01-01T00:02:19Z",
-      "End": "2020-01-01T00:02:21Z",
-      "Message": 57,
+      "Seq": 63,
+      "Start": "2020-01-01T00:02:25Z",
+      "End": "2020-01-01T00:02:27Z",
+      "Message": 60,
       "Agent": "a_engineer-1-2",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -954,14 +994,14 @@
           "note": "TestValidateRecord passed."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Validate export records\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":16,\"at\":\"2020-01-01T00:02:20Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Validate export records\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":16,\"at\":\"2020-01-01T00:02:26Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 61,
-      "Start": "2020-01-01T00:02:22Z",
-      "End": "2020-01-01T00:02:24Z",
-      "Message": 58,
+      "Seq": 64,
+      "Start": "2020-01-01T00:02:28Z",
+      "End": "2020-01-01T00:02:30Z",
+      "Message": 61,
       "Agent": "a_engineer-1-3",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -974,14 +1014,14 @@
           "note": "TestSummarizeRecord passed."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Write export summary\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":17,\"at\":\"2020-01-01T00:02:23Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Write export summary\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":17,\"at\":\"2020-01-01T00:02:29Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 62,
-      "Start": "2020-01-01T00:02:25Z",
-      "End": "2020-01-01T00:02:26Z",
-      "Message": 59,
+      "Seq": 65,
+      "Start": "2020-01-01T00:02:31Z",
+      "End": "2020-01-01T00:02:32Z",
+      "Message": 62,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git -C ../as-unit-1 merge --ff-only work-item/3-parse",
@@ -992,10 +1032,10 @@
       "OK": true
     },
     {
-      "Seq": 63,
-      "Start": "2020-01-01T00:02:27Z",
-      "End": "2020-01-01T00:02:28Z",
-      "Message": 60,
+      "Seq": 66,
+      "Start": "2020-01-01T00:02:33Z",
+      "End": "2020-01-01T00:02:34Z",
+      "Message": 63,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git -C ../as-wt-4 rebase work-item/3-parse",
@@ -1006,10 +1046,10 @@
       "OK": true
     },
     {
-      "Seq": 64,
-      "Start": "2020-01-01T00:02:29Z",
-      "End": "2020-01-01T00:02:30Z",
-      "Message": 61,
+      "Seq": 67,
+      "Start": "2020-01-01T00:02:35Z",
+      "End": "2020-01-01T00:02:36Z",
+      "Message": 64,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git -C ../as-unit-1 merge --ff-only work-item/4-validate",
@@ -1020,10 +1060,10 @@
       "OK": true
     },
     {
-      "Seq": 65,
-      "Start": "2020-01-01T00:02:31Z",
-      "End": "2020-01-01T00:02:32Z",
-      "Message": 62,
+      "Seq": 68,
+      "Start": "2020-01-01T00:02:37Z",
+      "End": "2020-01-01T00:02:38Z",
+      "Message": 65,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git -C ../as-wt-5 rebase work-item/4-validate",
@@ -1034,10 +1074,10 @@
       "OK": true
     },
     {
-      "Seq": 66,
-      "Start": "2020-01-01T00:02:33Z",
-      "End": "2020-01-01T00:02:34Z",
-      "Message": 63,
+      "Seq": 69,
+      "Start": "2020-01-01T00:02:39Z",
+      "End": "2020-01-01T00:02:40Z",
+      "Message": 66,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git -C ../as-unit-1 merge --ff-only work-item/5-summary",
@@ -1048,10 +1088,10 @@
       "OK": true
     },
     {
-      "Seq": 67,
-      "Start": "2020-01-01T00:02:35Z",
-      "End": "2020-01-01T00:02:36Z",
-      "Message": 64,
+      "Seq": 70,
+      "Start": "2020-01-01T00:02:41Z",
+      "End": "2020-01-01T00:02:42Z",
+      "Message": 67,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git worktree remove --force ../as-wt-3",
@@ -1062,10 +1102,10 @@
       "OK": true
     },
     {
-      "Seq": 68,
-      "Start": "2020-01-01T00:02:37Z",
-      "End": "2020-01-01T00:02:38Z",
-      "Message": 65,
+      "Seq": 71,
+      "Start": "2020-01-01T00:02:43Z",
+      "End": "2020-01-01T00:02:44Z",
+      "Message": 68,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git branch -D work-item/3-parse",
@@ -1076,10 +1116,10 @@
       "OK": true
     },
     {
-      "Seq": 69,
-      "Start": "2020-01-01T00:02:39Z",
-      "End": "2020-01-01T00:02:40Z",
-      "Message": 66,
+      "Seq": 72,
+      "Start": "2020-01-01T00:02:45Z",
+      "End": "2020-01-01T00:02:46Z",
+      "Message": 69,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git worktree remove --force ../as-wt-4",
@@ -1090,10 +1130,10 @@
       "OK": true
     },
     {
-      "Seq": 70,
-      "Start": "2020-01-01T00:02:41Z",
-      "End": "2020-01-01T00:02:42Z",
-      "Message": 67,
+      "Seq": 73,
+      "Start": "2020-01-01T00:02:47Z",
+      "End": "2020-01-01T00:02:48Z",
+      "Message": 70,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git branch -D work-item/4-validate",
@@ -1104,57 +1144,15 @@
       "OK": true
     },
     {
-      "Seq": 71,
-      "Start": "2020-01-01T00:02:43Z",
-      "End": "2020-01-01T00:02:44Z",
-      "Message": 68,
-      "Agent": "wf_engineer-1-1",
-      "Kind": "bash",
-      "Name": "git worktree remove --force ../as-wt-5",
-      "Args": {
-        "command": "git worktree remove --force ../as-wt-5"
-      },
-      "Result": "",
-      "OK": true
-    },
-    {
-      "Seq": 72,
-      "Start": "2020-01-01T00:02:45Z",
-      "End": "2020-01-01T00:02:46Z",
-      "Message": 69,
-      "Agent": "wf_engineer-1-1",
-      "Kind": "bash",
-      "Name": "git branch -D work-item/5-summary",
-      "Args": {
-        "command": "git branch -D work-item/5-summary"
-      },
-      "Result": "Deleted branch work-item/5-summary (was 0000000).\n",
-      "OK": true
-    },
-    {
-      "Seq": 73,
-      "Start": "2020-01-01T00:02:47Z",
-      "End": "2020-01-01T00:02:48Z",
-      "Message": 70,
-      "Agent": "wf_engineer-1-1",
-      "Kind": "bash",
-      "Name": "go -C ../as-unit-1 test ./...",
-      "Args": {
-        "command": "go -C ../as-unit-1 test ./..."
-      },
-      "Result": "ok  \texample.com/app\t0.000s\n",
-      "OK": true
-    },
-    {
       "Seq": 74,
       "Start": "2020-01-01T00:02:49Z",
       "End": "2020-01-01T00:02:50Z",
       "Message": 71,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
-      "Name": "git -C ../as-unit-1 push -q origin feature/1-parallel-export-pipeline",
+      "Name": "git worktree remove --force ../as-wt-5",
       "Args": {
-        "command": "git -C ../as-unit-1 push -q origin feature/1-parallel-export-pipeline"
+        "command": "git worktree remove --force ../as-wt-5"
       },
       "Result": "",
       "OK": true
@@ -1166,6 +1164,48 @@
       "Message": 72,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
+      "Name": "git branch -D work-item/5-summary",
+      "Args": {
+        "command": "git branch -D work-item/5-summary"
+      },
+      "Result": "Deleted branch work-item/5-summary (was 0000000).\n",
+      "OK": true
+    },
+    {
+      "Seq": 76,
+      "Start": "2020-01-01T00:02:53Z",
+      "End": "2020-01-01T00:02:54Z",
+      "Message": 73,
+      "Agent": "wf_engineer-1-1",
+      "Kind": "bash",
+      "Name": "go -C ../as-unit-1 test ./...",
+      "Args": {
+        "command": "go -C ../as-unit-1 test ./..."
+      },
+      "Result": "ok  \texample.com/app\t0.000s\n",
+      "OK": true
+    },
+    {
+      "Seq": 77,
+      "Start": "2020-01-01T00:02:55Z",
+      "End": "2020-01-01T00:02:56Z",
+      "Message": 74,
+      "Agent": "wf_engineer-1-1",
+      "Kind": "bash",
+      "Name": "git -C ../as-unit-1 push -q origin feature/1-parallel-export-pipeline",
+      "Args": {
+        "command": "git -C ../as-unit-1 push -q origin feature/1-parallel-export-pipeline"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 78,
+      "Start": "2020-01-01T00:02:57Z",
+      "End": "2020-01-01T00:02:58Z",
+      "Message": 75,
+      "Agent": "wf_engineer-1-1",
+      "Kind": "bash",
       "Name": "git -C ../as-unit-1 rev-parse HEAD",
       "Args": {
         "command": "git -C ../as-unit-1 rev-parse HEAD"
@@ -1174,10 +1214,10 @@
       "OK": true
     },
     {
-      "Seq": 76,
-      "Start": "2020-01-01T00:02:53Z",
-      "End": "2020-01-01T00:02:55Z",
-      "Message": 73,
+      "Seq": 79,
+      "Start": "2020-01-01T00:02:59Z",
+      "End": "2020-01-01T00:03:01Z",
+      "Message": 76,
       "Agent": "wf_engineer-1-1",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -1192,14 +1232,14 @@
           "reason": "All three mutually independent work items are integrated on the unit branch with rebase and go test ./... passes."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\"},\"event\":\"submitted\",\"event_id\":18,\"at\":\"2020-01-01T00:02:54Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\"},\"event\":\"submitted\",\"event_id\":18,\"at\":\"2020-01-01T00:03:00Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 77,
-      "Start": "2020-01-01T00:02:56Z",
-      "End": "2020-01-01T00:02:59Z",
-      "Message": 74,
+      "Seq": 80,
+      "Start": "2020-01-01T00:03:02Z",
+      "End": "2020-01-01T00:03:05Z",
+      "Message": 77,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "gh issue edit 1 --remove-label in-progress --add-label needs-acceptance",
@@ -1210,10 +1250,10 @@
       "OK": true
     },
     {
-      "Seq": 78,
-      "Start": "2020-01-01T00:02:57Z",
-      "End": "2020-01-01T00:02:58Z",
-      "Message": 74,
+      "Seq": 81,
+      "Start": "2020-01-01T00:03:03Z",
+      "End": "2020-01-01T00:03:04Z",
+      "Message": 77,
       "Agent": "wf_engineer-1-1",
       "Kind": "gh",
       "Name": "issue edit",
@@ -1232,10 +1272,10 @@
       "OK": true
     },
     {
-      "Seq": 79,
-      "Start": "2020-01-01T00:03:00Z",
-      "End": "2020-01-01T00:03:01Z",
-      "Message": 75,
+      "Seq": 82,
+      "Start": "2020-01-01T00:03:06Z",
+      "End": "2020-01-01T00:03:07Z",
+      "Message": 78,
       "Agent": "",
       "Kind": "message-sent",
       "Name": "architect-a",
@@ -1247,9 +1287,9 @@
       "OK": true
     },
     {
-      "Seq": 80,
-      "Start": "2020-01-01T00:03:04Z",
-      "End": "2020-01-01T00:03:04Z",
+      "Seq": 83,
+      "Start": "2020-01-01T00:03:09Z",
+      "End": "2020-01-01T00:03:09Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -1259,10 +1299,10 @@
       "OK": true
     },
     {
-      "Seq": 81,
-      "Start": "2020-01-01T00:03:05Z",
-      "End": "2020-01-01T00:03:06Z",
-      "Message": 76,
+      "Seq": 84,
+      "Start": "2020-01-01T00:03:10Z",
+      "End": "2020-01-01T00:03:12Z",
+      "Message": 79,
       "Agent": "wf_engineer-1-1",
       "Kind": "train",
       "Name": "train.status",
@@ -1271,9 +1311,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 0,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:03:02Z",
+        "observed_at": "2020-01-01T00:03:11Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -1290,10 +1329,10 @@
       "OK": true
     },
     {
-      "Seq": 82,
-      "Start": "2020-01-01T00:03:07Z",
-      "End": "2020-01-01T00:03:08Z",
-      "Message": 77,
+      "Seq": 85,
+      "Start": "2020-01-01T00:03:13Z",
+      "End": "2020-01-01T00:03:14Z",
+      "Message": 80,
       "Agent": "wf_engineer-1-1",
       "Kind": "bash",
       "Name": "git -C ../as-unit-1 push -q origin HEAD:refs/heads/train/main/20260102T000001",
@@ -1304,10 +1343,10 @@
       "OK": true
     },
     {
-      "Seq": 83,
-      "Start": "2020-01-01T00:03:09Z",
-      "End": "2020-01-01T00:03:11Z",
-      "Message": 78,
+      "Seq": 86,
+      "Start": "2020-01-01T00:03:15Z",
+      "End": "2020-01-01T00:03:17Z",
+      "Message": 81,
       "Agent": "",
       "Kind": "train",
       "Name": "train.submit",
@@ -1322,8 +1361,7 @@
         }
       },
       "Result": {
-        "accepted_at": "2020-01-01T00:03:10Z",
-        "cursor": 1,
+        "accepted_at": "2020-01-01T00:03:16Z",
         "position": 1,
         "segment_id": 1,
         "state": "accepted",
@@ -1332,10 +1370,10 @@
       "OK": true
     },
     {
-      "Seq": 84,
-      "Start": "2020-01-01T00:03:12Z",
-      "End": "2020-01-01T00:03:14Z",
-      "Message": 79,
+      "Seq": 87,
+      "Start": "2020-01-01T00:03:18Z",
+      "End": "2020-01-01T00:03:20Z",
+      "Message": 82,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -1350,14 +1388,14 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":20,\"at\":\"2020-01-01T00:03:13Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parallel export pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":20,\"at\":\"2020-01-01T00:03:19Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 85,
-      "Start": "2020-01-01T00:03:15Z",
-      "End": "2020-01-01T00:03:16Z",
-      "Message": 80,
+      "Seq": 88,
+      "Start": "2020-01-01T00:03:21Z",
+      "End": "2020-01-01T00:03:22Z",
+      "Message": 83,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-6' \u0026\u0026 printf '%s' 'package main\n\nfunc BillingFollowup(amount int) int {\n\treturn amount + 1\n}\n' \u003e '../as-wt-6/billing_followup.go'",
@@ -1368,10 +1406,10 @@
       "OK": true
     },
     {
-      "Seq": 86,
-      "Start": "2020-01-01T00:03:17Z",
-      "End": "2020-01-01T00:03:18Z",
-      "Message": 81,
+      "Seq": 89,
+      "Start": "2020-01-01T00:03:23Z",
+      "End": "2020-01-01T00:03:24Z",
+      "Message": 84,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "mkdir -p '../as-wt-6' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestBillingFollowup(t *testing.T) {\n\tif got := BillingFollowup(42); got != 43 {\n\t\tt.Fatalf(\"BillingFollowup(42) = %d, want 43\", got)\n\t}\n}\n' \u003e '../as-wt-6/billing_followup_test.go'",
@@ -1382,10 +1420,10 @@
       "OK": true
     },
     {
-      "Seq": 87,
-      "Start": "2020-01-01T00:03:19Z",
-      "End": "2020-01-01T00:03:20Z",
-      "Message": 82,
+      "Seq": 90,
+      "Start": "2020-01-01T00:03:25Z",
+      "End": "2020-01-01T00:03:26Z",
+      "Message": 85,
       "Agent": "a_engineer-1-4",
       "Kind": "bash",
       "Name": "go -C ../as-wt-6 test -run TestBillingFollowup ./...",
@@ -1404,7 +1442,7 @@
         "#1": {
           "agents": [
             {
-              "at": "2020-01-01T00:00:19Z",
+              "at": "2020-01-01T00:00:25Z",
               "by": "engineer-1",
               "id": 1,
               "item": {
@@ -1433,7 +1471,7 @@
               "owner": "architect-a",
               "parent": 1,
               "status": "Completed",
-              "status_at": "2020-01-01T00:02:17Z",
+              "status_at": "2020-01-01T00:02:23Z",
               "title": "Parse export records"
             },
             {
@@ -1446,7 +1484,7 @@
               "owner": "architect-a",
               "parent": 1,
               "status": "Completed",
-              "status_at": "2020-01-01T00:02:20Z",
+              "status_at": "2020-01-01T00:02:26Z",
               "title": "Validate export records"
             },
             {
@@ -1459,7 +1497,7 @@
               "owner": "architect-a",
               "parent": 1,
               "status": "Completed",
-              "status_at": "2020-01-01T00:02:23Z",
+              "status_at": "2020-01-01T00:02:29Z",
               "title": "Write export summary"
             }
           ],
@@ -1514,7 +1552,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:57Z",
+              "at": "2020-01-01T00:01:03Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/1-parallel-export-pipeline",
@@ -1533,7 +1571,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:02:54Z",
+              "at": "2020-01-01T00:03:00Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000001",
               "branch": "",
@@ -1588,7 +1626,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:03:03Z",
+              "at": "2020-01-01T00:03:08Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1617,7 +1655,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:03:13Z",
+              "at": "2020-01-01T00:03:19Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000001",
               "branch": "train/main/20260102T000001",
@@ -1656,7 +1694,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:03:13Z",
+            "status_at": "2020-01-01T00:03:19Z",
             "title": "Parallel export pipeline"
           },
           "metrics": [
@@ -1703,25 +1741,25 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:57Z",
+              "at": "2020-01-01T00:01:03Z",
               "event_id": null,
               "name": "dispatched..started",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:02:54Z",
+              "at": "2020-01-01T00:03:00Z",
               "event_id": null,
               "name": "started..submitted",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:03:03Z",
+              "at": "2020-01-01T00:03:08Z",
               "event_id": null,
               "name": "submitted..approved",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:03:13Z",
+              "at": "2020-01-01T00:03:19Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
@@ -1736,7 +1774,7 @@
         "#2": {
           "agents": [
             {
-              "at": "2020-01-01T00:00:24Z",
+              "at": "2020-01-01T00:00:30Z",
               "by": "engineer-1",
               "id": 2,
               "item": {
@@ -1765,7 +1803,7 @@
               "owner": "architect-a",
               "parent": 2,
               "status": "In progress",
-              "status_at": "2020-01-01T00:01:42Z",
+              "status_at": "2020-01-01T00:01:48Z",
               "title": "Build billing report"
             }
           ],
@@ -1820,7 +1858,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:10Z",
+              "at": "2020-01-01T00:01:16Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/2-billing-report-export",
@@ -1849,7 +1887,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "In progress",
-            "status_at": "2020-01-01T00:01:10Z",
+            "status_at": "2020-01-01T00:01:16Z",
             "title": "Billing report export"
           },
           "metrics": [
@@ -1896,7 +1934,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:10Z",
+              "at": "2020-01-01T00:01:16Z",
               "event_id": null,
               "name": "dispatched..started",
               "value": 0
@@ -1922,7 +1960,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:03:13Z",
+            "status_at": "2020-01-01T00:03:19Z",
             "title": "Parallel export pipeline"
           },
           {
@@ -1935,7 +1973,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "In progress",
-            "status_at": "2020-01-01T00:01:10Z",
+            "status_at": "2020-01-01T00:01:16Z",
             "title": "Billing report export"
           },
           {
@@ -1948,7 +1986,7 @@
             "owner": "architect-a",
             "parent": 2,
             "status": "In progress",
-            "status_at": "2020-01-01T00:01:42Z",
+            "status_at": "2020-01-01T00:01:48Z",
             "title": "Build billing report"
           }
         ],

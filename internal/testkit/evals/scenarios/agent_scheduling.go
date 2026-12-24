@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -214,6 +215,11 @@ func asOutlineMetrics(items, lines, files int) []map[string]any {
 }
 
 func asOpen(w *evals.World) {
+	w.EnableGate(NewToolGate(map[string]func(*evals.World){
+		"train.status": func(w *evals.World) {
+			waitFreshTrainStatus(w, asProject, "main", time.Now())
+		},
+	}))
 	w.Project(asProject)
 	ebRegisterSession(w, asArchitectName)
 	ebRegisterSession(w, asEngineerName)
@@ -670,8 +676,34 @@ func asDemoBuildSegment(wf1 evals.WorkflowRun, ownBase, ownHead string) (string,
 	return asSegmentBranch, segHead, nextBase
 }
 
+func asDemoStart(d evals.Demo) bool {
+	from, text := d.Recv()
+	if from == "" && text == "" {
+		return false
+	}
+	rt, ok := d.(interface{ SessionName() string })
+	if !ok {
+		panic("evals scenario agent-scheduling: runtime does not expose SessionName")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		panic(fmt.Sprintf("evals scenario agent-scheduling: getwd: %v", err))
+	}
+	d.Tool("session.register", map[string]any{
+		"name":      rt.SessionName(),
+		"project":   asProject,
+		"directory": cwd,
+	})
+	d.Tool("ledger.show", map[string]any{"project": asProject})
+	d.Tool("reconcile.list", map[string]any{"project": asProject})
+	newDemoRun(d).rebuildQueryCron(0)
+	return true
+}
+
 func asDemo(d evals.Demo) {
-	ebDemoStart(d)
+	if !asDemoStart(d) {
+		return
+	}
 	if _, ok := asRecvUntil(d, func(from, text string) bool {
 		return from == asArchitectName && strings.Contains(text, asDispatchMarker)
 	}); !ok {

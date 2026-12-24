@@ -172,6 +172,7 @@ type archNotifyList struct {
 	Notifications []archNotification `json:"notifications"`
 	Last          int64              `json:"last"`
 	More          bool               `json:"more"`
+	Wake          bool               `json:"wake"`
 }
 
 type archAnomaly struct {
@@ -389,20 +390,18 @@ func archRecord(w *evals.World, session string, items []string, event string, ex
 		args[key] = value
 	}
 	archFillRecordContent(w, s, args)
-	deadline := time.Now().Add(6 * time.Second)
 	var raw json.RawMessage
-	for {
+	w.WaitFor(fmt.Sprintf("ledger.record %s for %v", event, items), func() bool {
 		r := s.Call("ledger.record", args)
 		if r.Err == nil && r.Status == 200 {
 			raw = r.Body
-			break
+			return true
 		}
-		if r.Code == "commit-not-found" && time.Now().Before(deadline) {
-			time.Sleep(200 * time.Millisecond)
-			continue
+		if r.Code == "commit-not-found" {
+			return false
 		}
 		panic(fmt.Sprintf("architect scenario open: ledger.record failed: err=%v status=%d code=%q body=%s", r.Err, r.Status, r.Code, r.Body))
-	}
+	})
 	var out archRecordResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
 		panic(fmt.Sprintf("architect scenario open: decoding ledger.record: %v (%s)", err, raw))
@@ -466,17 +465,12 @@ func archShowOpen(w *evals.World, session, ref string) archLedgerShow { //nolint
 }
 
 func archWaitAnomalies(w *evals.World, pred func([]evals.Anomaly) bool, what string) []evals.Anomaly { //nolint:unused // Part of the shared architect scenario helper set.
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		list := w.Anomalies(archProject)
-		if pred(list) {
-			return list
-		}
-		if time.Now().After(deadline) {
-			panic(fmt.Sprintf("architect scenario open: timed out waiting for %s; anomalies=%+v", what, list))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	var list []evals.Anomaly
+	w.WaitFor(what, func() bool {
+		list = w.Anomalies(archProject)
+		return pred(list)
+	})
+	return list
 }
 
 func archWaitAnomalyKind(w *evals.World, kind string) { //nolint:unused // Part of the shared architect scenario helper set.
@@ -492,33 +486,27 @@ func archWaitAnomalyKind(w *evals.World, kind string) { //nolint:unused // Part 
 
 func archWaitNotifications(w *evals.World, session string, pred func(archNotifyList) bool, what string) archNotifyList { //nolint:unused // Part of the shared architect scenario helper set.
 	s := archFake(w, session)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var list archNotifyList
+	var list archNotifyList
+	w.WaitFor(what, func() bool {
+		var current archNotifyList
 		raw := archCall(w, s, "notify.events", map[string]any{"after": 0})
-		_ = json.Unmarshal(raw, &list)
-		if pred(list) {
-			return list
+		_ = json.Unmarshal(raw, &current)
+		if !pred(current) {
+			return false
 		}
-		if time.Now().After(deadline) {
-			panic(fmt.Sprintf("architect scenario open: timed out waiting for notification %s; list=%+v", what, list))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		list = current
+		return true
+	})
+	return list
 }
 
 func archWaitStatus(w *evals.World, ref, want string) archLedgerShow { //nolint:unused // Part of the shared architect scenario helper set.
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		show := archShowOpen(w, "arch-seed-observer", ref)
-		if show.Item.Status == want {
-			return show
-		}
-		if time.Now().After(deadline) {
-			panic(fmt.Sprintf("architect scenario open: timed out waiting for %s status %q; got %q", ref, want, show.Item.Status))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	var show archLedgerShow
+	w.WaitFor(fmt.Sprintf("%s status %s", ref, want), func() bool {
+		show = archShowOpen(w, "arch-seed-observer", ref)
+		return show.Item.Status == want
+	})
+	return show
 }
 
 func archWriteSessionFileOpen(w *evals.World, rel, content string) {
@@ -551,8 +539,7 @@ func archCommitPush(w *evals.World, dir, branch string, files map[string]string)
 	repo := w.Repo(archProject)
 	hash := repo.Commit(dir, files)
 	repo.Push(dir, branch)
-	// Let the external poller observe the pushed commit before recording it.
-	time.Sleep(1200 * time.Millisecond)
+	w.RefreshExternal()
 	return hash
 }
 
@@ -666,6 +653,16 @@ func archDemoRegister(d evals.Demo) string {
 }
 
 func archDemoStartup(d evals.Demo) (string, archLedgerShow, archNotifyList, archReconcileList) {
+	return archDemoStartupMode(d, false)
+}
+
+// archDemoStartupWithCron follows the current session startup order: remove
+// old query tasks, read notifications once, then create one task from wake.
+func archDemoStartupWithCron(d evals.Demo) (string, archLedgerShow, archNotifyList, archReconcileList) {
+	return archDemoStartupMode(d, true)
+}
+
+func archDemoStartupMode(d evals.Demo, withCron bool) (string, archLedgerShow, archNotifyList, archReconcileList) {
 	from, text := d.Recv()
 	_ = from
 	_ = text
@@ -676,10 +673,58 @@ func archDemoStartup(d evals.Demo) (string, archLedgerShow, archNotifyList, arch
 	rawRec := d.Tool("reconcile.list", map[string]any{"project": archProject})
 	var rec archReconcileList
 	_ = json.Unmarshal(rawRec, &rec)
+	var run *demoRun
+	if withCron {
+		run = newDemoRun(d)
+		run.deleteQueryCrons()
+	}
 	rawNotify := d.Tool("notify.events", nil)
 	var notif archNotifyList
 	_ = json.Unmarshal(rawNotify, &notif)
+	if run != nil {
+		run.installQueryCron(notif.Wake)
+	}
 	return dir, show, notif, rec
+}
+
+// waitFreshTrainStatus advances the train target snapshot so the recorded
+// observed_at falls inside the train.status action instead of racing its
+// neighboring actions.
+func waitFreshTrainStatus(w *evals.World, project, target string, started time.Time) {
+	s := w.FakeSession("wi3-train-status-gate")
+	w.WaitFor("fresh train.status observation", func() bool {
+		result := s.Call("train.status", map[string]any{"project": project, "target": target})
+		if result.Err != nil || result.Status != 200 {
+			return false
+		}
+		var status struct {
+			ObservedAt time.Time `json:"observed_at"`
+		}
+		if json.Unmarshal(result.Body, &status) != nil {
+			return false
+		}
+		return !status.ObservedAt.IsZero() && status.ObservedAt.After(started)
+	})
+}
+
+// archEnableNotifyGate opts the scenario into the eval gate, waits for the
+// listed world condition before each matching demo notify.events call, and
+// advances train.status observations inside the call.
+func archEnableNotifyGate(w *evals.World, waits ...func(*evals.World)) {
+	next := 0
+	w.EnableGate(NewToolGate(map[string]func(*evals.World){
+		"notify.events": func(w *evals.World) {
+			if next >= len(waits) {
+				return
+			}
+			wait := waits[next]
+			next++
+			wait(w)
+		},
+		"train.status": func(w *evals.World) {
+			waitFreshTrainStatus(w, archProject, "main", time.Now())
+		},
+	}))
 }
 
 func archDemoShow(d evals.Demo, ref string) archLedgerShow {
@@ -719,17 +764,11 @@ func archDemoReconcile(d evals.Demo) archReconcileList {
 }
 
 func archDemoWaitNotification(d evals.Demo, pred func(archNotifyList) bool) archNotifyList {
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		list := archDemoNotify(d)
-		if pred(list) {
-			return list
-		}
-		if time.Now().After(deadline) {
-			panic(fmt.Sprintf("architect demo: timed out waiting for notification: %+v", list))
-		}
-		time.Sleep(100 * time.Millisecond)
+	list := archDemoNotify(d)
+	if pred(list) {
+		return list
 	}
+	panic(fmt.Sprintf("architect demo: notification wait not satisfied: %+v", list))
 }
 
 func archDemoWaitReconcile(d evals.Demo, pred func(archReconcileList) bool) archReconcileList {
@@ -1756,6 +1795,12 @@ func archPlanAndDispatchScenario() evals.Scenario {
 }
 
 func archPlanAndDispatchOpen(w *evals.World) {
+	archEnableNotifyGate(w,
+		func(*evals.World) {},
+		func(w *evals.World) {
+			w.WaitNotificationCount("dependency-met after unit #1 approval", archProject, "dependency-met", 1)
+		},
+	)
 	w.Project(archProject)
 	archFake(w, "architect-a")
 	archFake(w, "engineer-1")
