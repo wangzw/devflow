@@ -2325,6 +2325,15 @@ func TestLandTrainHelpers(t *testing.T) {
 		if _, ok := landLandingEvidence(rec, 4, ""); !ok {
 			t.Error("landLandingEvidence rejected a unit-landed notification without a branch filter")
 		}
+		for _, event := range []string{"unit-ended", "withdrawn"} {
+			withoutLanding := evals.Record{Actions: []evals.Action{
+				segmentAction(0, 0, 10, "train/seg", "landed"),
+				notifyAction(1, 9*time.Second, event, 9, &trainNotifyTrain{Target: landTarget, EventID: 8, SegmentID: segmentID(10)}),
+			}}
+			if _, ok := landLandingEvidence(withoutLanding, 9, "train/seg"); ok {
+				t.Errorf("landLandingEvidence accepted %s without a unit-landed notification", event)
+			}
+		}
 	})
 }
 
@@ -3064,27 +3073,6 @@ func TestLandDemoTrainHelpers(t *testing.T) {
 		})
 	})
 
-	t.Run("train notifications map to legacy events", func(t *testing.T) {
-		d := &landTestDemo{toolFn: func(name string, _ any) json.RawMessage {
-			if name != "notify.events" {
-				t.Fatalf("tool = %q, want notify.events", name)
-			}
-			return landTestNotifyRaw(
-				landTestNotifyNotice(4, "segment-failed", "#1", map[string]any{
-					"target": landTarget, "event_id": int64(1), "segment_id": int64(2),
-				}),
-				landTestNotifyNotice(5, "unit-landed", "#2", map[string]any{
-					"target": landTarget, "event_id": int64(2), "segment_id": int64(3),
-				}),
-			)
-		}}
-		events := landDemoTrainEvents(d, 0, "0")
-		if len(events.Events) != 1 || events.Events[0].Type != "segment_failed" ||
-			events.Events[0].SegmentID != 2 || events.NextCursor != 5 {
-			t.Errorf("landDemoTrainEvents = %+v", events)
-		}
-	})
-
 	t.Run("wait segment observes accepted then terminal state", func(t *testing.T) {
 		responses := []json.RawMessage{
 			mustMarshalRaw(landTestSegment(2, "#2", "train/2", "accepted")),
@@ -3104,9 +3092,9 @@ func TestLandDemoTrainHelpers(t *testing.T) {
 			responses = responses[1:]
 			return response, nil
 		}
-		eventType, events := landDemoWaitSegmentWith(call, trainWaitOptions{Timeout: time.Second, Poll: -1}, 2)
-		if eventType != "segment_failed" || len(events.Events) != 1 || events.Events[0].SegmentID != 2 {
-			t.Errorf("landDemoWaitSegmentWith = %q, %+v", eventType, events)
+		segment := landDemoTerminalSegmentWith(call, trainWaitOptions{Timeout: time.Second, Poll: -1}, 2)
+		if segment.State != "failed" || segment.SegmentID != 2 {
+			t.Errorf("landDemoTerminalSegmentWith = %+v", segment)
 		}
 		if !reflect.DeepEqual(ids, []int64{2, 2}) {
 			t.Errorf("train.segment ids = %v, want [2 2]", ids)
@@ -3126,10 +3114,10 @@ func TestLandDemoTrainHelpers(t *testing.T) {
 			responses = responses[1:]
 			return response, nil
 		}
-		eventType, events := landDemoWaitSegmentWith(call, trainWaitOptions{Timeout: time.Second, Poll: -1}, 2)
-		if eventType != "segment_voided" || len(events.Events) != 1 ||
-			events.Events[0].Reason != "superseded" || events.Events[0].ReasonDetail != "an earlier segment changed" {
-			t.Errorf("landDemoWaitSegmentWith = %q, %+v", eventType, events)
+		segment := landDemoTerminalSegmentWith(call, trainWaitOptions{Timeout: time.Second, Poll: -1}, 2)
+		if segment.State != "voided" || segment.Voided == nil ||
+			segment.Voided.Reason != "superseded" || segment.Voided.ReasonDetail != "an earlier segment changed" {
+			t.Errorf("landDemoTerminalSegmentWith = %+v", segment)
 		}
 	})
 
@@ -3137,8 +3125,8 @@ func TestLandDemoTrainHelpers(t *testing.T) {
 		call := func(string, map[string]any) (json.RawMessage, error) {
 			return mustMarshalRaw(landTestSegment(2, "#2", "train/2", "accepted")), nil
 		}
-		landTestPanicContains(t, "segment timeout", "did not reach a terminal event", func() {
-			landDemoWaitSegmentWith(call, trainWaitOptions{Timeout: time.Nanosecond, Poll: -1}, 2)
+		landTestPanicContains(t, "segment timeout", "did not reach a terminal state", func() {
+			landDemoTerminalSegmentWith(call, trainWaitOptions{Timeout: time.Nanosecond, Poll: -1}, 2)
 		})
 	})
 
