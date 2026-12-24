@@ -3,6 +3,7 @@ package ledger
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -115,6 +116,22 @@ func TestToolFragments(t *testing.T) {
 			continue
 		}
 		desc := tl.operation.Descriptor()
+		goneCount := 0
+		for _, response := range desc.Responses {
+			if response.Status != http.StatusGone {
+				continue
+			}
+			goneCount++
+			if response.Description != "The identifier was taken over by another session, or the cursor has expired" {
+				t.Errorf("tool %s 410 description = %q, want the generic 410 description", desc.ID, response.Description)
+			}
+			if response.ProblemType != "" {
+				t.Errorf("tool %s 410 ProblemType = %q, want empty", desc.ID, response.ProblemType)
+			}
+		}
+		if goneCount != 1 {
+			t.Errorf("tool %s declares %d 410 responses, want 1", desc.ID, goneCount)
+		}
 		if tl.spec.Endpoint != apiEndpoint || tl.spec.Prefix != "api" || tl.spec.Version != "v1" {
 			t.Errorf("tool %s spec endpoint/prefix/version = %q/%q/%q, want %q/%q/%q",
 				desc.ID, tl.spec.Endpoint, tl.spec.Prefix, tl.spec.Version, apiEndpoint, "api", "v1")

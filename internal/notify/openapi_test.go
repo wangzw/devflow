@@ -140,6 +140,22 @@ func TestOpenAPIFragmentMatchesDeclaration(t *testing.T) {
 			descriptor.Method, descriptor.Path, descriptor.ID,
 			http.MethodGet, eventsPath)
 	}
+	goneCount := 0
+	for _, response := range descriptor.Responses {
+		if response.Status != http.StatusGone {
+			continue
+		}
+		goneCount++
+		if response.Description != "The identifier was taken over by another session, or the cursor has expired" {
+			t.Errorf("operation %s 410 description = %q, want the generic 410 description", descriptor.ID, response.Description)
+		}
+		if response.ProblemType != "" {
+			t.Errorf("operation %s 410 ProblemType = %q, want empty", descriptor.ID, response.ProblemType)
+		}
+	}
+	if goneCount != 1 {
+		t.Errorf("operation %s declares %d 410 responses, want 1", descriptor.ID, goneCount)
+	}
 	if len(specs) != 1 {
 		t.Fatalf("module declares %d specs, want 1", len(specs))
 	}

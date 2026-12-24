@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"net/http"
 	"os"
 	"testing"
 
@@ -26,6 +27,22 @@ func TestOpenAPIFragmentsMatchDeclarations(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			goneCount := 0
+			for _, response := range tc.operation.Descriptor().Responses {
+				if response.Status != http.StatusGone {
+					continue
+				}
+				goneCount++
+				if response.Description != "The identifier was taken over by another session, or the cursor has expired" {
+					t.Errorf("operation %s 410 description = %q, want the generic 410 description", tc.name, response.Description)
+				}
+				if response.ProblemType != "" {
+					t.Errorf("operation %s 410 ProblemType = %q, want empty", tc.name, response.ProblemType)
+				}
+			}
+			if goneCount != 1 {
+				t.Errorf("operation %s declares %d 410 responses, want 1", tc.name, goneCount)
+			}
 			generated, err := openapigen.Generate("devflow", "v1", speedhttp.Operations{tc.operation})
 			if err != nil {
 				t.Fatalf("generate fragment: %v", err)

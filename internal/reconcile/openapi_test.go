@@ -3,6 +3,7 @@ package reconcile
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -158,6 +159,22 @@ func TestOpenAPIFragmentsMatchDeclarations(t *testing.T) {
 			operation, ok := operations[tc.id]
 			if !ok {
 				t.Fatalf("module declares no operation %q", tc.id)
+			}
+			goneCount := 0
+			for _, response := range operation.Descriptor().Responses {
+				if response.Status != http.StatusGone {
+					continue
+				}
+				goneCount++
+				if response.Description != "The identifier was taken over by another session, or the cursor has expired" {
+					t.Errorf("operation %s 410 description = %q, want the generic 410 description", tc.id, response.Description)
+				}
+				if response.ProblemType != "" {
+					t.Errorf("operation %s 410 ProblemType = %q, want empty", tc.id, response.ProblemType)
+				}
+			}
+			if goneCount != 1 {
+				t.Errorf("operation %s declares %d 410 responses, want 1", tc.id, goneCount)
 			}
 			generated, err := openapigen.Generate("devflow", "v1", speedhttp.Operations{operation})
 			if err != nil {

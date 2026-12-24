@@ -140,6 +140,16 @@
             },
             "description": "The request conflicts with the current state"
           },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The identifier was taken over by another session, or the cursor has expired"
+          },
           "413": {
             "content": {
               "application/problem+json": {
