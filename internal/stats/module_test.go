@@ -311,6 +311,12 @@ func (f *moduleFakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[ses
 	return f.report.Names(tx, ids)
 }
 
+func (f *moduleFakeSession) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 func (f *moduleFakeSession) snapshot() []moduleCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()

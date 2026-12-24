@@ -334,6 +334,12 @@ func (s *toolsSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.
 	return out, nil
 }
 
+func (s *toolsSession) Displaced(context.Context) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	close(ch)
+	return ch, func() {}
+}
+
 type toolsFixture struct {
 	t      *testing.T
 	db     *gorm.DB
