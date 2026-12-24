@@ -26,6 +26,12 @@
 // the registered project target branch, and Config.EffectiveTrainConfig
 // resolves the per-project configuration.
 //
+// DefaultModules always assembles speed's changelog.db module between ledger
+// and notify, regardless of the peers, train, observe, metrics or retention
+// settings. changelog.db uses speed's own defaults (poll-interval 1s,
+// retire-every 1h); devflow adds no changelog configuration key and writes no
+// changelog section in the generated runtime configuration document.
+//
 // observe.enabled also defaults to true in a loaded config and requires
 // train.enabled=true: an effective observe enabled with train disabled is a
 // configuration error telling the operator to set observe.enabled: false.

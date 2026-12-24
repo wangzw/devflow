@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	changelogdb "github.com/vislake/speed/pkg/changelog/db"
 	"github.com/vislake/speed/pkg/core"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/observability"
@@ -607,6 +608,7 @@ func TestObserveIntegrationViewsDefaultDisabledNoObserveSurface(t *testing.T) {
 
 func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 	begin := []string{
+		"start " + changelogdb.ModuleName,
 		"start " + external.ModuleName,
 		"start " + session.ModuleName,
 		"start " + ledger.ModuleName,
@@ -639,6 +641,7 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 		{
@@ -646,7 +649,7 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 			config:         "",
 			trainEnabled:   true,
 			observeEnabled: true,
-			wantStart: append(slices.Clone(begin[:3]),
+			wantStart: append(slices.Clone(begin[:4]),
 				"start "+telemetry.ModuleName,
 				"start "+train.ModuleName,
 				"start "+notify.ModuleName,
@@ -666,13 +669,14 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 		{
 			name:         "explicit observe disabled keeps default train",
 			config:       "observe:\n  enabled: false\n",
 			trainEnabled: true,
-			wantStart: append(slices.Clone(begin[:3]),
+			wantStart: append(slices.Clone(begin[:4]),
 				"start "+telemetry.ModuleName,
 				"start "+train.ModuleName,
 				"start "+notify.ModuleName,
@@ -690,6 +694,7 @@ func TestObserveIntegrationBaselineModulesAndLifecycleUnchanged(t *testing.T) {
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 	}

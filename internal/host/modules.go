@@ -3,6 +3,7 @@ package host
 import (
 	"io/fs"
 
+	changelogdb "github.com/vislake/speed/pkg/changelog/db"
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/webui"
 
@@ -20,40 +21,51 @@ import (
 	"github.com/wangzw/devflow/internal/train"
 )
 
+// moduleConstructors holds the constructors DefaultModules calls. Every
+// constructor except changelogDB takes devflow options; changelogDB takes none,
+// is always assembled, and uses speed's changelog.db defaults (poll-interval
+// 1s, retire-every 1h) with no new devflow configuration key.
 type moduleConstructors struct {
-	peers     func(peers.Options) core.Module
-	external  func(external.Options) core.Module
-	session   func(session.Options) core.Module
-	train     func(train.ModuleOptions) core.Module
-	telemetry func(telemetry.Options) core.Module
-	ledger    func(ledger.Options) core.Module
-	notify    func(notify.Options) core.Module
-	reconcile func(reconcile.Options) core.Module
-	stats     func(stats.Options) core.Module
-	observe   func(observe.Options) core.Module
-	dashboard func(dashboard.Options) core.Module
-	webui     func(fs.FS) core.Module
+	peers       func(peers.Options) core.Module
+	external    func(external.Options) core.Module
+	session     func(session.Options) core.Module
+	train       func(train.ModuleOptions) core.Module
+	telemetry   func(telemetry.Options) core.Module
+	ledger      func(ledger.Options) core.Module
+	changelogDB func() core.Module
+	notify      func(notify.Options) core.Module
+	reconcile   func(reconcile.Options) core.Module
+	stats       func(stats.Options) core.Module
+	observe     func(observe.Options) core.Module
+	dashboard   func(dashboard.Options) core.Module
+	webui       func(fs.FS) core.Module
 }
 
 var defaultModuleConstructors = moduleConstructors{
-	peers:     peers.Module,
-	external:  external.Module,
-	session:   session.Module,
-	train:     train.Module,
-	telemetry: telemetry.Module,
-	ledger:    ledger.Module,
-	notify:    notify.Module,
-	reconcile: reconcile.Module,
-	stats:     stats.Module,
-	observe:   observe.Module,
-	dashboard: dashboard.Module,
-	webui:     webui.New,
+	peers:       peers.Module,
+	external:    external.Module,
+	session:     session.Module,
+	train:       train.Module,
+	telemetry:   telemetry.Module,
+	ledger:      ledger.Module,
+	changelogDB: changelogdb.Module,
+	notify:      notify.Module,
+	reconcile:   reconcile.Module,
+	stats:       stats.Module,
+	observe:     observe.Module,
+	dashboard:   dashboard.Module,
+	webui:       webui.New,
 }
 
 // DefaultModules returns the production modules. The assembly order is peers
-// (when enabled), external, session, train (when enabled), ledger, notify,
-// reconcile, telemetry, stats, observe (when enabled), dashboard and webui;
-// speed derives the actual startup and stop order from each module's Requires.
+// (when enabled), external, session, train (when enabled), ledger, changelog.db,
+// notify, reconcile, telemetry, stats, observe (when enabled), dashboard and
+// webui; speed derives the actual startup and stop order from each module's
+// Requires. changelog.db is always assembled between ledger and notify,
+// regardless of the peers, train, observe, metrics or retention settings. It
+// uses speed's own defaults (poll-interval 1s, retire-every 1h); devflow adds
+// no changelog configuration key and writes no changelog section in its
+// runtime configuration document.
 // When train.enabled is true (the loaded-config default), the train module is
 // assembled between session and ledger and serves all registered projects,
 // with its startup GitHub bootstrap running asynchronously so module start
@@ -104,6 +116,7 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 		ctors.ledger(ledger.Options{
 			Clock: clk,
 		}),
+		ctors.changelogDB(),
 		ctors.notify(notify.Options{
 			Clock:     clk,
 			Retention: c.Notify.Retention,

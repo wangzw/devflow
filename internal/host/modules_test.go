@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -12,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	changelogdb "github.com/vislake/speed/pkg/changelog/db"
+	speedconfig "github.com/vislake/speed/pkg/config"
 	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	speedwebui "github.com/vislake/speed/pkg/webui"
 
@@ -42,6 +46,7 @@ func TestDefaultModulesOrder(t *testing.T) {
 		external.ModuleName,
 		session.ModuleName,
 		ledger.ModuleName,
+		changelogdb.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
@@ -54,6 +59,7 @@ func TestDefaultModulesOrder(t *testing.T) {
 		session.ModuleName,
 		train.ModuleName,
 		ledger.ModuleName,
+		changelogdb.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
@@ -65,6 +71,7 @@ func TestDefaultModulesOrder(t *testing.T) {
 		external.ModuleName,
 		session.ModuleName,
 		ledger.ModuleName,
+		changelogdb.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
@@ -78,6 +85,7 @@ func TestDefaultModulesOrder(t *testing.T) {
 		session.ModuleName,
 		train.ModuleName,
 		ledger.ModuleName,
+		changelogdb.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
@@ -139,6 +147,116 @@ func TestDefaultModulesOrder(t *testing.T) {
 	}
 }
 
+// TestDefaultModulesChangelogDBAlwaysAssembled checks that changelog.db is
+// assembled exactly once between ledger and notify for every switch
+// combination, keeps its speed descriptor with the config schema and migration
+// resources, and adds no changelog section to the runtime configuration.
+func TestDefaultModulesChangelogDBAlwaysAssembled(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	peersOn := Config{DataDir: filepath.Join(t.TempDir(), "peers")}
+	peersOn.Peers.Enabled = true
+	trainOn := Config{TrainEnabled: true}
+	observeOn := Config{TrainEnabled: true}
+	observeOn.Observe.Enabled = true
+	metricsOn := Config{TrainEnabled: true}
+	metricsOn.Observe.Enabled = true
+	metricsOn.Observe.Metrics = true
+	allOn := Config{TrainEnabled: true}
+	allOn.Peers.Enabled = true
+	allOn.Observe.Enabled = true
+	allOn.Observe.Metrics = true
+	allOn.Notify.Retention = 720 * time.Hour
+	cases := []struct {
+		name string
+		c    Config
+	}{
+		{name: "zero config", c: Config{}},
+		{name: "peers enabled", c: peersOn},
+		{name: "train enabled", c: trainOn},
+		{name: "observe enabled", c: observeOn},
+		{name: "metrics enabled", c: metricsOn},
+		{name: "all enabled", c: allOn},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			modules := DefaultModules(tc.c, clk)
+			ledgerIndex := slices.IndexFunc(modules, func(module core.Module) bool {
+				return module.Name == ledger.ModuleName
+			})
+			notifyIndex := slices.IndexFunc(modules, func(module core.Module) bool {
+				return module.Name == notify.ModuleName
+			})
+			changelogIndexes := []int{}
+			for i, module := range modules {
+				if module.Name == changelogdb.ModuleName {
+					changelogIndexes = append(changelogIndexes, i)
+				}
+			}
+			if len(changelogIndexes) != 1 {
+				t.Fatalf("changelog.db modules = %d at %v, want 1: %v", len(changelogIndexes), changelogIndexes, moduleNamesOf(modules))
+			}
+			changelogIndex := changelogIndexes[0]
+			if ledgerIndex < 0 || notifyIndex < 0 || changelogIndex != ledgerIndex+1 || changelogIndex+1 != notifyIndex {
+				t.Errorf("changelog.db index = %d, ledger = %d, notify = %d: want directly between ledger and notify: %v",
+					changelogIndex, ledgerIndex, notifyIndex, moduleNamesOf(modules))
+			}
+			module := modules[changelogIndex]
+			if module.New == nil {
+				t.Error("changelog.db has no New")
+			}
+			hasSchema := false
+			hasMigrations := false
+			for _, resource := range module.Resources {
+				switch resource := resource.(type) {
+				case speedconfig.Schema:
+					if resource.Namespace != changelogdb.ConfigNamespace {
+						t.Errorf("changelog.db schema namespace = %q, want %q", resource.Namespace, changelogdb.ConfigNamespace)
+					}
+					for _, item := range []string{"poll-interval", "retire-every"} {
+						if _, ok := resource.Items[item]; !ok {
+							t.Errorf("changelog.db schema has no %q item", item)
+						}
+					}
+					hasSchema = true
+				case speeddb.Migrations:
+					if resource.FS == nil {
+						t.Error("changelog.db migrations FS is nil")
+					} else if _, err := fs.Stat(resource.FS, "sqlite/0001_changelog.sql"); err != nil {
+						t.Errorf("changelog.db migrations lack sqlite/0001_changelog.sql: %v", err)
+					}
+					hasMigrations = true
+				}
+			}
+			if !hasSchema {
+				t.Error("changelog.db declares no config schema resource")
+			}
+			if !hasMigrations {
+				t.Error("changelog.db declares no migrations resource")
+			}
+
+			paths := pathsOf(t.TempDir())
+			for key := range runtimeDataSections(tc.c, paths) {
+				if key == "changelog" || key == changelogdb.ConfigNamespace {
+					t.Errorf("runtimeDataSections contains changelog key %q", key)
+				}
+			}
+			document, err := speedConfigDocument(tc.c, paths, modules)
+			if err != nil {
+				t.Fatalf("speedConfigDocument: %v", err)
+			}
+			var tree map[string]any
+			if err := json.Unmarshal(document, &tree); err != nil {
+				t.Fatalf("decode document %s: %v", document, err)
+			}
+			for _, key := range []string{"changelog", changelogdb.ConfigNamespace} {
+				if _, present := tree[key]; present {
+					t.Errorf("speed configuration document contains changelog section %q: %s", key, document)
+				}
+			}
+		})
+	}
+}
+
 type defaultModulesOptionsCapture struct {
 	calls       map[string]int
 	peers       peers.Options
@@ -188,6 +306,10 @@ func installDefaultModulesOptionsCapture(t *testing.T) *defaultModulesOptionsCap
 			captured.calls["ledger"]++
 			captured.ledger = o
 			return core.Module{Name: ledger.ModuleName}
+		},
+		changelogDB: func() core.Module {
+			captured.calls[changelogdb.ModuleName]++
+			return core.Module{Name: changelogdb.ModuleName}
 		},
 		notify: func(o notify.Options) core.Module {
 			captured.calls["notify"]++
@@ -249,6 +371,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 			external.ModuleName,
 			session.ModuleName,
 			ledger.ModuleName,
+			changelogdb.ModuleName,
 			notify.ModuleName,
 			reconcile.ModuleName,
 			telemetry.ModuleName,
@@ -304,6 +427,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 			session.ModuleName,
 			train.ModuleName,
 			ledger.ModuleName,
+			changelogdb.ModuleName,
 			notify.ModuleName,
 			reconcile.ModuleName,
 			telemetry.ModuleName,
@@ -534,6 +658,7 @@ func businessLifecycleEvents(events []string, stage string, observeEnabled bool)
 		session.ModuleName,
 		train.ModuleName,
 		ledger.ModuleName,
+		changelogdb.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
@@ -589,6 +714,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 			name:  "disabled baseline",
 			train: false,
 			wantStart: []string{
+				"start " + changelogdb.ModuleName,
 				"start " + external.ModuleName,
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
@@ -607,12 +733,14 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 		{
 			name:  "peers enabled",
 			peers: true,
 			wantStart: []string{
+				"start " + changelogdb.ModuleName,
 				"start " + external.ModuleName,
 				"start " + peers.ModuleName,
 				"start " + session.ModuleName,
@@ -633,12 +761,14 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + session.ModuleName,
 				"stop " + peers.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 		{
 			name:  "enabled train",
 			train: true,
 			wantStart: []string{
+				"start " + changelogdb.ModuleName,
 				"start " + external.ModuleName,
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
@@ -659,6 +789,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 		{
@@ -666,6 +797,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 			train:          true,
 			observeEnabled: true,
 			wantStart: []string{
+				"start " + changelogdb.ModuleName,
 				"start " + external.ModuleName,
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
@@ -688,6 +820,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 		{
@@ -696,6 +829,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 			observeEnabled: true,
 			observeMetrics: true,
 			wantStart: []string{
+				"start " + changelogdb.ModuleName,
 				"start " + external.ModuleName,
 				"start " + session.ModuleName,
 				"start " + ledger.ModuleName,
@@ -718,6 +852,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + ledger.ModuleName,
 				"stop " + session.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 		{
@@ -726,6 +861,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 			train:          true,
 			observeEnabled: true,
 			wantStart: []string{
+				"start " + changelogdb.ModuleName,
 				"start " + external.ModuleName,
 				"start " + peers.ModuleName,
 				"start " + session.ModuleName,
@@ -750,6 +886,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 				"stop " + session.ModuleName,
 				"stop " + peers.ModuleName,
 				"stop " + external.ModuleName,
+				"stop " + changelogdb.ModuleName,
 			},
 		},
 	}
@@ -1133,6 +1270,7 @@ observe:
 		external.ModuleName,
 		session.ModuleName,
 		ledger.ModuleName,
+		changelogdb.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
@@ -1180,6 +1318,7 @@ func TestDefaultModulesEnabledIncludesTrain(t *testing.T) {
 		session.ModuleName,
 		train.ModuleName,
 		ledger.ModuleName,
+		changelogdb.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
