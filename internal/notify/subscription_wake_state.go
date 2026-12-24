@@ -515,22 +515,6 @@ func (m *module) nextSubscriptionExpiry() (time.Time, bool) {
 	return next, found
 }
 
-// expireSubscriptionWrites checks and removes due written records of sid at
-// now. Side effects run outside the session state lock.
-func (m *module) expireSubscriptionWrites(sid session.SessionID, now time.Time) {
-	if m == nil {
-		return
-	}
-	st := m.lookupSubscriptionState(sid)
-	if st == nil {
-		return
-	}
-	st.mu.Lock()
-	m.processSubscriptionExpiriesLocked(st, now)
-	st.mu.Unlock()
-	m.flushSubscriptionWakeEvents(st)
-}
-
 func subscriptionWakeEffectiveLocked(st *sessionSubscriptionState) bool {
 	if st == nil || st.wake == nil {
 		return false

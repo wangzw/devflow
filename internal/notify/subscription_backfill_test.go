@@ -961,8 +961,8 @@ func TestSubscriptionWakeBackfillNoLockHeldDB(t *testing.T) {
 	locked := make(chan struct{})
 	go func() {
 		st.mu.Lock()
-		st.mu.Unlock()
 		close(locked)
+		st.mu.Unlock()
 	}()
 	select {
 	case <-locked:

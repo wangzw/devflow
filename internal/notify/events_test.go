@@ -1724,17 +1724,17 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 
 		for _, pushed := range []int{0, -1} {
 			path := fmt.Sprintf("/api/v1/notify/events?after=0&pushed=%d", pushed)
-			status, pushedHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet, path, nil, nil)
-			if status != http.StatusBadRequest {
-				t.Fatalf("GET with pushed=%d answered %d; body %s", pushed, status, pushedHTTP)
+			invalidStatus, invalidHTTP := eventsToolDispatch(t, dispatcher, http.MethodGet, path, nil, nil)
+			if invalidStatus != http.StatusBadRequest {
+				t.Fatalf("GET with pushed=%d answered %d; body %s", pushed, invalidStatus, invalidHTTP)
 			}
 			var pushedProblem struct {
 				Type   string `json:"type"`
 				Status int    `json:"status"`
 				Detail string `json:"detail"`
 			}
-			if err := json.Unmarshal(pushedHTTP, &pushedProblem); err != nil {
-				t.Fatalf("decode HTTP pushed=%d problem %s: %v", pushed, pushedHTTP, err)
+			if err := json.Unmarshal(invalidHTTP, &pushedProblem); err != nil {
+				t.Fatalf("decode HTTP pushed=%d problem %s: %v", pushed, invalidHTTP, err)
 			}
 			if pushedProblem.Type != "urn:devflow:invalid-argument" || pushedProblem.Status != http.StatusBadRequest {
 				t.Errorf("GET pushed=%d problem = %+v, want invalid-argument 400", pushed, pushedProblem)
@@ -1742,17 +1742,17 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 			if !strings.Contains(pushedProblem.Detail, "pushed") {
 				t.Errorf("GET pushed=%d detail = %q, want it to name pushed", pushed, pushedProblem.Detail)
 			}
-			isError, pushedMCP := eventsToolMCPCall(t, dispatcher, 11+pushed, map[string]any{"after": 0, "pushed": pushed})
-			if !isError {
-				t.Fatalf("MCP notify.events with pushed=%d reported success: %s", pushed, pushedMCP)
+			invalidIsError, invalidMCP := eventsToolMCPCall(t, dispatcher, 11+pushed, map[string]any{"after": 0, "pushed": pushed})
+			if !invalidIsError {
+				t.Fatalf("MCP notify.events with pushed=%d reported success: %s", pushed, invalidMCP)
 			}
 			var pushedMCPProblem struct {
 				Type   string `json:"type"`
 				Status int    `json:"status"`
 				Detail string `json:"detail"`
 			}
-			if err := json.Unmarshal([]byte(pushedMCP), &pushedMCPProblem); err != nil {
-				t.Fatalf("decode MCP pushed=%d problem %q: %v", pushed, pushedMCP, err)
+			if err := json.Unmarshal([]byte(invalidMCP), &pushedMCPProblem); err != nil {
+				t.Fatalf("decode MCP pushed=%d problem %q: %v", pushed, invalidMCP, err)
 			}
 			if pushedMCPProblem.Type != "urn:devflow:invalid-argument" || pushedMCPProblem.Status != http.StatusBadRequest {
 				t.Errorf("MCP pushed=%d problem = %+v, want invalid-argument 400", pushed, pushedMCPProblem)

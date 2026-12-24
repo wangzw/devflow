@@ -217,10 +217,6 @@ func (e *subscriptionWakeSendEnv) restart(t *testing.T) *subscriptionWakeSendEnv
 	return newSubscriptionWakeSendEnvOn(t, e.clk, e.assembly, nil)
 }
 
-func (e *subscriptionWakeSendEnv) lastSuccess(sid session.SessionID) (int64, time.Time) {
-	return e.mod.wakeState().lastSuccess(sid)
-}
-
 func TestSubscriptionWakeSendCoalesce(t *testing.T) {
 	t.Run("effective subscription delays first signal, merges maximum, and restarts after suppression", func(t *testing.T) {
 		const address = "coalesce@b"

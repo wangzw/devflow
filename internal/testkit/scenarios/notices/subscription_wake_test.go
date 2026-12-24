@@ -284,14 +284,6 @@ func swPeerWakeNumber(t *testing.T, message testkit.PeersMessage) int64 {
 	return number
 }
 
-func swWaitPeersCount(t *testing.T, h *testkit.Harness, peers *testkit.FakePeers, want int) []testkit.PeersMessage {
-	t.Helper()
-	h.WaitFor(fmt.Sprintf("peers sent count == %d", want), func() bool {
-		return swPeersCount(peers) == want
-	})
-	return peers.Sent()
-}
-
 type swSubscription struct {
 	sub       *eventsclient.Subscription
 	cancel    context.CancelFunc
@@ -446,21 +438,6 @@ func swNotifyCall(t *testing.T, s *testkit.FakeSession, args map[string]any) (te
 	return r, list
 }
 
-func swRequireNotifyOK(t *testing.T, r testkit.Result) testkit.NotificationList {
-	t.Helper()
-	if r.Err != nil {
-		t.Fatalf("notify.events error: %v", r.Err)
-	}
-	if r.Status != http.StatusOK {
-		t.Fatalf("notify.events status %d code %q body %s", r.Status, r.Code, r.Body)
-	}
-	var list testkit.NotificationList
-	if err := json.Unmarshal(r.Body, &list); err != nil {
-		t.Fatalf("decoding notify.events response %s: %v", r.Body, err)
-	}
-	return list
-}
-
 func swNotifyHTTP(t *testing.T, h *testkit.Harness, s *testkit.FakeSession, query string) (int, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, h.URL()+"/api/v1/notify/events"+query, nil)
@@ -481,15 +458,6 @@ func swNotifyHTTP(t *testing.T, h *testkit.Harness, s *testkit.FakeSession, quer
 		t.Errorf("closing notify.events HTTP response: %v", closeErr)
 	}
 	return resp.StatusCode, body
-}
-
-func swNotifyRows(t *testing.T, h *testkit.Harness, name string) (acked, offered int64, queriedAt *time.Time) {
-	t.Helper()
-	exists, acked, offered, queriedAt := swNotifyReadRow(t, h, name)
-	if !exists {
-		t.Fatalf("notify_reads has no row for %q", name)
-	}
-	return acked, offered, queriedAt
 }
 
 func swNotifyReadRow(t *testing.T, h *testkit.Harness, name string) (exists bool, acked, offered int64, queriedAt *time.Time) {
@@ -682,12 +650,6 @@ func (r *swRecorder) RecordHistogram(name string, labels metrics.Labels, seconds
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.samples = append(r.samples, swRecordedSample{Name: name, Labels: cloned, Value: seconds})
-}
-
-func (r *swRecorder) snapshot() []swRecordedSample {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.samples)
 }
 
 func swDeliverySamples(r *swRecorder, channel string) []swRecordedSample {
