@@ -1342,63 +1342,11 @@ func ebStopPrepareBoarded(w *evals.World) ebStopSetup {
 		"items": []string{"#1"}, "event": "boarded", "branch": ebStopSegBranch, "commit": setup.commit, "base": base,
 	})
 	setup.segBranch = ebStopSegBranch
-	segmentID := landSeed(w, trainSeed{
+	archSeedCheckingSegment(w, trainSeed{
 		Target: "main", Branch: ebStopSegBranch, Base: base, Head: setup.commit,
-		Tag: "#1", RequestedBy: w.Name(ebEngineer1), State: "accepted",
+		Tag: "#1", RequestedBy: w.Name(ebEngineer1),
 	})
-	ebStopWaitSegmentVisible(w, segmentID)
-	ebStopWaitSegmentStable(w, segmentID)
 	return setup
-}
-
-// ebStopWaitSegmentStable waits until checking status has its check details
-// recorded, so a train.status snapshot does not capture a transient tick.
-func ebStopWaitSegmentStable(w *evals.World, segmentID int64) {
-	c := landTrainController(w)
-	w.WaitFor("stop-request segment stable in train.status", func() bool {
-		result := c.session.CallRaw("train.status", map[string]any{"project": c.project, "target": c.target})
-		if result.Err != nil || result.Status != 200 {
-			return false
-		}
-		var status struct {
-			ObservedAt string `json:"observed_at"`
-			Segments   []struct {
-				SegmentID     int64   `json:"segment_id"`
-				State         string  `json:"state"`
-				BlockedBy     string  `json:"blocked_by"`
-				BlockedDetail *string `json:"blocked_detail"`
-				CheckPR       *int64  `json:"check_pr"`
-				AcceptedAt    string  `json:"accepted_at"`
-			} `json:"segments"`
-		}
-		if err := json.Unmarshal(result.Body, &status); err != nil {
-			return false
-		}
-		for _, seg := range status.Segments {
-			if seg.SegmentID != segmentID {
-				continue
-			}
-			switch seg.State {
-			case "passed", "failed", "landed", "voided":
-				return true
-			case "checking":
-				if seg.BlockedBy != "waiting_for_check" || seg.CheckPR == nil || seg.BlockedDetail == nil ||
-					!strings.Contains(*seg.BlockedDetail, ": ") {
-					return false
-				}
-				observed, err := time.Parse(time.RFC3339, status.ObservedAt)
-				if err != nil {
-					return false
-				}
-				accepted, err := time.Parse(time.RFC3339, seg.AcceptedAt)
-				if err != nil {
-					return false
-				}
-				return !observed.Before(accepted)
-			}
-		}
-		return false
-	})
 }
 
 // ebStopWaitFreshTrainStatus waits until a train tick after the call started,
@@ -1419,35 +1367,6 @@ func ebStopWaitFreshTrainStatus(w *evals.World) {
 		}
 		observed, err := time.Parse(time.RFC3339Nano, status.ObservedAt)
 		return err == nil && !observed.Before(since)
-	})
-}
-
-func ebStopWaitSegmentVisible(w *evals.World, segmentID int64) {
-	c := landTrainController(w)
-	w.WaitFor("stop-request segment visible in train.status", func() bool {
-		result := c.session.CallRaw("train.status", map[string]any{"project": c.project, "target": c.target})
-		if result.Err != nil || result.Status != 200 {
-			return false
-		}
-		var status struct {
-			Segments []struct {
-				SegmentID int64  `json:"segment_id"`
-				State     string `json:"state"`
-			} `json:"segments"`
-		}
-		if err := json.Unmarshal(result.Body, &status); err != nil {
-			return false
-		}
-		for _, seg := range status.Segments {
-			if seg.SegmentID != segmentID {
-				continue
-			}
-			switch seg.State {
-			case "accepted", "checking", "passed", "failed", "landed", "voided":
-				return true
-			}
-		}
-		return false
 	})
 }
 
