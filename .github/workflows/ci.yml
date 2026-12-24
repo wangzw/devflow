@@ -333,6 +333,8 @@ jobs:
           - check-go-l2-dashboard-2
           - check-go-l2-train
           - check-go-l2-rest
+          - check-go-l2-rest-2
+          - check-go-l2-rest-3
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

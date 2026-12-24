@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Check that Go test shards and CI test targets cover every runnable test exactly once.
 
-The shard targets select exact top-level test names with -run. This guard reads the
-Makefile and CI workflow, discovers every runnable test in each sharded package, and
-fails if a test is missing from the shards, assigned twice, or unknown to the package.
+Test-name shards select exact top-level test names with -run, while the L2 rest shards
+select disjoint package lists. This guard reads the Makefile and CI workflow, discovers
+every runnable test in each test-name sharded package, and fails if a test is missing
+from the shards, assigned twice, or unknown to the package; it also fails if the L2
+rest package shards do not partition every rest package exactly once.
 
 Supported CI workflow YAML subset
 ---------------------------------
@@ -112,28 +114,48 @@ L2_FULL_PACKAGES = [
 L2_DASHBOARD_PACKAGE = "./internal/testkit/l2/dashboard"
 L2_TRAIN_TARGET = "check-go-l2-train"
 L2_TRAIN_PACKAGE = "./internal/testkit/l2/train"
-L2_REST_TARGET = "check-go-l2-rest"
-L2_REST_PACKAGES = [
-    "./internal/testkit",
-    "./internal/testkit/changelogtest",
-    "./internal/testkit/l2/contract",
-    "./internal/testkit/l2/notices",
-    "./internal/testkit/l2/observe",
-    "./internal/testkit/l2/query",
-    "./internal/testkit/l2/session",
-    "./internal/testkit/l2/stats",
-    "./internal/testkit/l2/telemetry",
-    "./internal/testkit/sandbox",
-    "./internal/testkit/dbtest",
-    "./internal/testkit/fakegithub",
-    "./internal/testkit/testclock",
-    "./internal/testkit/evals/...",
+# (label, target, explicit package patterns); together the rest shards must cover
+# every L2 package except dashboard and train exactly once.
+L2_REST_SHARDS = [
+    (
+        "observe",
+        "check-go-l2-rest",
+        [
+            "./internal/testkit/l2/observe",
+        ],
+    ),
+    (
+        "core",
+        "check-go-l2-rest-2",
+        [
+            "./internal/testkit",
+            "./internal/testkit/l2/notices",
+            "./internal/testkit/l2/telemetry",
+        ],
+    ),
+    (
+        "support",
+        "check-go-l2-rest-3",
+        [
+            "./internal/testkit/changelogtest",
+            "./internal/testkit/l2/contract",
+            "./internal/testkit/l2/query",
+            "./internal/testkit/l2/session",
+            "./internal/testkit/l2/stats",
+            "./internal/testkit/sandbox",
+            "./internal/testkit/dbtest",
+            "./internal/testkit/fakegithub",
+            "./internal/testkit/testclock",
+            "./internal/testkit/evals/...",
+        ],
+    ),
 ]
+L2_REST_TARGETS = [target for _, target, _ in L2_REST_SHARDS]
 L2_MATRIX_TARGETS = [
     "check-go-l2-dashboard-1",
     "check-go-l2-dashboard-2",
     "check-go-l2-train",
-    "check-go-l2-rest",
+    *L2_REST_TARGETS,
 ]
 LEDGER_PACKAGES = [
     "./internal/ledger/...",
@@ -690,7 +712,7 @@ def check_targets(root, make_lines):
         "check-go-l2-dashboard-1",
         "check-go-l2-dashboard-2",
         "check-go-l2-train",
-        "check-go-l2-rest",
+        *L2_REST_TARGETS,
         "check-go-l3",
         "check-go-l3-1",
         "check-go-l3-2",
@@ -731,39 +753,48 @@ def check_targets(root, make_lines):
         + ", ".join(l2["packages"]),
     )
 
-    rest_recipe = makefile_recipe(make_lines, L2_REST_TARGET)
-    check_no_relaxed_timeout(rest_recipe, L2_REST_TARGET)
-    rest_args = single_go_test(rest_recipe, L2_REST_TARGET)
-    rest = parse_go_test_args(rest_args, L2_REST_TARGET)
-    check_common_flags(rest, L2_REST_TARGET, SHARD_GO_TIMEOUT)
-    require(not rest["runs"], f"{L2_REST_TARGET}: must not use -run")
-    require(
-        sorted(rest["packages"]) == sorted(L2_REST_PACKAGES),
-        f"{L2_REST_TARGET}: package list changed from expected explicit rest list: "
-        + ", ".join(rest["packages"]),
-    )
-    require(
-        "./internal/testkit/l2/..." not in rest["packages"],
-        f"{L2_REST_TARGET}: must not include ./internal/testkit/l2/...",
-    )
-    require(
-        L2_DASHBOARD_PACKAGE not in rest["packages"]
-        and L2_TRAIN_PACKAGE not in rest["packages"],
-        f"{L2_REST_TARGET}: must exclude dashboard and train packages",
-    )
-
     full_packages = go_list_packages(root, L2_FULL_PACKAGES, L2_FULL_TARGET)
-    dashboard_packages = go_list_packages(root, [L2_DASHBOARD_PACKAGE], L2_REST_TARGET)
+    dashboard_packages = go_list_packages(root, [L2_DASHBOARD_PACKAGE], "L2 rest shards")
     train_packages = go_list_packages(root, [L2_TRAIN_PACKAGE], L2_TRAIN_TARGET)
     require(
         dashboard_packages <= full_packages and train_packages <= full_packages,
         f"{L2_FULL_TARGET}: full package set must include dashboard and train packages",
     )
     expected_rest = full_packages - dashboard_packages - train_packages
-    actual_rest = go_list_packages(root, rest["packages"], L2_REST_TARGET)
+    actual_rest = set()
+    rest_counts = []
+    for label, target, expected_packages in L2_REST_SHARDS:
+        rest_recipe = makefile_recipe(make_lines, target)
+        check_no_relaxed_timeout(rest_recipe, target)
+        rest_args = single_go_test(rest_recipe, target)
+        rest = parse_go_test_args(rest_args, target)
+        check_common_flags(rest, target, SHARD_GO_TIMEOUT)
+        require(not rest["runs"], f"{target}: must not use -run")
+        require(
+            sorted(rest["packages"]) == sorted(expected_packages),
+            f"{target}: package list changed from expected explicit {label} rest list: "
+            + ", ".join(rest["packages"]),
+        )
+        require(
+            "./internal/testkit/l2/..." not in rest["packages"],
+            f"{target}: must not include ./internal/testkit/l2/...",
+        )
+        require(
+            L2_DASHBOARD_PACKAGE not in rest["packages"]
+            and L2_TRAIN_PACKAGE not in rest["packages"],
+            f"{target}: must exclude dashboard and train packages",
+        )
+        packages = go_list_packages(root, rest["packages"], target)
+        repeated = sorted(actual_rest & packages)
+        require(
+            not repeated,
+            f"{target}: packages covered by more than one rest shard: {', '.join(repeated)}",
+        )
+        actual_rest |= packages
+        rest_counts.append(str(len(packages)))
     require(
         actual_rest == expected_rest,
-        f"{L2_REST_TARGET}: package set differs from full L2 set minus dashboard and train: "
+        "L2 rest shards: package set differs from full L2 set minus dashboard and train: "
         f"missing={sorted(expected_rest - actual_rest)!r} "
         f"extra={sorted(actual_rest - expected_rest)!r}",
     )
@@ -783,7 +814,7 @@ def check_targets(root, make_lines):
     )
     train_tests = discover_tests(root, L2_TRAIN_PACKAGE)
     summaries.append(f"train {len(train_tests)} -> {len(train_tests)} (full package)")
-    summaries.append(f"rest {len(actual_rest)} packages")
+    summaries.append(f"rest {len(actual_rest)} packages -> {'/'.join(rest_counts)} (package shards)")
 
     check_recipe = makefile_recipe(make_lines, "check-go")
     check_no_relaxed_timeout(check_recipe, "check-go")

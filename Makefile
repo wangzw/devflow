@@ -1,5 +1,5 @@
 .PHONY: check check-skill check-docs check-repo check-go check-go-groups check-go-static \
-	check-go-external check-go-ledger check-go-scenarios check-go-l1 check-go-l2 check-go-l2-dashboard-1 check-go-l2-dashboard-2 check-go-l2-train check-go-l2-rest check-go-l3 check-go-l3-1 check-go-l3-2 check-go-services check-go-observe check-go-train check-train-contract check-go-perf-notice \
+	check-go-external check-go-ledger check-go-scenarios check-go-l1 check-go-l2 check-go-l2-dashboard-1 check-go-l2-dashboard-2 check-go-l2-train check-go-l2-rest check-go-l2-rest-2 check-go-l2-rest-3 check-go-l3 check-go-l3-1 check-go-l3-2 check-go-services check-go-observe check-go-train check-train-contract check-go-perf-notice \
 	perf check-commits release-binaries evals \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
@@ -99,7 +99,13 @@ check-go-l2-train:
 	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/l2/train
 
 check-go-l2-rest:
-	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/changelogtest ./internal/testkit/l2/contract ./internal/testkit/l2/notices ./internal/testkit/l2/observe ./internal/testkit/l2/query ./internal/testkit/l2/session ./internal/testkit/l2/stats ./internal/testkit/l2/telemetry ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
+	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/l2/observe
+
+check-go-l2-rest-2:
+	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/notices ./internal/testkit/l2/telemetry
+
+check-go-l2-rest-3:
+	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/changelogtest ./internal/testkit/l2/contract ./internal/testkit/l2/query ./internal/testkit/l2/session ./internal/testkit/l2/stats ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
 
 check-go-services:
 	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host ./internal/notify/... ./internal/peers/... ./internal/session ./internal/stats/... ./internal/telemetry ./internal/testkit/browser ./internal/worker
