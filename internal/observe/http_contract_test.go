@@ -227,7 +227,7 @@ func TestObserveErrorMappingFromStatusAndAppErr(t *testing.T) {
 		{apperr.EventNotApplicable, 400, "event does not apply", ""},
 		{apperr.NoSessionKey, 401, "session key required", ""},
 		{apperr.NotRegistered, 401, "identifier not registered", ""},
-		{apperr.TakenOver, 409, "name taken over", ""},
+		{apperr.TakenOver, 410, "name taken over", ""},
 		{apperr.NameInUse, 409, "name already in use", ""},
 		{apperr.AlreadyRegistered, 409, "identifier already registered", ""},
 		{apperr.ProjectMismatch, 409, "project mismatch", ""},
