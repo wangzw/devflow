@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	retentionProjectName   = "example/app"
-	retentionSessionName   = "engineer-retention"
-	retentionMigrationFile = "0002_agent_attribution.sql"
+	retentionProjectName                 = "example/app"
+	retentionSessionName                 = "engineer-retention"
+	retentionMigrationFile               = "0002_agent_attribution.sql"
+	retentionRecomputeIndexMigrationFile = "0006_recompute_affected_indexes.sql"
 )
 
 type retentionTokens struct {
@@ -458,17 +459,13 @@ func retentionInsertDrop(t *testing.T, db *gorm.DB, day, reason string, count in
 
 func retentionDropTelemetry0002(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	var applied int64
-	if err := db.Raw(
-		`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
-		"telemetry", retentionMigrationFile,
-	).Scan(&applied).Error; err != nil {
-		t.Fatalf("reading telemetry migration record: %v", err)
-	}
-	if applied != 1 {
-		t.Fatalf("telemetry migration %s records = %d, want 1", retentionMigrationFile, applied)
-	}
+	retentionRequireMigrationRecords(t, db, retentionMigrationFile, 1)
+	retentionRequireMigrationRecords(t, db, retentionRecomputeIndexMigrationFile, 1)
 	for _, statement := range []string{
+		`DROP INDEX IF EXISTS idx_telemetry_events_name_agent_id_id`,
+		`DROP INDEX IF EXISTS idx_telemetry_events_name_workflow_run_id_id`,
+		`DROP INDEX IF EXISTS idx_telemetry_events_run_agent_name_id`,
+		`DROP INDEX IF EXISTS idx_telemetry_events_name_attributed_link_id_id`,
 		`DROP INDEX IF EXISTS idx_telemetry_events_agent_id`,
 		`DROP INDEX IF EXISTS idx_telemetry_events_workflow_run_id`,
 		`ALTER TABLE telemetry_events DROP COLUMN agent_id`,
@@ -485,20 +482,37 @@ func retentionDropTelemetry0002(t *testing.T, db *gorm.DB) {
 			t.Fatalf("removing telemetry 0002 with %q: %v", statement, err)
 		}
 	}
-	if err := db.Exec(
-		`DELETE FROM db_migrations WHERE module = ? AND file = ?`,
-		"telemetry", retentionMigrationFile,
-	).Error; err != nil {
-		t.Fatalf("removing telemetry 0002 migration record: %v", err)
+	for _, file := range []string{retentionMigrationFile, retentionRecomputeIndexMigrationFile} {
+		if err := db.Exec(
+			`DELETE FROM db_migrations WHERE module = ? AND file = ?`,
+			"telemetry", file,
+		).Error; err != nil {
+			t.Fatalf("removing telemetry %s migration record: %v", file, err)
+		}
+		var applied int64
+		if err := db.Raw(
+			`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
+			"telemetry", file,
+		).Scan(&applied).Error; err != nil {
+			t.Fatalf("reading telemetry migration record after removal: %v", err)
+		}
+		if applied != 0 {
+			t.Fatalf("telemetry migration %s records after removal = %d, want 0", file, applied)
+		}
 	}
+}
+
+func retentionRequireMigrationRecords(t *testing.T, db *gorm.DB, file string, want int64) {
+	t.Helper()
+	var applied int64
 	if err := db.Raw(
 		`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
-		"telemetry", retentionMigrationFile,
+		"telemetry", file,
 	).Scan(&applied).Error; err != nil {
-		t.Fatalf("reading telemetry migration record after removal: %v", err)
+		t.Fatalf("reading telemetry migration %s record: %v", file, err)
 	}
-	if applied != 0 {
-		t.Fatalf("telemetry migration %s records after removal = %d, want 0", retentionMigrationFile, applied)
+	if applied != want {
+		t.Fatalf("telemetry migration %s records = %d, want %d", file, applied, want)
 	}
 }
 
@@ -527,6 +541,28 @@ func retentionRestartLegacy(t *testing.T, h *testkit.Harness) time.Time {
 	}
 	if applied != 1 {
 		t.Fatalf("telemetry migration %s records after upgrade = %d, want 1", retentionMigrationFile, applied)
+	}
+	if err := h.DB().Raw(
+		`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
+		"telemetry", retentionRecomputeIndexMigrationFile,
+	).Scan(&applied).Error; err != nil {
+		t.Fatalf("reading telemetry recompute index migration record after upgrade: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("telemetry migration %s records after upgrade = %d, want 1", retentionRecomputeIndexMigrationFile, applied)
+	}
+	var indexes int64
+	if err := h.DB().Raw(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN (?, ?, ?, ?)`,
+		"idx_telemetry_events_name_agent_id_id",
+		"idx_telemetry_events_name_workflow_run_id_id",
+		"idx_telemetry_events_run_agent_name_id",
+		"idx_telemetry_events_name_attributed_link_id_id",
+	).Scan(&indexes).Error; err != nil {
+		t.Fatalf("reading telemetry recompute indexes after upgrade: %v", err)
+	}
+	if indexes != 4 {
+		t.Fatalf("telemetry recompute indexes after upgrade = %d, want 4", indexes)
 	}
 	state := retentionReadState(t, h.DB())
 	if state.CleanedUntil == nil {
