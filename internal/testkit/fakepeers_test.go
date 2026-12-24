@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,6 +157,8 @@ func TestFakePeersRegistrationCallbacks(t *testing.T) {
 	t.Parallel()
 	var p FakePeers
 	p.SetMembers("m1")
+	waitEntered := make(chan struct{}, 8)
+	p.setOnWait(func() { waitEntered <- struct{}{} })
 	var mu sync.Mutex
 	var order []int
 	var registeredDuring []bool
@@ -209,23 +212,37 @@ func TestFakePeersRegistrationCallbacks(t *testing.T) {
 			err     error
 		}{members, err}
 	}()
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Members did not enter the registration wait")
+	}
 	sendDone := make(chan error, 1)
 	go func() { sendDone <- p.Send(context.Background(), "alice", "waited") }()
 	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Send did not enter the registration wait")
+	}
+	select {
 	case got := <-membersDone:
 		t.Fatalf("Members returned during callbacks: %v, %v", got.members, got.err)
-	case <-time.After(30 * time.Millisecond):
+	default:
 	}
 	select {
 	case err := <-sendDone:
 		t.Fatalf("Send returned during callbacks: %v", err)
-	case <-time.After(30 * time.Millisecond):
+	default:
 	}
 
 	waitCtx, waitCancel := context.WithCancel(context.Background())
 	waitingSend := make(chan error, 1)
 	go func() { waitingSend <- p.Send(waitCtx, "bob", "canceled wait") }()
-	time.Sleep(10 * time.Millisecond)
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Send with cancelable context did not enter the wait")
+	}
 	waitCancel()
 	select {
 	case err := <-waitingSend:
@@ -234,6 +251,66 @@ func TestFakePeersRegistrationCallbacks(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Send waiting on callbacks ignored context cancellation")
+	}
+
+	membersCancelCtx, cancelMembers := context.WithCancel(context.Background())
+	canceledMembers := make(chan error, 1)
+	go func() {
+		_, err := p.Members(membersCancelCtx)
+		canceledMembers <- err
+	}()
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Members with cancelable context did not enter the wait")
+	}
+	cancelMembers()
+	select {
+	case err := <-canceledMembers:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Members waiting on callbacks error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Members waiting on callbacks ignored context cancellation")
+	}
+
+	deadlineCtx := newTestDeadlineContext()
+	deadlineSend := make(chan error, 1)
+	go func() { deadlineSend <- p.Send(deadlineCtx, "carol", "deadline wait") }()
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Send with deadline context did not enter the wait")
+	}
+	deadlineCtx.expire(context.DeadlineExceeded)
+	select {
+	case err := <-deadlineSend:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Send waiting on callbacks deadline error = %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Send waiting on callbacks ignored context deadline")
+	}
+
+	deadlineMembersCtx := newTestDeadlineContext()
+	deadlineMembers := make(chan error, 1)
+	go func() {
+		_, err := p.Members(deadlineMembersCtx)
+		deadlineMembers <- err
+	}()
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Members with deadline context did not enter the wait")
+	}
+	deadlineMembersCtx.expire(context.DeadlineExceeded)
+	select {
+	case err := <-deadlineMembers:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Members waiting on callbacks deadline error = %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Members waiting on callbacks ignored context deadline")
 	}
 
 	close(release)
@@ -295,6 +372,157 @@ func TestFakePeersRegistrationCallbacks(t *testing.T) {
 		t.Fatalf("re-registration callback order = %v, want four callback runs", order)
 	}
 	mu.Unlock()
+}
+
+func TestFakePeersDisconnectDuringCallbacks(t *testing.T) {
+	t.Parallel()
+	var p FakePeers
+	p.SetMembers("m1")
+	waitEntered := make(chan struct{}, 4)
+	p.setOnWait(func() { waitEntered <- struct{}{} })
+	var firstCalls, secondCalls atomic.Int64
+	callbackStarted := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	p.OnRegistered(func() {
+		if firstCalls.Add(1) == 1 {
+			startOnce.Do(func() { close(callbackStarted) })
+			<-release
+		}
+	})
+	newCallbackRan := make(chan struct{}, 1)
+	p.OnRegistered(func() {
+		secondCalls.Add(1)
+		select {
+		case newCallbackRan <- struct{}{}:
+		default:
+		}
+	})
+
+	oldDone := make(chan struct{})
+	go func() {
+		p.SetRegistered(true)
+		close(oldDone)
+	}()
+	select {
+	case <-callbackStarted:
+	case <-time.After(time.Second):
+		t.Fatal("old registration callback did not start")
+	}
+
+	oldWaiter := make(chan error, 1)
+	go func() {
+		_, err := p.Members(context.Background())
+		oldWaiter <- err
+	}()
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("waiter did not enter the old registration wait")
+	}
+
+	p.SetRegistered(false)
+	if p.Registered() {
+		t.Fatal("Registered reports true after disconnect during callbacks")
+	}
+	select {
+	case err := <-oldWaiter:
+		t.Fatalf("old waiter returned while old callback is blocked: %v", err)
+	default:
+	}
+	newCaller := make(chan error, 1)
+	go func() {
+		_, err := p.Members(context.Background())
+		newCaller <- err
+	}()
+	select {
+	case err := <-newCaller:
+		if !errors.Is(err, peers.ErrNotRegistered) {
+			t.Fatalf("Members after disconnect error = %v, want ErrNotRegistered", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Members after disconnect waited on the detached phase")
+	}
+	newSend := make(chan error, 1)
+	go func() { newSend <- p.Send(context.Background(), "alice", "after disconnect") }()
+	select {
+	case err := <-newSend:
+		if !errors.Is(err, peers.ErrNotRegistered) {
+			t.Fatalf("Send after disconnect error = %v, want ErrNotRegistered", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Send after disconnect waited on the detached phase")
+	}
+
+	newDone := make(chan struct{})
+	go func() {
+		p.SetRegistered(true)
+		close(newDone)
+	}()
+	select {
+	case <-newCallbackRan:
+	case <-time.After(time.Second):
+		t.Fatal("SetRegistered(true) after disconnect did not run callbacks")
+	}
+	select {
+	case <-newDone:
+	case <-time.After(time.Second):
+		t.Fatal("new registration did not finish while old callback is blocked")
+	}
+	if !p.Registered() {
+		t.Fatal("Registered reports false after new registration")
+	}
+
+	close(release)
+	select {
+	case <-oldDone:
+	case <-time.After(time.Second):
+		t.Fatal("old registration did not finish after release")
+	}
+	select {
+	case err := <-oldWaiter:
+		if !errors.Is(err, peers.ErrNotRegistered) {
+			t.Fatalf("old waiter error = %v, want ErrNotRegistered", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("old waiter did not resolve after old callbacks finished")
+	}
+	if got := secondCalls.Load(); got != 1 {
+		t.Fatalf("second callback calls = %d, want 1 (old loop must stop after disconnect)", got)
+	}
+	if got := firstCalls.Load(); got != 2 {
+		t.Fatalf("first callback calls = %d, want 2", got)
+	}
+	if !p.Registered() {
+		t.Fatal("old registration completion changed the new registration state")
+	}
+}
+
+type testDeadlineContext struct {
+	done chan struct{}
+	mu   sync.Mutex
+	err  error
+}
+
+func newTestDeadlineContext() *testDeadlineContext {
+	return &testDeadlineContext{done: make(chan struct{})}
+}
+
+func (c *testDeadlineContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *testDeadlineContext) Done() <-chan struct{}       { return c.done }
+func (c *testDeadlineContext) Value(any) any               { return nil }
+
+func (c *testDeadlineContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *testDeadlineContext) expire(err error) {
+	c.mu.Lock()
+	c.err = err
+	c.mu.Unlock()
+	close(c.done)
 }
 
 func TestFakePeersConcurrent(t *testing.T) {

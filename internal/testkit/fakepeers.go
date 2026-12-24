@@ -19,7 +19,9 @@ type PeersMessage struct {
 }
 
 type registrationPhase struct {
-	done chan struct{}
+	done       chan struct{}
+	stop       chan struct{}
+	registered bool
 }
 
 // FakePeers is an in-memory peers.Service test double. The zero value is ready
@@ -37,6 +39,7 @@ type FakePeers struct {
 	sent       []PeersMessage
 	listed     []time.Time
 	now        func() time.Time
+	onWait     func()
 }
 
 var _ peers.Service = (*FakePeers)(nil)
@@ -117,26 +120,35 @@ func (p *FakePeers) Send(ctx context.Context, address, text string) error {
 }
 
 func (p *FakePeers) waitRegistered(ctx context.Context) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		p.mu.Lock()
-		if p.registered {
-			p.mu.Unlock()
-			return nil
-		}
-		phase := p.phase
-		p.mu.Unlock()
-		if phase == nil {
-			return peers.ErrNotRegistered
-		}
-		select {
-		case <-phase.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	p.mu.Lock()
+	if p.registered {
+		p.mu.Unlock()
+		return nil
+	}
+	phase := p.phase
+	onWait := p.onWait
+	p.mu.Unlock()
+	if phase == nil {
+		return peers.ErrNotRegistered
+	}
+	if onWait != nil {
+		onWait()
+	}
+	select {
+	case <-phase.done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	p.mu.Lock()
+	ok := phase.registered && p.registered
+	p.mu.Unlock()
+	if !ok {
+		return peers.ErrNotRegistered
+	}
+	return nil
 }
 
 // SetTopic sets the topic returned by Topic. An empty string simulates an
@@ -151,12 +163,19 @@ func (p *FakePeers) SetTopic(topic string) {
 // SetRegistered moves the fake between unregistered and registered. The false
 // to true transition invokes the OnRegistered callbacks in order before
 // Registered reports true; callbacks observe Registered as false and concurrent
-// Members and Send calls wait until the callbacks return.
+// Members and Send calls wait until the callbacks return. Setting false during
+// a callback phase detaches that phase and stops the remaining callbacks, as a
+// disconnect does in the production peers service.
 func (p *FakePeers) SetRegistered(ok bool) {
 	if !ok {
 		p.mu.Lock()
 		p.registered = false
 		p.regEpoch++
+		if p.phase != nil {
+			phase := p.phase
+			p.phase = nil
+			close(phase.stop)
+		}
 		p.mu.Unlock()
 		return
 	}
@@ -166,7 +185,7 @@ func (p *FakePeers) SetRegistered(ok bool) {
 		return
 	}
 	callbacks := append([]func(){}, p.callbacks...)
-	phase := &registrationPhase{done: make(chan struct{})}
+	phase := &registrationPhase{done: make(chan struct{}), stop: make(chan struct{})}
 	epoch := p.regEpoch
 	p.phase = phase
 	p.mu.Unlock()
@@ -174,21 +193,35 @@ func (p *FakePeers) SetRegistered(ok bool) {
 	completed := false
 	defer func() {
 		p.mu.Lock()
+		succeeded := completed && p.regEpoch == epoch && p.phase == phase
 		if p.phase == phase {
 			p.phase = nil
 		}
-		if completed && p.regEpoch == epoch {
+		if succeeded {
 			p.registered = true
 		}
+		phase.registered = succeeded
 		close(phase.done)
 		p.mu.Unlock()
 	}()
 	for _, f := range callbacks {
+		if phaseStopped(phase) {
+			break
+		}
 		if f != nil {
 			f()
 		}
 	}
-	completed = true
+	completed = !phaseStopped(phase)
+}
+
+func phaseStopped(phase *registrationPhase) bool {
+	select {
+	case <-phase.stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // SetMembers sets the addresses Members returns.
@@ -252,10 +285,21 @@ func (p *FakePeers) bindClock(clk clock.Clock) {
 	p.now = clk.Now
 }
 
+func (p *FakePeers) setOnWait(f func()) {
+	p.mu.Lock()
+	p.onWait = f
+	p.mu.Unlock()
+}
+
 func (p *FakePeers) resetRegistration() {
 	p.mu.Lock()
 	p.registered = false
 	p.callbacks = nil
 	p.regEpoch++
+	if p.phase != nil {
+		phase := p.phase
+		p.phase = nil
+		close(phase.stop)
+	}
 	p.mu.Unlock()
 }
