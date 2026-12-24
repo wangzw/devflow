@@ -738,9 +738,9 @@ session 为每个标识提供接替通道（`Displaced`，见 [session](design-s
 
 #### 写出回报
 
-`Written` 每次收到一页里写出的事件，每个事件的编号取事件游标的十进制值，游标就是位置，也就是编号。对一次回报按次序做两件事：
+`Written` 每次收到一页里写出的事件，每个事件的编号取事件游标的十进制值，游标就是位置，也就是编号；事件 ID 中的编号与游标不一致、不是正整数或保存时刻不能解析的单个事件，记一条 Warn 并跳过，其余有效事件照常处理，同一页里重复的编号只记一次。对一次回报按次序做两件事：
 
-1. 把回报里的编号记进这个订阅的写出记录，记录的时刻是 `Written` 收到回报时 notify 时钟的读数，同一个编号再写出的取较晚的一次；每个编号同时记下通知的保存时刻，取自事件 ID 里 `created_at` 的纳秒数（[notify.event](#notifyevent)），用来认定未确认的写出。[peers 唤醒的免发](#经-peers-发唤醒)、[订阅的确认和判为失效的计时](#订阅的确认和失效)都看会话的写出记录，即会话计数的订阅各自写出记录的并集。这个订阅的接替通道已经关闭的照样记，但它的写出记录不在会话的并集里，这次回报既不免发 peers 唤醒，也不参与判为失效的计时。
+1. 把回报里的编号记进这个订阅的写出记录，记录的时刻是 `Written` 收到回报时 notify 时钟的读数，同一个编号再写出的取较晚的一次；每个编号同时记下通知的保存时刻，取自事件 ID 里 `created_at` 的纳秒数（[notify.event](#notifyevent)），用来认定未确认的写出。[peers 唤醒的免发](#经-peers-发唤醒)、[订阅的确认和判为失效的计时](#订阅的确认和失效)都看会话的写出记录，即会话计数的订阅各自写出记录的并集；不同订阅写出同一编号的，并集取 `WrittenAt` 较晚的一条，并集计入写出的时刻距当前恰好 5 分钟的记录，更早的不计入。这个订阅的接替通道已经关闭的照样记，但它的写出记录不在会话的并集里，这次回报既不免发 peers 唤醒，也不参与判为失效的计时。
 2. 然后开一个写事务，把订阅会话这一行的 `delivered_at` 在为空时写成这一刻；写成功的行在事务提交之后各记一个 `subscription` 样本，`project` 照[交付时延](#交付时延)读出。
 
 先记写出记录、后开事务写 `delivered_at`，所以数据库里看得到 `delivered_at` 的通知，一定已经在写出记录里，查询带的 `pushed` 不会因为两者的先后而被忽略。写事务失败的不撤回写出记录，记一条 Warn，`delivered_at` 留空，之后由查询写入，记 `poll` 或 `poll_after_wake`。写出回报不确认，不改 `notify_reads`。
@@ -920,6 +920,8 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 筛选时 `Data.recipients` 解码失败，或通知行已按保留期删除 | 不匹配，跳过这个日志项；解码失败的记一条错误日志，写明位置 |
 | 筛选时读通知的事务、取会话名或读异常状态出错 | `Match` 把错误返回给 speed，每次失败记一条错误日志；订阅打开之后，speed 按退避重试这次读取，不跳过这个日志项，不推进游标，故障消除之后这条通知照常推送，恰好一次；其间它不在写出记录里，在合并到期时经 peers 唤醒。带游标打开时第一页读取出错的，打开失败，客户端得到 -32603，这个订阅的 `Close` 照常补发 |
 | 写出回报的写事务失败 | 记一条 Warn，`delivered_at` 留空，之后由查询写入；写出记录已经先记下，不撤回 |
+| 写出回报中单个事件的 ID 或游标解析失败 | 记一条 Warn，写明事件 ID 和游标，跳过这个事件，其余有效事件照常处理；不写这个事件的 `delivered_at`，不记样本 |
+| `Close` 之后到达的写出回报 | 记一条 Warn，忽略；不记写出记录，不写 `delivered_at`，不记样本 |
 
 `notify.events` 只改变本会话的已读位置、交出位置和查询时间，返回的通知的 `delivered_at`，以及内存里的唤醒和订阅的确认，可以随意重复调用：带同一个采用的 `after` 再来，得到同样的通知；带同一个不采用的 `after` 再来，结果见[查询](#查询)第 4 步。
 
@@ -960,6 +962,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 交付时延：`delivered_at` 和 `devflow_notification_delivery_seconds` | 已实现 | `internal/notify/delivery.go`、`internal/notify/events.go`、`internal/metrics/catalog.go`、`internal/observe/metrics_collect.go` |
 | 守卫 `notify.state` 的路由、只读检查和 OpenAPI 片段 | 已实现 | `internal/notify/state.go`、`internal/notify/module.go`、`internal/notify/openapi/notify_state.json` |
 | `notify.event` 订阅：在 `Resources` 声明事件类型，在 Init 中可选登记 `events.Registry` 来源，`Open` 认出订阅会话并拒绝未登记或已接替的标识，`Match` 按接收者名单和接替通道筛选并渲染通知，事件 ID 由通知编号和通知保存时刻的 UTC Unix 纳秒组成，载荷编码超过 16 KiB 时裁剪并标 `details_omitted`，按表项和接替通道计算打开的订阅计数并在 `Close` 释放 | 已实现 | `internal/notify/event.go`、`internal/notify/event_payload.go`、`internal/notify/payload_trim.go`、`internal/notify/match.go`、`internal/notify/subscription.go`、`internal/notify/page.go`、`internal/notify/module.go`、`internal/notify/openapi/notify_event_payload.json` |
+| 订阅的 `Recheck`、`Written`、`Close` 和写出记录：`Recheck` 交出接替通道，通道关闭后交出一次，此后交出 nil；每个订阅按 5 分钟保留窗口记录写出的通知编号、写出时刻和通知的保存时刻，事件 ID 与游标解析失败的单个事件记日志跳过，会话并集只取仍在打开表中、未 `Close` 且接替通道未关闭的订阅，不同订阅写出同一编号取 `WrittenAt` 较晚的一条；接替通道关闭时从计数和会话并集去掉该订阅；`Close` 丢弃该订阅的写出记录、移除表项、停止等待并释放接替通道；`Written` 先记写出记录，再用同一次回报取到的时刻写 `notification_recipients.delivered_at` 并在提交后记 `channel="subscription"` 的 `devflow_notification_delivery_seconds` 样本，写事务失败保留记录且不采样，`Close` 后到达的 `Written` 失效；状态不挂在 `Open` 上下文上 | 已实现 | `internal/notify/subscription.go`、`internal/notify/subscription_recheck.go`、`internal/notify/subscription_written.go`、`internal/notify/subscription_delivery.go`、`internal/notify/delivery.go` |
 | 订阅的确认和失效，按写出记录免发 peers 唤醒，订阅结束、接替和失效时的补发 | 未实现 | — |
 | `closed_anomalies` | 已实现 | `internal/notify/anomaly.go`、`internal/notify/service.go`、`internal/notify/page.go`、`internal/reconcile/closed.go`、`internal/host/latebind.go` |
 | `ReadStates` 的最近一次查询时间和 `Shelved` | 已实现 | `internal/notify/readstate.go`、`internal/notify/shelve.go`、`internal/notify/readstate_test.go`、`internal/notify/shelve_test.go` |
