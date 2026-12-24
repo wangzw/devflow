@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	speeddb "github.com/vislake/speed/pkg/db"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
@@ -979,4 +982,157 @@ func TestNestedTransactionReturnsInternal(t *testing.T) {
 	if count := countRows(t, ctx, db, "notes"); count != 1 {
 		t.Errorf("row count = %d, want 1", count)
 	}
+}
+
+// TestConnectorPoolOfInWriteAndReadTx checks that transaction connection pools implement gorm.GetDBConnector and expose the original pool through gorm.DB() and speeddb.PoolOf in Write and Read.
+func TestConnectorPoolOfInWriteAndReadTx(t *testing.T) {
+	t.Parallel()
+	db, sqlDB := openTxDB(t, "connector-pool.db")
+	mustExec(t, db, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	outsidePool, err := db.DB()
+	if err != nil {
+		t.Fatalf("db.DB outside transaction: %v", err)
+	}
+	if outsidePool != sqlDB {
+		t.Errorf("db.DB outside transaction = %p, want %p", outsidePool, sqlDB)
+	}
+	if pool := speeddb.PoolOf(db); pool != sqlDB {
+		t.Errorf("PoolOf outside transaction = %p, want %p", pool, sqlDB)
+	}
+
+	check := func(transaction string, tx *gorm.DB) {
+		t.Helper()
+		connPool := tx.Statement.ConnPool
+		if _, ok := connPool.(*sql.Tx); ok {
+			t.Errorf("%s transaction pool = %T, want a dbtx wrapper rather than *sql.Tx", transaction, connPool)
+		}
+		if _, ok := connPool.(*sql.DB); ok {
+			t.Errorf("%s transaction pool = %T, want a dbtx wrapper rather than *sql.DB", transaction, connPool)
+		}
+		if _, ok := connPool.(gorm.GetDBConnector); !ok {
+			t.Errorf("%s transaction pool %T does not implement gorm.GetDBConnector", transaction, connPool)
+		}
+		pool, err := tx.DB()
+		if err != nil {
+			t.Errorf("%s transaction %T tx.DB() error = %v (gorm.ErrInvalidDB=%v)", transaction, connPool, err, errors.Is(err, gorm.ErrInvalidDB))
+		} else if pool != sqlDB {
+			t.Errorf("%s transaction %T tx.DB() pool = %p, want %p", transaction, connPool, pool, sqlDB)
+		}
+		if got := speeddb.PoolOf(tx); got != sqlDB {
+			t.Errorf("%s transaction %T PoolOf = %p, want %p", transaction, connPool, got, sqlDB)
+		}
+	}
+
+	if err := dbtx.Write(ctx, db, func(tx *gorm.DB) error {
+		check("Write", tx)
+		return tx.Exec("INSERT INTO notes (id, body) VALUES (?, ?)", 1, "inserted").Error
+	}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	var body string
+	if err := dbtx.Read(ctx, db, func(tx *gorm.DB) error {
+		check("Read", tx)
+		return tx.Raw("SELECT body FROM notes WHERE id = 1").Scan(&body).Error
+	}); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if body != "inserted" {
+		t.Errorf("Read body = %q, want %q", body, "inserted")
+	}
+}
+
+// TestConnectorCoversReadPreReadAndPostStateWrappers checks that every Read pre-read, in-transaction and post-state wrapper identifies the original pool through gorm.DB() and speeddb.PoolOf.
+func TestConnectorCoversReadPreReadAndPostStateWrappers(t *testing.T) {
+	t.Parallel()
+	db, sqlDB := openTxDB(t, "connector-wrappers.db")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	type observation struct {
+		wrapperType string
+		connector   bool
+		db          *sql.DB
+		dbErr       error
+		pool        *sql.DB
+	}
+	var (
+		mu       sync.Mutex
+		observed []observation
+	)
+	const name = "dbtx-test-connector-pool"
+	cb := db.Callback().Row()
+	if err := cb.Before("gorm:row").Register(name, func(tx *gorm.DB) {
+		connPool := tx.Statement.ConnPool
+		_, connector := connPool.(gorm.GetDBConnector)
+		pool, err := tx.DB()
+		obs := observation{
+			wrapperType: fmt.Sprintf("%T", connPool),
+			connector:   connector,
+			db:          pool,
+			dbErr:       err,
+			pool:        speeddb.PoolOf(tx),
+		}
+		mu.Lock()
+		observed = append(observed, obs)
+		mu.Unlock()
+	}); err != nil {
+		t.Fatalf("register row watcher: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := cb.Remove(name); err != nil {
+			t.Errorf("remove row watcher: %v", err)
+		}
+	})
+	take := func() []observation {
+		mu.Lock()
+		defer mu.Unlock()
+		got := append([]observation(nil), observed...)
+		observed = nil
+		return got
+	}
+
+	if err := dbtx.Write(ctx, db, func(tx *gorm.DB) error {
+		var value int
+		return tx.Raw("SELECT 1").Scan(&value).Error
+	}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	writeObs := take()
+
+	if err := dbtx.Read(ctx, db, func(tx *gorm.DB) error {
+		var value int
+		return tx.Raw("SELECT 1").Scan(&value).Error
+	}); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	readObs := take()
+
+	if len(writeObs) < 1 {
+		t.Errorf("Write observations = %d, want at least 1", len(writeObs))
+	}
+	if len(readObs) < 4 {
+		t.Errorf("Read observations = %d, want at least 4", len(readObs))
+	}
+	check := func(phase string, observations []observation) {
+		t.Helper()
+		for i, obs := range observations {
+			if !obs.connector {
+				t.Errorf("%s observation %d wrapper %s does not implement gorm.GetDBConnector", phase, i, obs.wrapperType)
+			}
+			if obs.dbErr != nil {
+				t.Errorf("%s observation %d wrapper %s: tx.DB() error = %v (gorm.ErrInvalidDB=%v)", phase, i, obs.wrapperType, obs.dbErr, errors.Is(obs.dbErr, gorm.ErrInvalidDB))
+			} else if obs.db != sqlDB {
+				t.Errorf("%s observation %d wrapper %s: tx.DB() pool = %p, want %p", phase, i, obs.wrapperType, obs.db, sqlDB)
+			}
+			if obs.pool != sqlDB {
+				t.Errorf("%s observation %d wrapper %s: PoolOf = %p, want %p", phase, i, obs.wrapperType, obs.pool, sqlDB)
+			}
+		}
+	}
+	check("Write", writeObs)
+	check("Read", readObs)
 }
