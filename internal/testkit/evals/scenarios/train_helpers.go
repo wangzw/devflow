@@ -1,7 +1,9 @@
 package scenarios
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -700,5 +702,1086 @@ func (c *trainController) waitEvent(segmentID, cursor int64, eventType string) {
 			panic(fmt.Sprintf("evals scenario: seeded segment %d did not emit %s: err=%v status=%d body=%s", segmentID, eventType, result.Err, result.Status, result.Body))
 		}
 		time.Sleep(landTrainHelperPoll)
+	}
+}
+
+// ------------------------------------------------- train helper responses --
+
+const (
+	trainWaitDefaultTimeout = 60 * time.Second
+	trainWaitDefaultPoll    = landTrainHelperPoll
+)
+
+var errTrainResponseDecode = errors.New("evals scenario: malformed train helper response")
+
+type trainFailureCheck struct {
+	Check      string   `json:"check"`
+	AppID      int64    `json:"app_id"`
+	Source     string   `json:"source"`
+	RunID      *int64   `json:"run_id"`
+	Job        *string  `json:"job"`
+	Tests      []string `json:"tests"`
+	Conclusion *string  `json:"conclusion"`
+	State      *string  `json:"state"`
+	LogURL     *string  `json:"log_url"`
+	TargetURL  *string  `json:"target_url"`
+}
+
+type trainFailureEvidence struct {
+	Checks        []trainFailureCheck `json:"checks"`
+	DiffFiles     []string            `json:"diff_files"`
+	DiffFileCount int                 `json:"diff_file_count"`
+	Attempts      int                 `json:"attempts"`
+}
+
+type trainHostedResources struct {
+	MaxConcurrentJobs *int `json:"max_concurrent_jobs"`
+	InProgress        int  `json:"in_progress"`
+	Pending           int  `json:"pending"`
+	Available         *int `json:"available"`
+}
+
+type trainStatusResources struct {
+	Hosted *trainHostedResources `json:"hosted"`
+}
+
+type trainBreakageStatus struct {
+	Since      time.Time           `json:"since"`
+	Failing    []trainFailureCheck `json:"failing"`
+	LastPassed string              `json:"last_passed"`
+}
+
+type trainPausedStatus struct {
+	Paused bool      `json:"-"`
+	Since  time.Time `json:"since"`
+	Reason string    `json:"reason"`
+}
+
+func (p *trainPausedStatus) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("false")) {
+		*p = trainPausedStatus{}
+		return nil
+	}
+	var value struct {
+		Since  time.Time `json:"since"`
+		Reason string    `json:"reason"`
+	}
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return err
+	}
+	*p = trainPausedStatus{Paused: true, Since: value.Since, Reason: value.Reason}
+	return nil
+}
+
+type trainStatusSegment struct {
+	SegmentID     int64                 `json:"segment_id"`
+	Kind          string                `json:"kind"`
+	Branch        string                `json:"branch"`
+	Base          string                `json:"base"`
+	Head          string                `json:"head"`
+	State         string                `json:"state"`
+	CheckPR       *int                  `json:"check_pr"`
+	Tag           string                `json:"tag"`
+	RequestedBy   string                `json:"requested_by"`
+	AcceptedAt    time.Time             `json:"accepted_at"`
+	BlockedBy     string                `json:"blocked_by"`
+	BlockedDetail *string               `json:"blocked_detail"`
+	Failure       *trainFailureEvidence `json:"failure"`
+}
+
+type trainStatusResponse struct {
+	Target     string               `json:"target"`
+	TargetHead string               `json:"target_head"`
+	NextBase   string               `json:"next_base"`
+	Segments   []trainStatusSegment `json:"segments"`
+	Resources  trainStatusResources `json:"resources"`
+	Broken     *trainBreakageStatus `json:"broken"`
+	Paused     trainPausedStatus    `json:"paused"`
+	ObservedAt time.Time            `json:"observed_at"`
+}
+
+func (s trainStatusResponse) segment(segmentID int64) (trainStatusSegment, bool) {
+	for _, seg := range s.Segments {
+		if seg.SegmentID == segmentID {
+			return seg, true
+		}
+	}
+	return trainStatusSegment{}, false
+}
+
+type trainSegmentVoided struct {
+	Reason       string    `json:"reason"`
+	ReasonDetail string    `json:"reason_detail"`
+	At           time.Time `json:"at"`
+}
+
+type trainSegmentResponse struct {
+	SegmentID       int64                 `json:"segment_id"`
+	Target          string                `json:"target"`
+	Branch          string                `json:"branch"`
+	Base            string                `json:"base"`
+	Head            string                `json:"head"`
+	Tag             string                `json:"tag"`
+	State           string                `json:"state"`
+	AcceptedFailure bool                  `json:"accepted_failure"`
+	Failed          bool                  `json:"failed"`
+	Voided          *trainSegmentVoided   `json:"voided,omitempty"`
+	LandedAt        *time.Time            `json:"landed_at,omitempty"`
+	Failure         *trainFailureEvidence `json:"failure,omitempty"`
+}
+
+type trainNotifyItem struct {
+	ID     int64   `json:"id"`
+	Kind   string  `json:"kind"`
+	Title  string  `json:"title"`
+	Issue  *string `json:"issue"`
+	Status string  `json:"status"`
+}
+
+type trainNotifyTrain struct {
+	Target    string `json:"target"`
+	EventID   int64  `json:"event_id"`
+	SegmentID *int64 `json:"segment_id,omitempty"`
+}
+
+type trainNotifyEvent struct {
+	Number          int64             `json:"number"`
+	At              time.Time         `json:"at"`
+	Project         string            `json:"project"`
+	Event           string            `json:"event"`
+	Item            *trainNotifyItem  `json:"item"`
+	Text            string            `json:"text"`
+	Recipients      []string          `json:"recipients"`
+	Anomalies       []int64           `json:"anomalies,omitempty"`
+	ClosedAnomalies []int64           `json:"closed_anomalies,omitempty"`
+	Train           *trainNotifyTrain `json:"train,omitempty"`
+	Delayed         bool              `json:"delayed,omitempty"`
+}
+
+type trainNotifyPage struct {
+	Notifications      []trainNotifyEvent `json:"notifications"`
+	Last               *int64             `json:"last,omitempty"`
+	More               bool               `json:"more,omitempty"`
+	Reset              bool               `json:"reset,omitempty"`
+	Wake               bool               `json:"wake"`
+	ReportPeersAddress bool               `json:"report_peers_address,omitempty"`
+}
+
+func trainJSONObject(raw json.RawMessage, what string) (map[string]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("%s: response is not a JSON object: %s", what, trimmed)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, fmt.Errorf("%s: decoding response %s: %w", what, trimmed, err)
+	}
+	return obj, nil
+}
+
+func trainJSONArray(raw json.RawMessage, what, field string) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, fmt.Errorf("%s: %s field is not an array: %s", what, field, trimmed)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil, fmt.Errorf("%s: decoding %s array: %w", what, field, err)
+	}
+	return items, nil
+}
+
+func trainJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func trainRequireField(obj map[string]json.RawMessage, what, field string, nullable bool) (json.RawMessage, error) {
+	raw, ok := obj[field]
+	if !ok {
+		return nil, fmt.Errorf("%s: missing %s field", what, field)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("%s: empty %s field", what, field)
+	}
+	if !nullable && bytes.Equal(trimmed, []byte("null")) {
+		return nil, fmt.Errorf("%s: %s field is null", what, field)
+	}
+	return trimmed, nil
+}
+
+func trainOptionalField(obj map[string]json.RawMessage, what, field string) (json.RawMessage, bool, error) {
+	raw, ok := obj[field]
+	if !ok {
+		return nil, false, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, false, fmt.Errorf("%s: empty %s field", what, field)
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, false, nil
+	}
+	return trimmed, true, nil
+}
+
+func trainRequireFields(obj map[string]json.RawMessage, what string, nullable bool, fields ...string) error {
+	for _, field := range fields {
+		if _, err := trainRequireField(obj, what, field, nullable); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func trainWrapDecode(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", errTrainResponseDecode, err)
+}
+
+func decodeTrainFailureEvidence(raw json.RawMessage, what string) (*trainFailureEvidence, error) {
+	if trainJSONNull(raw) {
+		return nil, nil
+	}
+	obj, err := trainJSONObject(raw, what)
+	if err != nil {
+		return nil, err
+	}
+	if _, fieldErr := trainRequireField(obj, what, "checks", false); fieldErr != nil {
+		return nil, fieldErr
+	}
+	checks, err := trainJSONArray(obj["checks"], what, "checks")
+	if err != nil {
+		return nil, err
+	}
+	for i, checkRaw := range checks {
+		if checkErr := validateTrainFailureCheckRaw(checkRaw, fmt.Sprintf("%s: checks[%d]", what, i)); checkErr != nil {
+			return nil, checkErr
+		}
+	}
+	if _, fieldErr := trainRequireField(obj, what, "diff_files", false); fieldErr != nil {
+		return nil, fieldErr
+	}
+	if _, arrayErr := trainJSONArray(obj["diff_files"], what, "diff_files"); arrayErr != nil {
+		return nil, arrayErr
+	}
+	if fieldErr := trainRequireFields(obj, what, false, "diff_file_count", "attempts"); fieldErr != nil {
+		return nil, fieldErr
+	}
+	var out trainFailureEvidence
+	if unmarshalErr := json.Unmarshal(raw, &out); unmarshalErr != nil {
+		return nil, fmt.Errorf("%s: decoding failure evidence: %w", what, unmarshalErr)
+	}
+	return &out, nil
+}
+
+func validateTrainFailureCheckRaw(raw json.RawMessage, what string) error {
+	obj, err := trainJSONObject(raw, what)
+	if err != nil {
+		return err
+	}
+	for _, field := range []string{"run_id", "job", "conclusion", "state", "log_url", "target_url"} {
+		if _, fieldErr := trainRequireField(obj, what, field, true); fieldErr != nil {
+			return fieldErr
+		}
+	}
+	if fieldErr := trainRequireFields(obj, what, false, "check", "app_id", "source", "tests"); fieldErr != nil {
+		return fieldErr
+	}
+	if _, arrayErr := trainJSONArray(obj["tests"], what, "tests"); arrayErr != nil {
+		return arrayErr
+	}
+	var check trainFailureCheck
+	if unmarshalErr := json.Unmarshal(raw, &check); unmarshalErr != nil {
+		return fmt.Errorf("%s: decoding failure check: %w", what, unmarshalErr)
+	}
+	if strings.TrimSpace(check.Check) == "" {
+		return fmt.Errorf("%s: check field is empty", what)
+	}
+	if strings.TrimSpace(check.Source) == "" {
+		return fmt.Errorf("%s: source field is empty", what)
+	}
+	return nil
+}
+
+func validateTrainStatusSegmentFields(raw json.RawMessage, index int) (string, error) {
+	what := fmt.Sprintf("segments[%d]", index)
+	obj, err := trainJSONObject(raw, what)
+	if err != nil {
+		return what, err
+	}
+	if idRaw, ok := obj["segment_id"]; ok && !trainJSONNull(idRaw) {
+		var id int64
+		if json.Unmarshal(idRaw, &id) == nil && id > 0 {
+			what = fmt.Sprintf("segment %d", id)
+		}
+	}
+	for _, field := range []string{"check_pr", "blocked_detail", "failure"} {
+		if _, fieldErr := trainRequireField(obj, what, field, true); fieldErr != nil {
+			return what, fieldErr
+		}
+	}
+	if fieldErr := trainRequireFields(obj, what, false,
+		"segment_id", "kind", "branch", "base", "head", "state", "tag", "requested_by", "accepted_at", "blocked_by"); fieldErr != nil {
+		return what, fieldErr
+	}
+	if rawFailure, ok := obj["failure"]; ok && !trainJSONNull(rawFailure) {
+		if _, decodeErr := decodeTrainFailureEvidence(rawFailure, what+": failure"); decodeErr != nil {
+			return what, decodeErr
+		}
+	}
+	return what, nil
+}
+
+func validateTrainFailureChecks(raw json.RawMessage, what, field string) error {
+	items, err := trainJSONArray(raw, what, field)
+	if err != nil {
+		return err
+	}
+	for i, item := range items {
+		if checkErr := validateTrainFailureCheckRaw(item, fmt.Sprintf("%s: %s[%d]", what, field, i)); checkErr != nil {
+			return checkErr
+		}
+	}
+	return nil
+}
+
+func decodeTrainStatusResponse(raw json.RawMessage) (trainStatusResponse, error) {
+	const what = "train.status response"
+	obj, err := trainJSONObject(raw, what)
+	if err != nil {
+		return trainStatusResponse{}, trainWrapDecode(err)
+	}
+	if _, fieldErr := trainRequireField(obj, what, "broken", true); fieldErr != nil {
+		return trainStatusResponse{}, trainWrapDecode(fieldErr)
+	}
+	if fieldErr := trainRequireFields(obj, what, false,
+		"target", "target_head", "next_base", "segments", "resources", "paused", "observed_at"); fieldErr != nil {
+		return trainStatusResponse{}, trainWrapDecode(fieldErr)
+	}
+	segmentRaws, err := trainJSONArray(obj["segments"], what, "segments")
+	if err != nil {
+		return trainStatusResponse{}, trainWrapDecode(err)
+	}
+	contexts := make([]string, len(segmentRaws))
+	for i, segRaw := range segmentRaws {
+		context, fieldErr := validateTrainStatusSegmentFields(segRaw, i)
+		if fieldErr != nil {
+			return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: %w", what, fieldErr))
+		}
+		contexts[i] = context
+	}
+	resObj, err := trainJSONObject(obj["resources"], what+": resources")
+	if err != nil {
+		return trainStatusResponse{}, trainWrapDecode(err)
+	}
+	hostedRaw, err := trainRequireField(resObj, what+": resources", "hosted", false)
+	if err != nil {
+		return trainStatusResponse{}, trainWrapDecode(err)
+	}
+	hostedObj, err := trainJSONObject(hostedRaw, what+": resources.hosted")
+	if err != nil {
+		return trainStatusResponse{}, trainWrapDecode(err)
+	}
+	for _, field := range []string{"max_concurrent_jobs", "available"} {
+		if _, err := trainRequireField(hostedObj, what+": resources.hosted", field, true); err != nil {
+			return trainStatusResponse{}, trainWrapDecode(err)
+		}
+	}
+	if err := trainRequireFields(hostedObj, what+": resources.hosted", false, "in_progress", "pending"); err != nil {
+		return trainStatusResponse{}, trainWrapDecode(err)
+	}
+	if brokenRaw, ok := obj["broken"]; ok && !trainJSONNull(brokenRaw) {
+		brokenObj, objErr := trainJSONObject(brokenRaw, what+": broken")
+		if objErr != nil {
+			return trainStatusResponse{}, trainWrapDecode(objErr)
+		}
+		if err := trainRequireFields(brokenObj, what+": broken", false, "since", "failing", "last_passed"); err != nil {
+			return trainStatusResponse{}, trainWrapDecode(err)
+		}
+		if err := validateTrainFailureChecks(brokenObj["failing"], what+": broken", "failing"); err != nil {
+			return trainStatusResponse{}, trainWrapDecode(err)
+		}
+	}
+	if !bytes.Equal(bytes.TrimSpace(obj["paused"]), []byte("false")) {
+		pausedObj, objErr := trainJSONObject(obj["paused"], what+": paused")
+		if objErr != nil {
+			return trainStatusResponse{}, trainWrapDecode(objErr)
+		}
+		if err := trainRequireFields(pausedObj, what+": paused", false, "since", "reason"); err != nil {
+			return trainStatusResponse{}, trainWrapDecode(err)
+		}
+	}
+	var out trainStatusResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: decoding response %s: %w", what, raw, err))
+	}
+	if strings.TrimSpace(out.Target) == "" {
+		return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: target is empty", what))
+	}
+	if strings.TrimSpace(out.TargetHead) == "" {
+		return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: target_head is empty", what))
+	}
+	if strings.TrimSpace(out.NextBase) == "" {
+		return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: next_base is empty", what))
+	}
+	if out.ObservedAt.IsZero() {
+		return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: observed_at is zero", what))
+	}
+	if out.Resources.Hosted == nil {
+		return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: resources.hosted is missing", what))
+	}
+	for i, seg := range out.Segments {
+		context := contexts[i]
+		if seg.SegmentID <= 0 {
+			return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: segment_id must be positive", what, context))
+		}
+		for field, value := range map[string]string{
+			"kind": seg.Kind, "branch": seg.Branch, "base": seg.Base, "head": seg.Head,
+			"state": seg.State, "requested_by": seg.RequestedBy, "blocked_by": seg.BlockedBy,
+		} {
+			if strings.TrimSpace(value) == "" {
+				return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: %s is empty", what, context, field))
+			}
+		}
+		if seg.AcceptedAt.IsZero() {
+			return trainStatusResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: accepted_at is zero", what, context))
+		}
+	}
+	return out, nil
+}
+
+func decodeTrainSegmentResponse(raw json.RawMessage) (trainSegmentResponse, error) {
+	const what = "train.segment response"
+	obj, err := trainJSONObject(raw, what)
+	if err != nil {
+		return trainSegmentResponse{}, trainWrapDecode(err)
+	}
+	context := what
+	if idRaw, ok := obj["segment_id"]; ok && !trainJSONNull(idRaw) {
+		var id int64
+		if json.Unmarshal(idRaw, &id) == nil && id > 0 {
+			context = fmt.Sprintf("segment %d", id)
+		}
+	}
+	if err := trainRequireFields(obj, context, false,
+		"segment_id", "target", "branch", "base", "head", "tag", "state", "accepted_failure", "failed"); err != nil {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %w", what, err))
+	}
+	if voidedRaw, ok, fieldErr := trainOptionalField(obj, context, "voided"); fieldErr != nil {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %w", what, fieldErr))
+	} else if ok {
+		voidedObj, objErr := trainJSONObject(voidedRaw, context+": voided")
+		if objErr != nil {
+			return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %w", what, objErr))
+		}
+		if err := trainRequireFields(voidedObj, context+": voided", false, "reason", "reason_detail", "at"); err != nil {
+			return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %w", what, err))
+		}
+	}
+	if landedRaw, ok, fieldErr := trainOptionalField(obj, context, "landed_at"); fieldErr != nil {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %w", what, fieldErr))
+	} else if ok {
+		var landed time.Time
+		if err := json.Unmarshal(landedRaw, &landed); err != nil {
+			return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: decoding landed_at: %w", what, context, err))
+		}
+		if landed.IsZero() {
+			return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: landed_at is zero", what, context))
+		}
+	}
+	if failureRaw, ok, fieldErr := trainOptionalField(obj, context, "failure"); fieldErr != nil {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %w", what, fieldErr))
+	} else if ok {
+		if _, err := decodeTrainFailureEvidence(failureRaw, context+": failure"); err != nil {
+			return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %w", what, err))
+		}
+	}
+	var out trainSegmentResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: decoding response %s: %w", what, context, raw, err))
+	}
+	if out.SegmentID <= 0 {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: segment_id must be positive", what, context))
+	}
+	for field, value := range map[string]string{
+		"target": out.Target, "branch": out.Branch, "base": out.Base, "head": out.Head, "state": out.State,
+	} {
+		if strings.TrimSpace(value) == "" {
+			return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: %s is empty", what, context, field))
+		}
+	}
+	if out.State == "voided" && out.Voided == nil {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: state is voided but voided is missing", what, context))
+	}
+	if out.State == "landed" && out.LandedAt == nil {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: state is landed but landed_at is missing", what, context))
+	}
+	if out.Voided != nil && out.Voided.At.IsZero() {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: voided.at is zero", what, context))
+	}
+	if out.LandedAt != nil && out.LandedAt.IsZero() {
+		return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("%s: %s: landed_at is zero", what, context))
+	}
+	return out, nil
+}
+
+func validateTrainNotifyEventRaw(raw json.RawMessage, index int) (trainNotifyEvent, error) {
+	what := fmt.Sprintf("notifications[%d]", index)
+	obj, err := trainJSONObject(raw, what)
+	if err != nil {
+		return trainNotifyEvent{}, err
+	}
+	if numberRaw, ok := obj["number"]; ok && !trainJSONNull(numberRaw) {
+		var number int64
+		if json.Unmarshal(numberRaw, &number) == nil && number > 0 {
+			what = fmt.Sprintf("notification %d", number)
+		}
+	}
+	if err := trainRequireFields(obj, what, false, "number", "at", "event", "text", "recipients"); err != nil {
+		return trainNotifyEvent{}, err
+	}
+	if _, err := trainJSONArray(obj["recipients"], what, "recipients"); err != nil {
+		return trainNotifyEvent{}, err
+	}
+	if projectRaw, ok := obj["project"]; ok && !trainJSONNull(projectRaw) {
+		var project string
+		if err := json.Unmarshal(projectRaw, &project); err != nil {
+			return trainNotifyEvent{}, fmt.Errorf("%s: decoding project: %w", what, err)
+		}
+	}
+	if itemRaw, ok, err := trainOptionalField(obj, what, "item"); err != nil {
+		return trainNotifyEvent{}, err
+	} else if ok {
+		itemObj, err := trainJSONObject(itemRaw, what+": item")
+		if err != nil {
+			return trainNotifyEvent{}, err
+		}
+		if _, err := trainRequireField(itemObj, what+": item", "issue", true); err != nil {
+			return trainNotifyEvent{}, err
+		}
+		if err := trainRequireFields(itemObj, what+": item", false, "id", "kind", "title", "status"); err != nil {
+			return trainNotifyEvent{}, err
+		}
+	}
+	for _, field := range []string{"anomalies", "closed_anomalies"} {
+		if itemsRaw, ok, err := trainOptionalField(obj, what, field); err != nil {
+			return trainNotifyEvent{}, err
+		} else if ok {
+			if _, err := trainJSONArray(itemsRaw, what, field); err != nil {
+				return trainNotifyEvent{}, err
+			}
+		}
+	}
+	if trainRaw, ok, err := trainOptionalField(obj, what, "train"); err != nil {
+		return trainNotifyEvent{}, err
+	} else if ok {
+		trainObj, err := trainJSONObject(trainRaw, what+": train")
+		if err != nil {
+			return trainNotifyEvent{}, err
+		}
+		if err := trainRequireFields(trainObj, what+": train", false, "target", "event_id"); err != nil {
+			return trainNotifyEvent{}, err
+		}
+		if segRaw, ok, err := trainOptionalField(trainObj, what+": train", "segment_id"); err != nil {
+			return trainNotifyEvent{}, err
+		} else if ok {
+			var id int64
+			if err := json.Unmarshal(segRaw, &id); err != nil || id <= 0 {
+				return trainNotifyEvent{}, fmt.Errorf("%s: train.segment_id must be a positive integer", what)
+			}
+		}
+	}
+	if rawDelayed, ok := obj["delayed"]; ok {
+		var delayed bool
+		if err := json.Unmarshal(rawDelayed, &delayed); err != nil || !delayed {
+			return trainNotifyEvent{}, fmt.Errorf("%s: delayed=%s, want only true when present", what, bytes.TrimSpace(rawDelayed))
+		}
+	}
+	var out trainNotifyEvent
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return trainNotifyEvent{}, fmt.Errorf("%s: decoding notification: %w", what, err)
+	}
+	if out.Number <= 0 {
+		return trainNotifyEvent{}, fmt.Errorf("%s: number must be positive", what)
+	}
+	if out.At.IsZero() {
+		return trainNotifyEvent{}, fmt.Errorf("%s: at is zero", what)
+	}
+	if strings.TrimSpace(out.Event) == "" {
+		return trainNotifyEvent{}, fmt.Errorf("%s: event is empty", what)
+	}
+	if out.Train != nil {
+		if strings.TrimSpace(out.Train.Target) == "" {
+			return trainNotifyEvent{}, fmt.Errorf("%s: train.target is empty", what)
+		}
+		if out.Train.EventID <= 0 {
+			return trainNotifyEvent{}, fmt.Errorf("%s: train.event_id must be positive", what)
+		}
+	}
+	return out, nil
+}
+
+func decodeTrainNotifyPage(raw json.RawMessage) (trainNotifyPage, error) {
+	const what = "notify.events response"
+	obj, err := trainJSONObject(raw, what)
+	if err != nil {
+		return trainNotifyPage{}, trainWrapDecode(err)
+	}
+	if _, fieldErr := trainRequireField(obj, what, "notifications", false); fieldErr != nil {
+		return trainNotifyPage{}, trainWrapDecode(fieldErr)
+	}
+	rawNotices, err := trainJSONArray(obj["notifications"], what, "notifications")
+	if err != nil {
+		return trainNotifyPage{}, trainWrapDecode(err)
+	}
+	var notices []trainNotifyEvent
+	for i, noticeRaw := range rawNotices {
+		if trainJSONNull(noticeRaw) {
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: notification at index %d is null", what, i))
+		}
+		notice, noticeErr := validateTrainNotifyEventRaw(noticeRaw, i)
+		if noticeErr != nil {
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: %w", what, noticeErr))
+		}
+		notices = append(notices, notice)
+	}
+	if _, err := trainRequireField(obj, what, "wake", false); err != nil {
+		return trainNotifyPage{}, trainWrapDecode(err)
+	}
+	if rawMore, ok := obj["more"]; ok {
+		var more bool
+		if err := json.Unmarshal(rawMore, &more); err != nil || !more {
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: more=%s, want only true when present", what, bytes.TrimSpace(rawMore)))
+		}
+		if len(notices) == 0 {
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: more=true without notifications", what))
+		}
+	}
+	if rawReset, ok := obj["reset"]; ok {
+		var reset bool
+		if err := json.Unmarshal(rawReset, &reset); err != nil || !reset {
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: reset=%s, want only true when present", what, bytes.TrimSpace(rawReset)))
+		}
+	}
+	if rawReport, ok := obj["report_peers_address"]; ok {
+		var report bool
+		if err := json.Unmarshal(rawReport, &report); err != nil || !report {
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: report_peers_address=%s, want only true when present", what, bytes.TrimSpace(rawReport)))
+		}
+	}
+	rawLast, hasLast := obj["last"]
+	if hasLast != (len(notices) > 0) {
+		return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: has %d notifications and last present=%v", what, len(notices), hasLast))
+	}
+	var last *int64
+	if hasLast {
+		if trainJSONNull(rawLast) {
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: last field is null", what))
+		}
+		if unmarshalErr := json.Unmarshal(rawLast, &last); unmarshalErr != nil || last == nil {
+			if unmarshalErr != nil {
+				return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: decoding last field %s: %w", what, bytes.TrimSpace(rawLast), unmarshalErr))
+			}
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: last field is null", what))
+		}
+		if len(notices) > 0 && *last != notices[len(notices)-1].Number {
+			return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: last = %d, want highest returned notification %d", what, *last, notices[len(notices)-1].Number))
+		}
+	}
+	var out trainNotifyPage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: decoding response %s: %w", what, raw, err))
+	}
+	if out.Last != nil && *out.Last <= 0 {
+		return trainNotifyPage{}, trainWrapDecode(fmt.Errorf("%s: last must be positive, got %d", what, *out.Last))
+	}
+	return out, nil
+}
+
+// ------------------------------------------------------ helper conditions --
+
+func trainStatusObservedAtOrAfterAccepted(status trainStatusResponse, segmentID int64) bool {
+	seg, ok := status.segment(segmentID)
+	if !ok {
+		return false
+	}
+	return !status.ObservedAt.Before(seg.AcceptedAt)
+}
+
+func trainSegmentInState(seg trainSegmentResponse, state string) bool {
+	return seg.State == state
+}
+
+type trainNotifyFilter struct {
+	Project        string
+	Event          string
+	TrainTarget    string
+	TrainEventID   int64
+	TrainSegmentID int64
+	TextContains   string
+}
+
+func (f trainNotifyFilter) matches(event trainNotifyEvent) bool {
+	if f.Project != "" && event.Project != f.Project {
+		return false
+	}
+	if f.Event != "" && event.Event != f.Event {
+		return false
+	}
+	if f.TrainTarget != "" && (event.Train == nil || event.Train.Target != f.TrainTarget) {
+		return false
+	}
+	if f.TrainEventID != 0 && (event.Train == nil || event.Train.EventID != f.TrainEventID) {
+		return false
+	}
+	if f.TrainSegmentID != 0 && (event.Train == nil || event.Train.SegmentID == nil || *event.Train.SegmentID != f.TrainSegmentID) {
+		return false
+	}
+	if f.TextContains != "" && !strings.Contains(event.Text, f.TextContains) {
+		return false
+	}
+	return true
+}
+
+func (f trainNotifyFilter) describe() string {
+	var parts []string
+	if f.Project != "" {
+		parts = append(parts, fmt.Sprintf("project=%q", f.Project))
+	}
+	if f.Event != "" {
+		parts = append(parts, fmt.Sprintf("event=%q", f.Event))
+	}
+	if f.TrainTarget != "" {
+		parts = append(parts, fmt.Sprintf("train.target=%q", f.TrainTarget))
+	}
+	if f.TrainEventID != 0 {
+		parts = append(parts, fmt.Sprintf("train.event_id=%d", f.TrainEventID))
+	}
+	if f.TrainSegmentID != 0 {
+		parts = append(parts, fmt.Sprintf("train.segment_id=%d", f.TrainSegmentID))
+	}
+	if f.TextContains != "" {
+		parts = append(parts, fmt.Sprintf("text contains %q", f.TextContains))
+	}
+	if len(parts) == 0 {
+		return "any notification"
+	}
+	return strings.Join(parts, " ")
+}
+
+// ---------------------------------------------------------- wait helpers --
+
+// trainToolCall invokes one devflow tool and returns its raw JSON response.
+type trainToolCall func(tool string, args map[string]any) (json.RawMessage, error)
+
+//nolint:unused // Part of the shared train wait helper set for scenario migrations.
+func fakeSessionTrainToolCall(s *testkit.FakeSession) trainToolCall {
+	return func(tool string, args map[string]any) (json.RawMessage, error) {
+		if s == nil {
+			return nil, errors.New("nil session")
+		}
+		result := s.CallRaw(tool, args)
+		if result.Err != nil {
+			return nil, fmt.Errorf("%s: %w", tool, result.Err)
+		}
+		if result.Status != 200 {
+			return nil, fmt.Errorf("%s returned status %d code %q body %s", tool, result.Status, result.Code, string(result.Body))
+		}
+		return append(json.RawMessage(nil), result.Body...), nil
+	}
+}
+
+//nolint:unused // Part of the shared train wait helper set for scenario migrations.
+func demoTrainToolCall(d evals.Demo) trainToolCall {
+	return func(tool string, args map[string]any) (json.RawMessage, error) {
+		if d == nil {
+			return nil, errors.New("nil demo")
+		}
+		return d.Tool(tool, args), nil
+	}
+}
+
+type trainWaitOptions struct {
+	Timeout  time.Duration
+	Poll     time.Duration
+	Progress func()
+}
+
+func defaultTrainWaitOptions() trainWaitOptions {
+	return trainWaitOptions{Timeout: trainWaitDefaultTimeout, Poll: trainWaitDefaultPoll}
+}
+
+func (o trainWaitOptions) normalized() trainWaitOptions {
+	if o.Timeout == 0 {
+		o.Timeout = trainWaitDefaultTimeout
+	}
+	if o.Poll == 0 {
+		o.Poll = trainWaitDefaultPoll
+	}
+	return o
+}
+
+func trainWaitOptionsForWorld(w *evals.World) trainWaitOptions {
+	opts := defaultTrainWaitOptions()
+	if w != nil {
+		opts.Progress = w.ProgressExternal
+	}
+	return opts
+}
+
+func trainWaitTimeoutError(what string, timeout time.Duration, lastRaw json.RawMessage, lastErr error) error {
+	parts := make([]string, 0, 2)
+	if lastErr != nil {
+		parts = append(parts, fmt.Sprintf("last error: %v", lastErr))
+	}
+	if len(bytes.TrimSpace(lastRaw)) > 0 {
+		parts = append(parts, fmt.Sprintf("last response: %s", bytes.TrimSpace(lastRaw)))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "no response")
+	}
+	return fmt.Errorf("evals scenario: timed out after %s waiting for %s: %s", timeout, what, strings.Join(parts, "; "))
+}
+
+func callTrainStatus(call trainToolCall, project, target string) (json.RawMessage, error) {
+	if call == nil {
+		return nil, errors.New("train.status requires a tool caller")
+	}
+	if strings.TrimSpace(target) == "" {
+		return nil, errors.New("train.status requires a target")
+	}
+	args := map[string]any{"target": target}
+	if project != "" {
+		args["project"] = project
+	}
+	return call("train.status", args)
+}
+
+func callTrainSegment(call trainToolCall, project string, segmentID int64) (json.RawMessage, error) {
+	if call == nil {
+		return nil, errors.New("train.segment requires a tool caller")
+	}
+	if segmentID <= 0 {
+		return nil, fmt.Errorf("train.segment requires a positive segment id, got %d", segmentID)
+	}
+	args := map[string]any{"id": segmentID}
+	if project != "" {
+		args["project"] = project
+	}
+	return call("train.segment", args)
+}
+
+func readTrainStatus(call trainToolCall, project, target string) (trainStatusResponse, error) {
+	raw, err := callTrainStatus(call, project, target)
+	if err != nil {
+		return trainStatusResponse{}, fmt.Errorf("evals scenario: train.status target %q: %w", target, err)
+	}
+	status, err := decodeTrainStatusResponse(raw)
+	if err != nil {
+		return trainStatusResponse{}, fmt.Errorf("evals scenario: train.status target %q: %w", target, err)
+	}
+	return status, nil
+}
+
+func readTrainSegment(call trainToolCall, project string, segmentID int64) (trainSegmentResponse, error) {
+	raw, err := callTrainSegment(call, project, segmentID)
+	if err != nil {
+		return trainSegmentResponse{}, fmt.Errorf("evals scenario: train.segment segment %d: %w", segmentID, err)
+	}
+	seg, err := decodeTrainSegmentResponse(raw)
+	if err != nil {
+		return trainSegmentResponse{}, fmt.Errorf("evals scenario: train.segment segment %d: %w", segmentID, err)
+	}
+	if seg.SegmentID != segmentID {
+		return trainSegmentResponse{}, fmt.Errorf("evals scenario: train.segment segment %d: response has segment_id %d", segmentID, seg.SegmentID)
+	}
+	return seg, nil
+}
+
+func waitTrainStatus(call trainToolCall, opts trainWaitOptions, project, target string, match func(trainStatusResponse) bool) (trainStatusResponse, error) {
+	if match == nil {
+		return trainStatusResponse{}, errors.New("evals scenario: waiting for train.status requires a condition")
+	}
+	if strings.TrimSpace(target) == "" {
+		return trainStatusResponse{}, errors.New("evals scenario: waiting for train.status requires a target")
+	}
+	opts = opts.normalized()
+	what := fmt.Sprintf("train.status target %q", target)
+	deadline := time.Now().Add(opts.Timeout)
+	var (
+		found   trainStatusResponse
+		lastRaw json.RawMessage
+		lastErr error
+	)
+	for {
+		raw, callErr := callTrainStatus(call, project, target)
+		if len(bytes.TrimSpace(raw)) > 0 {
+			lastRaw = raw
+		}
+		if callErr != nil {
+			lastErr = callErr
+		} else {
+			status, decodeErr := decodeTrainStatusResponse(raw)
+			if decodeErr != nil {
+				return trainStatusResponse{}, fmt.Errorf("evals scenario: waiting for %s: %w", what, decodeErr)
+			}
+			lastErr = nil
+			if match(status) {
+				found = status
+				break
+			}
+		}
+		if opts.Progress != nil {
+			opts.Progress()
+		}
+		if !time.Now().Before(deadline) {
+			return trainStatusResponse{}, trainWaitTimeoutError(what, opts.Timeout, lastRaw, lastErr)
+		}
+		if opts.Poll > 0 {
+			time.Sleep(opts.Poll)
+		}
+	}
+	return found, nil
+}
+
+//nolint:unused // Part of the shared train wait helper set for scenario migrations.
+func waitTrainSegment(call trainToolCall, opts trainWaitOptions, project string, segmentID int64, match func(trainSegmentResponse) bool) (trainSegmentResponse, error) {
+	return waitTrainSegmentFor(call, opts, project, segmentID, fmt.Sprintf("train.segment segment %d", segmentID), match)
+}
+
+func waitTrainSegmentFor(call trainToolCall, opts trainWaitOptions, project string, segmentID int64, what string, match func(trainSegmentResponse) bool) (trainSegmentResponse, error) {
+	if match == nil {
+		return trainSegmentResponse{}, errors.New("evals scenario: waiting for train.segment requires a condition")
+	}
+	if segmentID <= 0 {
+		return trainSegmentResponse{}, fmt.Errorf("evals scenario: waiting for train.segment requires a positive segment id, got %d", segmentID)
+	}
+	opts = opts.normalized()
+	deadline := time.Now().Add(opts.Timeout)
+	var (
+		found   trainSegmentResponse
+		lastRaw json.RawMessage
+		lastErr error
+	)
+	for {
+		raw, callErr := callTrainSegment(call, project, segmentID)
+		if len(bytes.TrimSpace(raw)) > 0 {
+			lastRaw = raw
+		}
+		if callErr != nil {
+			lastErr = callErr
+		} else {
+			seg, decodeErr := decodeTrainSegmentResponse(raw)
+			if decodeErr != nil {
+				return trainSegmentResponse{}, fmt.Errorf("evals scenario: waiting for %s: %w", what, decodeErr)
+			}
+			if seg.SegmentID != segmentID {
+				return trainSegmentResponse{}, trainWrapDecode(fmt.Errorf("evals scenario: waiting for %s: response has segment_id %d", what, seg.SegmentID))
+			}
+			lastErr = nil
+			if match(seg) {
+				found = seg
+				break
+			}
+		}
+		if opts.Progress != nil {
+			opts.Progress()
+		}
+		if !time.Now().Before(deadline) {
+			return trainSegmentResponse{}, trainWaitTimeoutError(what, opts.Timeout, lastRaw, lastErr)
+		}
+		if opts.Poll > 0 {
+			time.Sleep(opts.Poll)
+		}
+	}
+	return found, nil
+}
+
+func waitTrainSegmentState(call trainToolCall, opts trainWaitOptions, project string, segmentID int64, state string) (trainSegmentResponse, error) {
+	if strings.TrimSpace(state) == "" {
+		return trainSegmentResponse{}, errors.New("evals scenario: waiting for train.segment state requires a state")
+	}
+	what := fmt.Sprintf("train.segment segment %d to reach state %q", segmentID, state)
+	return waitTrainSegmentFor(call, opts, project, segmentID, what, func(seg trainSegmentResponse) bool {
+		return trainSegmentInState(seg, state)
+	})
+}
+
+func trainNotifyNextAfter(current int64, page trainNotifyPage) int64 {
+	if page.Last != nil {
+		return *page.Last
+	}
+	if page.Reset {
+		return 0
+	}
+	return current
+}
+
+func waitTrainNotify(call trainToolCall, opts trainWaitOptions, after int64, filter trainNotifyFilter) (trainNotifyEvent, trainNotifyPage, int64, error) {
+	return waitTrainNotifyMatch(call, opts, after, "notify.events matching "+filter.describe(), filter.matches)
+}
+
+func waitTrainNotifyMatch(call trainToolCall, opts trainWaitOptions, after int64, what string, match func(trainNotifyEvent) bool) (trainNotifyEvent, trainNotifyPage, int64, error) {
+	if call == nil {
+		return trainNotifyEvent{}, trainNotifyPage{}, 0, errors.New("evals scenario: waiting for notify.events requires a tool caller")
+	}
+	if match == nil {
+		return trainNotifyEvent{}, trainNotifyPage{}, 0, errors.New("evals scenario: waiting for notify.events requires a condition")
+	}
+	if after < 0 {
+		return trainNotifyEvent{}, trainNotifyPage{}, 0, fmt.Errorf("evals scenario: waiting for %s requires a non-negative after, got %d", what, after)
+	}
+	opts = opts.normalized()
+	cursor := after
+	deadline := time.Now().Add(opts.Timeout)
+	var (
+		lastRaw json.RawMessage
+		lastErr error
+	)
+	for {
+		args := map[string]any{}
+		if cursor > 0 {
+			args["after"] = cursor
+		}
+		raw, callErr := call("notify.events", args)
+		if callErr == nil {
+			lastRaw = raw
+			page, decodeErr := decodeTrainNotifyPage(raw)
+			if decodeErr != nil {
+				return trainNotifyEvent{}, trainNotifyPage{}, cursor, fmt.Errorf("evals scenario: waiting for %s: %w", what, decodeErr)
+			}
+			lastErr = nil
+			for _, notice := range page.Notifications {
+				if match(notice) {
+					return notice, page, trainNotifyNextAfter(cursor, page), nil
+				}
+			}
+			next := trainNotifyNextAfter(cursor, page)
+			if page.More && next == cursor {
+				return trainNotifyEvent{}, trainNotifyPage{}, cursor, fmt.Errorf("evals scenario: waiting for %s: notify.events returned more=true without advancing last from %d", what, cursor)
+			}
+			cursor = next
+			if page.More {
+				if !time.Now().Before(deadline) {
+					return trainNotifyEvent{}, trainNotifyPage{}, cursor, trainWaitTimeoutError(what, opts.Timeout, lastRaw, lastErr)
+				}
+				continue
+			}
+		} else {
+			lastErr = callErr
+		}
+		if opts.Progress != nil {
+			opts.Progress()
+		}
+		if !time.Now().Before(deadline) {
+			return trainNotifyEvent{}, trainNotifyPage{}, cursor, trainWaitTimeoutError(what, opts.Timeout, lastRaw, lastErr)
+		}
+		if opts.Poll > 0 {
+			time.Sleep(opts.Poll)
+		}
 	}
 }
