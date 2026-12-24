@@ -223,29 +223,8 @@ func TestStartFailsOnStreamErrors(t *testing.T) {
 			want: changelogdb.ErrInvalidStream,
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assembly, stop, err := start(t, Options{}, tc.modules)
-			if err == nil {
-				if stop != nil {
-					if stopErr := stop(); stopErr != nil {
-						t.Errorf("stopping a wrongly accepted assembly: %v", stopErr)
-					}
-				}
-				t.Fatal("start accepted invalid stream declarations")
-			}
-			if assembly != nil {
-				t.Errorf("start returned an assembly with error %v", err)
-			}
-			if stop != nil {
-				t.Error("start returned a stop function alongside an error")
-			}
-			if !errors.Is(err, tc.want) {
-				t.Errorf("start error = %v, want an error wrapping %v", err, tc.want)
-			}
-		})
-	}
 
+	// Run before the table starts so their exiting goroutines are not in baseline.
 	t.Run("no drive remains", func(t *testing.T) {
 		baseline := runtime.NumGoroutine()
 		assembly, stop, err := start(t, Options{},
@@ -273,6 +252,29 @@ func TestStartFailsOnStreamErrors(t *testing.T) {
 		waitForDriveExit(t)
 		waitForGoroutinesAtMost(t, baseline)
 	})
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assembly, stop, err := start(t, Options{}, tc.modules)
+			if err == nil {
+				if stop != nil {
+					if stopErr := stop(); stopErr != nil {
+						t.Errorf("stopping a wrongly accepted assembly: %v", stopErr)
+					}
+				}
+				t.Fatal("start accepted invalid stream declarations")
+			}
+			if assembly != nil {
+				t.Errorf("start returned an assembly with error %v", err)
+			}
+			if stop != nil {
+				t.Error("start returned a stop function alongside an error")
+			}
+			if !errors.Is(err, tc.want) {
+				t.Errorf("start error = %v, want an error wrapping %v", err, tc.want)
+			}
+		})
+	}
 }
 
 const driveGoroutineMarker = "changelogtest.start.func1"
