@@ -48,7 +48,7 @@ check-go: check-go-static
 	go test -race -count=1 $(GO_TEST_FLAGS) $$pkgs
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
 	go test -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
-	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeList$$'
+	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeEvents$$'
 
 # CI runs the check-go-* targets as parallel jobs; check-go remains the full local check.
 check-go-groups:
@@ -126,7 +126,7 @@ check-train-contract:
 check-go-perf-notice:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
 	go test -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
-	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeList$$'
+	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeEvents$$'
 
 perf:
 	go test -tags perf -count=1 -timeout 45m -v ./internal/testkit/perf/...
