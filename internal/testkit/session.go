@@ -75,6 +75,10 @@ type NotificationList struct {
 	Last int64 `json:"last"`
 	// More reports whether more notifications remain after Last.
 	More bool `json:"more"`
+	// Wake reports whether the session can be woken.
+	Wake bool `json:"wake"`
+	// ReportPeersAddress reports whether the session should report its peers address again.
+	ReportPeersAddress bool `json:"report_peers_address,omitempty"`
 }
 
 // Notification is one notification sent to a session.
@@ -94,7 +98,23 @@ type Notification struct {
 	// Recipients are the session names the notification was sent to.
 	Recipients []string `json:"recipients"`
 	// Anomalies are the anomaly numbers an anomaly notification describes.
-	Anomalies []int64 `json:"anomalies"`
+	Anomalies []int64 `json:"anomalies,omitempty"`
+	// ClosedAnomalies are the anomaly numbers among Anomalies that are closed.
+	ClosedAnomalies []int64 `json:"closed_anomalies,omitempty"`
+	// Train is the train metadata of a train notification, or nil when none.
+	Train *NotificationTrain `json:"train,omitempty"`
+	// Delayed reports whether delivery of the notification was delayed.
+	Delayed bool `json:"delayed,omitempty"`
+}
+
+// NotificationTrain is the train metadata of a train notification.
+type NotificationTrain struct {
+	// Target is the target branch the train event refers to.
+	Target string `json:"target"`
+	// EventID is the train event identifier.
+	EventID int64 `json:"event_id"`
+	// SegmentID is the train segment identifier, or nil when none.
+	SegmentID *int64 `json:"segment_id,omitempty"`
 }
 
 // Item is an entry returned by a tool.
@@ -134,8 +154,8 @@ type Tool struct {
 // does not answer and reconnect after the service restarts on the same
 // address; Call reloads the tool schemas on every call. ListTools, Tools, Tool,
 // ListEvents and OpenEventStream are also safe for concurrent use and return
-// failures as errors. Do and Notifications report failures through the test,
-// including use after Exit.
+// failures as errors. Do, Notifications and Woken report failures through the
+// test, including use after Exit.
 type FakeSession struct {
 	t           testing.TB
 	key         string
@@ -404,11 +424,22 @@ func (s *FakeSession) Do(t testing.TB, tool string, args, out any) {
 // waiting. after is omitted when zero. Any failed call or malformed response
 // fails the session's test.
 func (s *FakeSession) Notifications(after int64) NotificationList {
-	s.requireUsable(s.t)
 	var args any
 	if after != 0 {
 		args = map[string]any{"after": after}
 	}
+	return s.callNotifications(args)
+}
+
+// Woken calls notify.events once with after and woken=n, passing both
+// arguments even when zero, and returns its response without waiting. Any
+// failed call or malformed response fails the session's test.
+func (s *FakeSession) Woken(after, n int64) NotificationList {
+	return s.callNotifications(map[string]any{"after": after, "woken": n})
+}
+
+func (s *FakeSession) callNotifications(args any) NotificationList {
+	s.requireUsable(s.t)
 	r := s.call("notify.events", args, false)
 	if r.Err != nil {
 		s.t.Fatalf("testkit: notify.events failed: %v", r.Err)
@@ -448,7 +479,13 @@ func (s *FakeSession) Notifications(after int64) NotificationList {
 		return NotificationList{}
 	}
 	var list NotificationList
-	if err := json.Unmarshal(r.Body, &list); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(r.Body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&list); err != nil {
+		s.t.Fatalf("testkit: decoding notify.events response %s: %v", r.Body, err)
+		return NotificationList{}
+	}
+	if err := ensureJSONEOF(decoder); err != nil {
 		s.t.Fatalf("testkit: decoding notify.events response %s: %v", r.Body, err)
 		return NotificationList{}
 	}
@@ -481,9 +518,20 @@ func (s *FakeSession) Notifications(after int64) NotificationList {
 	return list
 }
 
+func ensureJSONEOF(decoder *json.Decoder) error {
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
 // Exit closes every event stream and TCP connection opened by the session and
-// stops its MCP client. Further Call and events calls return an error, while Do
-// and Notifications fail the test. It does not send an MCP cancellation or
+// stops its MCP client. Further Call and events calls return an error, while Do,
+// Notifications and Woken fail the test. It does not send an MCP cancellation or
 // session termination message. Exit is idempotent.
 func (s *FakeSession) Exit() {
 	if !s.exited.CompareAndSwap(false, true) {

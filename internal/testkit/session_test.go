@@ -1456,7 +1456,7 @@ func TestFakeSessionReleasesClosedConnections(t *testing.T) {
 // non-empty responses and that after is omitted when zero.
 func TestFakeSessionNotifications(t *testing.T) {
 	t.Parallel()
-	const fullResponse = `{"notifications":[{"number":61,"at":"2026-12-16T15:02:10+08:00","project":"example/app","event":"unit-landed","item":{"id":12,"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"text":"Unit 12 landed","recipients":["engineer-1"],"anomalies":[4,5]}],"last":61,"more":true,"wake":false}`
+	const fullResponse = `{"notifications":[{"number":61,"at":"2026-12-16T15:02:10+08:00","project":"example/app","event":"unit-landed","item":{"id":12,"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"text":"Unit 12 landed","recipients":["engineer-1"],"anomalies":[4,5],"closed_anomalies":[3],"train":{"target":"main","event_id":12,"segment_id":7},"delayed":true},{"number":62,"at":"2026-12-16T15:03:10+08:00","project":"","event":"train-segment","item":null,"text":"Segment 7","recipients":["engineer-2"],"train":{"target":"dev","event_id":13}}],"last":62,"more":true,"wake":true,"report_peers_address":true}`
 	state := &sessionTestMCP{}
 	seen := make(chan map[string]json.RawMessage, 4)
 	state.add("notify.events", map[string]any{
@@ -1490,8 +1490,8 @@ func TestFakeSessionNotifications(t *testing.T) {
 	t.Cleanup(s.Exit)
 
 	empty := s.Notifications(0)
-	if len(empty.Notifications) != 0 || empty.Last != 0 || empty.More {
-		t.Fatalf("Notifications(0) = %+v, want empty list, last 0, more false", empty)
+	if len(empty.Notifications) != 0 || empty.Last != 0 || empty.More || empty.Wake || empty.ReportPeersAddress {
+		t.Fatalf("Notifications(0) = %+v, want empty list, last 0, more/wake/report false", empty)
 	}
 	select {
 	case args := <-seen:
@@ -1516,8 +1516,8 @@ func TestFakeSessionNotifications(t *testing.T) {
 	case <-time.After(sessionTestTimeout):
 		t.Fatal("notify.events handler was not called for after 55")
 	}
-	if list.Last != 61 || !list.More || len(list.Notifications) != 1 {
-		t.Fatalf("Notifications(55) = %+v, want last 61, more true and one notification", list)
+	if list.Last != 62 || !list.More || !list.Wake || !list.ReportPeersAddress || len(list.Notifications) != 2 {
+		t.Fatalf("Notifications(55) = %+v, want last 62, more, wake, report_peers_address and two notifications", list)
 	}
 	n := list.Notifications[0]
 	if n.Number != 61 || n.Project != "example/app" || n.Event != "unit-landed" || n.Text != "Unit 12 landed" {
@@ -1539,6 +1539,162 @@ func TestFakeSessionNotifications(t *testing.T) {
 	if !reflect.DeepEqual(n.Anomalies, []int64{4, 5}) {
 		t.Errorf("Anomalies = %v, want [4 5]", n.Anomalies)
 	}
+	if !reflect.DeepEqual(n.ClosedAnomalies, []int64{3}) {
+		t.Errorf("ClosedAnomalies = %v, want [3]", n.ClosedAnomalies)
+	}
+	if n.Train == nil || n.Train.Target != "main" || n.Train.EventID != 12 || n.Train.SegmentID == nil || *n.Train.SegmentID != 7 {
+		t.Errorf("Train = %+v, want target main event 12 segment 7", n.Train)
+	}
+	if !n.Delayed {
+		t.Error("Delayed = false, want true")
+	}
+	second := list.Notifications[1]
+	if second.Number != 62 || second.Item != nil || second.Delayed || len(second.ClosedAnomalies) != 0 {
+		t.Errorf("second notification = %+v, want item nil, delayed false, no closed anomalies", second)
+	}
+	if second.Train == nil || second.Train.Target != "dev" || second.Train.EventID != 13 || second.Train.SegmentID != nil {
+		t.Errorf("second Train = %+v, want target dev event 13 without segment_id", second.Train)
+	}
+}
+
+// TestFakeSessionNotificationsOptionalNull checks that optional notification
+// fields accept null values without failing strict decoding.
+func TestFakeSessionNotificationsOptionalNull(t *testing.T) {
+	t.Parallel()
+	const body = `{"notifications":[{"number":1,"at":"2026-12-16T15:02:10+08:00","project":"","event":"test","item":null,"text":"text","recipients":[],"anomalies":null,"closed_anomalies":null,"train":null,"delayed":null}],"last":1,"wake":false}`
+	state := &sessionTestMCP{}
+	state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return sessionTestText(body), nil
+	})
+	srv := state.start(t, "")
+	s := Connect(t, srv.URL, "notify-null-key")
+	t.Cleanup(s.Exit)
+	list := s.Notifications(0)
+	if len(list.Notifications) != 1 {
+		t.Fatalf("Notifications(0) = %+v, want one notification", list)
+	}
+	n := list.Notifications[0]
+	if n.Number != 1 || n.Item != nil || n.Anomalies != nil || n.ClosedAnomalies != nil || n.Train != nil || n.Delayed {
+		t.Fatalf("notification = %+v, want optional fields nil/false", n)
+	}
+}
+
+// TestFakeSessionWoken checks that Woken passes both after and woken,
+// including zero values, without modifying the decoded notification set.
+func TestFakeSessionWoken(t *testing.T) {
+	t.Parallel()
+	const response = `{"notifications":[{"number":7,"at":"2026-12-16T15:02:10+08:00","project":"","event":"unit-landed","item":null,"text":"wake","recipients":["architect"]}],"last":7,"wake":true}`
+	state := &sessionTestMCP{}
+	seen := make(chan map[string]json.RawMessage, 3)
+	state.add("notify.events", map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"after": map[string]any{"type": "integer"},
+			"woken": map[string]any{"type": "integer"},
+		},
+	}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args := map[string]json.RawMessage{}
+		if len(req.Params.Arguments) > 0 {
+			if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+				return sessionTestError(err.Error()), nil
+			}
+		}
+		seen <- args
+		return sessionTestText(response), nil
+	})
+	srv := state.start(t, "")
+	s := Connect(t, srv.URL, "woken-key")
+	t.Cleanup(s.Exit)
+	check := func(call func() NotificationList, wantAfter, wantWoken int64) {
+		t.Helper()
+		got := call()
+		if len(got.Notifications) != 1 || got.Notifications[0].Number != 7 || got.Last != 7 || !got.Wake {
+			t.Fatalf("Woken result = %+v, want notification 7, last 7, wake true", got)
+		}
+		select {
+		case args := <-seen:
+			for key, want := range map[string]int64{"after": wantAfter, "woken": wantWoken} {
+				raw, ok := args[key]
+				if !ok {
+					t.Errorf("Woken omitted %s argument: %v", key, args)
+					continue
+				}
+				var value int64
+				if err := json.Unmarshal(raw, &value); err != nil || value != want {
+					t.Errorf("%s argument = %s (err %v), want %d", key, raw, err, want)
+				}
+			}
+			if len(args) != 2 {
+				t.Errorf("Woken arguments = %v, want only after and woken", args)
+			}
+		case <-time.After(sessionTestTimeout):
+			t.Fatal("notify.events handler was not called for Woken")
+		}
+	}
+	check(func() NotificationList { return s.Woken(4, 6) }, 4, 6)
+	check(func() NotificationList { return s.Woken(0, 6) }, 0, 6)
+	check(func() NotificationList { return s.Woken(4, 0) }, 4, 0)
+}
+
+// TestFakeSessionWokenErrorFailsTest checks that an error response to Woken
+// fails the test with notify.events, the status and the error code.
+func TestFakeSessionWokenErrorFailsTest(t *testing.T) {
+	t.Parallel()
+	state := &sessionTestMCP{}
+	state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return sessionTestError(`{"type":"urn:devflow:invalid-argument","title":"Bad Request","status":400,"detail":"woken must be positive"}`), nil
+	})
+	srv := state.start(t, "")
+	capture := sessionTestRunCaptured(t, func(tb testing.TB) {
+		s := newFakeSession(tb, srv.URL, "woken-error-key")
+		tb.Cleanup(s.Exit)
+		s.Woken(4, 0)
+	})
+	if !capture.Failed() {
+		t.Fatal("Woken did not fail the test on an error response")
+	}
+	joined := strings.Join(capture.messagesCopy(), "\n")
+	for _, want := range []string{"notify.events", "400", "invalid-argument"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("failure output = %q, want it to mention %q", joined, want)
+		}
+	}
+}
+
+// TestFakeSessionWokenAfterExitFailsTest checks that Woken fails the test after Exit.
+func TestFakeSessionWokenAfterExitFailsTest(t *testing.T) {
+	t.Parallel()
+	state := &sessionTestMCP{}
+	state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return sessionTestText(`{"notifications":[],"wake":false}`), nil
+	})
+	srv := state.start(t, "")
+	capture := sessionTestRunCaptured(t, func(tb testing.TB) {
+		s := newFakeSession(tb, srv.URL, "woken-exit-key")
+		s.Exit()
+		s.Woken(0, 0)
+	})
+	if !capture.Failed() {
+		t.Fatal("Woken after Exit did not fail the test")
+	}
+}
+
+// TestFakeSessionNotificationsAfterExitFailsTest checks that Notifications fails the test after Exit.
+func TestFakeSessionNotificationsAfterExitFailsTest(t *testing.T) {
+	t.Parallel()
+	state := &sessionTestMCP{}
+	state.add("notify.events", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return sessionTestText(`{"notifications":[],"wake":false}`), nil
+	})
+	srv := state.start(t, "")
+	capture := sessionTestRunCaptured(t, func(tb testing.TB) {
+		s := newFakeSession(tb, srv.URL, "notifications-exit-key")
+		s.Exit()
+		s.Notifications(0)
+	})
+	if !capture.Failed() {
+		t.Fatal("Notifications after Exit did not fail the test")
+	}
 }
 
 // TestFakeSessionNotificationsErrorFailsTest checks that an error response to
@@ -1559,8 +1715,8 @@ func TestFakeSessionNotificationsErrorFailsTest(t *testing.T) {
 		t.Fatal("Notifications did not fail the test on an error response")
 	}
 	joined := strings.Join(capture.messagesCopy(), "\n")
-	if !strings.Contains(joined, "401") || !strings.Contains(joined, "not-registered") {
-		t.Errorf("failure output = %q, want status 401 and code not-registered", joined)
+	if !strings.Contains(joined, "notify.events") || !strings.Contains(joined, "401") || !strings.Contains(joined, "not-registered") {
+		t.Errorf("failure output = %q, want notify.events, status 401 and code not-registered", joined)
 	}
 }
 
@@ -1586,6 +1742,14 @@ func TestFakeSessionNotificationsMalformedResponseFailsTest(t *testing.T) {
 		{name: "non-integer last", body: `{"notifications":[{}],"wake":false,"last":"61"}`, substr: "last"},
 		{name: "null last", body: `{"notifications":[{}],"wake":false,"last":null}`, substr: "last"},
 		{name: "unexpected field", body: `{"notifications":[],"wake":false,"extra":true}`, substr: "extra"},
+		{name: "wrong report peers address type", body: `{"notifications":[],"wake":false,"report_peers_address":"yes"}`, substr: "report_peers_address"},
+		{name: "unknown notification field", body: `{"notifications":[{"unknown":1}],"wake":false}`, substr: "unknown"},
+		{name: "wrong item type", body: `{"notifications":[{"item":"x"}],"wake":false}`, substr: "item"},
+		{name: "unknown train field", body: `{"notifications":[{"train":{"target":"main","event_id":1,"extra":2}}],"wake":false}`, substr: "extra"},
+		{name: "wrong train type", body: `{"notifications":[{"train":"main"}],"wake":false}`, substr: "train"},
+		{name: "wrong segment id type", body: `{"notifications":[{"train":{"target":"main","event_id":1,"segment_id":"7"}}],"wake":false}`, substr: "segment_id"},
+		{name: "wrong closed anomalies type", body: `{"notifications":[{"closed_anomalies":"3"}],"wake":false}`, substr: "closed_anomalies"},
+		{name: "wrong delayed type", body: `{"notifications":[{"delayed":"yes"}],"wake":false}`, substr: "delayed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
