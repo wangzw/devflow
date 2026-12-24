@@ -266,8 +266,8 @@
 服务停着期间目标分支的 CI 失败之后又重跑通过的，服务恢复之后系统必须先通知失败，再通知恢复。从不按历史读取 CI 的版本升级之后的第一次启动例外：这次启动只按当时 CI 的状态判断一次是否失败；升级之前已经开始、升级时还没有结束的 CI，结束之后照常通知，已经通知过的不再通知。设计写明读不到的几种 CI 运行除外：服务开始按历史读取时已经开始很久而仍没结束的运行，服务处理过之后被重跑、而已经不在最近的运行列表里的运行，同一秒开始的运行多到一次列不完时没有列到的运行，以及升级时还没结束的一轮里运行多到列不全的。
 
 - **验收**：停止服务，目标分支的 CI 失败，重跑之后通过，再启动服务；本项目条目的 owner 先收到 CI 失败的通知，后收到恢复的通知。从不按历史读取 CI 的版本升级：停机期间开始的一次 CI 失败之后又重跑通过，升级之后第一次启动不产生这两条通知；停机期间开始的另一次 CI 失败、启动时仍是失败的，产生 CI 失败的通知；升级之前已经开始、第一次尝试失败已经通知过、升级时还在重跑的 CI，重跑通过之后产生恢复的通知，没有再通知第一次的失败。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/outage_test.go` `TestNotifyOutageFailureAndRecoveryNoNotice`、`internal/testkit/scenarios/notices/ci_history_test.go` `TestNotifyTargetCIHistoryRerun`、`TestNotifyTargetCIHistoryWriteFaultRollsBack`、`internal/host/l3/upgrade_external_shelving_test.go` `TestUpgradeExternalHistoryOfflineMigrate`、`internal/external/ci_history_test.go` `TestExternalCIUpgradeSeed`、`TestExternalCIStartupBaseline`、`TestCIHistoryRerun`
 
 ### REQ-operations-036
 

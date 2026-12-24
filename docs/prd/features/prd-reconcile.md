@@ -654,8 +654,8 @@ owner 说明原因之后，同一个单元同一种上限的异常不得再提�
 系统把一个项目的某条变化搁置、暂不为它产生通知时，必须为这个项目提出一条 `notification-shelved` 异常，发给本项目所有条目的 owner；同一个项目有几条搁置的变化，也只有一条异常。
 
 - **验收**：项目 `example/app` 的一条账的变化持续处理失败、被搁置，下一次核对提出 `notification-shelved`，architect-a 和 architect-b 各收到一条通知，写明搁置了几条和最近一次的错误；之后同一个项目又有一条变化被搁置，异常仍是这一条，不再通知；读不到 GitHub 或规则文件无效时照样提出；认不出项目的搁置的变化不提出异常。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingDelayedAndAnomaly`、`internal/host/l3/upgrade_external_shelving_test.go` `TestRestartNotificationShelvingProjectZeroAndTrainDisabled`、`internal/reconcile/shelved_test.go` `TestShelved`、`TestCheckNotificationShelved`、`TestNotificationShelvedNotice`、`TestCheckNotificationShelvedImmediate`
 
 ### REQ-reconcile-079
 
@@ -670,8 +670,8 @@ owner 说明原因之后，同一个单元同一种上限的异常不得再提�
 一个项目已经没有搁置的变化时，不论这些变化是重新处理成功，还是因为一直失败而被丢弃，系统都必须自动去掉这个项目的 `notification-shelved` 异常。
 
 - **验收**：搁置的变化在下一次重试时处理成功，照常产生通知，之后的核对里这条异常消失；项目有两条搁置的变化，只有一条处理成功时，异常不消失；剩下的一条一直失败、最终被丢弃之后，异常消失。项目有一条来自合并列车的搁置的变化，关闭合并列车之后，异常仍在清单里；这条变化搁置满期限、被丢弃之后，异常消失。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/scenarios/notices/shelving_test.go` `TestNotifyShelvingDelayedAndAnomaly`、`TestNotifyShelvingTransitionsAndFaults`、`internal/host/l3/upgrade_external_shelving_test.go` `TestRestartNotificationShelvingProjectZeroAndTrainDisabled`、`internal/reconcile/shelved_test.go` `TestCheckNotificationShelved`、`TestNotificationShelvedNotice`
 
 ### REQ-reconcile-081
 
