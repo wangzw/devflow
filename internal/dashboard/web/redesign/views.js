@@ -2,20 +2,11 @@
 // message-key label and renders nothing until its view replaces it.
 
 import { nowView } from "./views/now.js";
+import { workView } from "./views/work.js";
 
 export const VIEWS = [
   nowView,
-  {
-    key: "work",
-    label: "Work",
-    placeholder: true,
-    badge() {
-      return null;
-    },
-    blocks() {
-      return [];
-    },
-  },
+  workView,
   {
     key: "audit",
     label: "Audit",

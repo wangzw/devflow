@@ -114,9 +114,9 @@ Now 视图的 Tasks 面板常驻、不折叠；按任务列出没有结束的任
 
 ### REQ-dashboard-011
 
-下一步被依赖或待定事项挡住的单元，必须用在等什么代替用时；待定事项写明在等哪个决定。依赖在 Work Board 的单元行/卡片和 Plan 明细里从 `blocked[].item` 给出目标 issue 的链接和标题，只在 `item` 为空时用 `blocked[].text` 的完整说明文字代替目标，不能靠解析说明文字里的编号；Tasks 展开的单元行与 In flight 的单元行写法相同，写 `after` 和依赖目标的芯片，`blocked[].text` 的说明文字写在该单元展开后的明细里。Now 的任务行不单独计数被挡单元，只写任务最长依赖链；不设单独的顶部阻塞汇总区域（REQ-dashboard-025、REQ-dashboard-043）。
+下一步被依赖或待定事项挡住的单元，必须用在等什么代替用时；待定事项写明在等哪个决定。依赖在 Work Board 的单元行/卡片和 Plan 明细里从 `blocked[].item` 给出目标 issue 的链接和标题，只在 `item` 为空时用 `blocked[].text` 的完整说明文字代替目标，不能靠解析说明文字里的编号；Tasks 展开的单元行与 In flight 的单元行写法相同，写 `after` 和依赖目标的芯片，`blocked[].text` 的说明文字写在该单元展开后的明细里。Work 视图里被挡的单元在卡片/行摘要里写“after”和它在等的目标，Work Board 的 Queued 列头写 `N waiting on dependencies`，任务写 `N dependency step(s) to go`；Now 的任务行不单独计数被挡单元，只写任务最长依赖链；不设单独的顶部阻塞汇总区域（REQ-dashboard-025、REQ-dashboard-043）。
 
-- **验收**：已派发、等单元 17 落地的单元摘要写 `after` 和单元 17 的芯片，展开后显示 blocked 标记和目标 issue 的链接及标题；`blocked[].item` 为空时显示说明文字，不生成链接、不从文字解析 issue 编号；Tasks 展开的单元行写 `after` 和单元 17 的芯片，该单元展开后的明细写明“waiting for Unit 17 to land”；等用户决定的显示“Waiting for a decision: ”和问题；Tasks、Work Board 和 Plan 都按 blocked 显示，没有单独的顶部阻塞汇总区域；单项目上下文同项目 issue 写 `#N`，多项目视图写 `repo#N`（仓库名超过 9 个字符时截短）并保留完整 issue 在 `aria-label`/`title` 中。
+- **验收**：已派发、等单元 17 落地的单元摘要写 `after` 和单元 17 的芯片，展开后显示 blocked 标记和目标 issue 的链接及标题；Work 视图里这个单元的卡片摘要写“after”和单元 17 的 issue，不写 `N blocked` 计数；`blocked[].item` 为空时显示说明文字，不生成链接、不从文字解析 issue 编号；Tasks 展开的单元行写 `after` 和单元 17 的芯片，该单元展开后的明细写明“waiting for Unit 17 to land”；等用户决定的显示“Waiting for a decision: ”和问题；Tasks、Work Board 和 Plan 都按 blocked 显示，没有单独的顶部阻塞汇总区域；单项目上下文同项目 issue 写 `#N`，多项目视图写 `repo#N`（仓库名超过 9 个字符时截短）并保留完整 issue 在 `aria-label`/`title` 中。
 - **状态**：未实现
 - **端到端测试**：未实现
 
@@ -140,10 +140,10 @@ Dashboard 的 Stats 视图必须按项目给出本机时区最近 30 个日历�
 
 ### REQ-dashboard-014
 
-Work 视图 Board 的 Done 列列出 7 天以内结束的任务和单元，默认展开（REQ-dashboard-024、REQ-dashboard-043）。卡片摘要写明状态、结束多久和负责的会话（有会话时），展开详情后写明所属任务；已结束的任务本身标为“task”；已结束的单元没有所属任务（`finished[].task` 为空）时不显示任务标记。Done 列与其余列一样先显示 8 张卡片，其余按每页 24 张展开并在刷新后保持展开页码（REQ-dashboard-060）。
+Work 视图 Board 的 Done 列列出 7 天以内结束的任务和单元，默认展开（REQ-dashboard-024、REQ-dashboard-043）。卡片摘要写明状态、结束多久、负责的会话（有会话时）和所属任务（例如 `task app#9`），Done 卡片不能展开；已结束的任务本身标为“task”；已结束的单元没有所属任务（`finished[].task` 为空）时不显示任务标记。Done 列与其余列一样先显示 8 张卡片，其余按每页 24 张展开并在刷新后保持展开页码（REQ-dashboard-060）。
 
-- **验收**：昨天落地的单元在 Work Board 默认展开的 Done 列中可见，8 天前落地的不在；单元卡片摘要显示结束多久，展开卡片详情后显示所属任务，任务链接到任务的 issue；已结束的任务本身标为“task”；`finished[].task` 为空时不显示任务标记；Done 列卡片超过 8 张时先显示 8 张，其后按每页 24 张展开，刷新后展开页码保持。
-- **状态**：未实现
+- **验收**：昨天落地的单元在 Work Board 默认展开的 Done 列中可见，8 天前落地的不在；单元卡片摘要显示状态、结束多久、负责的会话（有会话时）和所属任务，任务链接到任务的 issue，卡片不能展开；已结束的任务本身标为“task”；`finished[].task` 为空时不显示任务标记；Done 列卡片超过 8 张时先显示 8 张，其后按每页 24 张展开，刷新后展开页码保持。
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-015
@@ -167,7 +167,7 @@ Now 右栏的 Sessions 面板必须用紧凑卡片列出全部会话，需要关
 已上车的单元，Work Board 或 Now 的单元行/卡片必须只显示已经上车多久，不显示该单元的合并列车排队位置和检查结果；合并列车的整体运行情况由 Now 的 Merge train 面板显示（REQ-dashboard-048），不改变这里的单元行/卡片约束。
 
 - **验收**：单元上车之后，行/卡片摘要写明已上车和用时，没有排队位置和检查结果；行/卡片摘要和详情都不因 Merge train 面板显示排队或检查字段。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-018
@@ -220,36 +220,36 @@ Stats 视图的 token 用量必须是按 [agent 归属](../../glossary.md)算到
 
 ### REQ-dashboard-024
 
-Work 视图的 Board 必须是按生命周期排列的看板，列次序固定为 Queued、In progress、In review、Ready to land、Done：Queued 列是 `Created`、`Dispatched`、`Reopened`，列内先排没有阻塞的单元，再按依赖步数从少到多排列（依赖步数按 REQ-dashboard-057 计算，不解析说明文字；步数相同时按直接依赖它的未结束单元数从多到少，再按状态次序 `Dispatched`、`Reopened`、`Created` 和条目编号排列）；In progress 列是 `In progress`、`Returned`；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`；Done 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。除 Queued 列的 blocked/依赖步数排序外，未结束的列里 `Returned`、`Unboarded` 和达到平时用时 5 倍的超长单元（需要留意的单元）排在前面，其余按原有状态次序（`Returned`、`In progress`；`Submitted`；`Boarded`、`Unboarded`、`Approved`）和条目编号从小到大排列（REQ-dashboard-060）。五列全部默认展开（未知状态按需出现 Other 列，见 REQ-dashboard-026）；每列先显示 8 张卡片，其余按每页 24 张展开（REQ-dashboard-027）。列次序和其余列内次序不因优先级改变。配色采用有序色阶：Queued 灰、In progress/In review/Ready to land 三级蓝、Done 绿；琥珀和红只用于需要关注的事且带图标和文字。列标题、状态胶囊和进度分段在浅色和深色下满足 AA 对比度，文本至少 4.5:1，图形和控件至少 3:1（REQ-dashboard-046）。列切换和排布不新增移动端专项要求。
+Work 视图的 Board 必须是按生命周期排列的看板，列次序固定为 Queued、In progress、In review、Ready to land、Done：Queued 列是 `Created`、`Dispatched`、`Reopened`，列内先排没有阻塞的单元，再按依赖步数从少到多排列（依赖步数按 REQ-dashboard-057 计算，不解析说明文字；步数相同时按直接依赖它的未结束单元数从多到少，再按状态次序 `Dispatched`、`Reopened`、`Created` 和条目编号排列）；In progress 列是 `In progress`、`Returned`；In review 列是 `Submitted`；Ready to land 列是 `Approved`、`Boarded`、`Unboarded`；Done 列是 `Landed`、`Completed`、`Withdrawn`，按结束时间从近到远，再按项目和编号排列。除 Queued 列的 blocked/依赖步数排序外，未结束的列里 `Returned`、`Unboarded` 和达到平时用时 5 倍的超长单元（需要留意的单元）排在前面，其余按原有状态次序（`Returned`、`In progress`；`Submitted`；`Boarded`、`Unboarded`、`Approved`）和条目编号从小到大排列（REQ-dashboard-060）。五列全部默认展开（未知状态按需出现 Other 列，见 REQ-dashboard-026）；每列先显示 8 张卡片，其余按每页 24 张展开（REQ-dashboard-027）。列次序和其余列内次序不因优先级改变。配色采用有序色阶：Queued 灰、In progress/In review/Ready to land 三级蓝、Done 绿；琥珀和红只用于需要关注的事且带图标和文字。列标题和状态胶囊的文字在浅色和深色下与背景的对比度至少 4.5:1；控件和独自承载信息的图形至少 3:1，例如焦点环、图表的线和量表的刻度（REQ-dashboard-046）。分段按钮按下与否由文字颜色、按下那一格的底色和描边共同表示，加上 `aria-pressed`，不单独要求其中一样达到 3:1。状态圆点和进度条的分段是辅助编码，含义由旁边的文字承载（圆点旁有状态名，进度条下有各阶段的数量），不单独适用 3:1。列切换和排布不新增移动端专项要求。
 
-- **验收**：四类未结束单元和 Done 列的已结束单元按上述列和次序出现；未结束列里 `Returned`、`Unboarded` 和超长单元排在前面，其余单元按原有状态次序和编号排列（例如 `Returned` 在 `In progress` 之前）；Queued 列里没有阻塞的单元排在前面，有阻塞的按依赖步数从少到多排列（步数相同按直接依赖它的未结束单元数从多到少），不解析说明文字；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列；Queued、In progress、In review、Ready to land、Done 五列全部展开，列次序和其余列内次序不因优先级改变；每列先显示 8 张卡片，其余按每页 24 张展开并在刷新后保持展开页码；配色符合灰、三级蓝、绿有序色阶，深色下蓝阶反转，浅色和深色下对比度达到阈值，状态不靠颜色单独表达。
-- **状态**：未实现
+- **验收**：四类未结束单元和 Done 列的已结束单元按上述列和次序出现；未结束列里 `Returned`、`Unboarded` 和超长单元排在前面，其余单元按原有状态次序和编号排列（例如 `Returned` 在 `In progress` 之前）；Queued 列里没有阻塞的单元排在前面，有阻塞的按依赖步数从少到多排列（步数相同按直接依赖它的未结束单元数从多到少），不解析说明文字；Done 列里今天结束的排在昨天结束的前面，结束时刻相同的按项目和编号排列；Queued、In progress、In review、Ready to land、Done 五列全部展开，列次序和其余列内次序不因优先级改变；每列先显示 8 张卡片，其余按每页 24 张展开并在刷新后保持展开页码；配色符合灰、三级蓝、绿有序色阶，深色下蓝阶反转；浅色和深色下列标题和状态胶囊文字的对比度至少 4.5:1，焦点环和量表刻度至少 3:1；分段按钮按下和未按下那一格的文字颜色不同，按下那一格有底色而另一格没有，`aria-pressed` 在按下那一格为 true、另一格为 false；状态圆点旁有状态名、进度条下有各阶段的数量，状态不靠颜色单独表达。
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-025
 
-Work Board 的每张卡片或单元行默认显示摘要：issue 链接和标题、状态、负责的会话（已结束的条目有会话时显示）、按 REQ-dashboard-010 规则显示的时长、非零时的 `N blocked` 和 `M waiting` 计数；达到平时用时 5 倍的未结束未 blocked 单元显示“Unusually long (5× usual)”；`Returned` 和 `Unboarded` 用警示样式并带图标和文字。单元行/表格行允许 **38px 视觉高度**，不提供独立详情按钮；点击整行或行首的展开箭头（键盘 Enter、Space 同样）展开/收起该行，命中区和焦点满足正式无障碍要求（REQ-dashboard-046）。展开后显示所属任务的链接、被什么挡住的结构化链接或说明文字、开着的等待记录明细和完整字段；`N blocked` 和 `M waiting` 与明细一致，为 0 时不显示。匹配 `owner/repo#N` 的 issue 标识保持单行；issue 文案和项目徽章按 REQ-dashboard-003 的单项目/多项目规则，跨项目仓库名超过 9 个字符时截短；标题最多两行，会话名、target 名和项目名超长时截短，自由文本允许任意断行（REQ-dashboard-060）；卡片带 `data-task-key` 或 `data-root-unit="true"`。状态胶囊、警示样式、链接和次要文字在浅色和深色下满足 AA 对比度，不靠颜色单独表达含义。
+Work Board 的每张卡片或单元行默认显示摘要：issue 链接和标题、状态、负责的会话（已结束的条目有会话时显示）、按 REQ-dashboard-010 规则显示的时长（被挡时改写“after”和它在等的目标）、非零时的 `M waiting` 计数，不显示 `N blocked` 计数；达到平时用时 5 倍的未结束未 blocked 单元显示带时钟图标的“5× usual”标记，完整说法“Unusually long (5× usual)”在悬停提示和无障碍名称中；`Returned` 和 `Unboarded` 用警示样式并带图标和文字。单元行/表格行允许 **38px 视觉高度**，不提供独立详情按钮；点击整行或行首的展开箭头（键盘 Enter、Space 同样）展开/收起该行，命中区和焦点满足正式无障碍要求（REQ-dashboard-046）。展开后显示所属任务的链接、被什么挡住的结构化链接或说明文字、开着的等待记录明细和完整字段；`M waiting` 与明细中的等待记录条数一致，为 0 时不显示。匹配 `owner/repo#N` 的 issue 标识保持单行；issue 文案按 REQ-dashboard-003 的单项目/多项目规则，跨项目仓库名超过 9 个字符时截短；卡片不显示项目徽章，多项目时 `repo#N` 已带仓库名；标题最多两行，会话名、target 名和项目名超长时截短，自由文本允许任意断行（REQ-dashboard-060）；卡片带 `data-task-key` 或 `data-root-unit="true"`。状态胶囊、警示样式、链接和次要文字在浅色和深色下满足 AA 对比度，不靠颜色单独表达含义。
 
-- **验收**：卡片或单元行摘要显示 issue 链接和标题、状态、会话、按规则显示的时长、非零的 `N blocked` 和 `M waiting` 计数；没有独立详情按钮，状态标签、blocked 明细和等待记录明细默认不可见；点击整行或行首箭头或按 Enter、Space 展开后显示任务标记、blocked 明细、等待记录明细和完整字段，再次操作收起，点击行内链接不展开；行高为 38px 视觉高度时行首箭头的命中区和焦点轮廓仍满足无障碍要求；达到 5 倍平时用时的未结束未 blocked 单元显示“Unusually long (5× usual)”，被 blocked 或已结束的不显示；issue 文案符合单项目 `#N`、多项目 `repo#N` 规则，跨项目目标保留 `repo#N` 和完整 issue，仓库名超过 9 个字符时截短，`data-project` 和 `issueHref` 不变；标题最多两行，超长会话名、target 名和项目名截短，自由文本任意断行；`Returned` 和 `Unboarded` 有警示样式；浅色和深色对比度达标，颜色不单独表达；`N blocked`、`M waiting` 与明细条数一致，为 0 时不显示。
-- **状态**：未实现
+- **验收**：卡片或单元行摘要显示 issue 链接和标题、状态、会话、按规则显示的时长、非零的 `M waiting` 计数，被挡的单元写“after”和等待目标，没有 `N blocked` 计数；没有独立详情按钮，状态标签、blocked 明细和等待记录明细默认不可见；点击整行或行首箭头或按 Enter、Space 展开后显示任务标记、blocked 明细、等待记录明细和完整字段，再次操作收起，点击行内链接不展开；行高为 38px 视觉高度时行首箭头的命中区和焦点轮廓仍满足无障碍要求；达到 5 倍平时用时的未结束未 blocked 单元显示带时钟图标的“5× usual”，悬停提示和无障碍名称写“Unusually long (5× usual)”，被 blocked 或已结束的不显示；issue 文案符合单项目 `#N`、多项目 `repo#N` 规则，跨项目目标保留 `repo#N` 和完整 issue，仓库名超过 9 个字符时截短，`data-project` 和 `issueHref` 不变；卡片没有项目徽章；标题最多两行，超长会话名、target 名和项目名截短，自由文本任意断行；`Returned` 和 `Unboarded` 有警示样式；浅色和深色对比度达标，颜色不单独表达；`M waiting` 与明细条数一致，为 0 时不显示。
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-026
 
-不在状态映射里的状态必须放进单独的 Other 列，不得算进 Queued；没有这样的单元时 Other 列不显示；有未知状态时 Other 列与其他列一样展开显示卡片，不默认收起。Other 列用灰暗色显示，仍须满足 AA 对比度，状态标签不靠颜色单独表达（REQ-dashboard-043、REQ-dashboard-046）。
+不在状态映射里的状态必须放进单独的 Other 列，不得算进 Queued；没有这样的单元时 Other 列不显示；有未知状态时 Other 列与其他列一样展开显示卡片，不默认收起。Other 列用灰暗色显示，列标题和状态胶囊的文字仍须满足 AA 对比度（至少 4.5:1）；状态圆点是辅助编码，含义由旁边的状态名承载，不单独适用 3:1；状态标签不靠颜色单独表达（REQ-dashboard-043、REQ-dashboard-046）。
 
-- **验收**：数据里出现一个不在映射里的状态时，这个单元出现在 Other 列而不是 Queued 列，Other 列展开并显示卡片；去掉之后 Other 列不显示；有 Other 列时，浅色和深色下的列标题和状态胶囊文字与背景的对比度至少 4.5:1，边线和图形至少 3:1；卡片可整行或行首箭头展开。
-- **状态**：未实现
+- **验收**：数据里出现一个不在映射里的状态时，这个单元出现在 Other 列而不是 Queued 列，Other 列展开并显示卡片；去掉之后 Other 列不显示；有 Other 列时，浅色和深色下的列标题和状态胶囊文字与背景的对比度至少 4.5:1，状态圆点旁有状态名；卡片可整行或行首箭头展开。
+- **状态**：已实现
 - **端到端测试**：未实现
 
 本验收交叉引用：REQ-dashboard-025。
 
 ### REQ-dashboard-027
 
-Work Board 每列先显示 8 张卡片，其余按每页 24 张（每次再显示 24 张，不足按剩余显示）分页展开，控件摘要写明剩余数量和按状态的数量；展开到第几页在自动刷新和切换语言后保持（REQ-dashboard-028、REQ-dashboard-060）。空列显示 `None`。
+Work Board 每列先显示 8 张卡片，其余按每页 24 张（每次再显示 24 张，不足按剩余显示）分页展开，分页控件只占一行，写明下一次显示的数量和剩余数量，按状态的剩余数量写在控件的悬停提示和无障碍说明中；展开到第几页在自动刷新和切换语言后保持（REQ-dashboard-028、REQ-dashboard-060）。空列显示 `None`。
 
-- **验收**：一列有 20 个单元，前 8 个按列内次序显示，控件摘要写明剩 12 个以及各状态的数量；展开控件后显示其余 12 个；刷新和切换语言后展开页码保持；空列显示 `None`，不显示卡片或展开控件。
-- **状态**：未实现
+- **验收**：一列有 20 个单元，前 8 个按列内次序显示，控件在一行里写明剩 12 个，悬停提示和无障碍说明写明剩余单元各状态的数量；展开控件后显示其余 12 个；刷新和切换语言后展开页码保持；空列显示 `None`，不显示卡片或展开控件。
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-028
@@ -344,10 +344,10 @@ Stats 视图必须在本机时区最近 30 个日历日（`[今天-29 天 00:00,
 
 ### REQ-dashboard-043
 
-Work 视图 Board 的列按 REQ-dashboard-024 的次序和列内次序排列，Queued 列里没有阻塞的排在前、其余按依赖步数从少到多排列；五列（Queued、In progress、In review、Ready to land、Done）全部默认展开，没有优先列收起、列切换按钮或单独的阻塞汇总区域；有未知状态时按 REQ-dashboard-026 展开 Other 列。每列标题始终显示列名和数量，列内有被挡单元时在列头显示 `N waiting on dependencies`（N 是该列有 `blocked` 的单元数）；卡片和任务级的被挡计数仍写 `N blocked`，两者区分。每列先显示 8 张卡片，其余按每页 24 张展开（REQ-dashboard-027、REQ-dashboard-060）；空列显示 `None`。卡片或单元行按 REQ-dashboard-025 显示摘要、38px 视觉高度和展开明细；标题最多两行，超长会话名、target 名和项目名截短，自由文本允许任意断行（REQ-dashboard-060）；issue 文案按单项目上下文和多项目规则（REQ-dashboard-003）：单项目上下文同项目 issue 写 `#N`、省略重复项目徽章并在链接 `aria-label` 或 `title` 保留完整 issue，多项目视图写 `repo#N` 并保留项目徽章，仓库名超过 9 个字符时截短，跨项目目标保留 `repo#N` 和完整 issue。桌面看板保持单行布局并允许内部横向滚动，窄屏无页面横向溢出；不新增移动端断点、列标签页、scroll-snap 或触摸目标专项要求。状态胶囊和列标题采用 REQ-dashboard-024 的有序色阶，在浅色和深色主题下至少达到 AA 对比度，不靠颜色单独表达。Board 只读，不新增请求、字段、外部资源或本地存储，不改变 `/api/v1/dashboard`、`/api/v1/replay`、内容安全策略、`Host` 检查、登录方式和列次序（REQ-dashboard-039）。
+Work 视图 Board 的列按 REQ-dashboard-024 的次序和列内次序排列，Queued 列里没有阻塞的排在前、其余按依赖步数从少到多排列；五列（Queued、In progress、In review、Ready to land、Done）全部默认展开，没有优先列收起、列切换按钮或单独的阻塞汇总区域；有未知状态时按 REQ-dashboard-026 展开 Other 列。每列标题始终显示列名和数量，列内有被挡单元时在列头显示 `N waiting on dependencies`（N 是该列有 `blocked` 的单元数）；被挡的卡片写“after”和它在等的目标，任务写 `N dependency step(s) to go`，不另写 `N blocked` 计数。每列先显示 8 张卡片，其余按每页 24 张展开（REQ-dashboard-027、REQ-dashboard-060）；空列显示 `None`。卡片或单元行按 REQ-dashboard-025 显示摘要、38px 视觉高度和展开明细；标题最多两行，超长会话名、target 名和项目名截短，自由文本允许任意断行（REQ-dashboard-060）；issue 文案按单项目上下文和多项目规则（REQ-dashboard-003）：单项目上下文同项目 issue 写 `#N` 并在链接 `aria-label` 或 `title` 保留完整 issue，多项目视图写 `repo#N`，仓库名超过 9 个字符时截短，跨项目目标保留 `repo#N` 和完整 issue；卡片不显示项目徽章。桌面看板保持单行布局并允许内部横向滚动，窄屏无页面横向溢出；不新增移动端断点、列标签页、scroll-snap 或触摸目标专项要求。状态胶囊和列标题采用 REQ-dashboard-024 的有序色阶，在浅色和深色主题下至少达到 AA 对比度，不靠颜色单独表达。Board 只读，不新增请求、字段、外部资源或本地存储，不改变 `/api/v1/dashboard`、`/api/v1/replay`、内容安全策略、`Host` 检查、登录方式和列次序（REQ-dashboard-039）。
 
-- **验收**：五列全部展开，In review、Ready to land、Done 有卡片时也不默认收起，没有列切换按钮；有未知状态时 Other 列展开；Queued 列没有阻塞的单元排在前面，其余按依赖步数从少到多排列，其他列按列次序规则的列内次序且需要留意的单元在前；每列标题显示列名和数量，列内有被挡单元时在列头显示 `N waiting on dependencies`（卡片和任务级仍写 `N blocked`）；每列先显示 8 张卡片，控件显示剩余数量并按状态分解，每次再显示 24 张，刷新和切换语言后展开页码保持；空列显示 `None`；单元行/卡片可整行或行首箭头展开，没有独立详情按钮；标题最多两行，超长名称截短，自由文本任意断行；单项目上下文同项目 issue 写 `#N` 并省略重复项目徽章，多项目视图写 `repo#N` 并保留项目徽章，仓库名超过 9 个字符时截短，跨项目目标保留 `repo#N`，完整 issue 在 `aria-label`/`title` 中；桌面单行布局允许内部横向滚动，窄屏无页面横向溢出；新色阶和浅色/深色对比度达标；没有单独的阻塞汇总区域；展开、滚动和刷新不发送写请求、不写本地存储，接口、CSP、`Host` 和只读模型不变。
-- **状态**：未实现
+- **验收**：五列全部展开，In review、Ready to land、Done 有卡片时也不默认收起，没有列切换按钮；有未知状态时 Other 列展开；Queued 列没有阻塞的单元排在前面，其余按依赖步数从少到多排列，其他列按列次序规则的列内次序且需要留意的单元在前；每列标题显示列名和数量，列内有被挡单元时在列头显示 `N waiting on dependencies`（被挡的卡片写“after”和等待目标，任务写 `N dependency step(s) to go`，没有 `N blocked` 计数）；每列先显示 8 张卡片，控件在一行里显示剩余数量，按状态的剩余数量在悬停提示和无障碍说明中，每次再显示 24 张，刷新和切换语言后展开页码保持；空列显示 `None`；单元行/卡片可整行或行首箭头展开，没有独立详情按钮；标题最多两行，超长名称截短，自由文本任意断行；单项目上下文同项目 issue 写 `#N`，多项目视图写 `repo#N`，卡片都没有项目徽章，仓库名超过 9 个字符时截短，跨项目目标保留 `repo#N`，完整 issue 在 `aria-label`/`title` 中；桌面单行布局允许内部横向滚动，窄屏无页面横向溢出；新色阶和浅色/深色对比度达标；没有单独的阻塞汇总区域；展开、滚动和刷新不发送写请求、不写本地存储，接口、CSP、`Host` 和只读模型不变。
+- **状态**：已实现
 - **端到端测试**：未实现
 
 本验收交叉引用：REQ-dashboard-024。
@@ -475,10 +475,10 @@ Now 视图（默认视图）从上到下必须依次为状态横幅、仅在存�
 
 ### REQ-dashboard-058
 
-Work 的 Plan 视图（`view=work&layout=plan`）按依赖步数排列，每个任务一组，列依次为 `Moving now`、`Ready to start`、`Step 1` 到 `Step n`；`Units without a task` 也作为一组显示（REQ-dashboard-009）。缺省只展开一个任务（优先有未排队单元的任务），其余任务每个折成一行；任务按首屏 10 个、每页 10 个展开，每个步骤列按首屏 10 个、每页 20 个展开，展开到第几页在刷新和切换语言后保持（REQ-dashboard-060）。依赖步数由页面从 `blocked[].item` 计算，不解析说明文字，规则与 REQ-dashboard-057 相同（不在 Queued 列或没有阻塞为 0 步；Queued 列有阻塞为它依赖的未结束单元里最大步数加 1；只反映未满足的依赖）；`unblocks N` 是直接依赖它的未结束单元数。单元行/卡片显示 issue、标题、状态、会话、用时和量表、5 倍提示、blocked 和等待明细（REQ-dashboard-010、REQ-dashboard-011、REQ-dashboard-020、REQ-dashboard-025），38px 视觉行可展开；标题最多两行，超长名称截短，自由文本任意断行（REQ-dashboard-060）。选择一个单元后，它直接和间接依赖的单元（blocker）与直接和间接依赖它的单元（dependent）分别用两种样式标出并排到各列最前面，其余单元变淡，下方显示这个单元的明细；再次选择或关闭清除选择。布局选择写入地址 `layout=plan`，刷新和书签保持；没有单元时显示明确空状态，不伪造数据；不新增请求，只读（REQ-dashboard-001、REQ-dashboard-039）。
+Work 的 Plan 视图（`view=work&layout=plan`）按依赖步数排列，每个任务一组，列依次为 `Moving now`、`Ready to start`、`Step 1` 到 `Step n`；`Units without a task` 也作为一组显示（REQ-dashboard-009）。缺省只展开一个任务（优先有未排队单元的任务），其余任务每个折成一行；任务按首屏 10 个、每页 10 个展开，每个步骤列按首屏 10 个、每页 20 个展开，展开到第几页在刷新和切换语言后保持（REQ-dashboard-060）。依赖步数由页面从 `blocked[].item` 计算，不解析说明文字，规则与 REQ-dashboard-057 相同（不在 Queued 列或没有阻塞为 0 步；Queued 列有阻塞为它依赖的未结束单元里最大步数加 1；只反映未满足的依赖）；`unblocks N` 是直接依赖它的未结束单元数。每个单元是一个节点，写编号、标题、状态和会话：任务内的节点写 `#N`，不属于任务的节点按 REQ-dashboard-003 的规则写，多项目视图写 `repo#N`，仓库名放不下时截短、号码始终完整，完整编号在悬停提示中；会话名放不下时整个折到下一行，不截短；标题最多两行，自由文本任意断行（REQ-dashboard-060）。点击节点（键盘 Enter、Space 同样）是选中它，进入当前状态的时刻、平时用时、5 倍提示、blocked 和等待明细在下方的选中明细里（REQ-dashboard-010、REQ-dashboard-011、REQ-dashboard-020）。选择一个单元后，它直接和间接依赖的单元（blocker）与直接和间接依赖它的单元（dependent）分别用两种样式标出并排到各列最前面，其余单元变淡；再次选择或关闭清除选择。布局选择写入地址 `layout=plan`，刷新和书签保持；没有单元时显示明确空状态，不伪造数据；不新增请求，只读（REQ-dashboard-001、REQ-dashboard-039）。
 
-- **验收**：`view=work&layout=plan` 打开 Plan 并写入地址；每个任务一组，列依次为 `Moving now`、`Ready to start`、`Step 1` 到 `Step n`；缺省只展开一个任务，其余任务每个折成一行，任务首屏 10 个、每次再显示 10 个，每个步骤列首屏 10 个、每次再显示 20 个，刷新和切换语言后展开页码保持；依赖步数由 `blocked[].item` 计算且不解析文字，`unblocks N` 正确；选择单元后直接和间接 blocker 与 dependent 用两种不同样式标出并排到各列最前面、其余变淡、下方显示该单元明细，清除选择恢复；标题最多两行，超长名称截短，自由文本任意断行；单元行/卡片展开和 38px 命中区、焦点满足无障碍要求；刷新和书签保持 Plan 布局及相关选择状态，切换回 Board 写 `layout=board`；空数据有明确空状态；Plan 不发写请求、不新增接口字段。
-- **状态**：未实现
+- **验收**：`view=work&layout=plan` 打开 Plan 并写入地址；每个任务一组，列依次为 `Moving now`、`Ready to start`、`Step 1` 到 `Step n`；缺省只展开一个任务，其余任务每个折成一行，任务首屏 10 个、每次再显示 10 个，每个步骤列首屏 10 个、每次再显示 20 个，刷新和切换语言后展开页码保持；依赖步数由 `blocked[].item` 计算且不解析文字，`unblocks N` 正确；节点写编号、标题、状态和会话，任务内写 `#N`，多项目视图里不属于任务的节点写 `repo#N` 且号码完整可见、悬停提示有完整编号，会话名放不下时整个折到下一行，标题最多两行，自由文本任意断行；点击节点或按 Enter、Space 选中它，选择单元后直接和间接 blocker 与 dependent 用两种不同样式标出并排到各列最前面、其余变淡、下方的选中明细写明进入当前状态的时刻、平时用时、5 倍提示、blocked 和等待明细，再次选择或清除选择后恢复；节点的命中区和焦点满足无障碍要求；刷新和书签保持 Plan 布局及相关选择状态，切换回 Board 后地址里不带 `layout` 参数（Board 是缺省布局）；空数据有明确空状态；Plan 不发写请求、不新增接口字段。
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-059
@@ -491,9 +491,9 @@ Dashboard 主页面四视图和共享壳层必须支持界面语言切换（英�
 
 ### REQ-dashboard-060
 
-数据量大时，Dashboard 四视图的每个列表和面板必须按统一规则分页和截短，排序让需要留意的在前，页面不把全部数据一次画入 DOM。每个列表先显示固定首屏条数，其余按页展开，展开到第几页跨自动刷新和语言切换保持（REQ-dashboard-028、REQ-dashboard-059）；无分页控件的位置保持固定条数并说明数量。各位置首屏和每次再显示条数：Needs you 3 个全文和其余 10 个各一行 / 10；In flight 15 / 25；Tasks 6 / 10；Up next 的 `Ready to start` 和 `Next` 各 8 / 20，`Later` 收起、展开后 20 / 20；Sessions 6 / 12；Merge train 的项目组（多项目时）3 / 5；一个 target 排队的合并段失败的全部加队首 3 个（多项目时队首 1 个）/ 10；Now 里的异常分组 6，其余链接到 Audit / —；Latest 12 / —；Board 每一列 8 / 24；Plan 的任务 10、只展开一个 / 10，Plan 的每个步骤列 10 / 20；Decisions 的每个分组、异常说明的批次和一批里的决策 15 / 30；Audit 里的异常分组 12 / 24；一个异常分组里的异常 10 / 20；Top dismiss reasons 3 / 20；Rule improvement signals 4 / 20；单元明细里的 Unblocks 24，其余只写数量 / —。排序规则：In flight 和 Board 各列里退回、下车和超长单元在前；Sessions 里需要关注的在前；异常分组里没有接收者的和超过一天的在前；Merge train 里状态最差的项目在前；Plan 里选中的单元和与它有依赖关系的单元在前。非分页规则：只登记一个项目且地址未指定 `project` 时页头显示该项目名的单项目标签（见 REQ-dashboard-002），其余情况登记项目超过 4 个时页头的项目链接换成下拉框；Merge train 里空闲 target 折成一行，只写数量和名字（只有一个项目且 target 不超过 3 个时不折）；最近落地跨项目合计取 5 条；Stats 多个项目时用项目对比表加选中项目（REQ-dashboard-041）；跨项目显示 issue 时写 `repo#N`，仓库名超过 9 个字符时截短到 9 个字符，完整 issue 留在悬停提示和 `aria-label` 中；标题最多两行，会话名、target 名和项目名超长时截短；缘由、说明等自由文本允许在任意位置断行。第二版演示的页面高度和节点数、`web/sample.js`、`web/stress.js`、`?data=sample`、`?data=stress` 和演示开关只作性能与布局参考，不进入产品；正式页面用现有接口数据和真实浏览器测试覆盖上述条数、分页保持和排序；回放页的分页规则由独立回放任务实现。
+数据量大时，Dashboard 四视图的每个列表和面板必须按统一规则分页和截短，排序让需要留意的在前，页面不把全部数据一次画入 DOM。每个列表先显示固定首屏条数，其余按页展开，展开到第几页跨自动刷新和语言切换保持（REQ-dashboard-028、REQ-dashboard-059）；无分页控件的位置保持固定条数并说明数量。各位置首屏和每次再显示条数：Needs you 3 个全文和其余 10 个各一行 / 10；In flight 15 / 25；Tasks 6 / 10；Up next 的 `Ready to start` 和 `Next` 各 8 / 20，`Later` 收起、展开后 20 / 20；Sessions 6 / 12；Merge train 的项目组（多项目时）3 / 5；一个 target 排队的合并段失败的全部加队首 3 个（多项目时队首 1 个）/ 10；Now 里的异常分组 6，其余链接到 Audit / —；Latest 12 / —；Board 每一列 8 / 24；Plan 的任务 10、只展开一个 / 10，Plan 的每个步骤列 10 / 20；Decisions 的每个分组、异常说明的批次和一批里的决策 15 / 30；Audit 里的异常分组 12 / 24；一个异常分组里的异常 10 / 20；Top dismiss reasons 3 / 20；Rule improvement signals 4 / 20；单元明细里的 Unblocks 24，其余只写数量 / —。排序规则：In flight 和 Board 各列里退回、下车和超长单元在前；Sessions 里需要关注的在前；异常分组里没有接收者的和超过一天的在前；Merge train 里状态最差的项目在前；Plan 里选中的单元和与它有依赖关系的单元在前。非分页规则：只登记一个项目且地址未指定 `project` 时页头显示该项目名的单项目标签（见 REQ-dashboard-002），其余情况登记项目超过 4 个时页头的项目链接换成下拉框；Merge train 里空闲 target 折成一行，只写数量和名字（只有一个项目且 target 不超过 3 个时不折）；最近落地跨项目合计取 5 条；Stats 多个项目时用项目对比表加选中项目（REQ-dashboard-041）；跨项目显示 issue 时写 `repo#N`，仓库名超过 9 个字符时截短到 9 个字符，完整 issue 留在悬停提示和 `aria-label` 中；标题最多两行，会话名、target 名和项目名超长时截短，Plan 节点上的会话名例外，放不下时整个折到下一行、不截短；缘由、说明等自由文本允许在任意位置断行。第二版演示的页面高度和节点数、`web/sample.js`、`web/stress.js`、`?data=sample`、`?data=stress` 和演示开关只作性能与布局参考，不进入产品；正式页面用现有接口数据和真实浏览器测试覆盖上述条数、分页保持和排序；回放页的分页规则由独立回放任务实现。
 
-- **验收**：逐一核对上面列出的所有位置的首屏和每次再显示条数：有 14 个待定事项时最久 3 个全文、其余先显示 10 个一行并可再显示 10 个；In flight 40 个先显示 15 个、每次再显示 25 个；Tasks 16 个先显示 6 个、每次再显示 10 个；Up next 的 `Ready to start`、`Next` 各 30 个先显示 8 个、每次再显示 20 个，`Later` 默认收起、展开后 40 个先显示 20 个、每次再显示 20 个；Sessions 20 个先显示 6 个、每次再显示 12 个；多个项目 8 个 Merge train 项目组先显示 3 个、每次再显示 5 个；一个 target 排队的合并段先显示失败的全部加队首 3 个（多项目时队首 1 个）、每次再显示 10 个；Now 有 8 个异常分组时先显示 6 个，其余链接到 Audit；Latest 最多 12 条；Board 一列 40 个单元先显示 8 张、每次再显示 24 张；Plan 有 16 个任务时先显示 10 个且只展开一个、每次再显示 10 个，一个步骤列 35 个单元先显示 10 个、每次再显示 20 个；Decisions 一个分组 40 条先显示 15 条、每次再显示 30 条，异常说明批次和一批里的决策同样 15 / 30；Audit 异常分组 30 个先显示 12 个、每次再显示 24 个，一个分组 25 条异常先显示 10 条、每次再显示 20 条；`Top dismiss reasons` 25 条先显示 3 条、每次再显示 20 条；`Rule improvement signals` 25 条先显示 4 条、每次再显示 20 条；单元明细有 30 个 Unblocks 时显示前 24 个，其余只写数量；各展开控件写明剩余数量并可按页继续展开，展开页码在自动刷新和切换语言后保持，空列表显示各自空状态；需要留意的单元、会话、异常分组、Merge train 项目和相关 Plan 单元按上述排序规则排前；登记 5 个项目时页头为含全部项目和每个项目的下拉框，登记 4 个（多个项目）时仍为 `All projects` 和各项目链接，只登记一个项目且地址未指定 `project` 时显示该项目名的单项目标签；单项目且 3 个 target 不折空闲 target，多项目或超过 3 个 target 时折成一行只写数量和名字；多项目最近落地合计最多 5 条；多项目 Stats 先显示项目对比表和选中项目；跨项目仓库名超过 9 个字符时截短到 9 个字符且悬停提示保留完整 issue；标题最多两行，超长会话名、target 名和项目名截短，自由文本任意断行；页面不包含 `web/sample.js`、`web/stress.js`、`?data=sample`、`?data=stress` 或演示开关，测试只使用现有接口和真实浏览器。
+- **验收**：逐一核对上面列出的所有位置的首屏和每次再显示条数：有 14 个待定事项时最久 3 个全文、其余先显示 10 个一行并可再显示 10 个；In flight 40 个先显示 15 个、每次再显示 25 个；Tasks 16 个先显示 6 个、每次再显示 10 个；Up next 的 `Ready to start`、`Next` 各 30 个先显示 8 个、每次再显示 20 个，`Later` 默认收起、展开后 40 个先显示 20 个、每次再显示 20 个；Sessions 20 个先显示 6 个、每次再显示 12 个；多个项目 8 个 Merge train 项目组先显示 3 个、每次再显示 5 个；一个 target 排队的合并段先显示失败的全部加队首 3 个（多项目时队首 1 个）、每次再显示 10 个；Now 有 8 个异常分组时先显示 6 个，其余链接到 Audit；Latest 最多 12 条；Board 一列 40 个单元先显示 8 张、每次再显示 24 张；Plan 有 16 个任务时先显示 10 个且只展开一个、每次再显示 10 个，一个步骤列 35 个单元先显示 10 个、每次再显示 20 个；Decisions 一个分组 40 条先显示 15 条、每次再显示 30 条，异常说明批次和一批里的决策同样 15 / 30；Audit 异常分组 30 个先显示 12 个、每次再显示 24 个，一个分组 25 条异常先显示 10 条、每次再显示 20 条；`Top dismiss reasons` 25 条先显示 3 条、每次再显示 20 条；`Rule improvement signals` 25 条先显示 4 条、每次再显示 20 条；单元明细有 30 个 Unblocks 时显示前 24 个，其余只写数量；各展开控件写明剩余数量并可按页继续展开，展开页码在自动刷新和切换语言后保持，空列表显示各自空状态；需要留意的单元、会话、异常分组、Merge train 项目和相关 Plan 单元按上述排序规则排前；登记 5 个项目时页头为含全部项目和每个项目的下拉框，登记 4 个（多个项目）时仍为 `All projects` 和各项目链接，只登记一个项目且地址未指定 `project` 时显示该项目名的单项目标签；单项目且 3 个 target 不折空闲 target，多项目或超过 3 个 target 时折成一行只写数量和名字；多项目最近落地合计最多 5 条；多项目 Stats 先显示项目对比表和选中项目；跨项目仓库名超过 9 个字符时截短到 9 个字符且悬停提示保留完整 issue；标题最多两行，超长会话名、target 名和项目名截短，Plan 节点上放不下的会话名整个折到下一行、不截短，自由文本任意断行；页面不包含 `web/sample.js`、`web/stress.js`、`?data=sample`、`?data=stress` 或演示开关，测试只使用现有接口和真实浏览器。
 - **状态**：未实现
 - **端到端测试**：未实现
 

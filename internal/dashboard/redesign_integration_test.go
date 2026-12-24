@@ -811,10 +811,10 @@ func TestRedesignIntegration(t *testing.T) {
 		if strings.Join(shell.HeadingTabs, "|") != strings.Join(wantTabs, "|") {
 			t.Errorf("header tab labels = %v, want %v", shell.HeadingTabs, wantTabs)
 		}
-		if strings.Join(shell.TabBadges, "|") != "1||||" ||
-			strings.Join(shell.TabBadgeLabels, "|") != "1 attention items||||" ||
+		if strings.Join(shell.TabBadges, "|") != "1|1|||" ||
+			strings.Join(shell.TabBadgeLabels, "|") != "1 attention items|1 open unit|||" ||
 			strings.Join(shell.TabBadgeTones, "|") != "critical||||" {
-			t.Errorf("header tab badges = text %v labels %v tones %v, want Now badge only",
+			t.Errorf("header tab badges = text %v labels %v tones %v, want Now and Work badges",
 				shell.TabBadges, shell.TabBadgeLabels, shell.TabBadgeTones)
 		}
 		if !shell.ProjectSelect.Present || shell.ProjectSelect.Key != "project-select" ||
@@ -866,6 +866,7 @@ func TestRedesignIntegration(t *testing.T) {
 			"/redesign/", "/redesign/boot.js", "/redesign/app.js", "/redesign/kernel.js",
 			"/redesign/model.js", "/redesign/patch.js", "/redesign/views.js", "/redesign/style.css",
 			"/redesign/views/now.js", "/redesign/views/units.js", "/redesign/trains-loader.js",
+			"/redesign/views/work.js",
 			"/shared/tokens.css", "/shared/base.css", "/shared/components.css",
 			"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
 			"/trains.js", "/api/v1/dashboard",
@@ -983,10 +984,10 @@ func TestRedesignIntegration(t *testing.T) {
 		if strings.Join(zh.HeadingTabs, "|") != strings.Join(wantZhTabs, "|") {
 			t.Errorf("Chinese tab labels = %v, want %v", zh.HeadingTabs, wantZhTabs)
 		}
-		if strings.Join(zh.TabBadges, "|") != "1||||" ||
-			strings.Join(zh.TabBadgeLabels, "|") != "1 项需要关注||||" ||
+		if strings.Join(zh.TabBadges, "|") != "1|1|||" ||
+			strings.Join(zh.TabBadgeLabels, "|") != "1 项需要关注|1 个未结束单元|||" ||
 			strings.Join(zh.TabBadgeTones, "|") != "critical||||" {
-			t.Errorf("Chinese tab badges = text %v labels %v tones %v, want Now badge only",
+			t.Errorf("Chinese tab badges = text %v labels %v tones %v, want Now and Work badges",
 				zh.TabBadges, zh.TabBadgeLabels, zh.TabBadgeTones)
 		}
 		if zh.Views[1].Key != "nav:work" || zh.Views[1].Current != "page" {
@@ -1326,6 +1327,7 @@ func TestRedesignCSP(t *testing.T) {
 		"/redesign/boot.js", "/redesign/app.js", "/redesign/kernel.js", "/redesign/model.js",
 		"/redesign/patch.js", "/redesign/views.js", "/redesign/style.css",
 		"/redesign/views/now.js", "/redesign/views/units.js", "/redesign/trains-loader.js",
+		"/redesign/views/work.js",
 		"/shared/tokens.css", "/shared/base.css", "/shared/components.css",
 		"/shared/i18n.js", "/shared/locale-zh.js", "/shared/time.js", "/shared/ui.js",
 		"/shared/charts.js", "/trains.js", "/trend.js",

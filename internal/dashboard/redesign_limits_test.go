@@ -263,7 +263,7 @@ func TestRedesignLimits(t *testing.T) {
 			}
 		}
 		for _, name := range []string{
-			"redesign/views/work.js", "redesign/views/audit.js", "redesign/views/stats.js",
+			"redesign/views/audit.js", "redesign/views/stats.js",
 			"server.py", "sample.js", "stress.js", "prototype-config.json",
 		} {
 			if _, err := fs.Stat(WebFS(), name); err == nil {
