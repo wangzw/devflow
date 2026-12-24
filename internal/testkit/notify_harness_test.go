@@ -234,6 +234,146 @@ func TestHarnessReadStates(t *testing.T) {
 		h.Stop()
 	})
 
+	t.Run("computes unread and oldest times", func(t *testing.T) {
+		h := NewHarness(t)
+		h.Start()
+		h.Register("acme/widget")
+		h.Settle()
+		h.Session("acme/widget", "architect")
+		h.Session("", "solo")
+		ids := harnessSessionIDs(t, h)
+		if len(ids) != 2 {
+			t.Fatalf("registered sessions = %d, want 2", len(ids))
+		}
+		base := h.Clock().Now().UTC()
+		firstAt := base.Add(time.Minute)
+		secondAt := base.Add(2 * time.Minute)
+		thirdAt := base.Add(3 * time.Minute)
+		queriedAt := base.Add(4 * time.Minute)
+		notices := []struct {
+			number     int64
+			createdAt  time.Time
+			recipients []session.SessionID
+		}{
+			{1, firstAt, []session.SessionID{ids["architect"], ids["solo"]}},
+			{2, secondAt, []session.SessionID{ids["architect"]}},
+			{3, thirdAt, []session.SessionID{ids["architect"]}},
+		}
+		for _, notice := range notices {
+			if err := h.DB().Exec(
+				`INSERT INTO notifications (number, project_id, item_id, event, at, text, data, created_at) VALUES (?, 0, 0, 'unit-landed', ?, 'notice', '{}', ?)`,
+				notice.number, notice.createdAt, notice.createdAt,
+			).Error; err != nil {
+				t.Fatalf("inserting notification %d: %v", notice.number, err)
+			}
+			for _, id := range notice.recipients {
+				if err := h.DB().Exec(
+					`INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)`,
+					int64(id), notice.number,
+				).Error; err != nil {
+					t.Fatalf("inserting recipient %d for notification %d: %v", id, notice.number, err)
+				}
+			}
+		}
+		if err := h.DB().Exec(
+			`INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, 1, 2, ?)`,
+			int64(ids["architect"]), queriedAt,
+		).Error; err != nil {
+			t.Fatalf("inserting notify_reads for architect: %v", err)
+		}
+
+		beforeReads := notifyReadsSnapshot(t, h)
+		beforeCounts := notifyTableCounts(t, h)
+		states := h.ReadStates()
+		if len(states) != 2 {
+			t.Fatalf("ReadStates returned %d states, want 2", len(states))
+		}
+		bySession := notifyStatesBySession(t, states)
+		architect := bySession[ids["architect"]]
+		if architect.Acked != 1 || architect.Offered != 2 || architect.Unread != 2 {
+			t.Fatalf("architect read state = acked %d offered %d unread %d, want 1/2/2",
+				architect.Acked, architect.Offered, architect.Unread)
+		}
+		if architect.OldestUnreadAt == nil || !architect.OldestUnreadAt.Equal(secondAt) {
+			t.Fatalf("architect OldestUnreadAt = %v, want %v", architect.OldestUnreadAt, secondAt)
+		}
+		if architect.OldestUnofferedAt == nil || !architect.OldestUnofferedAt.Equal(thirdAt) {
+			t.Fatalf("architect OldestUnofferedAt = %v, want %v", architect.OldestUnofferedAt, thirdAt)
+		}
+		if architect.LastQueriedAt == nil || !architect.LastQueriedAt.Equal(queriedAt) {
+			t.Fatalf("architect LastQueriedAt = %v, want %v", architect.LastQueriedAt, queriedAt)
+		}
+		solo := bySession[ids["solo"]]
+		if solo.Acked != 0 || solo.Offered != 0 || solo.Unread != 1 {
+			t.Fatalf("solo read state = acked %d offered %d unread %d, want 0/0/1",
+				solo.Acked, solo.Offered, solo.Unread)
+		}
+		if solo.OldestUnreadAt == nil || !solo.OldestUnreadAt.Equal(firstAt) {
+			t.Fatalf("solo OldestUnreadAt = %v, want %v", solo.OldestUnreadAt, firstAt)
+		}
+		if solo.OldestUnofferedAt == nil || !solo.OldestUnofferedAt.Equal(firstAt) {
+			t.Fatalf("solo OldestUnofferedAt = %v, want %v", solo.OldestUnofferedAt, firstAt)
+		}
+		if solo.LastQueriedAt != nil {
+			t.Fatalf("solo LastQueriedAt = %v, want nil", solo.LastQueriedAt)
+		}
+		if afterReads := notifyReadsSnapshot(t, h); !reflect.DeepEqual(afterReads, beforeReads) {
+			t.Fatalf("ReadStates changed notify_reads: before %+v after %+v", beforeReads, afterReads)
+		}
+		if afterCounts := notifyTableCounts(t, h); !reflect.DeepEqual(afterCounts, beforeCounts) {
+			t.Fatalf("ReadStates changed notify table counts: before %v after %v", beforeCounts, afterCounts)
+		}
+
+		if err := h.DB().Exec(`DELETE FROM notifications WHERE number = 1`).Error; err != nil {
+			t.Fatalf("deleting notification 1: %v", err)
+		}
+		beforeDeleteReads := notifyReadsSnapshot(t, h)
+		beforeDeleteCounts := notifyTableCounts(t, h)
+		states = h.ReadStates()
+		bySession = notifyStatesBySession(t, states)
+		architect = bySession[ids["architect"]]
+		if architect.Acked != 1 || architect.Offered != 2 || architect.Unread != 2 {
+			t.Fatalf("architect read state after delete = acked %d offered %d unread %d, want 1/2/2",
+				architect.Acked, architect.Offered, architect.Unread)
+		}
+		if architect.OldestUnreadAt == nil || !architect.OldestUnreadAt.Equal(secondAt) {
+			t.Fatalf("architect OldestUnreadAt after delete = %v, want %v", architect.OldestUnreadAt, secondAt)
+		}
+		if architect.OldestUnofferedAt == nil || !architect.OldestUnofferedAt.Equal(thirdAt) {
+			t.Fatalf("architect OldestUnofferedAt after delete = %v, want %v", architect.OldestUnofferedAt, thirdAt)
+		}
+		solo = bySession[ids["solo"]]
+		if solo.Acked != 0 || solo.Offered != 0 || solo.Unread != 0 {
+			t.Fatalf("solo read state after delete = acked %d offered %d unread %d, want 0/0/0",
+				solo.Acked, solo.Offered, solo.Unread)
+		}
+		if solo.OldestUnreadAt != nil || solo.OldestUnofferedAt != nil {
+			t.Fatalf("solo oldest times after delete = %v/%v, want nil/nil", solo.OldestUnreadAt, solo.OldestUnofferedAt)
+		}
+		if solo.LastQueriedAt != nil {
+			t.Fatalf("solo LastQueriedAt after delete = %v, want nil", solo.LastQueriedAt)
+		}
+		if beforeDeleteCounts["notifications"] != beforeCounts["notifications"]-1 {
+			t.Fatalf("notifications count after delete = %d, want %d",
+				beforeDeleteCounts["notifications"], beforeCounts["notifications"]-1)
+		}
+		if beforeDeleteCounts["notification_recipients"] != beforeCounts["notification_recipients"]-2 {
+			t.Fatalf("notification_recipients count after delete = %d, want %d",
+				beforeDeleteCounts["notification_recipients"], beforeCounts["notification_recipients"]-2)
+		}
+		if beforeDeleteCounts["notify_reads"] != beforeCounts["notify_reads"] {
+			t.Fatalf("notify_reads count after delete = %d, want %d",
+				beforeDeleteCounts["notify_reads"], beforeCounts["notify_reads"])
+		}
+		if afterDeleteReads := notifyReadsSnapshot(t, h); !reflect.DeepEqual(afterDeleteReads, beforeDeleteReads) {
+			t.Fatalf("ReadStates after delete changed notify_reads: before %+v after %+v", beforeDeleteReads, afterDeleteReads)
+		}
+		if afterDeleteCounts := notifyTableCounts(t, h); !reflect.DeepEqual(afterDeleteCounts, beforeDeleteCounts) {
+			t.Fatalf("ReadStates after delete changed notify table counts: before %v after %v",
+				beforeDeleteCounts, afterDeleteCounts)
+		}
+	})
+
 	t.Run("fails before Start", func(t *testing.T) {
 		rec := newHarnessTB(t)
 		var h *Harness

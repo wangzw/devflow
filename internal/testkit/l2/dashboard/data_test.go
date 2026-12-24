@@ -282,6 +282,9 @@ type dataSessionEntry struct {
 	NoTelemetryReceived bool              `json:"no_telemetry_received"`
 	LastQueriedAt       *time.Time        `json:"last_queried_at"`
 	Wake                string            `json:"wake"`
+	Unread              int               `json:"unread"`
+	OldestUnreadAt      *time.Time        `json:"oldest_unread_at"`
+	OldestUnofferedAt   *time.Time        `json:"oldest_unoffered_at"`
 }
 
 type dataShelvedChange struct {
