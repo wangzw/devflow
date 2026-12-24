@@ -1010,11 +1010,15 @@ func TestRenderNullFields(t *testing.T) {
 	}
 	assertNotContains(t, decision, "Corrected", "Decisions")
 	session := queryText(t, ctx, `#sessions [data-name="engineer-new"]`)
-	for _, want := range []string{"Last recorded", "Never", "Name registered", "2026-12-17 01:00:00 UTC+00:00"} {
+	for _, want := range []string{
+		"Last recorded", "Never", "Name registered", "2026-12-17 01:00:00 UTC+00:00",
+		"Last queried", "Wake", "none",
+	} {
 		assertContains(t, session, want, "Sessions")
 	}
-	if got := attrTexts(t, ctx, `#sessions [data-name="engineer-new"] dt`); !slices.Equal(got, []string{"Last recorded", "Name registered"}) {
-		t.Errorf("session field labels = %v, want [Last recorded Name registered]", got)
+	wantSessionLabels := []string{"Last recorded", "Name registered", "Last queried", "Wake"}
+	if got := attrTexts(t, ctx, `#sessions [data-name="engineer-new"] dt`); !slices.Equal(got, wantSessionLabels) {
+		t.Errorf("session field labels = %v, want %v", got, wantSessionLabels)
 	}
 	assertNoNullish(t, ctx)
 }
@@ -1053,11 +1057,15 @@ func TestRenderSessionNoTelemetry(t *testing.T) {
 	if got := queryText(t, ctx, off+" .no-telemetry"); got != "No telemetry received" {
 		t.Errorf("no telemetry marker = %q", got)
 	}
-	for _, want := range []string{"Last recorded", "Never", "Name registered", "2026-12-16 01:00:00 UTC+00:00", "owner of 0", "assignee of 0"} {
+	for _, want := range []string{
+		"Last recorded", "Never", "Name registered", "2026-12-16 01:00:00 UTC+00:00",
+		"Last queried", "Wake", "none", "owner of 0", "assignee of 0",
+	} {
 		assertContains(t, queryText(t, ctx, off), want, "engineer-off session")
 	}
-	if got := attrTexts(t, ctx, off+" dt"); !slices.Equal(got, []string{"Last recorded", "Name registered"}) {
-		t.Errorf("session field labels = %v, want [Last recorded Name registered]", got)
+	wantSessionLabels := []string{"Last recorded", "Name registered", "Last queried", "Wake"}
+	if got := attrTexts(t, ctx, off+" dt"); !slices.Equal(got, wantSessionLabels) {
+		t.Errorf("session field labels = %v, want %v", got, wantSessionLabels)
 	}
 	assertNotContains(t, queryText(t, ctx, off), "Anomaly", "engineer-off session")
 	if got := countNodes(t, ctx, `#sessions [data-name="engineer-on"] .no-telemetry`); got != 0 {
@@ -1379,8 +1387,9 @@ func TestRenderLocalTimes(t *testing.T) {
 		}},
 		"sessions": []any{map[string]any{
 			"name": "engineer-1", "owner_units": []any{}, "assignee_units": []any{},
-			"last_recorded": "2026-12-17T09:55:00+08:00",
-			"registered_at": "2026-12-16T09:00:00+08:00",
+			"last_recorded":   "2026-12-17T09:55:00+08:00",
+			"registered_at":   "2026-12-16T09:00:00+08:00",
+			"last_queried_at": "2026-12-17T09:50:00+08:00", "wake": "peers",
 		}},
 	}
 	renderValue(t, ctx, data, "example/app")
@@ -1402,9 +1411,16 @@ func TestRenderLocalTimes(t *testing.T) {
 	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .registered`); got != "2026-12-15 18:00:00 UTC-07:00" {
 		t.Errorf("name registered time = %q", got)
 	}
+	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .last-queried`); got != "2026-12-16 18:50:00 UTC-07:00" {
+		t.Errorf("last queried time = %q", got)
+	}
+	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .wake`); got != "peers" {
+		t.Errorf("wake = %q, want peers", got)
+	}
 	sessions := queryText(t, ctx, "#sessions")
 	assertNotContains(t, sessions, "2026-12-17 09:55:00", "sessions local time")
 	assertNotContains(t, sessions, "2026-12-16 09:00:00", "sessions local time")
+	assertNotContains(t, sessions, "2026-12-17 09:50:00", "sessions local time")
 }
 
 type viewportMetrics struct {

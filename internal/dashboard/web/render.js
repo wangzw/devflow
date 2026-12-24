@@ -2162,9 +2162,23 @@ function sessionCard(session, nowParsed, selectedProject, health) {
     "registered",
     "Time unknown",
   );
+  appendFieldText(
+    fields,
+    "Last queried",
+    formatLocalTime(session.last_queried_at, "Never"),
+    "last-queried",
+    "Never",
+  );
+  appendFieldText(fields, "Wake", sessionWakeText(session.wake), "wake", "none");
   article.append(fields);
   article.append(sessionWaiting(session, nowParsed, selectedProject));
   return article;
+}
+
+const SESSION_WAKE_VALUES = new Set(["peers", "ineffective", "none"]);
+
+function sessionWakeText(value) {
+  return typeof value === "string" && SESSION_WAKE_VALUES.has(value) ? value : "none";
 }
 
 function sessionStatusCounts(owned, assigned) {
@@ -4192,6 +4206,8 @@ function sessionsSignature(data, nowParsed, selectedProject) {
         statuses,
         lastRecorded: formatLocalTime(session.last_recorded, "Never"),
         registered: formatLocalTime(session.registered_at, "Time unknown"),
+        lastQueried: formatLocalTime(session.last_queried_at, "Never"),
+        wake: sessionWakeText(session.wake),
         waits: waitsSig(session.waits, nowParsed, selectedProject),
       };
     }),

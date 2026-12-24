@@ -91,6 +91,8 @@ func homepageLowerSession(
 		"registered_at":         registeredAt,
 		"last_received":         nil,
 		"no_telemetry_received": noTelemetry,
+		"last_queried_at":       nil,
+		"wake":                  "none",
 	}
 }
 
@@ -245,9 +247,12 @@ func TestHomepageSessionsFieldsCountsWaitsNoTelemetryCompactness(t *testing.T) {
 	checkTime(architect+" .registered", "2026-12-16 00:30:00 UTC+00:00")
 	checkTime(`#sessions article[data-name="engineer-off"] .last-recorded`, "Never")
 	checkTime(`#sessions article[data-name="engineer-off"] .registered`, "2026-12-16 01:00:00 UTC+00:00")
-	if got := attrTexts(t, ctx, architect+" dt"); !slices.Equal(got, []string{"Last recorded", "Name registered"}) {
-		t.Errorf("session time labels = %v", got)
+	wantLabels := []string{"Last recorded", "Name registered", "Last queried", "Wake"}
+	if got := attrTexts(t, ctx, architect+" dt"); !slices.Equal(got, wantLabels) {
+		t.Errorf("session time labels = %v, want %v", got, wantLabels)
 	}
+	checkTime(architect+" .last-queried", "Never")
+	checkTime(architect+" .wake", "none")
 
 	sessionsText := queryText(t, ctx, "#sessions")
 	assertNotContains(t, sessionsText, "Secret owner title", "sessions compact cards")
@@ -312,6 +317,128 @@ func TestHomepageSessionsProjectFilteringAndLocalTime(t *testing.T) {
 	text := queryText(t, ctx, "#sessions")
 	assertNotContains(t, text, "2026-12-17 09:30:00", "sessions local time")
 	assertNotContains(t, text, "2026-12-16 08:30:00", "sessions local time")
+	assertNoNullish(t, ctx)
+}
+
+// TestHomepageSessionsQueriedTimeAndWakeStates checks session cards show the
+// last queried time and wake state in both health groups and project views,
+// fall back safely for missing or invalid values, do not affect grouping, and
+// refresh when either value changes.
+func TestHomepageSessionsQueriedTimeAndWakeStates(t *testing.T) {
+	t.Parallel()
+	ctx := openHomepageLowerPage(t, "Pacific/Kiritimati")
+	const at = "2026-12-17T09:30:00+08:00"
+	wait := homepageLowerWait(31, "example/app", "2026-12-17T09:45:00+08:00")
+	flagged := homepageLowerSession("flagged-wait", []any{}, []any{}, []any{wait}, at, at, false)
+	flagged["last_queried_at"] = "2026-12-17T09:30:00+08:00"
+	flagged["wake"] = "peers"
+	ineffective := homepageLowerSession(
+		"healthy-ineffective", []any{homepageLowerProjectUnit("example/web", 1, "In progress")}, []any{},
+		[]any{}, at, at, false,
+	)
+	ineffective["wake"] = "ineffective"
+	none := homepageLowerSession(
+		"healthy-none", []any{}, []any{homepageLowerProjectUnit("example/app", 2, "Submitted")},
+		[]any{}, at, at, false,
+	)
+	none["last_queried_at"] = "2026-12-16T20:00:00Z"
+	none["wake"] = "none"
+	missing := homepageLowerSession("healthy-missing", []any{}, []any{}, []any{}, nil, at, false)
+	delete(missing, "last_queried_at")
+	delete(missing, "wake")
+	unknown := homepageLowerSession("healthy-unknown", []any{}, []any{}, []any{}, nil, at, false)
+	unknown["wake"] = "weird"
+	unknown["last_queried_at"] = "not-a-time"
+	untrusted := homepageLowerSession("healthy-untrusted", []any{}, []any{}, []any{}, nil, at, false)
+	untrusted["wake"] = `<b>bold</b>`
+	untrusted["last_queried_at"] = `<img src=x onerror="alert(1)">`
+
+	data := homepageLowerData()
+	data["projects"] = []any{"example/app", "example/web"}
+	data["sessions"] = []any{
+		flagged, ineffective, none, missing, unknown, untrusted,
+	}
+	renderValue(t, ctx, data, "example/app")
+
+	if got := attrValues(t, ctx, "#sessions .sessions-flagged article.session-card", "name"); !slices.Equal(got, []string{"flagged-wait"}) {
+		t.Errorf("flagged sessions = %v, want [flagged-wait]", got)
+	}
+	if got := attrValues(t, ctx, "#sessions .sessions-healthy-grid article.session-card", "name"); !slices.Equal(got, []string{
+		"healthy-ineffective", "healthy-none", "healthy-missing", "healthy-unknown", "healthy-untrusted",
+	}) {
+		t.Errorf("healthy sessions = %v", got)
+	}
+	if got := queryText(t, ctx, `#overview [data-overview-key="sessions-flagged"] .overview-count`); got != "1" {
+		t.Errorf("overview Sessions flagged = %q, want 1", got)
+	}
+	wantLabels := []string{"Last recorded", "Name registered", "Last queried", "Wake"}
+	for _, name := range []string{
+		"flagged-wait", "healthy-ineffective", "healthy-none", "healthy-missing",
+		"healthy-unknown", "healthy-untrusted",
+	} {
+		card := fmt.Sprintf(`#sessions article[data-name="%s"]`, name)
+		if got := attrTexts(t, ctx, card+" dt"); !slices.Equal(got, wantLabels) {
+			t.Errorf("%s labels = %v, want %v", name, got, wantLabels)
+		}
+	}
+	checkField := func(name, selector, want string) {
+		t.Helper()
+		got := queryText(t, ctx, fmt.Sprintf(`#sessions article[data-name="%s"] %s`, name, selector))
+		if got != want {
+			t.Errorf("%s %s = %q, want %q", name, selector, got, want)
+		}
+	}
+	checkField("flagged-wait", ".last-queried", "2026-12-17 15:30:00 UTC+14:00")
+	checkField("flagged-wait", ".wake", "peers")
+	checkField("healthy-ineffective", ".last-queried", "Never")
+	checkField("healthy-ineffective", ".wake", "ineffective")
+	checkField("healthy-none", ".last-queried", "2026-12-17 10:00:00 UTC+14:00")
+	checkField("healthy-none", ".wake", "none")
+	checkField("healthy-missing", ".last-queried", "Never")
+	checkField("healthy-missing", ".wake", "none")
+	checkField("healthy-unknown", ".last-queried", "Never")
+	checkField("healthy-unknown", ".wake", "none")
+	checkField("healthy-untrusted", ".last-queried", "Never")
+	checkField("healthy-untrusted", ".wake", "none")
+	if got := countNodes(t, ctx, "#sessions b, #sessions img, #sessions script"); got != 0 {
+		t.Errorf("sessions injected elements = %d, want 0", got)
+	}
+	assertNoNullish(t, ctx)
+
+	// Project filtering does not change the two fields.
+	renderValue(t, ctx, data, "example/web")
+	checkField("healthy-ineffective", ".last-queried", "Never")
+	checkField("healthy-ineffective", ".wake", "ineffective")
+	renderValue(t, ctx, data, "")
+	checkField("healthy-ineffective", ".last-queried", "Never")
+	checkField("healthy-ineffective", ".wake", "ineffective")
+	checkField("flagged-wait", ".last-queried", "2026-12-17 15:30:00 UTC+14:00")
+	checkField("flagged-wait", ".wake", "peers")
+
+	// Refresh updates changed values while leaving other sections in place.
+	renderValue(t, ctx, data, "example/app")
+	kept := evalValue[bool](t, ctx, `(() => {
+		window.__needsEmpty = document.querySelector("#needs-body .empty");
+		return Boolean(window.__needsEmpty);
+	})()`)
+	if !kept {
+		t.Fatal("failed to capture unchanged section node")
+	}
+	flagged["last_queried_at"] = "2026-12-17T09:40:00+08:00"
+	renderValue(t, ctx, data, "example/app")
+	checkField("flagged-wait", ".last-queried", "2026-12-17 15:40:00 UTC+14:00")
+	none["wake"] = "peers"
+	renderValue(t, ctx, data, "example/app")
+	checkField("healthy-none", ".wake", "peers")
+	if got := evalValue[bool](t, ctx, `window.__needsEmpty === document.querySelector("#needs-body .empty")`); !got {
+		t.Error("needs section was rebuilt when only session fields changed")
+	}
+	if got := attrValues(t, ctx, "#sessions .sessions-flagged article.session-card", "name"); !slices.Equal(got, []string{"flagged-wait"}) {
+		t.Errorf("flagged sessions after refresh = %v", got)
+	}
+	if got := queryText(t, ctx, `#overview [data-overview-key="sessions-flagged"] .overview-count`); got != "1" {
+		t.Errorf("overview Sessions flagged after refresh = %q, want 1", got)
+	}
 	assertNoNullish(t, ctx)
 }
 
