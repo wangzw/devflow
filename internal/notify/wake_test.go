@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vislake/speed/pkg/changelog"
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
@@ -22,7 +23,6 @@ import (
 	"github.com/wangzw/devflow/internal/notify/recipients"
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
-	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 	"github.com/wangzw/devflow/internal/worker"
 )
@@ -41,17 +41,20 @@ type wakeTestEnv struct {
 func newWakeTestEnv(t *testing.T) *wakeTestEnv {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	db := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	db := assembly.DB
 	peer := newFakePeers(clk)
 	m := &module{
-		clock:     clk,
-		retention: time.Hour,
-		db:        db,
-		external:  &fakeExternal{},
-		session:   &fakeSession{},
-		ledger:    &fakeLedger{},
-		peers:     peer,
-		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		clock:            clk,
+		retention:        time.Hour,
+		db:               db,
+		external:         &fakeExternal{},
+		session:          &fakeSession{},
+		ledger:           &fakeLedger{},
+		changelogLog:     assembly.Log,
+		changelogStarter: assembly.Starter,
+		peers:            peer,
+		logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	m.wake = newWakeExecutor(m)
 	m.background = []background{m.wake}
@@ -83,6 +86,11 @@ func (e *wakeTestEnv) scannedMax() int64 {
 	e.wake.mu.Lock()
 	defer e.wake.mu.Unlock()
 	return e.wake.scannedMax
+}
+
+func (e *wakeTestEnv) trigger(t testing.TB) {
+	t.Helper()
+	triggerWakeChange(t, e.mod, e.db)
 }
 
 func newWakeModule(t *testing.T, clk *testclock.Clock, peerService peers.Service) (*module, *gorm.DB) {
@@ -149,6 +157,40 @@ func insertWakeNoticeTx(tx *gorm.DB, at time.Time, to []session.SessionID, numbe
 	}
 	*number = n
 	return nil
+}
+
+func appendWakeRecord(t testing.TB, logCap changelog.Log, db *gorm.DB, rec changelog.Record) {
+	t.Helper()
+	if logCap == nil {
+		t.Fatal("wake change trigger requires a real changelog log")
+	}
+	err := dbtx.Write(t.Context(), db, func(tx *gorm.DB) error {
+		_, err := logCap.Append(tx, streamNotifications, rec)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("append wake change log: %v", err)
+	}
+}
+
+func triggerWakeChange(t testing.TB, m *module, db *gorm.DB) {
+	t.Helper()
+	if m == nil || m.changelogLog == nil {
+		t.Fatal("wake change trigger requires a real changelog log")
+	}
+	appendWakeRecord(t, m.changelogLog, db, changelog.Record{
+		Kind: recipients.EventUnitLanded,
+	})
+}
+
+func waitWakeScanned(t *testing.T, wake *wakeExecutor, mod *module, number int64) {
+	t.Helper()
+	waitWakeFor(t, "wake executor scanned committed notification", func() bool {
+		wake.mu.Lock()
+		scanned := wake.scannedMax
+		wake.mu.Unlock()
+		return scanned >= number && mod.Idle()
+	})
 }
 
 func waitWakeFor(t *testing.T, what string, cond func() bool) {
@@ -289,7 +331,7 @@ func requireWakeSignals(t *testing.T, got, want map[session.SessionID]int64) {
 	}
 }
 
-// TestWakeExecutorScansPerRecipientMax checks a published signal scans only
+// TestWakeExecutorScansPerRecipientMax checks a committed change scans only
 // committed notifications and hands the maximum number per recipient to the
 // send stage, advancing the scanned maximum.
 func TestWakeExecutorScansPerRecipientMax(t *testing.T) {
@@ -301,7 +343,7 @@ func TestWakeExecutorScansPerRecipientMax(t *testing.T) {
 	seedWakeNotice(t, env.db, at, 20)
 	last := seedWakeNotice(t, env.db, at, 30)
 
-	env.mod.Published()
+	env.trigger(t)
 	requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{
 		10: 2, 20: 3, 30: last,
 	})
@@ -312,7 +354,7 @@ func TestWakeExecutorScansPerRecipientMax(t *testing.T) {
 	requireNoWakeSignals(t, env.signals)
 
 	newest := seedWakeNotice(t, env.db, at, 10)
-	env.mod.Published()
+	env.trigger(t)
 	requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{10: newest})
 	waitWakeFor(t, "executor idle after second scan", env.mod.Idle)
 	requireNoWakeSignals(t, env.signals)
@@ -403,8 +445,8 @@ func TestWakeExecutorScanCommittedOnly(t *testing.T) {
 	}
 }
 
-// TestWakeExecutorSignalsDuringRun checks a signal during an active run is
-// queued without loss and concurrent Published calls do not block.
+// TestWakeExecutorSignalsDuringRun checks a committed change during an active
+// run is queued without loss.
 func TestWakeExecutorSignalsDuringRun(t *testing.T) {
 	env := newWakeTestEnv(t)
 	first := make(chan map[session.SessionID]int64, 1)
@@ -427,7 +469,7 @@ func TestWakeExecutorSignalsDuringRun(t *testing.T) {
 	env.start(t)
 
 	firstNumber := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-	env.mod.Published()
+	env.trigger(t)
 	select {
 	case <-entered:
 	case <-time.After(wakeWaitLimit):
@@ -438,24 +480,7 @@ func TestWakeExecutorSignalsDuringRun(t *testing.T) {
 	}
 
 	secondNumber := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-	var wg sync.WaitGroup
-	returned := make(chan struct{}, 16)
-	for i := 0; i < 16; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			env.mod.Published()
-			returned <- struct{}{}
-		}()
-	}
-	for i := 0; i < 16; i++ {
-		select {
-		case <-returned:
-		case <-time.After(wakeWaitLimit):
-			t.Fatal("Published blocked a caller")
-		}
-	}
-	wg.Wait()
+	env.trigger(t)
 	if env.mod.Idle() {
 		t.Fatal("module Idle is true with queued wake signals")
 	}
@@ -471,14 +496,14 @@ func TestWakeExecutorSignalsDuringRun(t *testing.T) {
 	}
 }
 
-// TestWakeExecutorPublishedBeforeStartAndAfterStop checks Published before
-// Start has no effect, Start uses the existing maximum as baseline, and
-// Published after Stop is a no-op.
-func TestWakeExecutorPublishedBeforeStartAndAfterStop(t *testing.T) {
+// TestWakeExecutorChangedBeforeStartAndAfterStop checks a committed change
+// before Start has no effect, Start uses the existing maximum as baseline, and
+// a committed change after Stop is a no-op.
+func TestWakeExecutorChangedBeforeStartAndAfterStop(t *testing.T) {
 	env := newWakeTestEnv(t)
 	at := env.clk.Now()
 	existing := seedWakeNotice(t, env.db, at, 1)
-	env.mod.Published()
+	env.trigger(t)
 	requireNoWakeSignals(t, env.signals)
 
 	env.start(t)
@@ -487,7 +512,7 @@ func TestWakeExecutorPublishedBeforeStartAndAfterStop(t *testing.T) {
 		t.Fatalf("baseline scanned max = %d, want %d", got, existing)
 	}
 	newer := seedWakeNotice(t, env.db, at, 1)
-	env.mod.Published()
+	env.trigger(t)
 	requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{1: newer})
 	waitWakeFor(t, "executor idle after baseline scan", env.mod.Idle)
 
@@ -496,10 +521,11 @@ func TestWakeExecutorPublishedBeforeStartAndAfterStop(t *testing.T) {
 		t.Fatal("module Idle is false after Stop")
 	}
 	seedWakeNotice(t, env.db, at, 1)
-	env.mod.Published()
+	env.trigger(t)
+	time.Sleep(3 * notifyTestPollInterval)
 	requireNoWakeSignals(t, env.signals)
 	if !env.mod.Idle() {
-		t.Fatal("module Idle is false after Published following Stop")
+		t.Fatal("module Idle is false after committed change following Stop")
 	}
 }
 
@@ -526,7 +552,7 @@ func TestWakeExecutorLifecycle(t *testing.T) {
 			t.Fatal("module Idle is false after Stop before Start")
 		}
 		seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		env.mod.Start(t.Context())
 		if !env.mod.Idle() {
 			t.Fatal("module Idle is false after Start following Stop")
@@ -545,7 +571,7 @@ func TestWakeExecutorLifecycle(t *testing.T) {
 		}
 		env.start(t)
 		seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		select {
 		case <-entered:
 		case <-time.After(wakeWaitLimit):
@@ -575,27 +601,8 @@ func TestWakeExecutorLifecycle(t *testing.T) {
 	})
 }
 
-// TestWakeExecutorPublishedKeepsHook checks Published still calls the U19
-// package observation hook before waking the executor.
-func TestWakeExecutorPublishedKeepsHook(t *testing.T) {
-	original := publishedHook
-	t.Cleanup(func() { publishedHook = original })
-	calls := 0
-	publishedHook = func() { calls++ }
-
-	env := newWakeTestEnv(t)
-	env.start(t)
-	number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-	env.mod.Published()
-	requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{1: number})
-	waitWakeFor(t, "executor idle after hook test", env.mod.Idle)
-	if calls != 1 {
-		t.Fatalf("published hook calls = %d, want 1", calls)
-	}
-}
-
 // TestWakeSelfRead checks the minute self-read uses the startup baseline,
-// catches notifications whose Published was missed, and does not resignal
+// catches notifications whose change signal was missed, and does not resignal
 // already scanned notifications.
 func TestWakeSelfRead(t *testing.T) {
 	env := newWakeTestEnv(t)
@@ -625,11 +632,11 @@ func TestWakeSelfRead(t *testing.T) {
 }
 
 // TestWakeModulePeersDisabledLifecycle checks peers disabled leaves the
-// background order unchanged, never starts a wake executor, and Published is
-// a no-op.
+// background order unchanged, never starts a wake executor, and committed
+// changes do not wake anything.
 func TestWakeModulePeersDisabledLifecycle(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	m, _ := newWakeModule(t, clk, nil)
+	m, db := newWakeModule(t, clk, nil)
 	if m.peers != nil || m.wake != nil {
 		t.Fatalf("peers=%#v wake=%#v, want both nil", m.peers, m.wake)
 	}
@@ -646,8 +653,8 @@ func TestWakeModulePeersDisabledLifecycle(t *testing.T) {
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
 	waitWakeFor(t, "module idle after start with peers disabled", m.Idle)
-	m.Published()
-	waitWakeFor(t, "module idle after published with peers disabled", m.Idle)
+	triggerWakeChange(t, m, db)
+	waitWakeFor(t, "module idle after committed change with peers disabled", m.Idle)
 	m.Stop()
 	if !m.Idle() {
 		t.Fatal("module Idle is false after Stop")
@@ -693,8 +700,8 @@ func TestWakeModulePeersEnabledLifecycle(t *testing.T) {
 	}
 
 	number := seedWakeNotice(t, db, clk.Now(), session.SessionID(1))
-	m.Published()
-	waitWakeFor(t, "wake executor scanned published notification", func() bool {
+	triggerWakeChange(t, m, db)
+	waitWakeFor(t, "wake executor scanned committed notification", func() bool {
 		wake.mu.Lock()
 		scanned := wake.scannedMax
 		wake.mu.Unlock()

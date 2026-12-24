@@ -247,18 +247,3 @@ func TestListShelvedForRetryOrder(t *testing.T) {
 		}
 	}
 }
-
-// TestShelvedPublishedCallsHook checks Published invokes the published hook on every call.
-func TestShelvedPublishedCallsHook(t *testing.T) {
-	original := publishedHook
-	t.Cleanup(func() { publishedHook = original })
-
-	calls := 0
-	publishedHook = func() { calls++ }
-	m := &module{}
-	m.Published()
-	m.Published()
-	if calls != 2 {
-		t.Fatalf("Published hook calls = %d, want 2", calls)
-	}
-}

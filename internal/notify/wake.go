@@ -35,6 +35,7 @@ type wakeExecutor struct {
 	stopped               bool
 	cancel                context.CancelFunc
 	startWG               sync.WaitGroup
+	watcherWG             sync.WaitGroup
 	timerWG               sync.WaitGroup
 	scannedMax            int64
 	registrationInstalled bool
@@ -71,8 +72,30 @@ func newWakeExecutor(m *module) *wakeExecutor {
 	return e
 }
 
-func (e *wakeExecutor) signal() {
-	e.loop.Wake()
+func (e *wakeExecutor) changedChannel() <-chan struct{} {
+	if e == nil || e.m == nil || e.m.changelogLog == nil {
+		return nil
+	}
+	return e.m.changelogLog.Changed(streamNotifications)
+}
+
+func (e *wakeExecutor) watchChanged(ctx context.Context, changed <-chan struct{}) {
+	defer e.watcherWG.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		changed = e.changedChannel()
+		if changed == nil {
+			return
+		}
+		e.loop.Wake()
+	}
 }
 
 func (e *wakeExecutor) Start(ctx context.Context) {
@@ -106,7 +129,12 @@ func (e *wakeExecutor) Start(ctx context.Context) {
 	}
 	e.scannedMax = baseline
 	e.starting = false
+	changed := e.changedChannel()
 	e.loop.Start(runCtx)
+	if changed != nil {
+		e.watcherWG.Add(1)
+		go e.watchChanged(runCtx, changed)
+	}
 	e.mu.Unlock()
 }
 
@@ -119,6 +147,7 @@ func (e *wakeExecutor) Stop() {
 		cancel()
 	}
 	e.startWG.Wait()
+	e.watcherWG.Wait()
 	e.loop.Stop()
 	e.mu.Lock()
 	e.timerWG.Wait()

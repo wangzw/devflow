@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// TestServiceExposesFiveMethods checks that Service has exactly the five
+// TestServiceExposesFourMethods checks that Service has exactly the four
 // methods shared by other modules.
-func TestServiceExposesFiveMethods(t *testing.T) {
+func TestServiceExposesFourMethods(t *testing.T) {
 	t.Parallel()
 	typ := reflect.TypeOf((*Service)(nil)).Elem()
 	names := make([]string, typ.NumMethod())
@@ -16,7 +16,7 @@ func TestServiceExposesFiveMethods(t *testing.T) {
 		names[i] = typ.Method(i).Name
 	}
 	slices.Sort(names)
-	want := []string{"Publish", "Published", "ReadStates", "SetAnomalyStates", "Shelved"}
+	want := []string{"Publish", "ReadStates", "SetAnomalyStates", "Shelved"}
 	if !slices.Equal(names, want) {
 		t.Errorf("Service methods = %v, want %v", names, want)
 	}

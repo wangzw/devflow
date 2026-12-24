@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vislake/speed/pkg/changelog"
 	changelogdb "github.com/vislake/speed/pkg/changelog/db"
@@ -18,6 +19,8 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/testkit/changelogtest"
 )
+
+const notifyTestPollInterval = 20 * time.Millisecond
 
 type notifyAssembly struct {
 	DB      *gorm.DB
@@ -35,7 +38,9 @@ func openNotifyDB(t testing.TB, o Options, extra ...core.Module) *notifyAssembly
 		},
 	}
 	modules := append([]core.Module{schema}, extra...)
-	assembly := changelogtest.StartWith(t, changelogtest.Options{}, modules...)
+	assembly := changelogtest.StartWith(t, changelogtest.Options{
+		ChangelogItems: map[string]any{"poll-interval": notifyTestPollInterval.String()},
+	}, modules...)
 	return &notifyAssembly{DB: assembly.DB, Log: assembly.Log, Starter: assembly.Starter}
 }
 
@@ -43,6 +48,9 @@ func openNotifyDBAt(t *testing.T, path string, o Options, extra ...core.Module) 
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
 		"db.sqlite": map[string]any{"dsn": dbtx.DSN(path)},
+		"changelog": map[string]any{
+			"db": map[string]any{"poll-interval": notifyTestPollInterval.String()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("encode defaults: %v", err)

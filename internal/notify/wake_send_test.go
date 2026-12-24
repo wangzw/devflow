@@ -14,7 +14,6 @@ import (
 
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
-	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -31,20 +30,23 @@ type wakeSendEnv struct {
 func newWakeSendEnv(t *testing.T) *wakeSendEnv {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	db := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	db := assembly.DB
 	peer := newFakePeers(clk)
 	sess := &fakeSession{}
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	m := &module{
-		clock:     clk,
-		retention: time.Hour,
-		db:        db,
-		external:  &fakeExternal{},
-		session:   sess,
-		ledger:    &fakeLedger{},
-		peers:     peer,
-		logger:    logger,
+		clock:            clk,
+		retention:        time.Hour,
+		db:               db,
+		external:         &fakeExternal{},
+		session:          sess,
+		ledger:           &fakeLedger{},
+		changelogLog:     assembly.Log,
+		changelogStarter: assembly.Starter,
+		peers:            peer,
+		logger:           logger,
 	}
 	m.wake = newWakeExecutor(m)
 	m.background = []background{m.wake}
@@ -91,6 +93,16 @@ func (e *wakeSendEnv) register(t *testing.T) {
 func (e *wakeSendEnv) waitIdle(t *testing.T) {
 	t.Helper()
 	waitWakeFor(t, "wake executor idle", e.mod.Idle)
+}
+
+func (e *wakeSendEnv) trigger(t testing.TB) {
+	t.Helper()
+	triggerWakeChange(t, e.mod, e.db)
+}
+
+func (e *wakeSendEnv) waitScanned(t *testing.T, number int64) {
+	t.Helper()
+	waitWakeScanned(t, e.wake, e.mod, number)
 }
 
 func (e *wakeSendEnv) waitSent(t *testing.T, n int) []fakePeersMessage {
@@ -160,7 +172,7 @@ func TestWakeMessageExactTextAndMaximum(t *testing.T) {
 			t.Fatalf("seeded numbers equal=%d newLow=%d oldHigh=%d, want increasing", equal, newLow, oldHigh)
 		}
 
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 1)
 		if len(sent) != 1 {
 			t.Fatalf("sent messages = %+v, want 1", sent)
@@ -190,7 +202,7 @@ func TestWakeMessageExactTextAndMaximum(t *testing.T) {
 		seedWakeNotice(t, env.db, queryAt.Add(-time.Second), 1)
 		equal := seedWakeNotice(t, env.db, queryAt, 1)
 
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 1)
 		wantText := fmt.Sprintf("New notifications up to %d. Call notify.events with woken=%d.", equal, equal)
 		if len(sent) != 1 || sent[0].Text != wantText {
@@ -203,7 +215,7 @@ func TestWakeMessageExactTextAndMaximum(t *testing.T) {
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: address})
 		old := seedWakeNotice(t, env.db, env.clk.Now().Add(-2*time.Hour), 1)
 
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 1)
 		wantText := fmt.Sprintf("New notifications up to %d. Call notify.events with woken=%d.", old, old)
 		if len(sent) != 1 || sent[0].Text != wantText {
@@ -223,7 +235,7 @@ func TestWakeCoalesce(t *testing.T) {
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: addr1, 2: addr2})
 		now := env.clk.Now()
 		first := seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		if sent := env.waitSent(t, 1); len(sent) != 1 {
 			t.Fatalf("first send count = %d, want 1", len(sent))
 		}
@@ -232,7 +244,7 @@ func TestWakeCoalesce(t *testing.T) {
 		}
 
 		second := seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		waitWakeFor(t, "coalesced pending signal", func() bool {
 			pending, ok := wakePendingFor(t, env, 1)
 			return ok && pending.Number == second && pending.Deadline.Equal(now.Add(15*time.Second))
@@ -244,7 +256,7 @@ func TestWakeCoalesce(t *testing.T) {
 
 		third := seedWakeNotice(t, env.db, now, 1)
 		other := seedWakeNotice(t, env.db, now, 2)
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 2)
 		if got := sentTo(sent, addr2); len(got) != 1 || got[0].Text != wakeMessage(other) || !got[0].SentAt.Equal(now) {
 			t.Fatalf("session 2 immediate send = %+v, want %q at %v", got, wakeMessage(other), now)
@@ -277,7 +289,7 @@ func TestWakeCoalesce(t *testing.T) {
 		// A new success starts a new fifteen-second window.
 		env.clk.Advance(time.Second)
 		fourth := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		waitWakeFor(t, "pending after second success", func() bool {
 			pending, ok := wakePendingFor(t, env, 1)
 			return ok && pending.Number == fourth && pending.Deadline.Equal(now.Add(30*time.Second))
@@ -298,13 +310,13 @@ func TestWakeCoalesce(t *testing.T) {
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: address})
 		now := env.clk.Now()
 		first := seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		env.waitSent(t, 1)
 
 		env.clk.Advance(20 * time.Second)
 		second := seedWakeNotice(t, env.db, env.clk.Now(), 1)
 		env.peer.FailSend(address, peers.ErrInboxUnwritable)
-		env.mod.Published()
+		env.trigger(t)
 		attempts := env.waitAttempts(t, 2)
 		if len(attempts) != 2 || attempts[1].Err == nil {
 			t.Fatalf("attempts after failure = %+v, want second failed attempt", attempts)
@@ -322,7 +334,7 @@ func TestWakeCoalesce(t *testing.T) {
 
 		env.peer.FailSend(address, nil)
 		third := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 2)
 		if got := sentTo(sent, address); len(got) != 2 {
 			t.Fatalf("sends after cleared failure = %+v, want 2", got)
@@ -338,12 +350,12 @@ func TestWakeCoalesce(t *testing.T) {
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: address})
 		now := env.clk.Now()
 		first := seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		env.waitSent(t, 1)
 
 		env.clk.Advance(5 * time.Second)
 		seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		waitWakeFor(t, "coalesced pending before failure", func() bool {
 			_, ok := wakePendingFor(t, env, 1)
 			return ok
@@ -372,12 +384,12 @@ func TestWakeCoalesce(t *testing.T) {
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: address})
 		now := env.clk.Now()
 		seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		env.waitSent(t, 1)
 
 		env.clk.Advance(5 * time.Second)
 		seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		waitWakeFor(t, "pending before query", func() bool {
 			_, ok := wakePendingFor(t, env, 1)
 			return ok
@@ -400,12 +412,12 @@ func TestWakeCoalesce(t *testing.T) {
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: address})
 		now := env.clk.Now()
 		seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		env.waitSent(t, 1)
 
 		env.clk.Advance(5 * time.Second)
 		seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		waitWakeFor(t, "coalesced pending before stop", func() bool {
 			_, ok := wakePendingFor(t, env, 1)
 			return ok
@@ -438,9 +450,9 @@ func TestWakePrecheck(t *testing.T) {
 		env.sess.setAddress(1, "a1@b")
 		env.peer.SetMembers("a1@b")
 		env.start(t)
-		seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
-		env.waitIdle(t)
+		number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
+		env.trigger(t)
+		env.waitScanned(t, number)
 		if got := env.peer.SendAttempts(); len(got) != 0 {
 			t.Fatalf("send attempts while unregistered = %+v, want none", got)
 		}
@@ -498,9 +510,9 @@ func TestWakePrecheck(t *testing.T) {
 		if got := env.peer.MembersCalls(); got != 1 {
 			t.Fatalf("registration Members calls = %d, want 1", got)
 		}
-		seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
-		env.waitIdle(t)
+		number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
+		env.trigger(t)
+		env.waitScanned(t, number)
 		if got := env.peer.SendAttempts(); len(got) != 0 {
 			t.Fatalf("send attempts without address = %+v, want none", got)
 		}
@@ -521,7 +533,7 @@ func TestWakePrecheck(t *testing.T) {
 		}
 		env.clk.Advance(time.Minute)
 		seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		waitWakeFor(t, "restricted listing triggered by invalid-address signal", func() bool {
 			return env.peer.MembersCalls() == 2 && env.mod.Idle()
 		})
@@ -549,7 +561,7 @@ func TestWakePrecheck(t *testing.T) {
 		env.clk.Advance(time.Minute)
 		env.peer.SetMembers(address)
 		number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 1)
 		if len(sent) != 1 || sent[0].Text != wakeMessage(number) || !sent[0].SentAt.Equal(env.clk.Now()) {
 			t.Fatalf("sent after listing recovery = %+v, want %q", sent, wakeMessage(number))
@@ -568,7 +580,7 @@ func TestWakePrecheck(t *testing.T) {
 		env.clk.Advance(time.Minute)
 		env.peer.SetMembersErr(errors.New("listing failed"))
 		number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 1)
 		if len(sent) != 1 || sent[0].Text != wakeMessage(number) {
 			t.Fatalf("sent = %+v, want %q despite listing failure", sent, wakeMessage(number))
@@ -589,7 +601,7 @@ func TestWakePrecheck(t *testing.T) {
 		env.clk.Advance(time.Minute)
 		n1 := seedWakeNotice(t, env.db, env.clk.Now(), 1)
 		n2 := seedWakeNotice(t, env.db, env.clk.Now(), 2)
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 2)
 		if got := sentTo(sent, addr1); len(got) != 1 || got[0].Text != wakeMessage(n1) {
 			t.Fatalf("session 1 sends = %+v, want %q", got, wakeMessage(n1))
@@ -606,7 +618,7 @@ func TestWakePrecheck(t *testing.T) {
 		const address = "dup@b"
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: address})
 		number := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		env.waitSent(t, 1)
 		if got := env.mod.wakeState().lastSuccessNumber(1); got != number {
 			t.Fatalf("last success number = %d, want %d", got, number)
@@ -640,9 +652,9 @@ func TestWakePrecheck(t *testing.T) {
 		now := env.clk.Now()
 		queryAt := now
 		setWakeRead(t, env.db, 1, &queryAt)
-		seedWakeNotice(t, env.db, queryAt.Add(-time.Second), 1)
-		env.mod.Published()
-		env.waitIdle(t)
+		number := seedWakeNotice(t, env.db, queryAt.Add(-time.Second), 1)
+		env.trigger(t)
+		env.waitScanned(t, number)
 		if got := env.peer.SendAttempts(); len(got) != 0 {
 			t.Fatalf("send attempts with all notifications before queried_at = %+v, want none", got)
 		}
@@ -676,7 +688,7 @@ func TestWakePrecheck(t *testing.T) {
 			}
 			env.sess.setAddress(1, "changed@b")
 		})
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 1)
 		if hookErr != nil {
 			t.Fatalf("Send ran inside a database transaction: %v", hookErr)
@@ -699,7 +711,7 @@ func TestWakeSendOutcome(t *testing.T) {
 		env := newWakeSendEnvWithAddresses(t, map[session.SessionID]string{1: address})
 		now := env.clk.Now()
 		first := seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		env.waitSent(t, 1)
 
 		state := env.mod.wakeState()
@@ -719,7 +731,7 @@ func TestWakeSendOutcome(t *testing.T) {
 			t.Fatalf("confirmation reset fifteen-second anchor to %v, want %v", at, now)
 		}
 		next := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		waitWakeFor(t, "pending after confirmation within window", func() bool {
 			pending, ok := wakePendingFor(t, env, 1)
 			return ok && pending.Number == next && pending.Deadline.Equal(now.Add(15*time.Second))
@@ -748,7 +760,7 @@ func TestWakeSendOutcome(t *testing.T) {
 			})
 			env.peer.FailSend(address, tc.err)
 			number := seedWakeNotice(t, env.db, now, 1)
-			env.mod.Published()
+			env.trigger(t)
 			attempts := env.waitAttempts(t, 1)
 			if len(attempts) != 1 || attempts[0].Err == nil {
 				t.Fatalf("attempts = %+v, want one failed attempt", attempts)
@@ -798,7 +810,7 @@ func TestWakeSendOutcome(t *testing.T) {
 			})
 			env.peer.FailSend(address, tc.err)
 			number := seedWakeNotice(t, env.db, now, 1)
-			env.mod.Published()
+			env.trigger(t)
 			attempts := env.waitAttempts(t, 1)
 			if len(attempts) != 1 || attempts[0].Err == nil {
 				t.Fatalf("attempts = %+v, want one failed attempt", attempts)
@@ -838,7 +850,7 @@ func TestWakeSendOutcome(t *testing.T) {
 		})
 		env.peer.FailSend(address, peers.ErrInboxUnwritable)
 		seedWakeNotice(t, env.db, now, 1)
-		env.mod.Published()
+		env.trigger(t)
 		env.waitAttempts(t, 1)
 		if got := env.peer.SendCalls(); got != 1 {
 			t.Fatalf("send calls after failed send = %d, want 1", got)
@@ -848,7 +860,7 @@ func TestWakeSendOutcome(t *testing.T) {
 		env.waitIdle(t)
 
 		second := seedWakeNotice(t, env.db, env.clk.Now(), 1)
-		env.mod.Published()
+		env.trigger(t)
 		sent := env.waitSent(t, 1)
 		if len(sent) != 1 || sent[0].Text != wakeMessage(second) {
 			t.Fatalf("sent after later notification = %+v, want %q", sent, wakeMessage(second))

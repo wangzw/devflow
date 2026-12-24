@@ -17,7 +17,6 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
-	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -33,19 +32,22 @@ type wakeAddressEnv struct {
 func newWakeAddressEnv(t *testing.T) *wakeAddressEnv {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	db := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	db := assembly.DB
 	peer := newFakePeers(clk)
 	peer.SetRegistered(true)
 	sess := &fakeSession{}
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	m := &module{
-		clock:     clk,
-		retention: time.Hour,
-		db:        db,
-		session:   sess,
-		peers:     peer,
-		logger:    logger,
+		clock:            clk,
+		retention:        time.Hour,
+		db:               db,
+		session:          sess,
+		changelogLog:     assembly.Log,
+		changelogStarter: assembly.Starter,
+		peers:            peer,
+		logger:           logger,
 	}
 	return &wakeAddressEnv{
 		clk:  clk,

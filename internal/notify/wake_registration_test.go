@@ -13,7 +13,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/session"
-	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -34,7 +33,8 @@ type wakeRegistrationEnv struct {
 func newWakeRegistrationEnv(t *testing.T, logger *slog.Logger) *wakeRegistrationEnv {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
-	db := dbtest.Open(t, Module(Options{Clock: clk, Retention: time.Hour}))
+	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	db := assembly.DB
 	peer := newFakePeers(clk)
 	sess := &fakeSession{}
 	logs := &bytes.Buffer{}
@@ -42,14 +42,16 @@ func newWakeRegistrationEnv(t *testing.T, logger *slog.Logger) *wakeRegistration
 		logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	m := &module{
-		clock:     clk,
-		retention: time.Hour,
-		db:        db,
-		external:  &fakeExternal{},
-		session:   sess,
-		ledger:    &fakeLedger{},
-		peers:     peer,
-		logger:    logger,
+		clock:            clk,
+		retention:        time.Hour,
+		db:               db,
+		external:         &fakeExternal{},
+		session:          sess,
+		ledger:           &fakeLedger{},
+		changelogLog:     assembly.Log,
+		changelogStarter: assembly.Starter,
+		peers:            peer,
+		logger:           logger,
 	}
 	m.wake = newWakeExecutor(m)
 	m.background = []background{m.wake}
@@ -94,6 +96,11 @@ func (e *wakeRegistrationEnv) orderSnapshot() []string {
 func (e *wakeRegistrationEnv) waitIdle(t *testing.T, what string) {
 	t.Helper()
 	waitWakeFor(t, what, e.mod.Idle)
+}
+
+func (e *wakeRegistrationEnv) trigger(t testing.TB) {
+	t.Helper()
+	triggerWakeChange(t, e.mod, e.db)
 }
 
 func setWakeRead(t *testing.T, db *gorm.DB, sid session.SessionID, at *time.Time) {
@@ -275,7 +282,7 @@ func TestWakeRegistrationListingGateBackfillCoverage(t *testing.T) {
 	if second <= first {
 		t.Fatalf("second notification %d is not newer than first %d", second, first)
 	}
-	env.mod.Published()
+	env.trigger(t)
 	select {
 	case signals := <-env.signals:
 		t.Fatalf("signals %v delivered before listing completed", signals)
@@ -558,7 +565,7 @@ func TestWakeRegistrationBackfillRetryOnReadError(t *testing.T) {
 	}
 
 	restore()
-	env.mod.Published()
+	env.trigger(t)
 	env.waitIdle(t, "backfill retry")
 	requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{1: number})
 	requireNoWakeSignals(t, env.signals)

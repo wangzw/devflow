@@ -73,8 +73,6 @@ type Service interface {
 	// Text longer than 8 KiB is truncated at whole-line boundaries; an overlong
 	// first line is cut at a character boundary.
 	Publish(tx *gorm.DB, n Notice) (int64, error)
-	// Published notifies the module that a caller committed new notifications.
-	Published()
 	// SetAnomalyStates installs the anomaly states used to project closed anomalies.
 	SetAnomalyStates(a AnomalyStates)
 	// ReadStates returns the read state of every session in the caller's transaction.
