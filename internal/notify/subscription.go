@@ -20,15 +20,17 @@ import (
 
 // openSubscription is one opened event subscription. Its fields stay fixed
 // after registration, except closed which is set under the session state lock
-// before the subscription leaves the table, and written which is maintained
-// under the same lock.
+// before the subscription leaves the table, written and displacedClosed which
+// are maintained under the same lock, and closeDone which Close closes once.
 type openSubscription struct {
-	id        session.SessionID
-	key       string
-	displaced <-chan struct{}
-	release   func()
-	closed    atomic.Bool
-	written   map[int64]writtenEntry
+	id              session.SessionID
+	key             string
+	displaced       <-chan struct{}
+	release         func()
+	closed          atomic.Bool
+	displacedClosed bool
+	closeDone       chan struct{}
+	written         map[int64]writtenEntry
 }
 
 // sessionSubscriptionState holds the subscriptions of one session. Its mutex
@@ -82,9 +84,10 @@ func (m *module) addSubscription(st *sessionSubscriptionState, sub *openSubscrip
 	m.onSubscriptionOpenedLocked(st, sub)
 }
 
-// removeSubscription marks sub closed and removes it from the table. It
-// reports whether the entry was still present, so a repeated Close does not
-// release the takeover channel twice.
+// removeSubscription marks sub closed, removes it from the table, discards its
+// written records and signals its displaced watcher to exit. It reports
+// whether the entry was still present, so a repeated Close does not release
+// the takeover channel twice.
 func (m *module) removeSubscription(st *sessionSubscriptionState, sub *openSubscription) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -93,6 +96,10 @@ func (m *module) removeSubscription(st *sessionSubscriptionState, sub *openSubsc
 		return false
 	}
 	delete(st.subs, sub)
+	sub.written = nil
+	if sub.closeDone != nil {
+		close(sub.closeDone)
+	}
 	m.onSubscriptionClosedLocked(st, sub)
 	return true
 }
@@ -113,8 +120,13 @@ func (m *module) onWrittenRecordedLocked(st *sessionSubscriptionState, sub *open
 }
 
 // onKeyChannelClosedLocked runs under the session state lock when sub's
-// takeover channel closes. U15 extends it for wake bookkeeping.
+// takeover channel closes. It records the structural state change on sub; the
+// closed channel already excludes sub from counting and the written union. U15
+// extends it for wake bookkeeping.
 func (m *module) onKeyChannelClosedLocked(st *sessionSubscriptionState, sub *openSubscription) {
+	if sub != nil {
+		sub.displacedClosed = true
+	}
 }
 
 // countOpenSubscriptions returns the number of subscriptions of id that are
@@ -128,7 +140,7 @@ func (m *module) countOpenSubscriptions(id session.SessionID) int {
 	defer st.mu.Unlock()
 	n := 0
 	for sub := range st.subs {
-		if sub.closed.Load() || channelClosed(sub.displaced) {
+		if sub.closed.Load() || sub.displacedClosed || channelClosed(sub.displaced) {
 			continue
 		}
 		n++
@@ -176,17 +188,20 @@ func (m *module) openEventSubscription(ctx context.Context, _ events.Caller, _ j
 		key:       caller.Key,
 		displaced: displaced,
 		release:   release,
+		closeDone: make(chan struct{}),
 	}
 	st := m.sessionSubscriptionState(sub.id)
 	m.addSubscription(st, sub)
+	m.watchSubscriptionDisplaced(st, sub)
 
 	closeFn := func() {
 		if m.removeSubscription(st, sub) {
 			releaseChannel()
 		}
 	}
+	recheck := recheckSubscriptionChannel(sub.displaced)
 	match := func(ctx context.Context, e changelog.Entry) (eventsource.Item, bool, error) {
 		return m.matchEntry(ctx, sub.id, sub.key, sub.displaced, sub.closed.Load, e)
 	}
-	return eventsource.Subscription{Match: match, Close: closeFn}, nil
+	return eventsource.Subscription{Match: match, Recheck: recheck, Close: closeFn}, nil
 }
