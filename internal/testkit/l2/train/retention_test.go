@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	trainapi "github.com/wangzw/devflow/internal/train"
@@ -38,6 +38,10 @@ func l2RetCount(t *testing.T, h *testkit.Harness, query string, args ...any) int
 	return count
 }
 
+// l2RetEventsAfter reads the internal train_events sequence through read-only
+// SQL. It verifies the retention storage contract and event sequence; it is
+// not a session wait or a public event read path. Notification waits use
+// notify.events and public event content is read through observe.changes.
 func l2RetEventsAfter(t *testing.T, h *testkit.Harness, afterID int64) []l2RetEventRow {
 	t.Helper()
 	var rows []l2RetEventRow
@@ -62,16 +66,27 @@ func l2RetRequireTypes(t *testing.T, rows []l2RetEventRow, want ...string) {
 	}
 }
 
-func l2RetAssertCursorExpired(t *testing.T, problem map[string]any, wantOldest, wantLatest int64) {
+func l2RetAssertCursorExpired(t *testing.T, h *testkit.Harness, target string, cursor int64) {
 	t.Helper()
-	if errType, _ := problem["type"].(string); errType != "urn:devflow:cursor-expired" {
-		t.Fatalf("problem type = %q, want urn:devflow:cursor-expired: %#v", errType, problem)
+	response := l2TrainObserveChangesRaw(t, h, l2TrainProject, target, cursor)
+	response.RequireAppError(t, http.StatusGone, apperr.CursorExpired)
+}
+
+func l2RetObserveChangesPage(t *testing.T, h *testkit.Harness, target string, cursor int64) l2TrainObserveChangePage {
+	t.Helper()
+	return l2TrainObserveChangesPage(t, h, l2TrainProject, target, cursor)
+}
+
+func l2RetRequireEventPage(t *testing.T, page l2TrainObserveChangePage, wantCursor, wantNext int64, want []l2RetEventRow) {
+	t.Helper()
+	if len(page.Events) != len(want) || page.Cursor != wantCursor || page.NextCursor != wantNext || page.HasMore {
+		t.Fatalf("observe.changes page at %d = len %d cursor %d next %d has_more %t, want %d/%d/%d/false",
+			wantCursor, len(page.Events), page.Cursor, page.NextCursor, page.HasMore, len(want), wantCursor, wantNext)
 	}
-	if got := l2TrainRequireIntField(t, problem, "oldest_supported_cursor"); got != wantOldest {
-		t.Fatalf("oldest_supported_cursor = %d, want %d", got, wantOldest)
-	}
-	if got := l2TrainRequireIntField(t, problem, "latest_cursor"); got != wantLatest {
-		t.Fatalf("latest_cursor = %d, want %d", got, wantLatest)
+	for i, change := range page.Events {
+		if change.Cursor != want[i].ID || change.Type != want[i].Type {
+			t.Fatalf("observe.changes event %d = %d/%s, want %d/%s", i, change.Cursor, change.Type, want[i].ID, want[i].Type)
+		}
 	}
 }
 
@@ -119,10 +134,50 @@ func l2RetResume(t *testing.T, h *testkit.Harness, target string) {
 	})
 }
 
+// l2RetCreateCheckingSegment creates a segment without registering an observer
+// session. Retention checks public segment state, observe.changes event
+// content and internal rows; it does not wait for train notifications.
+func l2RetCreateCheckingSegment(t *testing.T, h *testkit.Harness, target, branch, base, tag string) (int64, string, int) {
+	t.Helper()
+	head := l2TrainCreateBranch(t, h, branch, base, map[string]string{"src/" + tag + ".txt": tag + "\n"})
+	status, document, body := l2TrainDoJSON(t, h, http.MethodPost, "/api/v1/trains/submit", map[string]any{
+		"target":       target,
+		"branch":       branch,
+		"head":         head,
+		"base":         base,
+		"tag":          tag,
+		"requested_by": "session-a",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("POST train.submit(%s) status = %d, body=%s", branch, status, body)
+	}
+	id := l2TrainRequireIntField(t, document, "segment_id")
+	l2TrainSync(t, h, target)
+	l2TrainWaitCheckingWithPR(t, h, target, id)
+	view := l2TrainGetStatus(t, h, target)
+	segment := l2TrainFindSegment(t, view, id)
+	if segment.State != "checking" || segment.CheckPR == nil {
+		t.Fatalf("segment %d = state %q check_pr %v, want checking with check_pr", id, segment.State, segment.CheckPR)
+	}
+	return id, head, *segment.CheckPR
+}
+
+func l2RetFailSegment(t *testing.T, h *testkit.Harness, target string, id int64, head string, pr int, runID, checkID, jobID, suiteID int64, logText string) {
+	t.Helper()
+	l2TrainScriptFailedRun(t, h, head, pr, runID, checkID, jobID, suiteID, logText)
+	l2TrainSync(t, h, target)
+	l2TrainWaitSegmentState(t, h, id, "failed")
+}
+
 // TestRetention checks retention cleanup deletions, retained active records,
-// train.events cursor expiry, train.report contents and event id growth. The
-// observe.changes cursor-expired/page assertions and observe.report assertions
-// are owned by the observe contract suite in unit 3.10.
+// internal event sequence and cursor bookkeeping, observe.changes cursor
+// expiry and event content, train.segment state, train.report contents and
+// event id growth. Read-only SQL against train_events, train_runs,
+// train_check_runs, train_failures, train_actions and train_targets verifies
+// the internal retention storage contract; it is not a session wait. Public
+// state comes from train.segment and train.status and event content is read
+// through observe.changes. The full observe.changes and observe.report
+// contracts are owned by the observe suite in unit 3.10.
 func TestRetention(t *testing.T) {
 	const retention = 45 * 24 * time.Hour
 	h := l2TrainStart(t, func(env *l2TrainEnv) {
@@ -143,8 +198,8 @@ func TestRetention(t *testing.T) {
 		t.Fatalf("seeded events = %d, want more than 1000 to exercise cleanup batching", count)
 	}
 
-	idL, headL, prL := l2TrainCreateCheckingSegment(t, h, "main", "train/main/ret-old-landed", base, "old-landed", nil)
-	l2TrainFailSegment(t, h, "main", idL, headL, prL, 2101, 2102, 2103, 2104, "--- FAIL: TestOldLanded\n")
+	idL, headL, prL := l2RetCreateCheckingSegment(t, h, "main", "train/main/ret-old-landed", base, "old-landed")
+	l2RetFailSegment(t, h, "main", idL, headL, prL, 2101, 2102, 2103, 2104, "--- FAIL: TestOldLanded\n")
 	l2TrainPostOK(t, h, http.MethodPost, fmt.Sprintf("/api/v1/trains/segments/%d/accept", idL), map[string]any{
 		"reason": "old accepted failure", "requested_by": "ops",
 	})
@@ -156,15 +211,15 @@ func TestRetention(t *testing.T) {
 		Times:    1,
 	})
 	l2TrainSync(t, h, "main")
-	if state := l2TrainDBState(t, h, idL); state != "landed" {
+	if state := l2TrainGetSegment(t, h, idL).State; state != "landed" {
 		t.Fatalf("old landed segment state = %q, want landed", state)
 	}
 	if count := l2RetCount(t, h, "SELECT COUNT(*) FROM train_actions WHERE kind = ? AND status = ? AND intent LIKE ?", "delete_branch", "failed", "%"+branchL+"%"); count != 1 {
 		t.Fatalf("old failed delete_branch actions = %d, want 1", count)
 	}
 
-	idV, headV, prV := l2TrainCreateCheckingSegment(t, h, "main", "train/main/ret-old-voided", headL, "old-voided", nil)
-	l2TrainFailSegment(t, h, "main", idV, headV, prV, 2111, 2112, 2113, 2114, "--- FAIL: TestOldVoided\n")
+	idV, headV, prV := l2RetCreateCheckingSegment(t, h, "main", "train/main/ret-old-voided", headL, "old-voided")
+	l2RetFailSegment(t, h, "main", idV, headV, prV, 2111, 2112, 2113, 2114, "--- FAIL: TestOldVoided\n")
 	cancelView := l2TrainPostOK(t, h, http.MethodPost, fmt.Sprintf("/api/v1/trains/segments/%d/cancel", idV), map[string]any{
 		"reason": "old cancel", "requested_by": "ops",
 	})
@@ -172,10 +227,12 @@ func TestRetention(t *testing.T) {
 		t.Fatalf("cancel next_base = %q, want %s", got, headL)
 	}
 	h.WaitTrainIdle()
-	if state := l2TrainDBState(t, h, idV); state != "voided" {
+	if state := l2TrainGetSegment(t, h, idV).State; state != "voided" {
 		t.Fatalf("old voided segment state = %q, want voided", state)
 	}
 
+	// Read-only SQL verifies internal retention row counts, event sequence and
+	// last_cursor bookkeeping, which are the internal storage contract.
 	oldEvents := l2RetCount(t, h, "SELECT COUNT(*) FROM train_events")
 	oldCursor := l2TrainDBInt(t, h, "SELECT COALESCE(MAX(id), 0) FROM train_events")
 	if oldEvents <= 1000 || oldCursor <= 1000 {
@@ -184,9 +241,7 @@ func TestRetention(t *testing.T) {
 	if got := l2TrainDBInt(t, h, "SELECT last_cursor FROM train_targets WHERE target = ?", "main"); got != oldCursor {
 		t.Fatalf("target last_cursor before cleanup = %d, want %d", got, oldCursor)
 	}
-	if cursor := l2TrainStatusCursor(t, h, "main"); cursor != oldCursor {
-		t.Fatalf("status cursor before cleanup = %d, want %d", cursor, oldCursor)
-	}
+	l2RetRequireEventPage(t, l2RetObserveChangesPage(t, h, "main", oldCursor), oldCursor, oldCursor, nil)
 	oldMaxActionID := l2TrainDBInt(t, h, "SELECT COALESCE(MAX(id), 0) FROM train_actions")
 	if oldMaxActionID == 0 {
 		t.Fatal("old actions were not recorded")
@@ -206,10 +261,10 @@ func TestRetention(t *testing.T) {
 
 	l2RetAdvanceCleanup(t, h, 20*24*time.Hour)
 	midLandedAt := h.Clock().Now().UTC()
-	idM, headM, prM := l2TrainCreateCheckingSegment(t, h, "main", "train/main/ret-mid", headL, "mid", nil)
+	idM, headM, prM := l2RetCreateCheckingSegment(t, h, "main", "train/main/ret-mid", headL, "mid")
 	l2TrainScriptPassedRun(t, h, headM, prM, 2121, 2122, 2123)
 	l2TrainSync(t, h, "main")
-	if state := l2TrainDBState(t, h, idM); state != "landed" {
+	if state := l2TrainGetSegment(t, h, idM).State; state != "landed" {
 		t.Fatalf("mid segment state = %q, want landed", state)
 	}
 	if count := l2RetCount(t, h, "SELECT COUNT(*) FROM train_runs WHERE segment_id = ?", idM); count != 1 {
@@ -255,7 +310,7 @@ func TestRetention(t *testing.T) {
 	if count := l2RetCount(t, h, "SELECT COUNT(*) FROM train_events WHERE id <= ?", oldCursor); count != 0 {
 		t.Fatalf("old events retained: %d", count)
 	}
-	if state := l2TrainDBState(t, h, idM); state != "landed" {
+	if state := l2TrainGetSegment(t, h, idM).State; state != "landed" {
 		t.Fatalf("mid segment state after cleanup = %q, want landed", state)
 	}
 	if count := l2RetCount(t, h, "SELECT COUNT(*) FROM train_runs WHERE segment_id = ?", idM); count != 1 {
@@ -278,31 +333,15 @@ func TestRetention(t *testing.T) {
 	if got := l2TrainDBInt(t, h, "SELECT last_cursor FROM train_targets WHERE target = ?", "main"); got != lastMid {
 		t.Fatalf("target last_cursor after cleanup = %d, want %d", got, lastMid)
 	}
+	if got := l2TrainDBInt(t, h, "SELECT cleaned_event_id FROM train_targets WHERE target = ?", "main"); got != oldestSupported {
+		t.Fatalf("target cleaned_event_id after cleanup = %d, want %d", got, oldestSupported)
+	}
 
-	for _, since := range []string{"0", strconv.FormatInt(oldCursor-1, 10)} {
-		status, _, problem := l2TrainGetEvents(t, h, "main", since)
-		if status != http.StatusGone {
-			t.Fatalf("train.events since=%s status = %d, want 410; problem=%v", since, status, problem)
-		}
-		l2RetAssertCursorExpired(t, problem, oldestSupported, lastMid)
+	for _, cursor := range []int64{0, oldCursor - 1} {
+		l2RetAssertCursorExpired(t, h, "main", cursor)
 	}
-	status, page, problem := l2TrainGetEvents(t, h, "main", strconv.FormatInt(oldestSupported, 10))
-	if status != http.StatusOK {
-		t.Fatalf("train.events at oldest supported cursor status = %d, problem=%v", status, problem)
-	}
-	if len(page.Events) != len(midEvents) || page.NextCursor != lastMid || page.HasMore {
-		t.Fatalf("events at oldest supported = len %d next %d has_more %t, want %d/%d/false",
-			len(page.Events), page.NextCursor, page.HasMore, len(midEvents), lastMid)
-	}
-	for i, event := range page.Events {
-		if event.ID != retainedEvents[i].ID || event.Type != retainedEvents[i].Type {
-			t.Fatalf("event %d = %d/%s, want %d/%s", i, event.ID, event.Type, retainedEvents[i].ID, retainedEvents[i].Type)
-		}
-	}
-	status, page, problem = l2TrainGetEvents(t, h, "main", strconv.FormatInt(lastMid, 10))
-	if status != http.StatusOK || len(page.Events) != 0 || page.NextCursor != lastMid || page.HasMore {
-		t.Fatalf("train.events at current cursor = status %d page %+v problem %v", status, page, problem)
-	}
+	l2RetRequireEventPage(t, l2RetObserveChangesPage(t, h, "main", oldestSupported), oldestSupported, lastMid, retainedEvents)
+	l2RetRequireEventPage(t, l2RetObserveChangesPage(t, h, "main", lastMid), lastMid, lastMid, nil)
 
 	report := l2RetTrainReport(t, h, "main", "")
 	if report.Target != "main" || len(report.Landed) != 1 {
@@ -328,8 +367,8 @@ func TestRetention(t *testing.T) {
 		t.Fatalf("report counters/has_more = retries %d urgent %d has_more %+v", report.Retries, report.UrgentInserts, report.HasMore)
 	}
 
-	idO, headO, prO := l2TrainCreateCheckingSegment(t, h, "main", "train/main/ret-open", headM, "open", nil)
-	l2TrainFailSegment(t, h, "main", idO, headO, prO, 2131, 2132, 2133, 2134, "--- FAIL: TestOpen\n")
+	idO, headO, prO := l2RetCreateCheckingSegment(t, h, "main", "train/main/ret-open", headM, "open")
+	l2RetFailSegment(t, h, "main", idO, headO, prO, 2131, 2132, 2133, 2134, "--- FAIL: TestOpen\n")
 	if count := l2RetCount(t, h, "SELECT COUNT(*) FROM train_runs WHERE segment_id = ?", idO); count != 1 {
 		t.Fatalf("open runs = %d, want 1", count)
 	}
@@ -407,7 +446,7 @@ func TestRetention(t *testing.T) {
 			t.Fatalf("open action %d after mid cleanup = %d, want 1", id, count)
 		}
 	}
-	if state := l2TrainDBState(t, h, idO); state != "checking" {
+	if state := l2TrainGetSegment(t, h, idO).State; state != "checking" {
 		t.Fatalf("open segment state = %q, want checking", state)
 	}
 	if count := l2RetCount(t, h, "SELECT COUNT(*) FROM train_runs WHERE segment_id = ?", idO); count != 1 {
@@ -427,6 +466,7 @@ func TestRetention(t *testing.T) {
 	if finalOpenEvents[0].ID != openMin {
 		t.Fatalf("open events ids changed: got %d, want %d", finalOpenEvents[0].ID, openMin)
 	}
+	l2RetRequireEventPage(t, l2RetObserveChangesPage(t, h, "main", lastMid), lastMid, lastOpen, finalOpenEvents)
 	if got := l2TrainDBInt(t, h, "SELECT last_cursor FROM train_targets WHERE target = ?", "main"); got != lastOpen {
 		t.Fatalf("target last_cursor after mid cleanup = %d, want %d", got, lastOpen)
 	}
@@ -436,7 +476,7 @@ func TestRetention(t *testing.T) {
 		t.Fatalf("events after full aging = %d, want 0", count)
 	}
 
-	if state := l2TrainDBState(t, h, idO); state != "checking" {
+	if state := l2TrainGetSegment(t, h, idO).State; state != "checking" {
 		t.Fatalf("open segment state after full aging = %q, want checking", state)
 	}
 	if count := l2RetCount(t, h, "SELECT COUNT(*) FROM train_runs WHERE segment_id = ?", idO); count != 1 {
@@ -460,15 +500,13 @@ func TestRetention(t *testing.T) {
 	if got := l2TrainDBInt(t, h, "SELECT last_cursor FROM train_targets WHERE target = ?", "main"); got != lastOpen {
 		t.Fatalf("target last_cursor after event cleanup = %d, want unchanged %d", got, lastOpen)
 	}
-	status, _, problem = l2TrainGetEvents(t, h, "main", "0")
-	if status != http.StatusGone {
-		t.Fatalf("train.events with no retained events status = %d, want 410; problem=%v", status, problem)
+	if got := l2TrainDBInt(t, h, "SELECT cleaned_event_id FROM train_targets WHERE target = ?", "main"); got != lastOpen {
+		t.Fatalf("target cleaned_event_id after event cleanup = %d, want %d", got, lastOpen)
 	}
-	l2RetAssertCursorExpired(t, problem, lastOpen, lastOpen)
-	status, page, problem = l2TrainGetEvents(t, h, "main", strconv.FormatInt(lastOpen, 10))
-	if status != http.StatusOK || len(page.Events) != 0 || page.NextCursor != lastOpen || page.HasMore {
-		t.Fatalf("train.events at latest with no retained events = status %d page %+v problem %v", status, page, problem)
+	for _, cursor := range []int64{0, lastOpen - 1} {
+		l2RetAssertCursorExpired(t, h, "main", cursor)
 	}
+	l2RetRequireEventPage(t, l2RetObserveChangesPage(t, h, "main", lastOpen), lastOpen, lastOpen, nil)
 
 	l2TrainPause(t, h, "main", "after cleanup")
 	l2RetResume(t, h, "main")
@@ -483,12 +521,8 @@ func TestRetention(t *testing.T) {
 	if got := l2TrainDBInt(t, h, "SELECT last_cursor FROM train_targets WHERE target = ?", "main"); got != newCursor || got <= lastOpen {
 		t.Fatalf("target last_cursor after new events = %d, want %d (> %d)", got, newCursor, lastOpen)
 	}
-	if got := l2TrainStatusCursor(t, h, "main"); got != newCursor {
-		t.Fatalf("status cursor after new events = %d, want %d", got, newCursor)
+	if got := l2TrainDBInt(t, h, "SELECT cleaned_event_id FROM train_targets WHERE target = ?", "main"); got != lastOpen {
+		t.Fatalf("target cleaned_event_id after new events = %d, want unchanged %d", got, lastOpen)
 	}
-	status, page, problem = l2TrainGetEvents(t, h, "main", strconv.FormatInt(lastOpen, 10))
-	if status != http.StatusOK || len(page.Events) != len(newEvents) || page.NextCursor != newCursor || page.HasMore {
-		t.Fatalf("train.events after new events = status %d len %d next %d has_more %t problem %v",
-			status, len(page.Events), page.NextCursor, page.HasMore, problem)
-	}
+	l2RetRequireEventPage(t, l2RetObserveChangesPage(t, h, "main", lastOpen), lastOpen, newCursor, newEvents)
 }

@@ -5,17 +5,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -317,12 +314,6 @@ type l2TrainStatusView struct {
 	ObservedAt time.Time                 `json:"observed_at"`
 }
 
-type l2TrainEventsResponse struct {
-	Events     []trainapi.Event `json:"events"`
-	NextCursor int64            `json:"next_cursor"`
-	HasMore    bool             `json:"has_more"`
-}
-
 func l2TrainEncodedTarget(target string) string {
 	return strings.ReplaceAll(target, "/", "~")
 }
@@ -338,22 +329,6 @@ func l2TrainSync(t *testing.T, h *testkit.Harness, target string) {
 		t.Fatalf("POST train.sync(%s) status = %d, body=%s", target, status, body)
 	}
 	h.WaitTrainIdle()
-}
-
-func l2TrainStatusCursor(t *testing.T, h *testkit.Harness, target string) int64 {
-	t.Helper()
-	manager := testkit.Resolve[trainapi.ManagerService](h)
-	ctx, cancel := context.WithTimeout(context.Background(), l2TrainHangTimeout)
-	defer cancel()
-	svc, err := manager.Resolve(ctx, l2TrainProject)
-	if err != nil {
-		t.Fatalf("resolving project %q for status cursor: %v", l2TrainProject, err)
-	}
-	_, cursor, err := svc.StatusWithCursor(ctx, trainapi.StatusRequest{Target: target})
-	if err != nil {
-		t.Fatalf("reading status cursor of target %q: %v", target, err)
-	}
-	return cursor
 }
 
 func l2TrainGetStatus(t *testing.T, h *testkit.Harness, target string) l2TrainStatusView {
@@ -502,26 +477,6 @@ func l2TrainFailSegment(t *testing.T, h *testkit.Harness, target string, id int6
 	l2TrainWaitNotification(t, h, observer, "segment-failed", l2TrainProject, target, &id)
 }
 
-func l2TrainReadDBState(h *testkit.Harness, id int64) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), l2TrainHangTimeout)
-	defer cancel()
-	var state string
-	err := h.DB().WithContext(ctx).Raw("SELECT state FROM train_segments WHERE id = ?", id).Row().Scan(&state)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return state, err
-}
-
-func l2TrainDBState(t *testing.T, h *testkit.Harness, id int64) string {
-	t.Helper()
-	state, err := l2TrainReadDBState(h, id)
-	if err != nil {
-		t.Fatalf("querying state of segment %d: %v", id, err)
-	}
-	return state
-}
-
 func l2TrainDBInt(t *testing.T, h *testkit.Harness, query string, args ...any) int64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), l2TrainHangTimeout)
@@ -559,24 +514,8 @@ func l2TrainReadCheckingWithPR(h *testkit.Harness, id int64) (string, sql.NullIn
 	return state, pr, err
 }
 
-func l2TrainWaitCheckingWithPR(t *testing.T, h *testkit.Harness, targetOrID any, ids ...int64) {
+func l2TrainWaitCheckingWithPR(t *testing.T, h *testkit.Harness, target string, id int64) {
 	t.Helper()
-	var target string
-	var id int64
-	switch typed := targetOrID.(type) {
-	case string:
-		if len(ids) != 1 {
-			t.Fatalf("l2TrainWaitCheckingWithPR target %q got %d ids, want 1", typed, len(ids))
-		}
-		target, id = typed, ids[0]
-	case int64:
-		if len(ids) != 0 {
-			t.Fatalf("l2TrainWaitCheckingWithPR segment %d got extra ids %v", typed, ids)
-		}
-		target, id = "main", typed
-	default:
-		t.Fatalf("l2TrainWaitCheckingWithPR got %T, want target string or segment id", targetOrID)
-	}
 	l2TrainWaitCheckingWithPRProject(t, h, l2TrainProject, target, id)
 }
 
@@ -614,46 +553,6 @@ func l2TrainPause(t *testing.T, h *testkit.Harness, target, reason string) {
 	l2TrainPostOK(t, h, http.MethodPost, l2TrainTargetPath(target, "/pause"), map[string]any{
 		"reason": reason, "requested_by": "ops",
 	})
-}
-
-func l2TrainGetEvents(t *testing.T, h *testkit.Harness, target, since string) (int, l2TrainEventsResponse, map[string]any) {
-	t.Helper()
-	manager := testkit.Resolve[trainapi.ManagerService](h)
-	ctx, cancel := context.WithTimeout(context.Background(), l2TrainHangTimeout)
-	defer cancel()
-	svc, err := manager.Resolve(ctx, l2TrainProject)
-	if err != nil {
-		t.Fatalf("resolving project %q for events: %v", l2TrainProject, err)
-	}
-	query := trainapi.EventsQuery{Target: target, Limit: 1000}
-	if since != "" {
-		parsed, parseErr := strconv.ParseInt(since, 10, 64)
-		if parseErr != nil {
-			t.Fatalf("reading events target %q since %s: %v", target, since, parseErr)
-		}
-		query.Since = &parsed
-	}
-	page, err := svc.ReadEvents(ctx, query)
-	if err == nil {
-		return http.StatusOK, l2TrainEventsResponse{
-			Events:     page.Events,
-			NextCursor: page.NextCursor,
-			HasMore:    page.HasMore,
-		}, nil
-	}
-	var perr *apperr.Error
-	if !errors.As(err, &perr) {
-		t.Fatalf("reading events target %q since %s: %v", target, since, err)
-	}
-	document := map[string]any{
-		"type":   apperr.ProblemType(perr.Code),
-		"status": apperr.Status(perr.Code),
-		"detail": perr.Detail,
-	}
-	for name, value := range perr.Extensions {
-		document[name] = value
-	}
-	return apperr.Status(perr.Code), l2TrainEventsResponse{}, document
 }
 
 // TestFailureTimeout checks failure timeout boundaries, voiding, next-base rollback, accept and pause behavior.

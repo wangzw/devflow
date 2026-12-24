@@ -638,50 +638,6 @@ func (f *trainL2Fixture) Status(project, target string) trainsvc.StatusResponse 
 	return trainL2DecodeJSON[trainsvc.StatusResponse](f.t, response.Body, "train.status")
 }
 
-func (f *trainL2Fixture) Events(project, target string, query url.Values) trainsvc.EventsPage {
-	f.t.Helper()
-	manager := testkit.Resolve[trainsvc.ManagerService](f.H)
-	ctx, cancel := context.WithTimeout(context.Background(), trainL2Timeout)
-	defer cancel()
-	svc, err := manager.Resolve(ctx, project)
-	if err != nil {
-		f.t.Fatalf("train l2: resolving project %q for events: %v", project, err)
-		return trainsvc.EventsPage{}
-	}
-	page, err := readL2Events(ctx, svc, target, query)
-	if err != nil {
-		f.t.Fatalf("train l2: reading events of project %q target %q: %v", project, target, err)
-		return trainsvc.EventsPage{}
-	}
-	return page
-}
-
-func readL2Events(ctx context.Context, svc *trainsvc.Service, target string, query url.Values) (trainsvc.EventsPage, error) {
-	q := trainsvc.EventsQuery{Target: target}
-	if value := query.Get("since"); value != "" {
-		since, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			return trainsvc.EventsPage{}, err
-		}
-		q.Since = &since
-	}
-	if value := query.Get("limit"); value != "" {
-		limit, err := strconv.Atoi(value)
-		if err != nil {
-			return trainsvc.EventsPage{}, err
-		}
-		q.Limit = limit
-	}
-	if value := query.Get("wait"); value != "" {
-		wait, err := strconv.Atoi(value)
-		if err != nil {
-			return trainsvc.EventsPage{}, err
-		}
-		q.Wait = time.Duration(wait) * time.Second
-	}
-	return svc.ReadEvents(ctx, q)
-}
-
 func (f *trainL2Fixture) Segment(project string, id int64) trainsvc.SegmentResponse {
 	f.t.Helper()
 	response := f.HTTPFor(project).Get(fmt.Sprintf("/api/v1/trains/segments/%d", id))
@@ -1303,7 +1259,7 @@ func TestHelperHTTPClientProjectScopeAndIsolation(t *testing.T) {
 	}
 
 	events := l2TrainObserveEvents(t, f.H, f.A.Name, f.A.Target)
-	if events == nil || len(events) == 0 {
+	if len(events) == 0 {
 		t.Errorf("train l2: observe.changes events = %+v, want non-empty events slice", events)
 	}
 }

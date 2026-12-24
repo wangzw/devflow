@@ -12,6 +12,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+	trainapi "github.com/wangzw/devflow/internal/train"
 )
 
 type l2UnknownSegment struct {
@@ -33,6 +34,9 @@ func l2UnknownCount(t *testing.T, h *testkit.Harness, query string, args ...any)
 	return l2RetCount(t, h, query, args...)
 }
 
+// l2UnknownPendingLandCount reads the internal train_actions table through
+// read-only SQL to verify pending land persistence; it is an internal storage
+// contract assertion, not a session wait.
 func l2UnknownPendingLandCount(t *testing.T, h *testkit.Harness, target string) int64 {
 	t.Helper()
 	return l2UnknownCount(t, h, "SELECT COUNT(*) FROM train_actions WHERE target = ? AND kind = ? AND status = ?", target, "land", "pending")
@@ -130,7 +134,7 @@ func l2UnknownTriggerAbort(t *testing.T, h *testkit.Harness, target string, seg 
 	if badGateways == 0 {
 		t.Errorf("502 GET head requests = %d, want at least 1", badGateways)
 	}
-	if state := l2TrainDBState(t, h, seg.ID); state != "passed" {
+	if state := l2TrainGetSegment(t, h, seg.ID).State; state != "passed" {
 		t.Fatalf("segment state after broken push = %q, want passed", state)
 	}
 	if pending := l2UnknownPendingLandCount(t, h, target); pending != 1 {
@@ -182,17 +186,39 @@ func l2UnknownAssertProblem(t *testing.T, res l2TrainHTTPResult, document map[st
 	}
 }
 
-func l2UnknownGetEvents(t *testing.T, h *testkit.Harness, target string) []l2RetEventRow {
+// l2UnknownEventsSince reads public event content through observe.changes from
+// the given cursor, following pages until the response is complete.
+func l2UnknownEventsSince(t *testing.T, h *testkit.Harness, target string, cursor int64) []trainapi.Event {
 	t.Helper()
-	status, events, problem := l2TrainGetEvents(t, h, target, "0")
-	if status != http.StatusOK {
-		t.Fatalf("train.events status = %d, problem=%v", status, problem)
+	events := make([]trainapi.Event, 0)
+	for {
+		page := l2TrainObserveChangesPage(t, h, l2TrainProject, target, cursor)
+		for _, change := range page.Events {
+			events = append(events, change.event(t))
+		}
+		if !page.HasMore {
+			return events
+		}
+		if page.NextCursor <= cursor && len(page.Events) == 0 {
+			t.Fatalf("train l2: observe.changes cursor %d did not advance for %s", cursor, target)
+		}
+		cursor = page.NextCursor
 	}
-	rows := make([]l2RetEventRow, 0, len(events.Events))
-	for _, event := range events.Events {
-		rows = append(rows, l2RetEventRow{ID: event.ID, Type: event.Type})
+}
+
+func l2UnknownRequireEventTypes(t *testing.T, events []trainapi.Event, want ...string) {
+	t.Helper()
+	if len(events) != len(want) {
+		t.Fatalf("observe.changes events = %+v, want types %v", events, want)
 	}
-	return rows
+	for i, event := range events {
+		if event.Type != want[i] {
+			t.Fatalf("observe.changes event %d type = %q, want %q; events=%+v", i, event.Type, want[i], events)
+		}
+		if i > 0 && event.ID <= events[i-1].ID {
+			t.Fatalf("observe.changes event ids not strictly increasing: %+v", events)
+		}
+	}
 }
 
 func l2UnknownCompareRequests(h *testkit.Harness) int {
@@ -209,6 +235,7 @@ func l2UnknownCompareRequests(h *testkit.Harness) int {
 // unknown, refuses cancel, and train.sync verifies it.
 func TestUnknownLandingEndToEnd(t *testing.T) {
 	h := l2TrainStart(t, nil)
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
 	base := l2TrainPrepareTarget(t, h, "main")
 	branch := "train/main/unknown-landing"
 	seg := l2UnknownSegment{Base: base, Branch: branch}
@@ -228,7 +255,7 @@ func TestUnknownLandingEndToEnd(t *testing.T) {
 		!strings.Contains(detail, "call train.pause") || !strings.Contains(detail, "about 45 seconds") {
 		t.Errorf("cancel detail = %q, want explanation with sync and 45 second pause instructions", detail)
 	}
-	if state := l2TrainDBState(t, h, seg.ID); state != "passed" {
+	if state := l2TrainGetSegment(t, h, seg.ID).State; state != "passed" {
 		t.Fatalf("segment state after refused cancel = %q, want passed", state)
 	}
 
@@ -244,7 +271,7 @@ func TestUnknownLandingEndToEnd(t *testing.T) {
 		!strings.Contains(detail, "cancel the segment") {
 		t.Errorf("urgent detail = %q, want explanation with 45 second pause and cancel instructions", detail)
 	}
-	if state := l2TrainDBState(t, h, seg.ID); state != "passed" {
+	if state := l2TrainGetSegment(t, h, seg.ID).State; state != "passed" {
 		t.Fatalf("segment state after refused urgent submit = %q, want passed", state)
 	}
 
@@ -260,6 +287,7 @@ func TestUnknownLandingEndToEnd(t *testing.T) {
 	if got := l2TrainRequireIntField(t, document, "landing_segment_id"); got != seg.ID {
 		t.Errorf("pause landing_segment_id = %d, want %d", got, seg.ID)
 	}
+	pausedNotice := l2TrainWaitNotification(t, h, observer, "target-paused", l2TrainProject, "main", nil)
 	status, document, body = l2TrainDoJSON(t, h, http.MethodPost, l2TrainTargetPath("main", "/resume"), map[string]any{
 		"reason": "verification", "requested_by": "tester",
 	})
@@ -269,29 +297,36 @@ func TestUnknownLandingEndToEnd(t *testing.T) {
 	if state, _ := document["state"].(string); state != "running" {
 		t.Errorf("resume state = %q, want running; body=%s", state, body)
 	}
+	resumedNotice := l2TrainWaitNotification(t, h, observer, "target-resumed", l2TrainProject, "main", nil)
 
 	h.Clock().Advance(20 * time.Second)
 	l2TrainSync(t, h, "main")
-	if state := l2TrainDBState(t, h, seg.ID); state != "landed" {
-		t.Fatalf("segment state after verification = %q, want landed", state)
-	}
-	eventStatus, events, problem := l2TrainGetEvents(t, h, "main", "0")
-	if eventStatus != http.StatusOK {
-		t.Fatalf("train.events status = %d, problem=%v", eventStatus, problem)
-	}
+	l2TrainWaitSegmentState(t, h, seg.ID, "landed")
+	events := l2TrainTargetEvents(t, h, "main")
 	landedEvents := 0
-	for _, event := range events.Events {
+	var pausedEventID, resumedEventID int64
+	for _, event := range events {
 		switch event.Type {
 		case "segment_landed":
 			if event.SegmentID == seg.ID {
 				landedEvents++
 			}
+		case "target_paused":
+			pausedEventID = event.ID
+		case "target_resumed":
+			resumedEventID = event.ID
 		case "segment_voided", "target_changed_externally":
 			t.Errorf("unexpected %s event: %+v", event.Type, event)
 		}
 	}
 	if landedEvents != 1 {
 		t.Errorf("segment_landed events for %d = %d, want 1", seg.ID, landedEvents)
+	}
+	if pausedEventID <= 0 || pausedNotice.Train == nil || pausedNotice.Train.EventID != pausedEventID {
+		t.Errorf("target_paused event id %d and target-paused notification = %+v, want matching event_id", pausedEventID, pausedNotice.Train)
+	}
+	if resumedEventID <= 0 || resumedNotice.Train == nil || resumedNotice.Train.EventID != resumedEventID {
+		t.Errorf("target_resumed event id %d and target-resumed notification = %+v, want matching event_id", resumedEventID, resumedNotice.Train)
 	}
 
 	res, document, body = l2TrainDoJSONResult(t, h, http.MethodPost, fmt.Sprintf("/api/v1/trains/segments/%d/cancel", seg.ID), map[string]any{
@@ -319,7 +354,7 @@ func TestUnknownLandingUrgentSubmitResponses(t *testing.T) {
 		if detail, _ := document["detail"].(string); !strings.Contains(detail, "the submission was not accepted") {
 			t.Errorf("urgent detail = %q, want refusal detail", detail)
 		}
-		if state := l2TrainDBState(t, h, seg.ID); state != "passed" {
+		if state := l2TrainGetSegment(t, h, seg.ID).State; state != "passed" {
 			t.Errorf("unknown landing segment = state %q, want passed", state)
 		}
 		view := l2TrainGetStatus(t, h, "main")
@@ -329,14 +364,12 @@ func TestUnknownLandingUrgentSubmitResponses(t *testing.T) {
 		if pending := l2UnknownPendingLandCount(t, h, "main"); pending != 1 {
 			t.Errorf("pending land actions = %d, want one", pending)
 		}
+		// Read-only SQL verifies the internal train_segments row count; no
+		// second segment row was persisted for the rejected urgent insert.
 		if total := l2UnknownCount(t, h, "SELECT COUNT(*) FROM train_segments"); total != 1 {
 			t.Errorf("segments = %d, want 1", total)
 		}
-		status, events, problem := l2TrainGetEvents(t, h, "main", "0")
-		if status != http.StatusOK {
-			t.Fatalf("train.events status = %d, problem=%v", status, problem)
-		}
-		for _, event := range events.Events {
+		for _, event := range l2TrainTargetEvents(t, h, "main") {
 			if event.Type == "segment_voided" {
 				t.Errorf("unexpected segment_voided event: %+v", event)
 			}
@@ -356,23 +389,19 @@ func TestUnknownLandingUrgentSubmitResponses(t *testing.T) {
 		if state, _ := document["state"].(string); state != "accepted" {
 			t.Fatalf("urgent submit state = %q, want accepted; body=%s", state, body)
 		}
-		state := l2TrainDBState(t, h, firstID)
+		state := l2TrainGetSegment(t, h, firstID).State
 		if state != "accepted" && state != "checking" {
 			t.Fatalf("urgent segment state = %q, want accepted or checking", state)
 		}
-		if state := l2TrainDBState(t, h, seg.ID); state != "passed" {
+		if state := l2TrainGetSegment(t, h, seg.ID).State; state != "passed" {
 			t.Errorf("unknown landing segment = state %q, want passed", state)
 		}
 		if pending := l2UnknownPendingLandCount(t, h, "main"); pending != 1 {
 			t.Errorf("pending land actions = %d, want one", pending)
 		}
 		countAccepted := func() int {
-			eventStatus, events, problem := l2TrainGetEvents(t, h, "main", "0")
-			if eventStatus != http.StatusOK {
-				t.Fatalf("train.events status = %d, problem=%v", eventStatus, problem)
-			}
 			count := 0
-			for _, event := range events.Events {
+			for _, event := range l2TrainTargetEvents(t, h, "main") {
 				if event.Type == "segment_voided" {
 					t.Errorf("unexpected segment_voided event: %+v", event)
 				}
@@ -405,6 +434,7 @@ func TestUnknownLandingUrgentSubmitResponses(t *testing.T) {
 // an unknown landing segment succeeds.
 func TestUnknownLandingCancelLaterSegmentSucceeds(t *testing.T) {
 	h := l2TrainStart(t, nil)
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
 	seg := l2UnknownCreateUnknownLanding(t, h, "main")
 	laterBranch := "train/main/unknown-later"
 	laterHead := l2TrainCreateBranch(t, h, laterBranch, seg.Head, map[string]string{"later/file.txt": "later\n"})
@@ -426,12 +456,26 @@ func TestUnknownLandingCancelLaterSegmentSucceeds(t *testing.T) {
 	if got := l2TrainStringField(t, document, "next_base"); got != seg.Head {
 		t.Errorf("next_base = %q, want unknown segment head %q", got, seg.Head)
 	}
-	if state := l2TrainDBState(t, h, seg.ID); state != "passed" {
+	voidedNotice := l2TrainWaitNotification(t, h, observer, "segment-voided", l2TrainProject, "main", &laterID)
+	l2TrainWaitSegmentState(t, h, laterID, "voided")
+	if state := l2TrainGetSegment(t, h, seg.ID).State; state != "passed" {
 		t.Errorf("unknown landing segment = state %q, want passed", state)
 	}
-	if state := l2TrainDBState(t, h, laterID); state != "voided" {
+	if state := l2TrainGetSegment(t, h, laterID).State; state != "voided" {
 		t.Errorf("later segment = state %q, want voided", state)
 	}
+	events := l2TrainTargetEvents(t, h, "main")
+	voidedEventID := int64(0)
+	for _, event := range events {
+		if event.Type == "segment_voided" && event.SegmentID == laterID {
+			voidedEventID = event.ID
+		}
+	}
+	if voidedEventID <= 0 || voidedNotice.Train == nil || voidedNotice.Train.EventID != voidedEventID {
+		t.Errorf("segment_voided event id %d and segment-voided notification = %+v, want matching event_id", voidedEventID, voidedNotice.Train)
+	}
+	// Read-only SQL verifies internal cancellation persistence columns and
+	// pending land intent retention; these are internal storage assertions.
 	if ended := l2UnknownCount(t, h, "SELECT COUNT(*) FROM train_segments WHERE id = ? AND ended IS NOT NULL", laterID); ended != 1 {
 		t.Errorf("later segment ended rows = %d, want 1", ended)
 	}
@@ -444,6 +488,7 @@ func TestUnknownLandingCancelLaterSegmentSucceeds(t *testing.T) {
 // landing segment until resolution.
 func TestUnknownLandingPauseReportsSegmentID(t *testing.T) {
 	h := l2TrainStart(t, nil)
+	observer := l2TrainObserverFor(t, h, l2TrainProject)
 	seg := l2UnknownCreateUnknownLanding(t, h, "main")
 	pausePayload := map[string]any{"reason": "maintenance", "requested_by": "ops"}
 
@@ -460,6 +505,7 @@ func TestUnknownLandingPauseReportsSegmentID(t *testing.T) {
 	if got := l2TrainRequireIntField(t, first, "landing_segment_id"); got != seg.ID {
 		t.Errorf("first pause landing_segment_id = %d, want %d", got, seg.ID)
 	}
+	pausedNotice := l2TrainWaitNotification(t, h, observer, "target-paused", l2TrainProject, "main", nil)
 	status, repeated, body := pause()
 	if status != http.StatusOK {
 		t.Fatalf("second pause status = %d, want 200; body=%s", status, body)
@@ -468,7 +514,7 @@ func TestUnknownLandingPauseReportsSegmentID(t *testing.T) {
 		t.Errorf("repeated pause landing_segment_id = %d, want %d", got, seg.ID)
 	}
 	pausedEvents := 0
-	for _, event := range l2UnknownGetEvents(t, h, "main") {
+	for _, event := range l2TrainTargetEvents(t, h, "main") {
 		if event.Type == "target_paused" {
 			pausedEvents++
 		}
@@ -479,9 +525,7 @@ func TestUnknownLandingPauseReportsSegmentID(t *testing.T) {
 
 	h.Clock().Advance(20 * time.Second)
 	l2TrainSync(t, h, "main")
-	if state := l2TrainDBState(t, h, seg.ID); state != "landed" {
-		t.Fatalf("segment after verification = state %q, want landed", state)
-	}
+	l2TrainWaitSegmentState(t, h, seg.ID, "landed")
 	status, resolved, body := pause()
 	if status != http.StatusOK {
 		t.Fatalf("pause after resolution status = %d, want 200; body=%s", status, body)
@@ -489,13 +533,15 @@ func TestUnknownLandingPauseReportsSegmentID(t *testing.T) {
 	if _, ok := resolved["landing_segment_id"]; ok {
 		t.Errorf("resolved pause response = %s, want landing_segment_id absent", body)
 	}
-	events := l2UnknownGetEvents(t, h, "main")
+	events := l2TrainTargetEvents(t, h, "main")
 	pausedIndex := -1
 	landedIndex := -1
+	pausedEventID := int64(0)
 	for i, event := range events {
 		switch event.Type {
 		case "target_paused":
 			pausedIndex = i
+			pausedEventID = event.ID
 		case "segment_landed":
 			landedIndex = i
 		case "segment_voided", "target_changed_externally":
@@ -505,8 +551,16 @@ func TestUnknownLandingPauseReportsSegmentID(t *testing.T) {
 	if pausedIndex < 0 || landedIndex < 0 || pausedIndex > landedIndex {
 		t.Errorf("events = %+v, want target_paused before segment_landed", events)
 	}
+	if pausedNotice.Train == nil || pausedNotice.Train.EventID != pausedEventID {
+		t.Errorf("target-paused notification train metadata = %+v, want event_id %d", pausedNotice.Train, pausedEventID)
+	}
+	// Read-only SQL verifies the internal event sequence has exactly one
+	// target_paused row after the repeated pause; it is not a session wait.
 	if pausedEvents := l2UnknownCount(t, h, "SELECT COUNT(*) FROM train_events WHERE type = ?", "target_paused"); pausedEvents != 1 {
 		t.Errorf("target_paused rows = %d, want 1", pausedEvents)
+	}
+	if notices := l2TrainNotificationsFor(observer, "target-paused", l2TrainProject, "main", nil); len(notices) != 1 {
+		t.Errorf("target-paused notifications after repeated pause = %+v, want 1", notices)
 	}
 }
 
@@ -515,6 +569,7 @@ func TestUnknownLandingPauseReportsSegmentID(t *testing.T) {
 func TestUnknownLandingLocalGitAncestry(t *testing.T) {
 	t.Run("local git ahead relation does not call compare", func(t *testing.T) {
 		h := l2TrainStart(t, nil)
+		observer := l2TrainObserverFor(t, h, l2TrainProject)
 		seg := l2UnknownCreateUnknownLanding(t, h, "main")
 		observedBranch := "train/main/local-ahead-observed"
 		observed := l2TrainCreateBranch(t, h, observedBranch, seg.Head, map[string]string{"local/ahead-observed.txt": "observed\n"})
@@ -524,18 +579,24 @@ func TestUnknownLandingLocalGitAncestry(t *testing.T) {
 		if err := repo.UpdateRemoteRef("main", observed); err != nil {
 			t.Fatalf("UpdateRemoteRef main to observed %s: %v", observed, err)
 		}
-		oldCursor := l2TrainDBInt(t, h, "SELECT COALESCE(MAX(id), 0) FROM train_events")
+		oldCursor := l2TrainObserveCursor(t, h, "main")
 		compareBefore := l2UnknownCompareRequests(h)
 		l2TrainSync(t, h, "main")
 
 		if calls := l2UnknownCompareRequests(h) - compareBefore; calls != 0 {
 			t.Errorf("CompareCommits calls = %d, want 0 when both commits are local", calls)
 		}
-		if state := l2TrainDBState(t, h, seg.ID); state != "landed" {
-			t.Errorf("segment = %q, want landed", state)
+		l2TrainWaitSegmentState(t, h, seg.ID, "landed")
+		events := l2UnknownEventsSince(t, h, "main", oldCursor)
+		l2UnknownRequireEventTypes(t, events, "segment_landed", "target_changed_externally")
+		changed := events[1]
+		if changed.Target != "main" || changed.PreviousHead != seg.Head || changed.NewHead != observed {
+			t.Errorf("target_changed_externally event = %+v, want main head %s -> %s", changed, seg.Head, observed)
 		}
-		events := l2RetEventsAfter(t, h, oldCursor)
-		l2RetRequireTypes(t, events, "segment_landed", "target_changed_externally")
+		changedNotice := l2TrainWaitNotification(t, h, observer, "target-changed-externally", l2TrainProject, "main", nil)
+		if changedNotice.Train == nil || changedNotice.Train.EventID != changed.ID {
+			t.Errorf("target-changed-externally notification train metadata = %+v, want event_id %d", changedNotice.Train, changed.ID)
+		}
 		view := l2TrainGetStatus(t, h, "main")
 		if view.TargetHead != observed || view.NextBase != observed || len(view.Segments) != 0 {
 			t.Errorf("status after local ahead = head %s next_base %s segments %+v, want head %s", view.TargetHead, view.NextBase, view.Segments, observed)
@@ -553,30 +614,31 @@ func TestUnknownLandingLocalGitAncestry(t *testing.T) {
 		segHead := l2TrainCreateBranch(t, h, segBranch, observed, map[string]string{"local/behind-seg.txt": "segment\n"})
 		id := l2TrainSubmitSegment(t, h, "main", segBranch, segHead, base, "local-behind")
 		l2TrainSync(t, h, "main")
-		l2TrainWaitCheckingWithPR(t, h, id)
+		l2TrainWaitCheckingWithPR(t, h, "main", id)
 		pr := l2UnknownPRForSegment(t, h, "main", id)
 		l2TrainScriptPassedRun(t, h, segHead, pr, 5201, 5202, 5203)
 		seg := l2UnknownSegment{ID: id, Base: base, Head: segHead, Branch: segBranch, PR: pr}
 		l2UnknownTriggerAbort(t, h, "main", seg)
 
 		repo.ResetTarget(observed)
-		oldCursor := l2TrainDBInt(t, h, "SELECT COALESCE(MAX(id), 0) FROM train_events")
+		oldCursor := l2TrainObserveCursor(t, h, "main")
 		compareBefore := l2UnknownCompareRequests(h)
 		l2TrainSync(t, h, "main")
 
 		if calls := l2UnknownCompareRequests(h) - compareBefore; calls != 0 {
 			t.Errorf("CompareCommits calls = %d, want 0", calls)
 		}
-		if state := l2TrainDBState(t, h, id); state != "passed" {
+		if state := l2TrainGetSegment(t, h, id).State; state != "passed" {
 			t.Errorf("segment = %q, want passed", state)
 		}
-		if events := l2RetEventsAfter(t, h, oldCursor); len(events) != 0 {
-			t.Errorf("events = %+v, want none", events)
+		if events := l2UnknownEventsSince(t, h, "main", oldCursor); len(events) != 0 {
+			t.Errorf("observe.changes events = %+v, want none", events)
 		}
 	})
 
 	t.Run("missing local commits fall back to compare", func(t *testing.T) {
 		h := l2TrainStart(t, nil)
+		observer := l2TrainObserverFor(t, h, l2TrainProject)
 		base := l2TrainPrepareTarget(t, h, "main")
 		repo := h.Repo(l2TrainProject)
 		other := repo.Clone("other")
@@ -594,6 +656,9 @@ func TestUnknownLandingLocalGitAncestry(t *testing.T) {
 		repo.Push(other, observedBranch)
 		repo.ResetTarget(observed)
 
+		// Seed the internal pending land state directly to exercise the missing
+		// local commits fallback; these writes construct the fixture and do not
+		// wait for or replace public event observation.
 		var repoKey string
 		if err := h.DB().Raw("SELECT repo FROM train_targets WHERE target = ? LIMIT 1", "main").Row().Scan(&repoKey); err != nil {
 			t.Fatalf("querying repo key: %v", err)
@@ -632,18 +697,29 @@ func TestUnknownLandingLocalGitAncestry(t *testing.T) {
 			t.Fatalf("updating target next_base: %v", err)
 		}
 
-		oldCursor := l2TrainDBInt(t, h, "SELECT COALESCE(MAX(id), 0) FROM train_events")
+		oldCursor := l2TrainObserveCursor(t, h, "main")
 		compareBefore := l2UnknownCompareRequests(h)
 		l2TrainSync(t, h, "main")
 
 		if calls := l2UnknownCompareRequests(h) - compareBefore; calls != 1 {
 			t.Errorf("CompareCommits calls = %d, want 1", calls)
 		}
-		if state := l2TrainDBState(t, h, id); state != "voided" {
-			t.Errorf("segment = %q, want voided", state)
+		l2TrainWaitSegmentState(t, h, id, "voided")
+		events := l2UnknownEventsSince(t, h, "main", oldCursor)
+		l2UnknownRequireEventTypes(t, events, "segment_voided", "target_changed_externally")
+		if events[0].SegmentID != id || events[0].Reason != "target_changed" {
+			t.Errorf("segment_voided event = %+v, want segment %d reason target_changed", events[0], id)
 		}
-		events := l2RetEventsAfter(t, h, oldCursor)
-		l2RetRequireTypes(t, events, "segment_voided", "target_changed_externally")
+		changed := events[1]
+		if changed.Target != "main" || changed.NewHead != observed || len(changed.VoidedSegments) != 1 || changed.VoidedSegments[0] != id {
+			t.Errorf("target_changed_externally event = %+v, want main new head %s voiding segment %d", changed, observed, id)
+		}
+		changedNotice := l2TrainWaitNotification(t, h, observer, "target-changed-externally", l2TrainProject, "main", nil)
+		if changedNotice.Train == nil || changedNotice.Train.EventID != changed.ID {
+			t.Errorf("target-changed-externally notification train metadata = %+v, want event_id %d", changedNotice.Train, changed.ID)
+		}
+		// Read-only SQL verifies the internal failed land action row; it is a
+		// persistence assertion rather than a session wait.
 		if failed := l2UnknownCount(t, h, "SELECT COUNT(*) FROM train_actions WHERE kind = ? AND status = ? AND result LIKE ?", "land", "failed", "%unconfirmed%"); failed != 1 {
 			t.Errorf("unconfirmed failed land actions = %d, want 1", failed)
 		}

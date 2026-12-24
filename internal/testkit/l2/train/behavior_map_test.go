@@ -24,7 +24,8 @@
 // task-3-gap-checklist.md. The main groups are:
 //
 //   - timeout, performance and availability: TestFailureTimeout,
-//     TestEventsTimeout, TestPerformance* and TestStatusAvailability*;
+//     TestObserveChangesWaitValidation, TestPerformance* and
+//     TestStatusAvailability*;
 //   - retention, unknown landing and run-after-decision/void:
 //     TestRetention, TestUnknownLanding*, TestRunEndingAfterDecision and
 //     TestRunAppearingAfterVoid;
@@ -95,10 +96,10 @@ var behaviorMap = []behaviorEntry{
 	{
 		ID:        "L2-events-timeout",
 		WI:        1,
-		Tests:     []string{"TestEventsTimeout"},
+		Tests:     []string{"TestObserveChangesWaitValidation"},
 		PRD:       []string{"REQ-observability-003", "REQ-observability-004"},
-		Reference: "reference l2 performance_timeout_test.go TestEventsTimeout",
-		Notes:     `observe.changes zero and invalid wait checks; observe.changes field=="wait" long-poll pass-through is deferred to the observe suite in unit 3.10`,
+		Reference: "reference l2 performance_timeout_test.go TestObserveChangesWaitValidation",
+		Notes:     `observe.changes zero and invalid wait checks using the public observe cursor; observe.changes field=="wait" long-poll pass-through is deferred to the observe suite in unit 3.10`,
 	},
 	{
 		ID:        "L2-performance-submit-starts-check",
@@ -148,7 +149,7 @@ var behaviorMap = []behaviorEntry{
 		Tests:     []string{"TestRetention"},
 		PRD:       []string{"REQ-observability-003", "REQ-observability-005", "REQ-observability-009", "REQ-landing-009"},
 		Reference: "reference l2 retention_test.go",
-		Notes:     "retention cleanup deletes ended history and events, keeps active records, expires internal event read cursors, reports contents and advances event ids; observe.changes cursor-expired/page and observe.report assertions are owned by the observe suite in unit 3.10",
+		Notes:     "retention cleanup deletes ended history and events, keeps active records, verifies retained event sequence and cursor bookkeeping through read-only internal storage checks, reads public segment state through train.segment, verifies cursor expiry and retained event content through observe.changes, reports contents and advances event ids; the full observe.changes and observe.report contracts are owned by the observe suite in unit 3.10",
 	},
 	{
 		ID:        "L2-run-ending-after-decision",
@@ -389,7 +390,7 @@ var t3Absorptions = []t3Absorption{
 
 var expectedL2Tests = []string{
 	"TestFailureTimeout",
-	"TestEventsTimeout",
+	"TestObserveChangesWaitValidation",
 	"TestPerformanceSubmitStartsCheck",
 	"TestPerformancePollInterval",
 	"TestPerformanceMultiTargetConcurrency",
