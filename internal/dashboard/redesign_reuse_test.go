@@ -138,7 +138,7 @@ func TestSharedReuse(t *testing.T) {
 	})
 
 	t.Run("legacy pages do not reference shared styles", func(t *testing.T) {
-		for _, name := range []string{"index.html", "style.css", "app.js", "replay/index.html", "replay/style.css", "replay/app.js"} {
+		for _, name := range []string{"index.html", "style.css", "app.js"} {
 			content := readSharedWebFile(t, name)
 			for _, forbidden := range []string{"shared/tokens.css", "shared/base.css", "shared/time.js"} {
 				if strings.Contains(content, forbidden) {

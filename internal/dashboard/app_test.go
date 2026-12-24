@@ -1875,36 +1875,6 @@ func TestAppProjectReplayLinks(t *testing.T) {
 	})
 }
 
-// TestReplayShellBackLink checks that the replay page keeps the selected
-// project in the back link and links to the dashboard root without one.
-func TestReplayShellBackLink(t *testing.T) {
-	t.Parallel()
-	api := newScriptedAPI()
-	base := servePage(t, api)
-
-	t.Run("with project", func(t *testing.T) {
-		ctx, _ := openAppPageAt(t, base, "/replay/?project=example%2Fapp")
-		waitAppCondition(t, ctx, `(() => {
-			const link = document.getElementById("back-link");
-			return document.readyState === "complete" && Boolean(link && link.getAttribute("href") === "/?project=example%2Fapp");
-		})()`)
-		if got := evalValue[string](t, ctx, `document.getElementById("back-link").textContent`); got != "Back to dashboard" {
-			t.Errorf("back link text = %q, want Back to dashboard", got)
-		}
-		if got := evalValue[string](t, ctx, `document.getElementById("back-link").getAttribute("aria-current") || ""`); got != "" {
-			t.Errorf("back link aria-current = %q, want empty", got)
-		}
-	})
-
-	t.Run("without project", func(t *testing.T) {
-		ctx, _ := openAppPageAt(t, base, "/replay/")
-		waitAppCondition(t, ctx, `document.readyState === "complete" && Boolean(document.getElementById("back-link"))`)
-		if got := evalValue[string](t, ctx, `document.getElementById("back-link").getAttribute("href")`); got != "/" {
-			t.Errorf("back link href = %q, want /", got)
-		}
-	})
-}
-
 // TestAppPageUnderCSP opens the full walkthrough page through PageHeaders
 // without allowing CSP violations, so the browser fixture fails the test if
 // the page triggers any.
@@ -2079,7 +2049,7 @@ func serveRecordedPage(t *testing.T, api http.Handler) (string, *methodLog) {
 
 func waitAppClickNavigation(t *testing.T, ctx context.Context) {
 	t.Helper()
-	const ready = `(() => window.__appClickToken === undefined && document.readyState === "complete" && (document.getElementById("status")?.dataset.state === "ok" || Boolean(document.getElementById("back-link"))))()`
+	const ready = `(() => window.__appClickToken === undefined && document.readyState === "complete" && (document.getElementById("status")?.dataset.state === "ok" || document.body.classList.contains("rp")))()`
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {

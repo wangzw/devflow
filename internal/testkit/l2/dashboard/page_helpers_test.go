@@ -385,7 +385,10 @@ func pageWaitAfterClick(t *testing.T, ctx context.Context, timeout time.Duration
 		if (document.readyState !== "complete") return false;
 		const path = window.location.pathname;
 		if (path === "/replay" || path === "/replay/") {
-			return Boolean(document.getElementById("replay-selection") && document.getElementById("back-link"));
+			const replayStatus = document.getElementById("status");
+			return Boolean(document.getElementById("range-from") &&
+				document.querySelector('#views a[data-view="replay"][aria-current="page"]') &&
+				replayStatus && replayStatus.dataset.state !== "loading");
 		}
 		const status = document.getElementById("status");
 		return Boolean(status && status.dataset.state === %s);

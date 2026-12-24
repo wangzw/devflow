@@ -49,7 +49,7 @@ func TestRedesignI18n(t *testing.T) {
 		if regexp.MustCompile(`(?m)^\s*import\b`).MatchString(catalogSource) {
 			t.Error("shared/locale-zh.js should not import other modules")
 		}
-		for _, name := range []string{"index.html", "style.css", "app.js", "replay/index.html", "replay/style.css", "replay/app.js"} {
+		for _, name := range []string{"index.html", "style.css", "app.js"} {
 			content := readSharedWebFile(t, name)
 			for _, forbidden := range []string{"shared/i18n.js", "shared/locale-zh.js"} {
 				if strings.Contains(content, forbidden) {
@@ -220,7 +220,7 @@ func TestRedesignI18n(t *testing.T) {
 
 		wantExports := []string{
 			"applyDocumentLanguage", "detectLocale", "locale", "missingKeys",
-			"onLocale", "setLocale", "t", "tn",
+			"onLocale", "setLocale", "t", "tc", "tn",
 		}
 		if !slices.Equal(got.Exports, wantExports) {
 			t.Errorf("shared/i18n.js exports = %v, want %v", got.Exports, wantExports)
@@ -530,6 +530,29 @@ func TestRedesignI18n(t *testing.T) {
 		}
 		if failure.StoredAfterRestore != nil {
 			t.Errorf("locale storage after failed write = %q, want empty", *failure.StoredAfterRestore)
+		}
+	})
+
+	t.Run("context keys", func(t *testing.T) {
+		ctx := openHomepageShellPageInTimezone(t, "UTC")
+		got := homepageEval[map[string]any](t, ctx, `(async () => {
+			const mod = await import("/shared/i18n.js?case=context");
+			mod.setLocale("en");
+			const en = [mod.tc("playback", "Next"), mod.tc("playback", "Previous"), mod.tc("playback", "Step {n}", { n: 2 })];
+			mod.setLocale("zh");
+			const zh = [mod.tc("playback", "Next"), mod.tc("playback", "Previous"), mod.t("Next"), mod.tc("nowhere", "Next"), mod.tc("nowhere", "Step {n}", { n: 2 })];
+			const missing = Array.from(mod.missingKeys()).sort();
+			mod.setLocale("en");
+			localStorage.removeItem("devflow.dashboard.locale");
+			return { en, zh, missing };
+		})()`)
+		want := map[string]any{
+			"en":      []any{"Next", "Previous", "Step 2"},
+			"zh":      []any{"下一件", "上一件", "下一步", "Next", "Step 2"},
+			"missing": []any{"nowhere|Next", "nowhere|Step {n}"},
+		}
+		if !jsonEqual(got, want) {
+			t.Errorf("context lookups = %v, want %v", got, want)
 		}
 	})
 

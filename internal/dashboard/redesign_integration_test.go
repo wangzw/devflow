@@ -1453,8 +1453,9 @@ func TestRedesignCSP(t *testing.T) {
 	redesignAssertRequests(t, base, log.snapshot())
 }
 
-// TestRedesignLegacyIsolation verifies that the legacy homepage and replay
-// page remain the embedded originals and load without redesign resources.
+// TestRedesignLegacyIsolation verifies that the legacy homepage remains the
+// embedded original and loads without redesign resources, and that the replay
+// page loads without the redesign entry's files.
 func TestRedesignLegacyIsolation(t *testing.T) {
 	h := redesignHarness(t, false)
 	base := h.URL()
@@ -1485,7 +1486,7 @@ func TestRedesignLegacyIsolation(t *testing.T) {
 			t.Errorf("GET %s X-Content-Type-Options = %q, want nosniff", tc.path, got)
 		}
 	}
-	for _, name := range []string{"index.html", "style.css", "app.js", "replay/index.html", "replay/style.css", "replay/app.js"} {
+	for _, name := range []string{"index.html", "style.css", "app.js"} {
 		content := string(redesignEmbedded(t, name))
 		for _, forbidden := range []string{
 			"/redesign/", "/shared/tokens.css", "/shared/base.css", "/shared/components.css",
@@ -1547,24 +1548,9 @@ func TestRedesignLegacyIsolation(t *testing.T) {
 	redesignAssertClean(t, ctx)
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/replay/")); err != nil {
-		t.Fatalf("opening legacy replay page: %v", err)
+		t.Fatalf("opening replay page: %v", err)
 	}
 	redesignWaitStatus(t, ctx, 10*time.Second, "no-projects")
-	redesignWait(t, ctx, 5*time.Second, "replay project select", `Boolean(document.getElementById("replay-project"))`)
-	replayShell := redesignEval[struct {
-		Project bool   `json:"project"`
-		Back    string `json:"back"`
-		Proto   bool   `json:"proto"`
-		Title   string `json:"title"`
-	}](t, ctx, `(() => ({
-		project: Boolean(document.getElementById("replay-project")),
-		back: document.getElementById("back-link")?.getAttribute("href") || "",
-		proto: Boolean(document.getElementById("proto-bar")),
-		title: document.title,
-	}))()`)
-	if !replayShell.Project || replayShell.Back == "" || replayShell.Proto {
-		t.Errorf("legacy replay shell = %+v, want replay controls only", replayShell)
-	}
 	replayRequests := legacy.snapshot()
 	sawReplayApp := false
 	for _, request := range replayRequests {
@@ -1572,11 +1558,11 @@ func TestRedesignLegacyIsolation(t *testing.T) {
 			sawReplayApp = true
 		}
 		if strings.Contains(request.URL, "/redesign/") {
-			t.Errorf("legacy replay page requested redesign asset %s", request.URL)
+			t.Errorf("replay page requested redesign asset %s", request.URL)
 		}
 	}
 	if !sawReplayApp {
-		t.Errorf("legacy replay page did not load replay/app.js; requests=%+v", replayRequests)
+		t.Errorf("replay page did not load replay/app.js; requests=%+v", replayRequests)
 	}
 	redesignAssertClean(t, ctx)
 }

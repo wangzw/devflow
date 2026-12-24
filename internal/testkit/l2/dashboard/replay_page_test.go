@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	collectormetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
@@ -34,215 +36,142 @@ type replayPagePhaseView struct {
 	Phase string `json:"phase"`
 	Start string `json:"start"`
 	End   string `json:"end"`
-	Text  string `json:"text"`
 }
 
 type replayPageMarkerView struct {
 	Marker string `json:"marker"`
 	At     string `json:"at"`
-	Text   string `json:"text"`
 }
 
 type replayPageUnitView struct {
-	Item    string                 `json:"item"`
-	Title   string                 `json:"title"`
-	Text    string                 `json:"text"`
-	Phases  []replayPagePhaseView  `json:"phases"`
-	Markers []replayPageMarkerView `json:"markers"`
+	Item       string                 `json:"item"`
+	Title      string                 `json:"title"`
+	Label      string                 `json:"label"`
+	LabelPhase string                 `json:"labelPhase"`
+	Phases     []replayPagePhaseView  `json:"phases"`
+	Markers    []replayPageMarkerView `json:"markers"`
 }
 
 type replayPageEntryFields struct {
-	Time       string `json:"time"`
-	Session    string `json:"session"`
-	Action     string `json:"action"`
-	Item       string `json:"item"`
-	Reason     string `json:"reason"`
-	Causes     string `json:"causes"`
-	Text       string `json:"text"`
-	WaitKind   string `json:"waitKind"`
-	WaitTarget string `json:"waitTarget"`
+	Time    string `json:"time"`
+	Session string `json:"session"`
+	Action  string `json:"action"`
+	Item    string `json:"item"`
+	Reason  string `json:"reason"`
+	Causes  string `json:"causes"`
+	Text    string `json:"text"`
 }
 
 type replayPageEntryView struct {
 	Kind       string                `json:"kind"`
 	ID         string                `json:"id"`
-	At         string                `json:"at"`
 	Part       string                `json:"part"`
-	Text       string                `json:"text"`
+	At         string                `json:"at"`
 	Backfilled bool                  `json:"backfilled"`
 	Fields     replayPageEntryFields `json:"fields"`
 }
 
+// replayPageElementView is one mark on a session lane: "busy" for a run of
+// activity with its level, "fill-<kind>" for what the activity strip shows
+// where there is no activity, and "bar-<kind>" for the thin bars of waits and
+// questions to the user under it.
 type replayPageElementView struct {
-	Kind   string `json:"kind"`
-	Level  string `json:"level"`
-	WaitID string `json:"waitId"`
-	Start  string `json:"start"`
-	End    string `json:"end"`
-	Day    string `json:"day"`
-	Text   string `json:"text"`
+	Kind  string `json:"kind"`
+	Level string `json:"level"`
+	Start string `json:"start"`
+	End   string `json:"end"`
+	Text  string `json:"text"`
 }
 
 type replayPageSessionView struct {
 	Session  string                  `json:"session"`
+	Label    string                  `json:"label"`
+	Dim      string                  `json:"dim"`
 	Elements []replayPageElementView `json:"elements"`
 }
 
-type replayPageRect struct {
-	Left   float64 `json:"left"`
-	Top    float64 `json:"top"`
-	Right  float64 `json:"right"`
-	Bottom float64 `json:"bottom"`
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-}
-
-type replayPageOverlapView struct {
-	BusyStart     string         `json:"busyStart"`
-	BusyEnd       string         `json:"busyEnd"`
-	BusyRect      replayPageRect `json:"busyRect"`
-	BusyZIndex    string         `json:"busyZIndex"`
-	OverlapWidth  float64        `json:"overlapWidth"`
-	OverlapHeight float64        `json:"overlapHeight"`
-	HitKind       string         `json:"hitKind"`
-	HitWaitID     string         `json:"hitWaitId"`
-	HitTag        string         `json:"hitTag"`
-}
-
-type replayPageTrackGeometry struct {
-	Track           replayPageRect          `json:"track"`
-	WaitRect        replayPageRect          `json:"waitRect"`
-	Position        string                  `json:"position"`
-	Visibility      string                  `json:"visibility"`
-	Opacity         string                  `json:"opacity"`
-	Display         string                  `json:"display"`
-	ZIndex          string                  `json:"zIndex"`
-	PointerEvents   string                  `json:"pointerEvents"`
-	BackgroundColor string                  `json:"backgroundColor"`
-	BorderTopWidth  string                  `json:"borderTopWidth"`
-	WaitID          string                  `json:"waitId"`
-	Overlaps        []replayPageOverlapView `json:"overlaps"`
-}
-
-const replayPageTrackGeometryScript = `((session, waitId) => (async () => {
-  const row = Array.from(document.querySelectorAll("#replay-sessions article.replay-session"))
-    .find((node) => node.dataset.session === session);
-  if (!row) throw new Error("session row not found");
-  const track = row.querySelector(".session-track");
-  const wait = row.querySelector('[data-kind="wait"][data-wait-id="' + waitId + '"]');
-  if (!track || !wait) throw new Error("track or wait segment not found");
-  track.scrollIntoView({ block: "center", inline: "nearest" });
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
-  const rect = (node) => {
-    const r = node.getBoundingClientRect();
-    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
-  };
-  const waitRect = rect(wait);
-  const trackRect = rect(track);
-  const style = getComputedStyle(wait);
-  const overlaps = Array.from(row.querySelectorAll('[data-kind="busy"]')).map((busy) => {
-    const busyRect = rect(busy);
-    const busyStyle = getComputedStyle(busy);
-    const left = Math.max(waitRect.left, busyRect.left);
-    const right = Math.min(waitRect.right, busyRect.right);
-    const top = Math.max(waitRect.top, busyRect.top);
-    const bottom = Math.min(waitRect.bottom, busyRect.bottom);
-    let hit = null;
-    if (right > left && bottom > top) {
-      hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-    }
-    return {
-      busyStart: busy.dataset.start || "",
-      busyEnd: busy.dataset.end || "",
-      busyRect: busyRect,
-      busyZIndex: busyStyle.zIndex,
-      overlapWidth: Math.max(0, right - left),
-      overlapHeight: Math.max(0, bottom - top),
-      hitKind: hit && hit.dataset ? (hit.dataset.kind || "") : "",
-      hitWaitId: hit && hit.dataset ? (hit.dataset.waitId || "") : "",
-      hitTag: hit ? hit.tagName : "",
-    };
-  });
-  return {
-    track: trackRect,
-    waitRect: waitRect,
-    position: style.position,
-    visibility: style.visibility,
-    opacity: style.opacity,
-    display: style.display,
-    zIndex: style.zIndex,
-    pointerEvents: style.pointerEvents,
-    backgroundColor: style.backgroundColor,
-    borderTopWidth: style.borderTopWidth,
-    waitId: wait.dataset.waitId || "",
-    overlaps: overlaps,
-  };
-})())(%s, %s)`
+// replayPageGeometryJS defines, inside a function of (from, to) in
+// milliseconds, the helpers that turn a lane mark's --x and --w custom
+// properties, in percent of the range, back into ISO times.
+const replayPageGeometryJS = `
+  const iso = (share) => new Date(Math.round(from + (share / 100) * (to - from))).toISOString();
+  const x = (node) => Number(node.style.getPropertyValue("--x"));
+  const w = (node) => Number(node.style.getPropertyValue("--w"));
+  const text = (node) => node ? node.textContent.replace(/\s+/g, " ").trim() : "";
+`
 
 const replayPageCountsScript = `(() => {
-  const value = (name) => {
-    const node = document.querySelector('#replay-counts [data-count="' + name + '"] .count-value');
+  const value = (phase) => {
+    const node = document.querySelector('#rp-counts .rp-count[data-phase="' + phase + '"] strong');
     return node ? (node.textContent || "") : "";
   };
   return { inProgress: value("in-progress"), review: value("review"), approved: value("approved") };
 })()`
 
-const replayPageUnitsScript = `Array.from(document.querySelectorAll("#replay-units article.replay-unit")).map((row) => ({
-  item: row.dataset.item || "",
-  title: row.querySelector(".replay-unit-title") ? row.querySelector(".replay-unit-title").textContent || "" : "",
-  text: row.textContent || "",
-  phases: Array.from(row.querySelectorAll("[data-phase]")).map((node) => ({
-    phase: node.dataset.phase || "",
-    start: node.dataset.start || "",
-    end: node.dataset.end || "",
-    text: node.textContent || "",
-  })),
-  markers: Array.from(row.querySelectorAll("[data-marker]")).map((node) => ({
-    marker: node.dataset.marker || "",
-    at: node.dataset.at || "",
-    text: node.textContent || "",
-  })),
-}))`
+const replayPageUnitsScript = `((from, to) => {` + replayPageGeometryJS + `
+  return Array.from(document.querySelectorAll("#timeline .rp-unit")).map((row) => {
+    const label = row.querySelector(".rp-phase-now");
+    return {
+      item: row.dataset.unit || "",
+      title: text(row.querySelector(".rp-title")),
+      label: text(label),
+      labelPhase: label ? label.dataset.phase || "" : "",
+      phases: Array.from(row.querySelectorAll(".rp-unit-track .rp-phase")).map((node) => ({
+        phase: node.dataset.phase || "", start: iso(x(node)), end: iso(x(node) + w(node)),
+      })),
+      markers: Array.from(row.querySelectorAll(".rp-unit-track .rp-marker")).map((node) => ({
+        marker: node.dataset.marker || "", at: iso(x(node)),
+      })),
+    };
+  });
+})(%d, %d)`
 
-const replayPageEntriesScript = `Array.from(document.querySelectorAll("#replay-events article.replay-entry")).map((article) => {
-  const fields = {};
-  for (const node of article.querySelectorAll("[data-field]")) {
-    fields[node.dataset.field] = node.textContent || "";
-  }
-  const part = article.querySelector("[data-part]");
-  return {
-    kind: article.dataset.kind || "",
-    id: article.dataset.id || "",
-    at: article.dataset.at || "",
-    part: part ? (part.dataset.part || "") : "",
-    text: article.textContent || "",
-    backfilled: Boolean(article.querySelector('[data-backfilled="true"]')),
-    fields: {
-      time: fields.time || "",
-      session: fields.session || "",
-      action: fields.action || "",
-      item: fields.item || "",
-      reason: fields.reason || "",
-      causes: fields.causes || "",
-      text: fields.text || "",
-      waitKind: fields["wait-kind"] || "",
-      waitTarget: fields["wait-target"] || "",
-    },
-  };
-})`
+const replayPageEntriesScript = `(() => {
+  const text = (node) => node ? node.textContent.replace(/\s+/g, " ").trim() : "";
+  return Array.from(document.querySelectorAll("#log .rp-entry")).map((article) => {
+    const key = article.dataset.key || "";
+    const first = key.indexOf(":");
+    const second = key.indexOf(":", first + 1);
+    const head = article.querySelector(".rp-entry-head");
+    const time = article.querySelector(".rp-entry-time");
+    const moment = /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC[+-]\d\d:\d\d)/.exec(time ? time.getAttribute("title") || "" : "");
+    const reason = article.querySelector(".rp-entry-body > .rp-reason");
+    const reasonLabel = reason ? reason.querySelector(":scope > .muted") : null;
+    const plain = Array.from(article.querySelectorAll(".rp-entry-body > p.rp-text")).find((node) => !node.classList.contains("rp-reason"));
+    const marks = head ? Array.from(head.querySelectorAll(":scope > .pill, :scope > .tag")) : [];
+    return {
+      kind: key.slice(0, first),
+      part: key.slice(first + 1, second),
+      id: key.slice(second + 1),
+      at: moment ? moment[1] : "",
+      backfilled: marks.some((node) => text(node) === "backfilled"),
+      fields: {
+        time: text(time),
+        session: text(head ? head.querySelector(":scope > strong") : null),
+        action: marks.length ? text(marks[0]) : "",
+        item: text(article.querySelector(".rp-item")),
+        reason: reason ? text(reason).slice(reasonLabel ? text(reasonLabel).length : 0).trim() : "",
+        causes: text(article.querySelector(".rp-cause")),
+        text: text(plain),
+      },
+    };
+  });
+})()`
 
-const replayPageSessionsScript = `Array.from(document.querySelectorAll("#replay-sessions article.replay-session")).map((row) => ({
-  session: row.dataset.session || "",
-  elements: Array.from(row.querySelectorAll("[data-kind]")).map((node) => ({
-    kind: node.dataset.kind || "",
-    level: node.dataset.level || "",
-    waitId: node.dataset.waitId || "",
-    start: node.dataset.start || "",
-    end: node.dataset.end || "",
-    day: node.dataset.day || "",
-    text: node.textContent || "",
-  })),
-}))`
+const replayPageSessionsScript = `((from, to) => {` + replayPageGeometryJS + `
+  return Array.from(document.querySelectorAll("#timeline .rp-session")).map((row) => ({
+    session: row.dataset.session || "",
+    label: text(row.querySelector(".rp-state")),
+    dim: row.dataset.dim || "",
+    elements: Array.from(row.querySelectorAll(".rp-strip > i, .rp-bars > i")).map((node) => ({
+      kind: node.classList.contains("rp-busy") ? "busy" : (node.parentElement.classList.contains("rp-bars") ? "bar-" : "fill-") + (node.dataset.kind || ""),
+      level: node.dataset.level || "",
+      start: iso(x(node)),
+      end: iso(x(node) + w(node)),
+      text: text(node),
+    })),
+  }));
+})(%d, %d)`
 
 func replayPageCopyConfig(c *host.Config) {
 	c.External.PollInterval = 24 * time.Hour
@@ -260,9 +189,15 @@ func replayPageHarness(t *testing.T, projects ...string) *testkit.Harness {
 	return h
 }
 
+// replayPageBrowser opens a browser page with manual timers at 1440 by 900,
+// where the replay page shows the timeline and the log side by side.
 func replayPageBrowser(t *testing.T) context.Context {
 	t.Helper()
-	return browser.New(t, browser.WithManualTimers())
+	ctx := browser.New(t, browser.WithManualTimers())
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1440, 900)); err != nil {
+		t.Fatalf("replay page: setting the viewport: %v", err)
+	}
+	return ctx
 }
 
 func replayPageURL(base, project string, from, to time.Time) string {
@@ -316,9 +251,9 @@ func replayPageCounts(t *testing.T, ctx context.Context) replayPageCountsView {
 	return pageEval[replayPageCountsView](t, ctx, replayPageCountsScript)
 }
 
-func replayPageUnits(t *testing.T, ctx context.Context) []replayPageUnitView {
+func replayPageUnits(t *testing.T, ctx context.Context, from, to time.Time) []replayPageUnitView {
 	t.Helper()
-	return pageEval[[]replayPageUnitView](t, ctx, replayPageUnitsScript)
+	return pageEval[[]replayPageUnitView](t, ctx, fmt.Sprintf(replayPageUnitsScript, from.UnixMilli(), to.UnixMilli()))
 }
 
 func replayPageUnitOf(t *testing.T, units []replayPageUnitView, itemID int64) replayPageUnitView {
@@ -338,9 +273,9 @@ func replayPageEntries(t *testing.T, ctx context.Context) []replayPageEntryView 
 	return pageEval[[]replayPageEntryView](t, ctx, replayPageEntriesScript)
 }
 
-func replayPageSessions(t *testing.T, ctx context.Context) []replayPageSessionView {
+func replayPageSessions(t *testing.T, ctx context.Context, from, to time.Time) []replayPageSessionView {
 	t.Helper()
-	return pageEval[[]replayPageSessionView](t, ctx, replayPageSessionsScript)
+	return pageEval[[]replayPageSessionView](t, ctx, fmt.Sprintf(replayPageSessionsScript, from.UnixMilli(), to.UnixMilli()))
 }
 
 func replayPageSessionOf(t *testing.T, rows []replayPageSessionView, name string) replayPageSessionView {
@@ -364,14 +299,35 @@ func replayPageElementsOf(rows replayPageSessionView, kind string) []replayPageE
 	return out
 }
 
-func replayPageCurrentTime(t *testing.T, ctx context.Context) string {
-	t.Helper()
-	return replayPageAttr(t, ctx, "#replay-current-time", "data-time")
+// replayPageNear reports whether the ISO time got, read back from a lane
+// mark's position, is want within the rounding of a position on a range of
+// span.
+func replayPageNear(got string, want time.Time, span time.Duration) bool {
+	parsed, err := time.Parse(time.RFC3339Nano, got)
+	if err != nil {
+		return false
+	}
+	diff := parsed.Sub(want)
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= span/250000+time.Millisecond
 }
 
+// replayPageCurrentTime returns the playhead time the page publishes on
+// main#content, as an ISO time with milliseconds.
+func replayPageCurrentTime(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	return replayPageAttr(t, ctx, "#content", "data-time")
+}
+
+// replayPagePlayState returns "playing" or "paused".
 func replayPagePlayState(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	return replayPageAttr(t, ctx, "#replay-play", "data-state")
+	if replayPageAttr(t, ctx, "#content", "data-playing") == "true" {
+		return "playing"
+	}
+	return "paused"
 }
 
 func replayPageClick(t *testing.T, ctx context.Context, selector string) {
@@ -384,6 +340,25 @@ func replayPageClick(t *testing.T, ctx context.Context, selector string) {
 	})()`, pageJS(selector)))
 	if !ok {
 		t.Fatalf("replay page: click target %s not found", selector)
+	}
+}
+
+// replayPageMouseClick clicks the middle of the element matching selector
+// with the mouse, scrolled into view first.
+func replayPageMouseClick(t *testing.T, ctx context.Context, selector string) {
+	t.Helper()
+	point := pageEval[[]float64](t, ctx, fmt.Sprintf(`(() => {
+		const node = document.querySelector(%s);
+		if (!node) return [];
+		node.scrollIntoView({ block: "center", inline: "nearest" });
+		const box = node.getBoundingClientRect();
+		return [box.left + box.width / 2, box.top + box.height / 2];
+	})()`, pageJS(selector)))
+	if len(point) != 2 {
+		t.Fatalf("replay page: mouse click target %s not found", selector)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseClickXY(point[0], point[1])); err != nil {
+		t.Fatalf("replay page: clicking %s: %v", selector, err)
 	}
 }
 
@@ -401,49 +376,89 @@ func replayPageSetValue(t *testing.T, ctx context.Context, selector, value strin
 	}
 }
 
-func replayPageSetRange(t *testing.T, ctx context.Context, from, to string) {
+// replayPageSetRange types the browser-local date and time of from and to
+// (RFC 3339 times) into the range fields and applies them; it returns the
+// values typed.
+func replayPageSetRange(t *testing.T, ctx context.Context, from, to string) []string {
 	t.Helper()
-	ok := pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
-		const fromNode = document.getElementById("replay-from");
-		const toNode = document.getElementById("replay-to");
-		if (!fromNode || !toNode) return false;
-		fromNode.value = %s;
-		toNode.value = %s;
-		fromNode.dispatchEvent(new Event("change", { bubbles: true }));
-		return true;
+	typed := pageEval[[]string](t, ctx, fmt.Sprintf(`(() => {
+		const local = (iso) => {
+			const date = new Date(Date.parse(iso));
+			const pad = (value) => String(value).padStart(2, "0");
+			return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+		};
+		const fromNode = document.getElementById("range-from");
+		const toNode = document.getElementById("range-to");
+		const apply = Array.from(document.querySelectorAll("#range button.tool")).find((node) => node.textContent.trim() === "Apply");
+		if (!fromNode || !toNode || !apply) return [];
+		fromNode.value = local(%s);
+		toNode.value = local(%s);
+		apply.click();
+		return [fromNode.value, toNode.value];
 	})()`, pageJS(from), pageJS(to)))
-	if !ok {
+	if len(typed) != 2 {
 		t.Fatalf("replay page: cannot set range %q..%q", from, to)
+	}
+	return typed
+}
+
+// replayPageSeek clicks the time axis at share of the range with the mouse,
+// as a user moves the playhead, and returns the width of the axis in pixels.
+func replayPageSeek(t *testing.T, ctx context.Context, share float64) float64 {
+	t.Helper()
+	point := pageEval[[]float64](t, ctx, fmt.Sprintf(`(() => {
+		const overlay = document.querySelector("#timeline .rp-overlay");
+		const axis = document.querySelector("#timeline .rp-axis-track");
+		if (!overlay || !axis) return [];
+		const box = overlay.getBoundingClientRect();
+		const line = axis.getBoundingClientRect();
+		return [box.left + box.width * %g, line.top + line.height / 2, box.width];
+	})()`, share))
+	if len(point) != 3 || point[2] <= 0 {
+		t.Fatal("replay page: cannot find the time axis")
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseClickXY(point[0], point[1])); err != nil {
+		t.Fatalf("replay page: clicking the time axis: %v", err)
+	}
+	return point[2]
+}
+
+// replayPageSeekShare moves the playhead to at with the mouse and checks that
+// it lands within a pixel of it.
+func replayPageSeekShare(t *testing.T, ctx context.Context, from, to, at time.Time) {
+	t.Helper()
+	width := replayPageSeek(t, ctx, float64(at.Sub(from))/float64(to.Sub(from)))
+	got := replayPageParseTime(t, "playhead after a click on the axis", replayPageCurrentTime(t, ctx))
+	diff := got.Sub(at)
+	if diff < 0 {
+		diff = -diff
+	}
+	if limit := time.Duration(float64(to.Sub(from)) / width); diff > limit {
+		t.Errorf("playhead after a click at %s = %s, want within a pixel (%s)", at, got, limit)
 	}
 }
 
-func replayPageSeek(t *testing.T, ctx context.Context, offsetMs int64) {
+// replayPageSliderKey presses key on the playhead slider.
+func replayPageSliderKey(t *testing.T, ctx context.Context, key string) {
 	t.Helper()
-	ok := pageEval[bool](t, ctx, fmt.Sprintf(`(() => {
-		const node = document.getElementById("replay-timeline");
-		if (!node) return false;
-		node.value = %d;
-		node.dispatchEvent(new Event("input", { bubbles: true }));
-		return true;
-	})()`, offsetMs))
-	if !ok {
-		t.Fatal("replay page: cannot seek timeline")
+	if !pageEval[bool](t, ctx, `(() => { const node = document.querySelector('#timeline [role="slider"]'); if (!node) return false; node.focus(); return true; })()`) {
+		t.Fatal("replay page: no playhead slider")
 	}
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent(key)); err != nil {
+		t.Fatalf("replay page: pressing %q on the playhead: %v", key, err)
+	}
+}
+
+// replayPageEnd moves the playhead to the end of the range with the End key
+// on the playhead slider.
+func replayPageEnd(t *testing.T, ctx context.Context) {
+	t.Helper()
+	replayPageSliderKey(t, ctx, kb.End)
 }
 
 func replayPageWait(t *testing.T, ctx context.Context, what, expr string) {
 	t.Helper()
 	pageWait(t, ctx, 10*time.Second, what, expr)
-}
-
-func replayPageSearch(t *testing.T, ctx context.Context) url.Values {
-	t.Helper()
-	search := pageEval[string](t, ctx, `window.location.search`)
-	values, err := url.ParseQuery(strings.TrimPrefix(search, "?"))
-	if err != nil {
-		t.Fatalf("replay page: parse search %q: %v", search, err)
-	}
-	return values
 }
 
 func replayPageParseTime(t *testing.T, what, value string) time.Time {
@@ -473,6 +488,17 @@ func replayPageEntryOf(t *testing.T, entries []replayPageEntryView, kind, id, pa
 	}
 	t.Fatalf("replay page: entry kind=%s id=%s part=%s not found in %+v", kind, id, part, entries)
 	return replayPageEntryView{}
+}
+
+// replayPageEntryTime returns the full time of entry, which its time button
+// gives to the second.
+func replayPageEntryTime(t *testing.T, entry replayPageEntryView) time.Time {
+	t.Helper()
+	at, err := time.Parse("2006-01-02 15:04:05 UTC-07:00", entry.At)
+	if err != nil {
+		t.Fatalf("replay page: parse the time %q of entry %s:%s:%s: %v", entry.At, entry.Kind, entry.Part, entry.ID, err)
+	}
+	return at
 }
 
 func replayPageEntryAttributedTo(entry replayPageEntryView, session string) bool {
@@ -546,18 +572,26 @@ func replayPageDrainTelemetry(t *testing.T, h *testkit.Harness, sessionID int64,
 	t.Fatalf("replay page: telemetry session %d did not drain to %d events and %d points", sessionID, wantEvents, wantPoints)
 }
 
-func replayPageApproxEqual(left, right time.Time) bool {
-	diff := left.Sub(right)
-	if diff < 0 {
-		diff = -diff
-	}
-	return diff < time.Millisecond
-}
-
-func replayPageTrackOverlaps(t *testing.T, ctx context.Context, session string, waitID int64) replayPageTrackGeometry {
+// replayPageHover moves the mouse over share of the range on the lane of
+// session and returns the tooltip it shows.
+func replayPageHover(t *testing.T, ctx context.Context, session string, share float64) string {
 	t.Helper()
-	expr := fmt.Sprintf(replayPageTrackGeometryScript, pageJS(session), pageJS(strconv.FormatInt(waitID, 10)))
-	return pageEval[replayPageTrackGeometry](t, ctx, expr)
+	point := pageEval[[]float64](t, ctx, fmt.Sprintf(`(() => {
+		const track = document.querySelector('#timeline .rp-session-track[data-session=' + JSON.stringify(%s) + ']');
+		const overlay = document.querySelector("#timeline .rp-overlay");
+		if (!track || !overlay) return [];
+		track.scrollIntoView({ block: "center", inline: "nearest" });
+		const lane = track.getBoundingClientRect();
+		const box = overlay.getBoundingClientRect();
+		return [box.left + box.width * %g, lane.top + lane.height / 2];
+	})()`, pageJS(session), share))
+	if len(point) != 2 {
+		t.Fatalf("replay page: no lane for session %q", session)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseEvent(chromedp.MouseMoved, point[0], point[1])); err != nil {
+		t.Fatalf("replay page: moving the mouse over %s: %v", session, err)
+	}
+	return pageEval[string](t, ctx, `(() => { const tip = document.querySelector(".tip[role=tooltip]"); return tip && !tip.hidden ? tip.textContent.replace(/\s+/g, " ").trim() : ""; })()`)
 }
 
 func replayPageTableSnapshot(t *testing.T, h *testkit.Harness, table, orderBy string) string {
@@ -622,9 +656,26 @@ func replayPageReadOnlySnapshotOf(t *testing.T, h *testkit.Harness, s *testkit.F
 	}
 }
 
-// TestReplayPageEntryStatesAndAddress covers REQ-replay-019 and REQ-replay-020:
-// empty and unknown states, entry and back links, address retention over
-// refresh, project and quick range selection, and the 31-day rejection.
+// replayPageProjects returns the header's project switch as "text href
+// current" for each project link, or the one project's name.
+func replayPageProjects(t *testing.T, ctx context.Context) []string {
+	t.Helper()
+	return pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#projects > a, #projects > span")).map((node) =>
+		[node.textContent.trim(), node.getAttribute("href") || "", node.getAttribute("aria-current") || ""].join(" ").trim())`)
+}
+
+// replayPagePinClock sets the browser's clock to the service's, as the quick
+// ranges count back from the browser's clock.
+func replayPagePinClock(t *testing.T, ctx context.Context, now time.Time) {
+	t.Helper()
+	pageEval[bool](t, ctx, fmt.Sprintf(`(Date.now = () => %d, true)`, now.UnixMilli()))
+}
+
+// TestReplayPageEntryStatesAndAddress covers REQ-replay-019 and REQ-replay-020
+// against the real service: the empty and unknown states with the header's
+// project switch, the entry from the main page's replay link, and the 31-day
+// rejection that keeps the range typed and the 31-day range the service
+// accepts.
 func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 	h := replayPageHarness(t)
 	ctx := replayPageBrowser(t)
@@ -634,11 +685,11 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 	if got := strings.TrimSpace(pageText(t, ctx, "#status")); got != "No projects registered" {
 		t.Errorf("no-projects text = %q, want No projects registered", got)
 	}
-	if got := replayPageOptions(t, ctx, "#replay-project"); !slices.Equal(got, []string{""}) {
-		t.Errorf("no-projects project options = %v, want placeholder only", got)
+	if got := replayPageProjects(t, ctx); len(got) != 0 {
+		t.Errorf("no-projects project switch = %q, want none", got)
 	}
-	if got := replayPagePlayState(t, ctx); got != "paused" {
-		t.Errorf("no-projects play state = %q, want paused", got)
+	if got := replayPagePlayState(t, ctx); got != "paused" || pageEval[int](t, ctx, `document.getElementById("transport").children.length`) != 0 {
+		t.Errorf("no-projects play state = %q with a playback bar, want paused without one", got)
 	}
 
 	h.Register(dataApp)
@@ -650,8 +701,12 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 	if got := strings.TrimSpace(pageText(t, ctx, "#status")); got != "Choose a project" {
 		t.Errorf("no-project text = %q, want Choose a project", got)
 	}
-	if got := replayPageOptions(t, ctx, "#replay-project"); !slices.Equal(got, []string{"", dataApp, dataWeb}) {
-		t.Errorf("no-project project options = %v, want placeholder and both projects", got)
+	wantLinks := []string{"example/app /replay/?project=example%2Fapp", "example/web /replay/?project=example%2Fweb"}
+	if got := replayPageProjects(t, ctx); !slices.Equal(got, wantLinks) {
+		t.Errorf("no-project project switch = %q, want %q", got, wantLinks)
+	}
+	if got := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#choose a")).map((node) => node.textContent + " " + node.getAttribute("href"))`); !slices.Equal(got, wantLinks) {
+		t.Errorf("no-project choice = %q, want %q", got, wantLinks)
 	}
 	if got := replayPagePlayState(t, ctx); got != "paused" {
 		t.Errorf("no-project play state = %q, want paused", got)
@@ -659,11 +714,11 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 
 	pageNavigate(t, ctx, h.URL()+"/replay/?project=example%2Fmissing")
 	pageWaitStatus(t, ctx, 10*time.Second, "unknown-project")
-	if got := strings.TrimSpace(pageText(t, ctx, "#status")); got != "Project example/missing is not registered" {
+	if got := strings.TrimSpace(pageText(t, ctx, "#status")); got != "Project example/missing is not registered." {
 		t.Errorf("unknown-project text = %q, want fixed text", got)
 	}
-	if got := replayPageOptions(t, ctx, "#replay-project"); !slices.Equal(got, []string{"", dataApp, dataWeb}) {
-		t.Errorf("unknown-project project options = %v, want registered projects", got)
+	if got := replayPageProjects(t, ctx); !slices.Equal(got, wantLinks) {
+		t.Errorf("unknown-project project switch = %q, want the registered projects %q", got, wantLinks)
 	}
 	if got := replayPagePlayState(t, ctx); got != "paused" {
 		t.Errorf("unknown-project play state = %q, want paused", got)
@@ -683,89 +738,25 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 
 	pageClickSelector(t, ctx, "#replay-link")
 	pageWait(t, ctx, 10*time.Second, "replay page after entry click", `window.location.pathname === "/replay/" && document.getElementById("status")?.dataset.state === "ok"`)
-	if got := replayPageValue(t, ctx, "#replay-project"); got != dataApp {
-		t.Errorf("project after entry click = %q, want %q", got, dataApp)
-	}
-	if got := replayPageAttr(t, ctx, "#back-link", "href"); got != "/?project=example%2Fapp" {
-		t.Errorf("back link = %q, want /?project=example%%2Fapp", got)
+	if got := replayPageProjects(t, ctx); !slices.Equal(got, []string{"example/app /replay/?project=example%2Fapp page", "example/web /replay/?project=example%2Fweb"}) {
+		t.Errorf("project switch after entry click = %q, want example/app current", got)
 	}
 	if got := replayPagePlayState(t, ctx); got != "paused" {
 		t.Errorf("play state after entry = %q, want paused", got)
 	}
 
-	pageClickSelector(t, ctx, "#back-link")
-	pageWait(t, ctx, 10*time.Second, "dashboard after back click", `window.location.pathname === "/" && window.location.search === "?project=example%2Fapp" && document.getElementById("status")?.dataset.state === "ok"`)
-	if got := pageEval[string](t, ctx, `document.querySelector('nav#projects a[href="/?project=example%2Fapp"]')?.getAttribute("aria-current") || ""`); got != "page" {
-		t.Errorf("dashboard selected project aria-current = %q, want page", got)
-	}
-
-	pageClickSelector(t, ctx, "#replay-link")
-	pageWait(t, ctx, 10*time.Second, "replay page again", `window.location.pathname === "/replay/" && document.getElementById("status")?.dataset.state === "ok"`)
-
-	replayPageSetValue(t, ctx, "#replay-project", dataWeb)
-	replayPageWait(t, ctx, "project change to example/web", `window.location.search.includes("project=example%2Fweb") && document.getElementById("status")?.dataset.state === "ok" && document.getElementById("replay-project")?.value === "example/web"`)
-	if got := replayPageValue(t, ctx, "#replay-project"); got != dataWeb {
-		t.Errorf("project after change = %q, want %q", got, dataWeb)
-	}
-
-	replayPageClick(t, ctx, `[data-range="7d"]`)
-	replayPageWait(t, ctx, "quick range 7d", `(() => {
-		const params = new URLSearchParams(window.location.search);
-		return params.get("project") === "example/web" && Boolean(params.get("from")) && Boolean(params.get("to")) && document.getElementById("status")?.dataset.state === "ok";
-	})()`)
-	values := replayPageSearch(t, ctx)
-	if values.Get("project") != dataWeb {
-		t.Errorf("address project = %q, want %q", values.Get("project"), dataWeb)
-	}
-	from := replayPageParseTime(t, "address from", values.Get("from"))
-	to := replayPageParseTime(t, "address to", values.Get("to"))
-	if to.Sub(from) != 7*24*time.Hour {
-		t.Errorf("7d range span = %s, want 7 days", to.Sub(from))
-	}
-	if !replayPageApproxEqual(to, h.Clock().Now()) {
-		t.Errorf("7d range to = %s, want latest data now %s", to, h.Clock().Now())
-	}
-	if got := replayPageAttr(t, ctx, "#back-link", "href"); got != "/?project=example%2Fweb" {
-		t.Errorf("back link after project change = %q, want /?project=example%%2Fweb", got)
-	}
-	fromInput := replayPageValue(t, ctx, "#replay-from")
-	toInput := replayPageValue(t, ctx, "#replay-to")
-	if !replayPageApproxEqual(replayPageParseTime(t, "from input", fromInput), from) ||
-		!replayPageApproxEqual(replayPageParseTime(t, "to input", toInput), to) {
-		t.Errorf("range inputs = %q, %q, want address %s, %s", fromInput, toInput, values.Get("from"), values.Get("to"))
-	}
-
-	search := pageEval[string](t, ctx, `window.location.search`)
-	pageNavigate(t, ctx, h.URL()+"/replay/"+search)
-	pageWaitStatus(t, ctx, 10*time.Second, "ok")
-	if got := replayPageValue(t, ctx, "#replay-project"); got != dataWeb {
-		t.Errorf("project after refresh = %q, want %q", got, dataWeb)
-	}
-	if got := replayPageParseTime(t, "refreshed from input", replayPageValue(t, ctx, "#replay-from")); !replayPageApproxEqual(got, from) {
-		t.Errorf("from input after refresh = %s, want %s", got, from)
-	}
-	if got := replayPageParseTime(t, "refreshed to input", replayPageValue(t, ctx, "#replay-to")); !replayPageApproxEqual(got, to) {
-		t.Errorf("to input after refresh = %s, want %s", got, to)
-	}
-	if got := replayPageAttr(t, ctx, "#back-link", "href"); got != "/?project=example%2Fweb" {
-		t.Errorf("back link after refresh = %q, want /?project=example%%2Fweb", got)
-	}
-
 	badFrom := h.Clock().Now().Add(-32 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	badTo := h.Clock().Now().UTC().Format(time.RFC3339)
-	replayPageSetRange(t, ctx, badFrom, badTo)
+	typed := replayPageSetRange(t, ctx, badFrom, badTo)
 	pageWaitStatus(t, ctx, 10*time.Second, "invalid")
 	if got := strings.TrimSpace(pageText(t, ctx, "#status")); got != "time range must not exceed 31 days" {
 		t.Errorf("31-day rejection text = %q, want data detail", got)
 	}
-	if got := replayPageValue(t, ctx, "#replay-project"); got != dataWeb {
-		t.Errorf("project selection after 31-day rejection = %q, want %q", got, dataWeb)
+	if got := pageEval[string](t, ctx, `document.querySelector('#projects a[aria-current="page"]')?.textContent || ""`); got != dataApp {
+		t.Errorf("project selection after 31-day rejection = %q, want %q", got, dataApp)
 	}
-	if got := replayPageValue(t, ctx, "#replay-from"); got != badFrom {
-		t.Errorf("from input after 31-day rejection = %q, want %q", got, badFrom)
-	}
-	if got := replayPageValue(t, ctx, "#replay-to"); got != badTo {
-		t.Errorf("to input after 31-day rejection = %q, want %q", got, badTo)
+	if got := []string{replayPageValue(t, ctx, "#range-from"), replayPageValue(t, ctx, "#range-to")}; !slices.Equal(got, typed) {
+		t.Errorf("range inputs after 31-day rejection = %q, want the typed %q", got, typed)
 	}
 	if got := replayPagePlayState(t, ctx); got != "paused" {
 		t.Errorf("play state after 31-day rejection = %q, want paused", got)
@@ -774,8 +765,8 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 	if err := browser.Advance(ctx, 5*time.Second); err != nil {
 		t.Fatalf("advancing page timers: %v", err)
 	}
-	if got := replayPageCurrentTime(t, ctx); got != timeBefore {
-		t.Errorf("current time changed after 31-day rejection: %q -> %q", timeBefore, got)
+	if got := replayPageCurrentTime(t, ctx); got != timeBefore || got != "" {
+		t.Errorf("current time after 31-day rejection: %q -> %q, want no playhead", timeBefore, got)
 	}
 
 	okFrom := h.Clock().Now().Add(-31 * 24 * time.Hour).UTC().Format(time.RFC3339)
@@ -785,32 +776,14 @@ func TestReplayPageEntryStatesAndAddress(t *testing.T) {
 	if got := replayPagePlayState(t, ctx); got != "paused" {
 		t.Errorf("play state after 31-day range = %q, want paused", got)
 	}
-
-	pageNavigate(t, ctx, h.URL()+"/replay/?project=EXAMPLE%2FAPP")
-	pageWaitStatus(t, ctx, 10*time.Second, "ok")
-	replayPageWait(t, ctx, "mixed-case project canonicalized", `(() => {
-		const params = new URLSearchParams(window.location.search);
-		return document.getElementById("status")?.dataset.state === "ok" &&
-			document.getElementById("replay-project")?.value === "example/app" &&
-			params.get("project") === "example/app" &&
-			document.getElementById("back-link")?.getAttribute("href") === "/?project=example%2Fapp";
-	})()`)
-	replayPageClick(t, ctx, `[data-range="7d"]`)
-	replayPageWait(t, ctx, "mixed-case quick range", `(() => {
-		const params = new URLSearchParams(window.location.search);
-		return document.getElementById("status")?.dataset.state === "ok" &&
-			params.get("project") === "example/app" &&
-			Boolean(params.get("from")) && Boolean(params.get("to"));
-	})()`)
-	if got := replayPageValue(t, ctx, "#replay-project"); got != dataApp {
-		t.Errorf("project after mixed-case quick range = %q, want canonical %q", got, dataApp)
-	}
 }
 
-// TestReplayPagePlaybackJumpsAndCounts covers REQ-replay-001, REQ-replay-004,
-// REQ-replay-005, REQ-replay-006, REQ-replay-007 and REQ-replay-008 through the
-// real replay API and page.
-func TestReplayPagePlaybackJumpsAndCounts(t *testing.T) {
+// TestReplayPageCountsAndPhases covers REQ-replay-001, REQ-replay-004,
+// REQ-replay-007 and REQ-replay-008 against the real replay API: the counts
+// and the phases of the lanes at the start, after an approval and after a
+// restart, a unit's whole sequence with its landing marker, a withdrawn unit,
+// and a log entry with the reason recorded in the ledger.
+func TestReplayPageCountsAndPhases(t *testing.T) {
 	h := replayPageHarness(t, dataApp)
 
 	architect := h.Session(dataApp, "architect-a")
@@ -831,8 +804,6 @@ func TestReplayPagePlaybackJumpsAndCounts(t *testing.T) {
 	u4 := create("Unit four")
 	u5 := create("Unit five")
 	u6 := create("Unit six")
-	u8 := create("Unit eight")
-	u9 := create("Unit nine")
 	unit12 := create("Unit twelve sequence")
 	unitWithdrawn := create("Unit withdrawn")
 	for _, id := range []int64{u1, u2, u3, u4, u5, u6, unit12, unitWithdrawn} {
@@ -849,19 +820,11 @@ func TestReplayPagePlaybackJumpsAndCounts(t *testing.T) {
 
 	from := base.Add(2 * time.Minute)
 	to := from.Add(2 * time.Hour)
-	replayAdvanceTo(t, h, from)
-
-	replayAdvanceTo(t, h, from.Add(12*time.Minute))
-	replayRecordOne(t, architect, "dispatched", u8, map[string]any{"assignee": "engineer-1"})
-
-	replayAdvanceTo(t, h, from.Add(47*time.Minute))
-	replayRecordOne(t, architect, "dispatched", u9, map[string]any{"assignee": "engineer-1"})
-
 	replayAdvanceTo(t, h, from.Add(50*time.Minute))
 	replayRecordOne(t, architect, "approved", u4, map[string]any{"note": "approved for landing"})
 
 	replayAdvanceTo(t, h, from.Add(60*time.Minute))
-	replayRecordOne(t, engineer, "started", u6, nil)
+	restarted6 := replayRecordOne(t, engineer, "started", u6, nil)
 
 	replayAdvanceTo(t, h, from.Add(65*time.Minute))
 	replayRecordOne(t, engineer, "started", unit12, nil)
@@ -886,91 +849,53 @@ func TestReplayPagePlaybackJumpsAndCounts(t *testing.T) {
 	ctx := replayPageBrowser(t)
 	pageNavigate(t, ctx, replayPageURL(h.URL(), dataApp, from, to))
 	pageWaitStatus(t, ctx, 15*time.Second, "ok")
+	span := to.Sub(from)
 
-	if got := replayPageValue(t, ctx, "#replay-project"); got != dataApp {
-		t.Errorf("project = %q, want %q", got, dataApp)
-	}
-	if got := replayPageAttr(t, ctx, "#back-link", "href"); got != "/?project=example%2Fapp" {
-		t.Errorf("back link = %q, want /?project=example%%2Fapp", got)
-	}
-	if got := replayPageCurrentTime(t, ctx); got != replayPageISO(from) {
-		t.Errorf("initial current time = %q, want %q", got, replayPageISO(from))
-	}
 	counts := replayPageCounts(t, ctx)
 	if counts.InProgress != "3" || counts.Review != "2" || counts.Approved != "1" {
 		t.Errorf("initial counts = %+v, want 3,2,1", counts)
 	}
-	units := replayPageUnits(t, ctx)
+	units := replayPageUnits(t, ctx, from, to)
 	early := replayPageUnitOf(t, units, u1)
-	if len(early.Phases) == 0 || early.Phases[0].Phase != "in-progress" || early.Phases[0].Start != replayPageISO(from) {
+	if len(early.Phases) == 0 || early.Phases[0].Phase != "in-progress" || !replayPageNear(early.Phases[0].Start, from, span) {
 		t.Errorf("initial in-progress unit phases = %+v, want in-progress from %s", early.Phases, replayPageISO(from))
 	}
+	if early.Label != "Implementing" || early.LabelPhase != "in-progress" {
+		t.Errorf("initial in-progress unit label = %q (%s), want Implementing", early.Label, early.LabelPhase)
+	}
 	approvedUnit := replayPageUnitOf(t, units, u6)
-	if len(approvedUnit.Phases) == 0 || approvedUnit.Phases[0].Phase != "approved" {
-		t.Errorf("approved initial unit phases = %+v, want approved", approvedUnit.Phases)
+	if len(approvedUnit.Phases) == 0 || approvedUnit.Phases[0].Phase != "approved" || !replayPageNear(approvedUnit.Phases[0].Start, from, span) {
+		t.Errorf("approved initial unit phases = %+v, want approved from the start", approvedUnit.Phases)
 	}
 
-	replayPageSetValue(t, ctx, "#replay-speed", "3")
-	replayPageClick(t, ctx, "#replay-play")
-	replayPageWait(t, ctx, "playback starts", `document.getElementById("replay-play")?.dataset.state === "playing"`)
-	if err := browser.Advance(ctx, 10*time.Second); err != nil {
-		t.Fatalf("advancing playback: %v", err)
-	}
-	at1430 := from.Add(30 * time.Minute)
-	if got := replayPageCurrentTime(t, ctx); got != replayPageISO(at1430) {
-		t.Errorf("current time after 10s at 3 minutes/s = %q, want %q", got, replayPageISO(at1430))
-	}
-	counts = replayPageCounts(t, ctx)
-	if counts.InProgress != "3" || counts.Review != "2" || counts.Approved != "1" {
-		t.Errorf("counts at 14:30 = %+v, want 3,2,1 before approval", counts)
-	}
-
-	replayPageClick(t, ctx, "#replay-play")
-	replayPageWait(t, ctx, "playback pauses", `document.getElementById("replay-play")?.dataset.state === "paused"`)
-	if err := browser.Advance(ctx, 5*time.Second); err != nil {
-		t.Fatalf("advancing paused playback: %v", err)
-	}
-	if got := replayPageCurrentTime(t, ctx); got != replayPageISO(at1430) {
-		t.Errorf("current time after pause and advance = %q, want %q", got, replayPageISO(at1430))
-	}
-
-	replayPageClick(t, ctx, "#replay-next")
-	if got := replayPageCurrentTime(t, ctx); got != replayPageISO(from.Add(47*time.Minute)) {
-		t.Errorf("current time after next = %q, want 14:47", got)
-	}
-	replayPageClick(t, ctx, "#replay-prev")
-	if got := replayPageCurrentTime(t, ctx); got != replayPageISO(from.Add(12*time.Minute)) {
-		t.Errorf("current time after prev = %q, want 14:12", got)
-	}
-
-	replayPageSeek(t, ctx, int64(55*time.Minute/time.Millisecond))
+	replayPageSeekShare(t, ctx, from, to, from.Add(55*time.Minute))
 	counts = replayPageCounts(t, ctx)
 	if counts.InProgress != "3" || counts.Review != "1" || counts.Approved != "2" {
 		t.Errorf("counts at 14:55 = %+v, want 3,1,2 after approval", counts)
 	}
 
-	replayPageSeek(t, ctx, int64(60*time.Minute/time.Millisecond))
-	if got := replayPageCurrentTime(t, ctx); got != replayPageISO(from.Add(60*time.Minute)) {
-		t.Errorf("current time after seek 15:00 = %q, want %q", got, replayPageISO(from.Add(60*time.Minute)))
+	replayPageSeekShare(t, ctx, from, to, from.Add(62*time.Minute))
+	if !replayPageHasEntry(replayPageEntries(t, ctx), "event", strconv.FormatInt(restarted6.EventID, 10), "") {
+		t.Errorf("the restart of unit %d at 15:00 is not in the log at 15:02", u6)
 	}
 	counts = replayPageCounts(t, ctx)
 	if counts.InProgress != "4" || counts.Review != "1" || counts.Approved != "1" {
-		t.Errorf("counts at 15:00 = %+v, want 4,1,1", counts)
+		t.Errorf("counts at 15:02 = %+v, want 4,1,1", counts)
 	}
-	units = replayPageUnits(t, ctx)
+	units = replayPageUnits(t, ctx, from, to)
 	reworked := replayPageUnitOf(t, units, u6)
 	foundRework := false
 	for _, phase := range reworked.Phases {
-		if phase.Phase == "rework" {
+		if phase.Phase == "rework" && replayPageNear(phase.Start, from.Add(60*time.Minute), span) {
 			foundRework = true
 		}
 	}
-	if !foundRework {
-		t.Errorf("unit %d phases at 15:00 = %+v, want rework phase", u6, reworked.Phases)
+	if !foundRework || reworked.Label != "Rework" {
+		t.Errorf("unit %d at 15:02 = phases %+v label %q, want rework from 15:00", u6, reworked.Phases, reworked.Label)
 	}
 
-	replayPageSeek(t, ctx, int64((100*time.Minute)/time.Millisecond))
-	units = replayPageUnits(t, ctx)
+	replayPageSeekShare(t, ctx, from, to, from.Add(100*time.Minute))
+	units = replayPageUnits(t, ctx, from, to)
 	sequence := replayPageUnitOf(t, units, unit12)
 	var gotPhases []string
 	for _, phase := range sequence.Phases {
@@ -980,12 +905,15 @@ func TestReplayPagePlaybackJumpsAndCounts(t *testing.T) {
 	if !slices.Equal(gotPhases, wantPhases) {
 		t.Errorf("unit 12 phases = %v, want %v", gotPhases, wantPhases)
 	}
-	if len(sequence.Markers) != 1 || sequence.Markers[0].Marker != "landed" || sequence.Markers[0].At != replayPageISO(from.Add(95*time.Minute)) {
+	if len(sequence.Markers) != 1 || sequence.Markers[0].Marker != "landed" || !replayPageNear(sequence.Markers[0].At, from.Add(95*time.Minute), span) {
 		t.Errorf("unit 12 markers = %+v, want landed at 15:35", sequence.Markers)
 	}
+	if sequence.Label != "Landed" {
+		t.Errorf("unit 12 label after landing = %q, want Landed", sequence.Label)
+	}
 	withdrawn := replayPageUnitOf(t, units, unitWithdrawn)
-	if len(withdrawn.Markers) != 1 || withdrawn.Markers[0].Marker != "withdrawn" {
-		t.Errorf("withdrawn unit markers = %+v, want withdrawn marker", withdrawn.Markers)
+	if len(withdrawn.Markers) != 1 || withdrawn.Markers[0].Marker != "withdrawn" || !replayPageNear(withdrawn.Markers[0].At, from.Add(70*time.Minute), span) {
+		t.Errorf("withdrawn unit markers = %+v, want withdrawn at 15:10", withdrawn.Markers)
 	}
 
 	entries := replayPageEntries(t, ctx)
@@ -999,31 +927,15 @@ func TestReplayPagePlaybackJumpsAndCounts(t *testing.T) {
 	if submittedEntry.Fields.Reason != "all work items complete, targeted tests pass" {
 		t.Errorf("submitted entry reason = %q, want recorded reason", submittedEntry.Fields.Reason)
 	}
-	if at := replayPageParseTime(t, "submitted entry data-at", submittedEntry.At); !replayPageApproxEqual(at, from.Add(70*time.Minute)) {
-		t.Errorf("submitted entry data-at = %s, want %s", at, from.Add(70*time.Minute))
-	}
-	if submittedEntry.Fields.Time == "" {
-		t.Error("submitted entry has no formatted time")
-	}
-
-	replayPageSeek(t, ctx, int64((119*time.Minute)/time.Millisecond))
-	replayPageSetValue(t, ctx, "#replay-speed", "60")
-	replayPageClick(t, ctx, "#replay-play")
-	replayPageWait(t, ctx, "playback starts near end", `document.getElementById("replay-play")?.dataset.state === "playing"`)
-	if err := browser.Advance(ctx, time.Second); err != nil {
-		t.Fatalf("advancing playback to end: %v", err)
-	}
-	if got := replayPageCurrentTime(t, ctx); got != replayPageISO(to) {
-		t.Errorf("current time at end = %q, want %q", got, replayPageISO(to))
-	}
-	if got := replayPagePlayState(t, ctx); got != "paused" {
-		t.Errorf("play state at end = %q, want paused", got)
+	if at := replayPageEntryTime(t, submittedEntry); !at.Equal(from.Add(70 * time.Minute).Truncate(time.Second)) {
+		t.Errorf("submitted entry time = %s, want %s", at, from.Add(70*time.Minute))
 	}
 }
 
-// TestReplayPageBusyLevelsSample covers design-testing.md fixed case 234:
-// ten full activity spans with three-high requests and tool calls are level 5
-// and the remaining seven level 3, and a zero-counter compaction span is level 1.
+// TestReplayPageBusyLevelsSample covers design-testing.md fixed case 234: of
+// ten full activity segments the three with three requests and tool calls are
+// level 5 and the other seven level 3 against the 95th percentiles, and a
+// segment with only a compaction is level 1.
 func TestReplayPageBusyLevelsSample(t *testing.T) {
 	h := replayPageHarness(t, dataApp)
 	engineer1 := h.Session(dataApp, "engineer-1")
@@ -1083,31 +995,48 @@ func TestReplayPageBusyLevelsSample(t *testing.T) {
 	ctx := replayPageBrowser(t)
 	pageNavigate(t, ctx, replayPageURL(h.URL(), dataApp, from, to))
 	pageWaitStatus(t, ctx, 15*time.Second, "ok")
+	span := to.Sub(from)
 
-	rows := replayPageSessions(t, ctx)
+	// Neighbouring segments of one level draw as one run.
+	rows := replayPageSessions(t, ctx, from, to)
 	first := replayPageSessionOf(t, rows, "engineer-1")
 	busy := replayPageElementsOf(first, "busy")
-	levels := make([]string, 0, len(busy))
-	for _, element := range busy {
-		levels = append(levels, element.Level)
+	type run struct {
+		level      string
+		start, end time.Time
 	}
-	wantLevels := []string{"3", "3", "3", "3", "3", "5", "5", "5", "3", "3"}
-	if !slices.Equal(levels, wantLevels) {
-		t.Errorf("engineer-1 busy levels = %v, want %v", levels, wantLevels)
+	wantRuns := []run{
+		{"3", from, from.Add(5 * time.Minute)},
+		{"5", from.Add(5 * time.Minute), from.Add(8 * time.Minute)},
+		{"3", from.Add(8 * time.Minute), to},
 	}
-	if len(replayPageElementsOf(first, "no-telemetry")) != 0 || len(replayPageElementsOf(first, "unknown")) != 0 {
-		t.Errorf("engineer-1 row has no-activity explanations for fully covered range: %+v", first.Elements)
+	if len(busy) != len(wantRuns) {
+		t.Fatalf("engineer-1 busy runs = %+v, want %d", busy, len(wantRuns))
+	}
+	for i, want := range wantRuns {
+		if busy[i].Level != want.level || !replayPageNear(busy[i].Start, want.start, span) || !replayPageNear(busy[i].End, want.end, span) {
+			t.Errorf("engineer-1 run %d = %+v, want level %s %s..%s", i, busy[i], want.level, replayPageISO(want.start), replayPageISO(want.end))
+		}
+	}
+	for _, element := range first.Elements {
+		if strings.HasPrefix(element.Kind, "fill-") {
+			t.Errorf("engineer-1 row explains a lack of activity in a fully covered range: %+v", element)
+		}
 	}
 	second := replayPageSessionOf(t, rows, "engineer-2")
 	secondBusy := replayPageElementsOf(second, "busy")
-	if len(secondBusy) != 1 || secondBusy[0].Level != "1" {
-		t.Errorf("engineer-2 busy = %+v, want one level 1 span", secondBusy)
+	compaction := from.Add(30 * time.Second)
+	if len(secondBusy) != 1 || secondBusy[0].Level != "1" ||
+		replayPageParseTime(t, "engineer-2 start", secondBusy[0].Start).After(compaction) || !replayPageParseTime(t, "engineer-2 end", secondBusy[0].End).After(compaction) {
+		t.Errorf("engineer-2 busy = %+v, want one level 1 segment over the compaction at %s", secondBusy, replayPageISO(compaction))
 	}
 }
 
-// TestReplayPageWaitOverlay covers design-testing.md fixed case 239: an open
-// answer wait over active telemetry is drawn as one visible click-through span
-// overlapping busy segments, and its start and end appear in the events list.
+// TestReplayPageWaitOverlay covers design-testing.md fixed case 239: an answer
+// wait during active telemetry is drawn as one thin bar under the activity
+// that overlaps the active segments in time and is not covered by them, the
+// lane says the session is waiting where it was not active, and the wait's
+// start and end are in the log.
 func TestReplayPageWaitOverlay(t *testing.T) {
 	h := replayPageHarness(t, dataApp)
 	architect := h.Session(dataApp, "architect-a")
@@ -1178,118 +1107,50 @@ func TestReplayPageWaitOverlay(t *testing.T) {
 	ctx := replayPageBrowser(t)
 	pageNavigate(t, ctx, replayPageURL(h.URL(), dataApp, from, to))
 	pageWaitStatus(t, ctx, 15*time.Second, "ok")
+	span := to.Sub(from)
 
-	rows := replayPageSessions(t, ctx)
+	rows := replayPageSessions(t, ctx, from, to)
 	row := replayPageSessionOf(t, rows, "engineer-1")
-	waitIDText := strconv.FormatInt(waitID, 10)
-	var waitElement replayPageElementView
-	foundWait := false
-	for _, element := range row.Elements {
-		if element.Kind == "wait" && element.WaitID == waitIDText {
-			waitElement = element
-			foundWait = true
-		}
+	bars := replayPageElementsOf(row, "bar-waiting")
+	if len(bars) != 1 {
+		t.Fatalf("engineer-1 wait bars = %+v, want one for wait %d", bars, waitID)
 	}
-	if !foundWait {
-		t.Fatalf("engineer-1 row has no wait %d: %+v", waitID, row.Elements)
-	}
-	if waitElement.Start != replayPageISO(waitStartAt) || waitElement.End != replayPageISO(waitEndAt) {
-		t.Errorf("wait span = %s..%s, want %s..%s", waitElement.Start, waitElement.End, replayPageISO(waitStartAt), replayPageISO(waitEndAt))
-	}
-	if !strings.Contains(waitElement.Text, "Waiting for an answer from architect-a") ||
-		!strings.Contains(waitElement.Text, "Which rollout order should we use?") {
-		t.Errorf("wait span text = %q, want kind, waiting session and reason", waitElement.Text)
+	if !replayPageNear(bars[0].Start, waitStartAt, span) || !replayPageNear(bars[0].End, waitEndAt, span) {
+		t.Errorf("wait bar = %s..%s, want %s..%s", bars[0].Start, bars[0].End, replayPageISO(waitStartAt), replayPageISO(waitEndAt))
 	}
 	busy := replayPageElementsOf(row, "busy")
 	if len(busy) != 3 {
-		t.Errorf("engineer-1 busy spans = %d, want 3", len(busy))
+		t.Errorf("engineer-1 busy runs = %d, want 3", len(busy))
 	}
 	for _, element := range busy {
 		start := replayPageParseTime(t, "busy start", element.Start)
 		end := replayPageParseTime(t, "busy end", element.End)
 		if !start.Before(waitEndAt) || !end.After(waitStartAt) {
-			t.Errorf("busy span %s..%s does not overlap wait %s..%s", element.Start, element.End, replayPageISO(waitStartAt), replayPageISO(waitEndAt))
+			t.Errorf("busy run %s..%s does not overlap wait %s..%s", element.Start, element.End, replayPageISO(waitStartAt), replayPageISO(waitEndAt))
 		}
 	}
 
-	geometry := replayPageTrackOverlaps(t, ctx, "engineer-1", waitID)
-	if geometry.WaitID != waitIDText {
-		t.Errorf("geometry wait id = %q, want %q", geometry.WaitID, waitIDText)
-	}
-	if geometry.Position != "absolute" {
-		t.Errorf("wait segment position = %q, want absolute inside the session track", geometry.Position)
-	}
-	if geometry.Visibility != "visible" || geometry.Display == "none" || geometry.Display == "" {
-		t.Errorf("wait segment visibility=%q display=%q, want a visible box", geometry.Visibility, geometry.Display)
-	}
-	if opacity, err := strconv.ParseFloat(geometry.Opacity, 64); err != nil || opacity <= 0 {
-		t.Errorf("wait segment opacity = %q, want a visible overlay", geometry.Opacity)
-	}
-	if geometry.PointerEvents != "none" {
-		t.Errorf("wait segment pointer-events = %q, want none so covered busy segments stay clickable", geometry.PointerEvents)
-	}
-	if geometry.BackgroundColor == "" || geometry.BackgroundColor == "transparent" ||
-		geometry.BackgroundColor == "rgba(0, 0, 0, 0)" {
-		t.Errorf("wait segment background = %q, want a visible overlay fill", geometry.BackgroundColor)
-	}
-	if borderWidth, err := strconv.ParseFloat(strings.TrimSuffix(geometry.BorderTopWidth, "px"), 64); err != nil || borderWidth <= 0 {
-		t.Errorf("wait segment border width = %q, want a visible overlay border", geometry.BorderTopWidth)
-	}
-	waitZIndex, zIndexErr := strconv.Atoi(geometry.ZIndex)
-	if zIndexErr != nil {
-		t.Errorf("wait segment z-index = %q, want an integer", geometry.ZIndex)
-	}
-	if geometry.Track.Width <= 0 || geometry.WaitRect.Width <= 0 || geometry.WaitRect.Height <= 0 {
-		t.Fatalf("track/wait rectangles are empty: track=%+v wait=%+v", geometry.Track, geometry.WaitRect)
-	}
-	gotLeft := (geometry.WaitRect.Left - geometry.Track.Left) / geometry.Track.Width
-	gotRight := (geometry.WaitRect.Right - geometry.Track.Left) / geometry.Track.Width
-	wantLeft := waitStartAt.Sub(from).Seconds() / to.Sub(from).Seconds()
-	wantRight := waitEndAt.Sub(from).Seconds() / to.Sub(from).Seconds()
-	const tolerance = 0.02
-	if diff := gotLeft - wantLeft; diff < -tolerance || diff > tolerance {
-		t.Errorf("wait rect left ratio = %.4f, want %.4f (rect %+v track %+v)", gotLeft, wantLeft, geometry.WaitRect, geometry.Track)
-	}
-	if diff := gotRight - wantRight; diff < -tolerance || diff > tolerance {
-		t.Errorf("wait rect right ratio = %.4f, want %.4f (rect %+v track %+v)", gotRight, wantRight, geometry.WaitRect, geometry.Track)
-	}
-	if len(geometry.Overlaps) != len(busy) {
-		t.Fatalf("busy geometry entries = %d, want %d: %+v", len(geometry.Overlaps), len(busy), geometry.Overlaps)
-	}
-	for _, overlap := range geometry.Overlaps {
-		if overlap.OverlapWidth <= 0 || overlap.OverlapHeight <= 0 {
-			t.Errorf("busy span %s..%s does not overlap wait rect: width=%v height=%v", overlap.BusyStart, overlap.BusyEnd, overlap.OverlapWidth, overlap.OverlapHeight)
-			continue
-		}
-		busyZIndex, busyErr := strconv.Atoi(overlap.BusyZIndex)
-		if busyErr != nil {
-			t.Errorf("busy span %s..%s z-index = %q, want an integer", overlap.BusyStart, overlap.BusyEnd, overlap.BusyZIndex)
-		} else if zIndexErr == nil && waitZIndex <= busyZIndex {
-			t.Errorf("wait z-index %d is not above busy %s..%s z-index %d", waitZIndex, overlap.BusyStart, overlap.BusyEnd, busyZIndex)
-		}
-		if overlap.HitKind != "busy" || overlap.HitWaitID != "" {
-			t.Errorf("at busy %s..%s overlap point elementFromPoint = tag %q kind %q wait %q, want busy click-through under wait %s",
-				overlap.BusyStart, overlap.BusyEnd, overlap.HitTag, overlap.HitKind, overlap.HitWaitID, waitIDText)
-		}
+	replayPageSeekShare(t, ctx, from, to, from.Add(10*time.Minute))
+	if label := replayPageSessionOf(t, replayPageSessions(t, ctx, from, to), "engineer-1").Label; label != "Waiting for an answer from architect-a" {
+		t.Errorf("engineer-1 label in the wait = %q, want the wait", label)
 	}
 
-	duration := int64(to.Sub(from) / time.Millisecond)
-	replayPageSeek(t, ctx, duration)
+	replayPageEnd(t, ctx)
 	entries := replayPageEntries(t, ctx)
 	startEntry := replayPageEntryOf(t, entries, "wait", strconv.FormatInt(waitID, 10), "start")
-	if startEntry.Fields.Session != "engineer-1" || startEntry.Fields.WaitKind != "Waiting for an answer from architect-a" ||
-		startEntry.Fields.WaitTarget != "architect-a" || startEntry.Fields.Reason != "Which rollout order should we use?" {
-		t.Errorf("wait start entry fields = %+v, want engineer-1, answer wait target and reason", startEntry.Fields)
+	if startEntry.Fields.Session != "engineer-1" || startEntry.Fields.Action != "Wait started" || startEntry.Fields.Text != "Waiting for an answer from architect-a" ||
+		startEntry.Fields.Reason != "Which rollout order should we use?" {
+		t.Errorf("wait start entry fields = %+v, want engineer-1, the answer wait on architect-a and the reason", startEntry.Fields)
 	}
-	if at := replayPageParseTime(t, "wait start at", startEntry.At); !replayPageApproxEqual(at, waitStartAt) {
-		t.Errorf("wait start data-at = %s, want %s", at, waitStartAt)
+	if at := replayPageEntryTime(t, startEntry); !at.Equal(waitStartAt.Truncate(time.Second)) {
+		t.Errorf("wait start time = %s, want %s", at, waitStartAt)
 	}
 	endEntry := replayPageEntryOf(t, entries, "wait", strconv.FormatInt(waitID, 10), "end")
-	if endEntry.Fields.Session != "architect-a" {
-		t.Errorf("wait end session = %q, want architect-a", endEntry.Fields.Session)
+	if endEntry.Fields.Session != "architect-a" || endEntry.Fields.Action != "Wait ended" {
+		t.Errorf("wait end entry = %+v, want architect-a ending it", endEntry.Fields)
 	}
-	if at := replayPageParseTime(t, "wait end at", endEntry.At); !replayPageApproxEqual(at, waitEndAt) {
-		t.Errorf("wait end data-at = %s, want %s", at, waitEndAt)
+	if at := replayPageEntryTime(t, endEntry); !at.Equal(waitEndAt.Truncate(time.Second)) {
+		t.Errorf("wait end time = %s, want %s", at, waitEndAt)
 	}
 }
 
@@ -1303,8 +1164,11 @@ func replayPageProjectID(t *testing.T, h *testkit.Harness, name string) int64 {
 }
 
 // TestReplayPageEventsAndFilters covers design-testing.md fixed case 240 and
-// REQ-replay-010, REQ-replay-015, REQ-replay-021 on the page: initial unit,
-// backfilled events, wait overlay, pending, decision, anomaly and filters.
+// REQ-replay-010, REQ-replay-015, REQ-replay-021 on the page: the unit already
+// in progress at the start, backfilled events at their occurrence time with
+// the newest entry on top, the wait bars, the question, the decision and the
+// anomaly, the cause the ledger registered for an event, and whom the session
+// filter attributes each entry to.
 func TestReplayPageEventsAndFilters(t *testing.T) {
 	h := replayPageHarness(t, dataApp)
 	architect := h.Session(dataApp, "architect-a")
@@ -1366,6 +1230,10 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 		"options": []string{"Alpha", "Beta"}, "choice": "Alpha",
 		"reason": "Decision reason", "undo": "Undo decision",
 	})
+	replayAdvanceTo(t, h, from.Add(19*time.Minute))
+	caused := replayRecordOne(t, engineer, "started", unitWait, map[string]any{
+		"causes": []map[string]any{{"kind": "decision", "id": decisionID}},
+	})
 	replayAdvanceTo(t, h, from.Add(20*time.Minute))
 	anomalyRaisedAt := h.Clock().Now()
 	var anomalyID int64
@@ -1416,81 +1284,52 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 	ctx := replayPageBrowser(t)
 	pageNavigate(t, ctx, replayPageURL(h.URL(), dataApp, from, to))
 	pageWaitStatus(t, ctx, 15*time.Second, "ok")
+	span := to.Sub(from)
+	share := func(at time.Time) float64 { return float64(at.Sub(from)) / float64(span) }
 
 	counts := replayPageCounts(t, ctx)
 	if counts.InProgress != "1" || counts.Review != "0" || counts.Approved != "0" {
 		t.Errorf("initial counts = %+v, want 1,0,0", counts)
 	}
-	units := replayPageUnits(t, ctx)
+	units := replayPageUnits(t, ctx, from, to)
 	early := replayPageUnitOf(t, units, unitEarly)
-	if len(early.Phases) == 0 || early.Phases[0].Phase != "in-progress" || early.Phases[0].Start != replayPageISO(from) {
+	if len(early.Phases) == 0 || early.Phases[0].Phase != "in-progress" || !replayPageNear(early.Phases[0].Start, from, span) {
 		t.Errorf("early unit phases = %+v, want in-progress from %s", early.Phases, replayPageISO(from))
 	}
 	if !earlyStarted.At.Equal(t0) {
 		t.Errorf("early started at = %s, want %s", earlyStarted.At, t0)
 	}
 
-	rows := replayPageSessions(t, ctx)
+	rows := replayPageSessions(t, ctx, from, to)
 	row := replayPageSessionOf(t, rows, "engineer-1")
-	var answerWait *replayPageElementView
-	var loadWait *replayPageElementView
-	for index := range row.Elements {
-		element := &row.Elements[index]
-		if element.Kind != "wait" {
-			continue
+	bars := replayPageElementsOf(row, "bar-waiting")
+	if len(bars) != 2 {
+		t.Fatalf("engineer-1 wait bars = %+v, want the answer and the load wait", bars)
+	}
+	barFrom := func(start, end time.Time) bool {
+		for _, bar := range bars {
+			if replayPageNear(bar.Start, start, span) && replayPageNear(bar.End, end, span) {
+				return true
+			}
 		}
-		switch element.WaitID {
-		case strconv.FormatInt(answerWaitID, 10):
-			answerWait = element
-		case strconv.FormatInt(loadWaitID, 10):
-			loadWait = element
-		}
+		return false
 	}
-	if answerWait == nil {
-		t.Fatalf("engineer-1 row has no answer wait: %+v", row.Elements)
+	if !barFrom(answerWaitStart, answerWaitEnd) {
+		t.Errorf("wait bars = %+v, want the answer wait %s..%s", bars, replayPageISO(answerWaitStart), replayPageISO(answerWaitEnd))
 	}
-	if answerWait.Start != replayPageISO(answerWaitStart) || answerWait.End != replayPageISO(answerWaitEnd) {
-		t.Errorf("answer wait span = %s..%s, want %s..%s", answerWait.Start, answerWait.End, replayPageISO(answerWaitStart), replayPageISO(answerWaitEnd))
+	if !barFrom(loadWaitStart, loadWaitEnd) {
+		t.Errorf("wait bars = %+v, want the load wait %s..%s", bars, replayPageISO(loadWaitStart), replayPageISO(loadWaitEnd))
 	}
-	if !strings.Contains(answerWait.Text, "Waiting for an answer from architect-a") ||
-		!strings.Contains(answerWait.Text, "Which rollout order should we use?") {
-		t.Errorf("answer wait text = %q, want kind, waiter and reason", answerWait.Text)
+	if tip := replayPageHover(t, ctx, "engineer-1", share(from.Add(3*time.Minute))); !strings.Contains(tip, "Waiting for an answer from architect-a") ||
+		!strings.Contains(tip, "Which rollout order should we use?") {
+		t.Errorf("tooltip in the answer wait = %q, want kind, waiter and reason", tip)
 	}
-	if loadWait == nil {
-		t.Fatalf("engineer-1 row has no load wait: %+v", row.Elements)
-	}
-	if loadWait.Start != replayPageISO(loadWaitStart) || loadWait.End != replayPageISO(loadWaitEnd) {
-		t.Errorf("load wait span = %s..%s, want %s..%s", loadWait.Start, loadWait.End, replayPageISO(loadWaitStart), replayPageISO(loadWaitEnd))
+	if tip := replayPageHover(t, ctx, "engineer-1", share(from.Add(7*time.Minute))); !strings.Contains(tip, "two end-to-end test runs use all cores") && !strings.Contains(tip, "Which rollout order should we use?") {
+		t.Errorf("tooltip where both waits are open = %q, want one of them", tip)
 	}
 
-	duration := int64(to.Sub(from) / time.Millisecond)
-	replayPageSeek(t, ctx, duration)
+	replayPageEnd(t, ctx)
 	entries := replayPageEntries(t, ctx)
-
-	backfillEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(backfilledStarted.EventID, 10), "")
-	if !backfillEntry.Backfilled || backfillEntry.Fields.Session != "engineer-1" || backfillEntry.Fields.Action != "In progress" {
-		t.Errorf("backfilled started entry = %+v, want backfilled engineer-1 In progress", backfillEntry)
-	}
-	if at := replayPageParseTime(t, "backfilled started at", backfillEntry.At); !replayPageApproxEqual(at, backfillOccurredAt) {
-		t.Errorf("backfilled started data-at = %s, want %s", at, backfillOccurredAt)
-	}
-	if !strings.Contains(backfillEntry.Fields.Item, "Backfill unit") {
-		t.Errorf("backfilled started item = %q, want Backfill unit", backfillEntry.Fields.Item)
-	}
-	replannedEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(replanned.EventID, 10), "")
-	if replannedEntry.Backfilled {
-		t.Errorf("replanned entry is marked backfilled: %+v", replannedEntry)
-	}
-	submittedEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(backfilledSubmitted.EventID, 10), "")
-	if !submittedEntry.Backfilled || submittedEntry.Fields.Session != "engineer-1" ||
-		submittedEntry.Fields.Action != "Submitted" ||
-		submittedEntry.Fields.Reason != "all work items complete, targeted tests pass" ||
-		!strings.Contains(submittedEntry.Fields.Item, "Occur unit") {
-		t.Errorf("backfilled submitted entry = %+v, want backfilled Submitted with reason and item", submittedEntry)
-	}
-	if at := replayPageParseTime(t, "backfilled submitted at", submittedEntry.At); !replayPageApproxEqual(at, submittedOccurredAt) {
-		t.Errorf("backfilled submitted data-at = %s, want %s", at, submittedOccurredAt)
-	}
 	indexOfEntry := func(kind, id, part string) int {
 		for index, entry := range entries {
 			if entry.Kind == kind && entry.ID == id && (part == "" || entry.Part == part) {
@@ -1500,16 +1339,59 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 		t.Fatalf("entry kind=%s id=%s part=%s not found", kind, id, part)
 		return -1
 	}
-	if indexOfEntry("event", strconv.FormatInt(backfilledStarted.EventID, 10), "") >=
+
+	backfillEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(backfilledStarted.EventID, 10), "")
+	if !backfillEntry.Backfilled || backfillEntry.Fields.Session != "engineer-1" || backfillEntry.Fields.Action != "In progress" {
+		t.Errorf("backfilled started entry = %+v, want backfilled engineer-1 In progress", backfillEntry)
+	}
+	if at := replayPageEntryTime(t, backfillEntry); !at.Equal(backfillOccurredAt.Truncate(time.Second)) {
+		t.Errorf("backfilled started time = %s, want %s", at, backfillOccurredAt)
+	}
+	if !strings.Contains(backfillEntry.Fields.Item, "Backfill unit") {
+		t.Errorf("backfilled started item = %q, want Backfill unit", backfillEntry.Fields.Item)
+	}
+	replannedEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(replanned.EventID, 10), "")
+	if replannedEntry.Backfilled {
+		t.Errorf("replanned entry is marked backfilled: %+v", replannedEntry)
+	}
+	// An event shows the cause the ledger registered for it, in the ledger's
+	// words, and one without a cause says so.
+	var ledgerCauses []replayCauseWire
+	for _, event := range replayShow(t, architect, unitWait).Events {
+		if event.ID == caused.EventID {
+			ledgerCauses = event.Causes
+		}
+	}
+	if len(ledgerCauses) != 1 {
+		t.Fatalf("ledger.show causes for event %d = %+v, want one decision cause", caused.EventID, ledgerCauses)
+	}
+	if got := replayPageEntryOf(t, entries, "event", strconv.FormatInt(caused.EventID, 10), "").Fields.Causes; got != "Cause: "+ledgerCauses[0].Text {
+		t.Errorf("caused event causes = %q, want the ledger's text %q", got, ledgerCauses[0].Text)
+	}
+	if replannedEntry.Fields.Causes != "No registered cause" {
+		t.Errorf("replanned event causes = %q, want No registered cause", replannedEntry.Fields.Causes)
+	}
+	submittedEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(backfilledSubmitted.EventID, 10), "")
+	if !submittedEntry.Backfilled || submittedEntry.Fields.Session != "engineer-1" ||
+		submittedEntry.Fields.Action != "Submitted" ||
+		submittedEntry.Fields.Reason != "all work items complete, targeted tests pass" ||
+		!strings.Contains(submittedEntry.Fields.Item, "Occur unit") {
+		t.Errorf("backfilled submitted entry = %+v, want backfilled Submitted with reason and item", submittedEntry)
+	}
+	if at := replayPageEntryTime(t, submittedEntry); !at.Equal(submittedOccurredAt.Truncate(time.Second)) {
+		t.Errorf("backfilled submitted time = %s, want %s", at, submittedOccurredAt)
+	}
+	// The newest entry is on top.
+	if indexOfEntry("event", strconv.FormatInt(backfilledSubmitted.EventID, 10), "") >=
 		indexOfEntry("event", strconv.FormatInt(replanned.EventID, 10), "") ||
 		indexOfEntry("event", strconv.FormatInt(replanned.EventID, 10), "") >=
-			indexOfEntry("event", strconv.FormatInt(backfilledSubmitted.EventID, 10), "") {
-		t.Errorf("backfilled event order is wrong")
+			indexOfEntry("event", strconv.FormatInt(backfilledStarted.EventID, 10), "") {
+		t.Errorf("backfilled event order is wrong, want the newest first")
 	}
 
 	waitStart := replayPageEntryOf(t, entries, "wait", strconv.FormatInt(answerWaitID, 10), "start")
-	if waitStart.Fields.Session != "engineer-1" || waitStart.Fields.WaitKind != "Waiting for an answer from architect-a" ||
-		waitStart.Fields.WaitTarget != "architect-a" || waitStart.Fields.Reason != "Which rollout order should we use?" {
+	if waitStart.Fields.Session != "engineer-1" || waitStart.Fields.Text != "Waiting for an answer from architect-a" ||
+		waitStart.Fields.Reason != "Which rollout order should we use?" {
 		t.Errorf("answer wait start fields = %+v", waitStart.Fields)
 	}
 	waitEnd := replayPageEntryOf(t, entries, "wait", strconv.FormatInt(answerWaitID, 10), "end")
@@ -1517,7 +1399,7 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 		t.Errorf("answer wait end session = %q, want architect-a", waitEnd.Fields.Session)
 	}
 	loadWaitEndEntry := replayPageEntryOf(t, entries, "wait", strconv.FormatInt(loadWaitID, 10), "end")
-	if loadWaitEndEntry.Fields.Session != "engineer-1" || loadWaitEndEntry.Fields.WaitKind != "Waiting for machine load" {
+	if loadWaitEndEntry.Fields.Session != "engineer-1" || loadWaitEndEntry.Fields.Text != "Waiting for machine load" {
 		t.Errorf("service-ended load wait end entry = %+v, want engineer-1 and load wait", loadWaitEndEntry.Fields)
 	}
 
@@ -1529,11 +1411,11 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 	if pendingResolve.Fields.Session != "engineer-1" || pendingResolve.Fields.Text != "Wait for approval" {
 		t.Errorf("pending resolve entry = %+v", pendingResolve)
 	}
-	if at := replayPageParseTime(t, "pending resolved at", pendingResolve.At); !replayPageApproxEqual(at, pendingResolvedAt) {
-		t.Errorf("pending resolved data-at = %s, want %s", at, pendingResolvedAt)
+	if at := replayPageEntryTime(t, pendingResolve); !at.Equal(pendingResolvedAt.Truncate(time.Second)) {
+		t.Errorf("pending resolved time = %s, want %s", at, pendingResolvedAt)
 	}
 	decisionEntry := replayPageEntryOf(t, entries, "decision", strconv.FormatInt(decisionID, 10), "")
-	if decisionEntry.Fields.Session != "engineer-1" || decisionEntry.Fields.Action != "Decision" {
+	if decisionEntry.Fields.Session != "engineer-1" || decisionEntry.Fields.Action != "Agent decision" {
 		t.Errorf("decision entry = %+v", decisionEntry)
 	}
 	for _, part := range []string{"raised", "dismissed", "cleared"} {
@@ -1546,21 +1428,21 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 	if dismissedEntry.Fields.Session != "engineer-2" || dismissedEntry.Fields.Reason != dismissReason {
 		t.Errorf("anomaly dismissed entry = %+v, want engineer-2 and reason", dismissedEntry)
 	}
-	if at := replayPageParseTime(t, "anomaly dismissed at", dismissedEntry.At); !replayPageApproxEqual(at, dismissedAt) {
-		t.Errorf("anomaly dismissed data-at = %s, want %s", at, dismissedAt)
+	if at := replayPageEntryTime(t, dismissedEntry); !at.Equal(dismissedAt.Truncate(time.Second)) {
+		t.Errorf("anomaly dismissed time = %s, want %s", at, dismissedAt)
 	}
-	if at := replayPageParseTime(t, "anomaly raised at", replayPageEntryOf(t, entries, "anomaly", strconv.FormatInt(anomalyID, 10), "raised").At); !replayPageApproxEqual(at, anomalyRaisedAt) {
-		t.Errorf("anomaly raised data-at = %s, want %s", at, anomalyRaisedAt)
+	if at := replayPageEntryTime(t, replayPageEntryOf(t, entries, "anomaly", strconv.FormatInt(anomalyID, 10), "raised")); !at.Equal(anomalyRaisedAt.Truncate(time.Second)) {
+		t.Errorf("anomaly raised time = %s, want %s", at, anomalyRaisedAt)
 	}
-	if at := replayPageParseTime(t, "anomaly cleared at", replayPageEntryOf(t, entries, "anomaly", strconv.FormatInt(anomalyID, 10), "cleared").At); !replayPageApproxEqual(at, clearedAt) {
-		t.Errorf("anomaly cleared data-at = %s, want %s", at, clearedAt)
+	if at := replayPageEntryTime(t, replayPageEntryOf(t, entries, "anomaly", strconv.FormatInt(anomalyID, 10), "cleared")); !at.Equal(clearedAt.Truncate(time.Second)) {
+		t.Errorf("anomaly cleared time = %s, want %s", at, clearedAt)
 	}
 
-	if got := replayPageOptions(t, ctx, "#replay-session-filter"); !slices.Equal(got, []string{"", "architect-a", "engineer-1", "engineer-2"}) {
+	if got := replayPageOptions(t, ctx, "#log .rp-select"); !slices.Equal(got, []string{"", "architect-a", "engineer-1", "engineer-2"}) {
 		t.Errorf("session filter options = %v, want all four sessions", got)
 	}
 
-	replayPageSetValue(t, ctx, "#replay-session-filter", "engineer-1")
+	replayPageSetValue(t, ctx, "#log .rp-select", "engineer-1")
 	engineer1Entries := replayPageEntries(t, ctx)
 	for _, entry := range engineer1Entries {
 		if entry.Fields.Session != "engineer-1" {
@@ -1593,7 +1475,7 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 		t.Error("engineer-1 filter event attribution is wrong")
 	}
 
-	replayPageSetValue(t, ctx, "#replay-session-filter", "architect-a")
+	replayPageSetValue(t, ctx, "#log .rp-select", "architect-a")
 	architectEntries := replayPageEntries(t, ctx)
 	for _, entry := range architectEntries {
 		if !replayPageEntryAttributedTo(entry, "architect-a") {
@@ -1621,7 +1503,7 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 		}
 	}
 
-	replayPageSetValue(t, ctx, "#replay-session-filter", "engineer-2")
+	replayPageSetValue(t, ctx, "#log .rp-select", "engineer-2")
 	engineer2Entries := replayPageEntries(t, ctx)
 	if len(engineer2Entries) != 3 {
 		t.Fatalf("engineer-2 filter entries = %d, want 3 anomaly entries: %+v", len(engineer2Entries), engineer2Entries)
@@ -1635,192 +1517,6 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 	engineer2Dismissed := replayPageEntryOf(t, engineer2Entries, "anomaly", strconv.FormatInt(anomalyID, 10), "dismissed")
 	if engineer2Dismissed.Fields.Reason != dismissReason {
 		t.Errorf("engineer-2 dismissed anomaly reason = %q, want %q", engineer2Dismissed.Fields.Reason, dismissReason)
-	}
-}
-
-// TestReplayPageRegisteredCauses checks that events with a registered ledger
-// cause show that cause text and events without a cause say No registered
-// cause.
-func TestReplayPageRegisteredCauses(t *testing.T) {
-	h := replayPageHarness(t, dataApp)
-	architect := h.Session(dataApp, "architect-a")
-	engineer := h.Session(dataApp, "engineer-1")
-	h.Settle()
-
-	t0 := h.Clock().Now()
-	causedUnit := replayCreateItem(t, architect, dataApp, "caused unit", map[string]any{"kind": "unit", "title": "Caused unit"})
-	plainUnit := replayCreateItem(t, architect, dataApp, "plain unit", map[string]any{"kind": "unit", "title": "Plain unit"})
-	for _, id := range []int64{causedUnit, plainUnit} {
-		replayRecordOne(t, architect, "dispatched", id, map[string]any{"assignee": "engineer-1"})
-	}
-	question := "Which replay cause should be registered?"
-	decisionID := dataDecide(t, architect, map[string]any{
-		"project": dataApp, "item": strconv.FormatInt(causedUnit, 10), "source": "user",
-		"question": question, "choice": "Proceed",
-	})
-	from := t0.Add(time.Minute)
-	replayAdvanceTo(t, h, from)
-	startAt := from.Add(time.Minute)
-	replayAdvanceTo(t, h, startAt)
-	caused := replayRecordOne(t, engineer, "started", causedUnit, map[string]any{
-		"causes": []map[string]any{{"kind": "decision", "id": decisionID}},
-	})
-	plain := replayRecordOne(t, engineer, "started", plainUnit, nil)
-	to := startAt.Add(time.Minute)
-	replayAdvanceTo(t, h, to)
-
-	show := replayShow(t, architect, causedUnit)
-	var ledgerCauses []replayCauseWire
-	for _, event := range show.Events {
-		if event.ID == caused.EventID {
-			ledgerCauses = event.Causes
-		}
-	}
-	if len(ledgerCauses) != 1 {
-		t.Fatalf("ledger.show causes for event %d = %+v, want one decision cause", caused.EventID, ledgerCauses)
-	}
-	wantCause := ledgerCauses[0].Text
-	wantText := fmt.Sprintf("Decision %d (%s): %s", decisionID, dataApp, question)
-	if wantCause != wantText {
-		t.Fatalf("registered cause text = %q, want %q", wantCause, wantText)
-	}
-	plainShow := replayShow(t, architect, plainUnit)
-	for _, event := range plainShow.Events {
-		if event.ID == plain.EventID && len(event.Causes) != 0 {
-			t.Fatalf("ledger.show causes for plain event %d = %+v, want none", plain.EventID, event.Causes)
-		}
-	}
-
-	ctx := replayPageBrowser(t)
-	pageNavigate(t, ctx, replayPageURL(h.URL(), dataApp, from, to))
-	pageWaitStatus(t, ctx, 15*time.Second, "ok")
-	replayPageSeek(t, ctx, int64(to.Sub(from)/time.Millisecond))
-	entries := replayPageEntries(t, ctx)
-
-	causedEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(caused.EventID, 10), "")
-	if causedEntry.Fields.Causes != wantCause {
-		t.Errorf("caused event causes = %q, want registered ledger text %q", causedEntry.Fields.Causes, wantCause)
-	}
-	plainEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(plain.EventID, 10), "")
-	if plainEntry.Fields.Causes != "No registered cause" {
-		t.Errorf("plain event causes = %q, want No registered cause", plainEntry.Fields.Causes)
-	}
-}
-
-// TestReplayPageBoardedApprovedPhase checks that a unit stays in the approved
-// phase through boarded and unboarded events until landed, keeps its landed
-// marker, and lists the boarded and unboarded entries.
-func TestReplayPageBoardedApprovedPhase(t *testing.T) {
-	h := replayPageHarness(t, dataApp)
-	architect := h.Session(dataApp, "architect-a")
-	engineer := h.Session(dataApp, "engineer-1")
-	h.Settle()
-
-	repo := h.Repo(dataApp)
-	base := repo.RemoteHeads()["main"]
-	if base == "" {
-		t.Fatalf("replay page: project %q has no main branch", dataApp)
-	}
-	const branch = "replay-boarded-phase"
-	wt := repo.Worktree(repo.Path(), branch)
-	commit := repo.Commit(wt, map[string]string{"replay-boarded-phase.txt": "boarded\n"})
-
-	t0 := h.Clock().Now()
-	unit := replayCreateItem(t, architect, dataApp, "boarded phase unit", map[string]any{"kind": "unit", "title": "Boarded phase unit"})
-	replayRecordOne(t, architect, "dispatched", unit, map[string]any{"assignee": "engineer-1"})
-	replayRecordOne(t, engineer, "started", unit, map[string]any{"branch": branch})
-	replayRecordOne(t, engineer, "submitted", unit, map[string]any{"commit": commit})
-	replayRecordOne(t, architect, "approved", unit, map[string]any{"commit": commit})
-	from := t0.Add(time.Minute)
-	replayAdvanceTo(t, h, from)
-
-	boardedAt := from.Add(2 * time.Minute)
-	replayAdvanceTo(t, h, boardedAt)
-	boarded := replayRecordOne(t, engineer, "boarded", unit, map[string]any{
-		"branch": branch, "commit": commit, "base": base,
-	})
-	var stored struct {
-		Branch string `gorm:"column:branch"`
-		Commit string `gorm:"column:commit"`
-		Base   string `gorm:"column:base"`
-	}
-	if err := h.DB().Raw(`SELECT branch, "commit", base FROM events WHERE id = ?`, boarded.EventID).Scan(&stored).Error; err != nil {
-		t.Fatalf("replay page: reading boarded event %d: %v", boarded.EventID, err)
-	}
-	if stored.Branch != branch || stored.Commit != commit || stored.Base != base {
-		t.Errorf("stored boarded branch/commit/base = %q/%q/%q, want %q/%q/%q", stored.Branch, stored.Commit, stored.Base, branch, commit, base)
-	}
-
-	unboardedAt := from.Add(4 * time.Minute)
-	replayAdvanceTo(t, h, unboardedAt)
-	unboarded := replayRecordOne(t, engineer, "unboarded", unit, map[string]any{"note": "leaving train for more work"})
-
-	landedAt := from.Add(6 * time.Minute)
-	replayAdvanceTo(t, h, landedAt)
-	landed := replayRecordOne(t, architect, "landed", unit, map[string]any{"commit": commit})
-	to := from.Add(8 * time.Minute)
-	replayAdvanceTo(t, h, to)
-
-	ctx := replayPageBrowser(t)
-	pageNavigate(t, ctx, replayPageURL(h.URL(), dataApp, from, to))
-	pageWaitStatus(t, ctx, 15*time.Second, "ok")
-
-	checkApproved := func(label string, at time.Time) {
-		t.Helper()
-		replayPageSeek(t, ctx, int64(at.Sub(from)/time.Millisecond))
-		unitView := replayPageUnitOf(t, replayPageUnits(t, ctx), unit)
-		if len(unitView.Phases) != 1 {
-			t.Fatalf("%s: unit phases = %+v, want one approved phase", label, unitView.Phases)
-		}
-		phase := unitView.Phases[0]
-		if phase.Phase != "approved" || phase.Start != replayPageISO(from) || phase.End != replayPageISO(at) {
-			t.Errorf("%s: unit phase = %+v, want approved %s..%s", label, phase, replayPageISO(from), replayPageISO(at))
-		}
-		if len(unitView.Markers) != 0 {
-			t.Errorf("%s: unit markers = %+v, want none before landing", label, unitView.Markers)
-		}
-	}
-	checkApproved("after boarded", boardedAt)
-	checkApproved("after unboarded", unboardedAt)
-
-	replayPageSeek(t, ctx, int64(to.Sub(from)/time.Millisecond))
-	unitView := replayPageUnitOf(t, replayPageUnits(t, ctx), unit)
-	if len(unitView.Phases) != 1 {
-		t.Fatalf("landed unit phases = %+v, want one approved phase", unitView.Phases)
-	}
-	approved := unitView.Phases[0]
-	if approved.Phase != "approved" || approved.Start != replayPageISO(from) || approved.End != replayPageISO(landedAt) {
-		t.Errorf("landed unit approved phase = %+v, want approved %s..%s", approved, replayPageISO(from), replayPageISO(landedAt))
-	}
-	if len(unitView.Markers) != 1 || unitView.Markers[0].Marker != "landed" || unitView.Markers[0].At != replayPageISO(landedAt) {
-		t.Errorf("landed unit markers = %+v, want landed at %s", unitView.Markers, replayPageISO(landedAt))
-	}
-
-	entries := replayPageEntries(t, ctx)
-	boardedEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(boarded.EventID, 10), "")
-	unboardedEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(unboarded.EventID, 10), "")
-	landedEntry := replayPageEntryOf(t, entries, "event", strconv.FormatInt(landed.EventID, 10), "")
-	if boardedEntry.Fields.Action != "Boarded" {
-		t.Errorf("boarded entry action = %q, want Boarded", boardedEntry.Fields.Action)
-	}
-	if unboardedEntry.Fields.Action != "Unboarded" || unboardedEntry.Fields.Reason != "leaving train for more work" {
-		t.Errorf("unboarded entry = %+v, want Unboarded with note reason", unboardedEntry)
-	}
-	if landedEntry.Fields.Action != "Landed" {
-		t.Errorf("landed entry action = %q, want Landed", landedEntry.Fields.Action)
-	}
-	indexOf := func(id int64) int {
-		want := strconv.FormatInt(id, 10)
-		for index, entry := range entries {
-			if entry.Kind == "event" && entry.ID == want {
-				return index
-			}
-		}
-		t.Fatalf("entry for event %d not found", id)
-		return -1
-	}
-	if indexOf(boarded.EventID) >= indexOf(unboarded.EventID) || indexOf(unboarded.EventID) >= indexOf(landed.EventID) {
-		t.Errorf("boarded/unboarded/landed entry order is wrong")
 	}
 }
 
@@ -1877,22 +1573,23 @@ func TestReplayPageReadOnly(t *testing.T) {
 	pageNavigate(t, ctx, replayPageURL(h.URL(), dataApp, from, to))
 	pageWaitStatus(t, ctx, 15*time.Second, "ok")
 
-	replayPageSetValue(t, ctx, "#replay-project", dataWeb)
+	replayPageClick(t, ctx, `#projects a:not([aria-current])`)
 	replayPageWait(t, ctx, "switch to web project", `(() => {
 		const params = new URLSearchParams(window.location.search);
 		return params.get("project") === "example/web" &&
-			document.getElementById("replay-project")?.value === "example/web" &&
+			document.querySelector('#projects a[aria-current="page"]')?.textContent === "example/web" &&
 			document.getElementById("status")?.dataset.state === "ok";
 	})()`)
-	replayPageSetValue(t, ctx, "#replay-project", dataApp)
+	replayPageClick(t, ctx, `#projects a:not([aria-current])`)
 	replayPageWait(t, ctx, "switch back to app project", `(() => {
 		const params = new URLSearchParams(window.location.search);
 		return params.get("project") === "example/app" &&
-			document.getElementById("replay-project")?.value === "example/app" &&
+			document.querySelector('#projects a[aria-current="page"]')?.textContent === "example/app" &&
 			document.getElementById("status")?.dataset.state === "ok";
 	})()`)
 
-	replayPageClick(t, ctx, `[data-range="7d"]`)
+	replayPagePinClock(t, ctx, h.Clock().Now())
+	replayPageClick(t, ctx, `#range .segmented .seg:nth-child(2)`)
 	replayPageWait(t, ctx, "quick range 7d", `(() => {
 		const params = new URLSearchParams(window.location.search);
 		const from = Date.parse(params.get("from") || "");
@@ -1902,23 +1599,28 @@ func TestReplayPageReadOnly(t *testing.T) {
 			Number.isFinite(from) && Number.isFinite(to) && to - from === 7 * 86400000;
 	})()`)
 
+	replayPageSliderKey(t, ctx, kb.Home)
 	beforePlay := replayPageCurrentTime(t, ctx)
-	replayPageClick(t, ctx, "#replay-play")
-	replayPageWait(t, ctx, "playback playing", `document.getElementById("replay-play")?.dataset.state === "playing"`)
+	replayPageClick(t, ctx, "#rp-play")
+	replayPageWait(t, ctx, "playback playing", `document.getElementById("content")?.dataset.playing === "true"`)
 	if err := browser.Advance(ctx, 10*time.Second); err != nil {
 		t.Fatalf("replay page: advancing playback: %v", err)
 	}
 	if afterPlay := replayPageCurrentTime(t, ctx); afterPlay == beforePlay {
 		t.Errorf("replay page: current time did not advance during playback: %q", afterPlay)
 	}
-	replayPageClick(t, ctx, "#replay-play")
-	replayPageWait(t, ctx, "playback paused", `document.getElementById("replay-play")?.dataset.state === "paused"`)
+	replayPageClick(t, ctx, "#rp-play")
+	replayPageWait(t, ctx, "playback paused", `document.getElementById("content")?.dataset.playing === "false"`)
 
-	replayPageSetValue(t, ctx, "#replay-session-filter", "engineer-1")
-	replayPageWait(t, ctx, "session filter", `document.querySelectorAll("#replay-sessions article.replay-session").length === 1 && document.querySelector("#replay-sessions article.replay-session")?.dataset.session === "engineer-1"`)
+	replayPageSetValue(t, ctx, "#log .rp-select", "engineer-1")
+	replayPageWait(t, ctx, "session filter", `(() => {
+		const lanes = Array.from(document.querySelectorAll("#timeline .rp-session"));
+		const chosen = lanes.find((lane) => lane.dataset.session === "engineer-1");
+		return Boolean(chosen) && chosen.dataset.dim === "false" && lanes.filter((lane) => lane !== chosen).every((lane) => lane.dataset.dim === "true");
+	})()`)
 
-	replayPageClick(t, ctx, `#replay-sessions article.replay-session[data-session="engineer-1"] [data-kind="busy"]`)
-	replayPageWait(t, ctx, "telemetry details", `document.querySelectorAll("#replay-details [data-record-name]").length === 2`)
+	replayPageMouseClick(t, ctx, `#timeline .rp-session[data-session="engineer-1"] .rp-strip > .rp-busy`)
+	replayPageWait(t, ctx, "telemetry details", `document.querySelectorAll("#rp-log-panel-telemetry .rp-records > li").length === 2`)
 	h.Settle()
 
 	entries := requests.snapshot()
