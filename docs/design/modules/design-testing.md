@@ -33,8 +33,8 @@
 | `internal/testkit/fakegithub` | 统一 `FakeGitHub`：issue/评论/PR/CI 读取、train 的 check-run、commit status、workflow run、job、job 日志重定向、required checks/ruleset、runner、写接口与故障注入 | 默认只读；写接口只在显式启用 train 的测试中打开；未建模请求 501 并在测试结束失败；保护规则按 422/带保护标记 403 应答 |
 | `internal/testkit/sandbox` | `SandboxRepo` 及仓库 fixture：bare 远端、clone、worktree、提交、合并、强推 | 使用真实 git CLI 与固定提交元数据；不保存 `.git` 二进制；只在 `t.TempDir()` 下生成 |
 | `internal/testkit/dbtest` | 临时 SQLite 数据库与迁移辅助 | 每个用例独立数据库；不在生产代码中导入；`dbtest.Open` 只把模块按声明登记、驱动到 `core.StageMigrate`，参与者只有 sqlite，取不到任何能力 |
-| `internal/testkit`（变更日志装配，与 `dbtest.Open` 并列） | 单元测试取得 speed 的 `changelog.Log` | 登记 config、sqlite、speed 的 `changelog.db` 和声明流的模块，用 `core.Drive` 驱动到 `core.StageStart`，参与者包括 sqlite 和 `changelog.db`，再用 `core.Resolve[changelog.Log]` 取得；speed 和 devflow 都没有 `changelog.Log` 的替身，测试只用真实的 `changelog.db` |
-| `internal/testkit`（`Harness`、`FakeSession`、`FakePeers`、`assert`） | 装配、重启、可控时钟、MCP 调用头、通知订阅的客户端、代替 peers 模块 `Service` 的替身与断言 | 支持全部模块或部分模块装配；与生产相同，装配真实的 `changelog.db`；Harness 固定保持 observe/train/peers 基线关闭（显式隔离基线，不是生产缺省；生产 `LoadConfig` 缺省启用三者），需要 train/observe 的测试显式打开；需要 peers 的测试注入 `FakePeers`，不连接真实的 Broker socket |
+| `internal/testkit/changelogtest`（变更日志装配，与 `dbtest.Open` 并列） | 单元测试取得 speed 的 `changelog.Log` | 登记 config、sqlite、speed 的 `changelog.db` 和声明流的模块，用 `core.Drive` 驱动到 `core.StageStart`，参与者包括 sqlite 和 `changelog.db`，再用 `core.Resolve[changelog.Log]` 取得；speed 和 devflow 都没有 `changelog.Log` 的替身，测试只用真实的 `changelog.db` |
+| `internal/testkit`（`Harness`、`FakeSession`、`FakePeers`、`assert`） | 装配、重启、可控时钟、MCP 调用头、通知订阅的客户端、代替 peers 模块 `Service` 的替身与断言 | 支持全部模块或部分模块装配；与生产相同，装配真实的 `changelog.db`，并通过 `ChangelogLog` / `ChangelogStarter` 暴露真实的 `changelog.Log` 和 `changelog.Starter`；Harness 固定保持 observe/train/peers 基线关闭（显式隔离基线，不是生产缺省；生产 `LoadConfig` 缺省启用三者），需要 train/observe 的测试显式打开；需要 peers 的测试注入 `FakePeers`，不连接真实的 Broker socket |
 | `internal/testkit/l2`、`scenarios` | HTTP/MCP/页面集成和固定场景 | 复用 testkit 替身，不另造第二套基础设施 |
 | `internal/testkit/evals`、`evals/scenarios` | 真实会话评测：真实 devflow + 真实 train + 单一 `devflow` MCP + 沙箱仓库 + FakeGitHub + 记录调用 `gh` | 评测内不设独立的 train 服务或工具替身；默认场景显式保持 observe 与 train 关闭的隔离基线（不是生产缺省），需要 train 的场景显式启用 train |
 
@@ -589,7 +589,7 @@ Dashboard 页面的测试按断言的种类分开放：必需检查里只放确�
 | 单例、配置与监听 | L3 | REQ-operations-001、REQ-operations-013、REQ-operations-014、REQ-operations-030、REQ-operations-031 |
 | 没有 Broker 时的运行与重连，以及 `peers.topic` 内容不合格式或者丢失时换一个新话题（服务登记成功之后要求已经上报过地址的会话重新上报由 L1 的用例检查，真实 Broker 的部分另在验收层确认） | L3 | REQ-operations-032、REQ-operations-034、REQ-operations-036、REQ-notice-047 |
 | 停止、重启与崩溃 | L3 | REQ-operations-003、REQ-operations-015、REQ-operations-016、REQ-operations-017 |
-| 升级与数据损坏 | L3 | REQ-operations-024、REQ-operations-029、REQ-operations-033 |
+| 升级与数据损坏（`internal/host/migrate_test.go` 的 `TestMigrateFreshDataDir`、`TestMigrateChangelogDBOnExistingBaselineDatabase`、`TestMigrateDeclaredModulesMatchStart`，`internal/host/dbcheck_test.go` 的 `TestDBCheckDeclaredMigrationsIncludesChangelogDB`，`internal/host/fingerprint_test.go` 的 `TestFingerprintDefaultModulesIncludesChangelogDB`） | L3 | REQ-operations-024、REQ-operations-029、REQ-operations-033 |
 | 统计命令 | L3 | REQ-stats-011、REQ-stats-012 |
 | 启动脚本 | 脚本测试 | REQ-session-015、REQ-session-016、REQ-telemetry-018、REQ-telemetry-019、REQ-telemetry-020 |
 | 启动、恢复与压缩上下文 | 评测 | REQ-session-017、REQ-session-018、REQ-workflow-004、REQ-workflow-005、REQ-workflow-006、REQ-workflow-007、REQ-workflow-008、REQ-workflow-009、REQ-workflow-040、REQ-workflow-041 |
@@ -724,7 +724,8 @@ Dashboard 页面的测试按断言的种类分开放：必需检查里只放确�
 | 会话的 `peers_address` 及加上 `sessions.peers_address` 的迁移，`PeersAddress`、`PeersAddresses` 查询和 `peers_topic` 的返回 | 已实现 | `internal/session/migrations/sqlite/0002_sessions_peers_address.sql`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go`、`internal/session/service.go`、`internal/session/module.go` |
 | 经 peers 唤醒、`woken` 确认、发送返回 `ErrNotFound`、`ErrNotVisible`、`ErrInboxUnwritable` 和其他错误时的处理、列出专用话题的结果统一处理、登记成功之后列出专用话题并把不在列表里的保存地址判为失效（含数据库换回之后）、这一次列出做完之前不发唤醒、`OnRegistered` 的回调都返回之后 `Registered` 才为真、服务没有登记到 Broker 时不要求重新上报也不在查询时列出话题、发送出错时判唤醒失效、服务启动时和 peers 每次登记成功时补发的信号、peers 模块与 `FakePeers`（含 `SetTopic` 和 `ErrNotVisible` 的注入）、`peers.topic` 内容不合格式或者丢失时换一个新话题，以及 `TestTrainHostDaemonManagedAndLayout` 在启用 peers 时把 `peers.topic` 算作数据目录里允许的文件 | 未实现 | REQ-notice-041、REQ-notice-043 至 REQ-notice-047、REQ-notice-059 至 REQ-notice-061、REQ-session-022 至 REQ-session-026、REQ-operations-030 至 REQ-operations-034、REQ-operations-036 |
 | 订阅由 `pushed` 确认和判为失效、`woken` 不恢复失效的订阅、`pushed` 不确认 peers 唤醒、按写出记录免发 peers 唤醒、写出记录先于 `delivered_at`、订阅结束、接替和失效时的补发、唤醒状态 `subscription` 的测试，以及 `FakeSession` 的 `Pushed` | 未实现 | REQ-notice-039、REQ-notice-041、REQ-notice-043、REQ-notice-044、REQ-notice-046、REQ-notice-059 至 REQ-notice-061、REQ-notice-073、REQ-notice-074、REQ-dashboard-053 |
-| `Harness` 装配 speed 的 `changelog.db`、单元测试取得 `changelog.Log` 的装配，以及通知编号的接续、dbtx 的连接池、追加与写表同事务、信号由 `Log.Changed` 驱动的测试 | 未实现 | REQ-notice-067 |
+| `Harness` 装配 speed 的 `changelog.db`、单元测试取得 `changelog.Log` 的装配 | 已实现 | `internal/testkit/changelogtest`、`internal/testkit`、`internal/host/modules.go`；测试见 `internal/host/*_test.go`、`internal/testkit/changelogtest/changelog_test.go`、`internal/testkit/changelog_test.go` |
+| 通知编号的接续、dbtx 的连接池、追加与写表同事务、信号由 `Log.Changed` 驱动的测试 | 未实现 | REQ-notice-067 |
 | 已读位置和交出位置的测试：`after` 的采用、`reset`、唤醒编号不改已读位置、升级时的已读位置、恢复之后的旧编号，`Harness.ReadStates` 的 `Acked`、`Offered`，以及在基线的迁移之后给 `notify_reads` 加列 `acked`、`offered` 并写入记号行的迁移 | 未实现 | REQ-notice-025、REQ-notice-026、REQ-notice-064、REQ-notice-065、REQ-notice-068 |
 | 交付时延 `delivered_at` 和 `devflow_notification_delivery_seconds` 的测试 | 未实现 | REQ-observability-011 |
 | 指标目录含 `devflow_notification_delivery_seconds`、共 30 项 | 未实现 | REQ-observability-011 |
