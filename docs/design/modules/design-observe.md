@@ -651,8 +651,8 @@ observe 没有写事务。它只通过只读连接经 `external.List` 枚举已�
 | 指标目录、OpenTelemetry 上报、计数器与 Prometheus 端点 | 已实现 | `internal/metrics/catalog.go`（`catalogOperationValues` 含 `train.segment`、无 `train.events`，`catalogEventsWaitOperationValues` 仅含 `observe.changes`，`catalogEventTypeValues` 为 16 类并含 `segment_blocked`/`target_capacity_available`）、`internal/metrics/recorder.go`、`internal/observe/counters.go`、`internal/observe/otel.go` `registerOTel`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint.go` `handleMetrics`、`internal/observe/prometheus.go` `renderPrometheus`；#420 + #468 + #722 |
 | 观察中间件 | 已实现 | `internal/observe/middleware.go` `newObserveMiddleware`（`c.Next()` 后经 `speedhttp.OperationOf` 取得 operationId；仅记录 `train.*`/`observe.*`，`train.segment` 按普通 operation 耗时计量，只有 `observe.changes` 记 events wait；`project` 标签经 `internal/observe/reader.go` `newProjectResolver` 解析为已登记规范名称）；仅在 observe 与 metrics 同时启用时注册；#468 的 #469 至 #471 + #722 |
 | 进程内按目标分支读事件和当前事件位置 | 未实现 | — |
-| 通知交付时延指标 `devflow_notification_delivery_seconds` | 未实现 | — |
-| 指标目录含 `devflow_notification_delivery_seconds`、共 30 项 | 未实现 | — |
+| 通知交付时延指标 `devflow_notification_delivery_seconds` | 已实现 | `internal/notify/delivery.go`、`internal/notify/events.go`、`internal/metrics/catalog.go`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint.go`、`internal/observe/otel.go` |
+| 指标目录含 `devflow_notification_delivery_seconds`、共 30 项 | 已实现 | `internal/metrics/catalog.go`、`internal/metrics/catalog_test.go`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint_test.go` |
 | `segment_blocked` 与 `target_capacity_available` 作为已知类型投影，逐类型核对 `payload` 字段集合的测试 | 未实现 | — |
 | observe OpenAPI fragment | 未实现 | 延后到 phase 4；Task 3 不生成也不合并 observe 路径，未来 fragment 使用 `devflow.observe.*` 且不暴露 MCP 工具 |
 | 结构化日志字段与 observe 记录 | 已实现 | `internal/observe/handlers.go` `logObserveReadFailed`、`internal/observe/changes.go` `logSchemaIncompatible`、`internal/observe/metrics_collect.go` `logCollectFailed`、`internal/observe/report.go` `warnTargetFailed` |

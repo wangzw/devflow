@@ -957,7 +957,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | `notify.events` 和最近一次查询的时间 | 已实现 | `internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go`、`internal/notify/migrations/sqlite/0004_notify_reads.sql` |
 | 已读位置、交出位置和 `reset` | 已实现 | `internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/page.go`、`internal/notify/readstate.go`、`internal/notify/read_positions_test.go`、`internal/testkit/notify_read_positions_test.go` |
 | 提交之后的信号和经 peers 唤醒 | 已实现 | `internal/notify/wake.go`、`internal/notify/wake_send.go`、`internal/notify/wake_state.go`、`internal/notify/wake_address.go`、`internal/notify/wake_registration.go`、`internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go` |
-| 交付时延：`delivered_at` 和 `devflow_notification_delivery_seconds` | 未实现 | — |
+| 交付时延：`delivered_at` 和 `devflow_notification_delivery_seconds` | 已实现 | `internal/notify/delivery.go`、`internal/notify/events.go`、`internal/metrics/catalog.go`、`internal/observe/metrics_collect.go` |
 | 守卫 `notify.state` 的路由、只读检查和 OpenAPI 片段 | 已实现 | `internal/notify/state.go`、`internal/notify/module.go`、`internal/notify/openapi/notify_state.json` |
 | `notify.event` 订阅 | 未实现 | — |
 | 订阅的确认和失效，按写出记录免发 peers 唤醒，订阅结束、接替和失效时的补发 | 未实现 | — |
