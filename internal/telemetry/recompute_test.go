@@ -977,6 +977,295 @@ func seedRecomputePlanData(t *testing.T, handle *gorm.DB, base time.Time) (agent
 	return agentExpected, workflowExpected
 }
 
+const (
+	recomputeProfileRunCount       = 40
+	recomputeProfileEventsPerRun   = 250
+	recomputeProfileLinkID         = ledger.LinkID(7)
+	recomputeProfileEventBatchSize = 500
+)
+
+type recomputeProfileRun struct {
+	runID    RunID
+	root     string
+	child    string
+	leaf     string
+	workflow string
+}
+
+type recomputeProfileData struct {
+	runs   []recomputeProfileRun
+	events []seededPlanEvent
+}
+
+func openTelemetryProfileDB(t testing.TB) *gorm.DB {
+	t.Helper()
+	return telemetryTestDB(t).Open(t, telemetryTestMigrationsModule(loadMigrationFiles(t)))
+}
+
+func seedRecomputeProfileData(t testing.TB, handle *gorm.DB, base time.Time, runCount, eventsPerRun int) recomputeProfileData {
+	t.Helper()
+	at := base.Add(-time.Minute)
+	otherAgents := 8
+	data := recomputeProfileData{runs: make([]recomputeProfileRun, 0, runCount)}
+
+	err := dbtx.Write(context.Background(), handle, func(tx *gorm.DB) error {
+		var maxID int64
+		if err := tx.Raw(`SELECT COALESCE(MAX(id), 0) FROM telemetry_events`).Scan(&maxID).Error; err != nil {
+			return fmt.Errorf("loading recompute profile max event id: %w", err)
+		}
+		events := make([]seededPlanEvent, 0, runCount*eventsPerRun)
+		for runIndex := 0; runIndex < runCount; runIndex++ {
+			var runID RunID
+			if err := tx.Raw(
+				`INSERT INTO telemetry_runs (session_id, first_received_at, last_received_at) VALUES (?, ?, ?) RETURNING id`,
+				runIndex+1, at, at,
+			).Scan(&runID).Error; err != nil {
+				return fmt.Errorf("inserting recompute profile run: %w", err)
+			}
+			run := recomputeProfileRun{
+				runID:    runID,
+				root:     fmt.Sprintf("agent-root-%d", runIndex),
+				child:    fmt.Sprintf("agent-child-%d", runIndex),
+				leaf:     fmt.Sprintf("agent-leaf-%d", runIndex),
+				workflow: fmt.Sprintf("wf-root-%d", runIndex),
+			}
+			agents := [][4]any{
+				{int64(runID), run.root, "", run.workflow},
+				{int64(runID), run.child, run.root, ""},
+				{int64(runID), run.leaf, run.child, ""},
+			}
+			for other := 0; other < otherAgents; other++ {
+				agents = append(agents, [4]any{
+					int64(runID), fmt.Sprintf("agent-other-%d-%d", runIndex, other), "", "",
+				})
+			}
+			for _, agent := range agents {
+				if err := tx.Exec(
+					`INSERT INTO telemetry_agents (run_id, agent_id, parent_agent_id, workflow_run_id) VALUES (?, ?, ?, ?)`,
+					agent[0], agent[1], agent[2], agent[3],
+				).Error; err != nil {
+					return fmt.Errorf("inserting recompute profile agent: %w", err)
+				}
+			}
+			data.runs = append(data.runs, run)
+
+			for offset := 0; offset < eventsPerRun; offset++ {
+				event := seededPlanEvent{id: maxID + int64(len(events)) + 1, runID: runID}
+				otherAgent := fmt.Sprintf("agent-other-%d-%d", runIndex, offset%otherAgents)
+				switch {
+				case offset < 20:
+					event.name = "api_request"
+					switch offset % 4 {
+					case 0:
+						event.agentID = run.root
+						event.workflowRunID = run.workflow
+					case 1:
+						event.agentID = run.child
+						event.workflowRunID = run.workflow
+					case 2:
+						event.agentID = run.leaf
+					default:
+						event.agentID = otherAgent
+						event.workflowRunID = "wf-other"
+					}
+				case offset < 24:
+					event.name = "api_request"
+					event.agentID = otherAgent
+					event.workflowRunID = "wf-other"
+					event.attributed = link
+					event.linkID = recomputeProfileLinkID
+				case offset < 60:
+					event.name = "api_request"
+					event.agentID = otherAgent
+					event.workflowRunID = "wf-other"
+				case offset < 80:
+					event.name = "user_prompt"
+					event.agentID = run.root
+					event.workflowRunID = run.workflow
+				default:
+					event.name = "api_request"
+					event.agentID = otherAgent
+					event.workflowRunID = "wf-other"
+					event.attributed = overhead
+				}
+				events = append(events, event)
+			}
+		}
+
+		for start := 0; start < len(events); start += recomputeProfileEventBatchSize {
+			end := min(start+recomputeProfileEventBatchSize, len(events))
+			batch := events[start:end]
+			query := strings.Builder{}
+			query.WriteString(`INSERT INTO telemetry_events (id, run_id, session_id, name, sequence, at, received_at, attrs, agent_id, workflow_run_id, attributed, link_id) VALUES `)
+			args := make([]any, 0, len(batch)*12)
+			for i, event := range batch {
+				if i > 0 {
+					query.WriteString(",")
+				}
+				query.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				args = append(args,
+					event.id, int64(event.runID), int64(event.runID), event.name, event.id, at, at,
+					`{"input_tokens":10}`, event.agentID, event.workflowRunID, event.attributed, int64(event.linkID),
+				)
+			}
+			if err := tx.Exec(query.String(), args...).Error; err != nil {
+				return fmt.Errorf("inserting recompute profile events batch %d: %w", start, err)
+			}
+		}
+		data.events = events
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed recompute profile data: %v", err)
+	}
+	return data
+}
+
+func (d recomputeProfileData) expectedAffectedIDs(kind, ref string, linkID ledger.LinkID, cursor int64) []int64 {
+	type treeKey struct {
+		runID   RunID
+		agentID string
+	}
+	tree := make(map[treeKey]bool)
+	add := func(run recomputeProfileRun, agents ...string) {
+		for _, agentID := range agents {
+			tree[treeKey{runID: run.runID, agentID: agentID}] = true
+		}
+	}
+	for _, run := range d.runs {
+		switch kind {
+		case ledger.LinkWorkflow:
+			if run.workflow == ref {
+				add(run, run.root, run.child, run.leaf)
+			}
+		case ledger.LinkAgent:
+			switch ref {
+			case run.root:
+				add(run, run.root, run.child, run.leaf)
+			case run.child:
+				add(run, run.child, run.leaf)
+			case run.leaf:
+				add(run, run.leaf)
+			}
+		}
+	}
+
+	ids := make([]int64, 0)
+	for _, event := range d.events {
+		if event.name != "api_request" || event.id <= cursor {
+			continue
+		}
+		inTree := tree[treeKey{runID: event.runID, agentID: event.agentID}]
+		if event.agentID == ref || event.workflowRunID == ref || inTree ||
+			(event.attributed == link && event.linkID == linkID) {
+			ids = append(ids, event.id)
+		}
+	}
+	return ids
+}
+
+// TestRecomputeAffectedRequestsProfile reproduces the affected-request recompute query at representative volume.
+func TestRecomputeAffectedRequestsProfile(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryProfileDB(t).Session(&gorm.Session{Logger: logger.Discard})
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	data := seedRecomputeProfileData(t, handle, base, recomputeProfileRunCount, recomputeProfileEventsPerRun)
+
+	apiRequests := 0
+	for _, event := range data.events {
+		if event.name == "api_request" {
+			apiRequests++
+		}
+	}
+	if len(data.events) != recomputeProfileRunCount*recomputeProfileEventsPerRun {
+		t.Fatalf("seeded %d events, want %d", len(data.events), recomputeProfileRunCount*recomputeProfileEventsPerRun)
+	}
+	t.Logf("recompute profile data: %d runs, %d events, %d api_request", len(data.runs), len(data.events), apiRequests)
+
+	middleCursor := data.events[len(data.events)/2].id
+	endCursor := data.events[len(data.events)-500].id
+	cases := []struct {
+		name   string
+		kind   string
+		ref    string
+		linkID ledger.LinkID
+		cursor int64
+	}{
+		{name: "agent root cursor start", kind: ledger.LinkAgent, ref: "agent-root-0", linkID: recomputeProfileLinkID, cursor: 0},
+		{name: "agent root cursor middle", kind: ledger.LinkAgent, ref: "agent-root-0", linkID: recomputeProfileLinkID, cursor: middleCursor},
+		{name: "agent root cursor end", kind: ledger.LinkAgent, ref: "agent-root-0", linkID: recomputeProfileLinkID, cursor: endCursor},
+		{name: "workflow root cursor start", kind: ledger.LinkWorkflow, ref: "wf-root-0", linkID: recomputeProfileLinkID, cursor: 0},
+		{name: "agent displaced subtree", kind: ledger.LinkAgent, ref: "agent-child-0", linkID: recomputeProfileLinkID, cursor: 0},
+		{name: "link attributed branch only", kind: ledger.LinkAgent, ref: "missing-agent", linkID: recomputeProfileLinkID, cursor: 0},
+		{name: "no match cursor start", kind: ledger.LinkAgent, ref: "missing-agent", linkID: ledger.LinkID(999999), cursor: 0},
+		{name: "no match cursor middle", kind: ledger.LinkAgent, ref: "missing-agent", linkID: ledger.LinkID(999999), cursor: middleCursor},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			active := &activeLedgerUpdate{
+				update:   ledgerUpdate{key: linkKey{kind: tc.kind, ref: tc.ref}, linkID: tc.linkID},
+				cursorID: tc.cursor,
+			}
+			capture := &queryCaptureLogger{Interface: logger.Discard}
+			start := time.Now()
+			rows, err := loadAffectedRequests(handle.Session(&gorm.Session{Logger: capture}), active)
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("loadAffectedRequests: %v", err)
+			}
+
+			details := explainLoadAffectedRequests(t, handle, capture.sql)
+			requireNoTableScan(t, details)
+			requirePlanDetail(t, details, "SEARCH e USING INDEX idx_telemetry_events_name_id")
+
+			want := data.expectedAffectedIDs(tc.kind, tc.ref, tc.linkID, tc.cursor)
+			if len(rows) != len(want) {
+				t.Fatalf("rows = %d, want %d", len(rows), len(want))
+			}
+			for i, row := range rows {
+				if row.ID != want[i] {
+					t.Fatalf("row %d id = %d, want %d", i, row.ID, want[i])
+				}
+			}
+			t.Logf("%s: cursor=%d rows=%d elapsed=%v\nplan:\n%s",
+				tc.name, tc.cursor, len(rows), elapsed, strings.Join(details, "\n"))
+		})
+	}
+}
+
+func BenchmarkLoadAffectedRequestsProfile(b *testing.B) {
+	handle := openTelemetryProfileDB(b).Session(&gorm.Session{Logger: logger.Discard})
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	_ = seedRecomputeProfileData(b, handle, base, 200, 500)
+
+	for _, tc := range []struct {
+		name   string
+		kind   string
+		ref    string
+		linkID ledger.LinkID
+	}{
+		{name: "agent root", kind: ledger.LinkAgent, ref: "agent-root-0", linkID: recomputeProfileLinkID},
+		{name: "workflow root", kind: ledger.LinkWorkflow, ref: "wf-root-0", linkID: recomputeProfileLinkID},
+		{name: "no match", kind: ledger.LinkAgent, ref: "missing-agent", linkID: ledger.LinkID(999999)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			active := &activeLedgerUpdate{
+				update: ledgerUpdate{key: linkKey{kind: tc.kind, ref: tc.ref}, linkID: tc.linkID},
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				rows, err := loadAffectedRequests(handle, active)
+				if err != nil {
+					b.Fatalf("loadAffectedRequests: %v", err)
+				}
+				_ = rows
+			}
+		})
+	}
+}
+
 type queryCaptureLogger struct {
 	logger.Interface
 	sql string
