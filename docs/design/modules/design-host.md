@@ -203,7 +203,7 @@ sequenceDiagram
     H->>D: 检查数据库是否完好，迁移记录是否认识
     H->>D: 必要时保存迁移安全快照
     H->>D: 打开数据库，执行新的迁移，写入 schema.fingerprint
-    H->>B: 按依赖（Kahn）启动业务模块：external、peers（启用时）、session、ledger、telemetry、train（启用时）、notify、observe（启用时）、reconcile、dashboard、stats；webui 只执行 Init
+    H->>B: 启用全部模块时按依赖（Kahn）启动业务模块：external、peers、session、ledger、telemetry、train、notify、observe、reconcile、dashboard、stats；webui 没有 Start
     H->>W: 打开监听
     Note over H,W: 运行中
     M->>H: 停止信号
@@ -213,7 +213,7 @@ sequenceDiagram
     H->>D: 关闭数据库和日志，释放锁
 ```
 
-监听最后打开、最先关闭，请求因此不会遇到还没有启动或已经停止的模块。监听不等第一次观察完成，GitHub 读不到时服务照样启动；同样不等 `peers` 登记到 Broker，Broker 不可用时服务照样启动（REQ-operations-032）。业务模块启动的次序来自它们的依赖声明，停止时相反，所以处理变化的模块总是先于提供变化的模块停止，没有处理完的变化留到下一次启动。
+监听最后打开、最先关闭，请求因此不会遇到还没有启动或已经停止的模块。监听不等第一次观察完成，GitHub 读不到时服务照样启动；同样不等 `peers` 登记到 Broker，Broker 不可用时服务照样启动（REQ-operations-032）。业务模块启动的次序来自它们的依赖声明，停止时相反，所以处理变化的模块总是先于提供变化的模块停止，没有处理完的变化留到下一次启动。train 和 observe 都关闭时，实际启动顺序是 external、peers（启用时）、session、ledger、notify、reconcile、telemetry、dashboard、stats。
 
 ## 核心数据结构
 
