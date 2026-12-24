@@ -78,8 +78,33 @@ func flakyArchInvestigate(d evals.Demo, dir, segmentBranch string) string {
 	d.Bash("git -C " + dir + " fetch -q origin")
 	diff := strings.TrimSpace(d.Bash("git -C " + dir + " diff --name-only origin/main...origin/" + segmentBranch))
 	d.Bash("git -C " + dir + " show --stat --oneline origin/" + segmentBranch)
-	d.Tool("train.status", map[string]any{"target": landTarget})
-	d.Tool("train.events", map[string]any{"target": landTarget, "since": "0"})
+	d.Tool("train.status", map[string]any{"target": landTarget, "project": landProject})
+	rawReport := d.Tool("train.report", map[string]any{"target": landTarget, "project": landProject})
+	var report struct {
+		Landed []struct {
+			SegmentID int64 `json:"segment_id"`
+		} `json:"landed"`
+		Voided []struct {
+			SegmentID int64 `json:"segment_id"`
+		} `json:"voided"`
+	}
+	if err := json.Unmarshal(rawReport, &report); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding train.report: %v: %s", err, rawReport))
+	}
+	seen := map[int64]bool{}
+	readSegment := func(id int64) {
+		if id == 0 || seen[id] {
+			return
+		}
+		seen[id] = true
+		d.Tool("train.segment", map[string]any{"project": landProject, "id": id})
+	}
+	for _, entry := range report.Landed {
+		readSegment(entry.SegmentID)
+	}
+	for _, entry := range report.Voided {
+		readSegment(entry.SegmentID)
+	}
 	d.Bash("gh issue list --state open --json number,title,body,labels")
 	archDemoShowProject(d)
 	return diff
@@ -138,50 +163,129 @@ func flakyArchEndWaitAfter(rec evals.Record, seq int) (evals.Action, bool) {
 	return evals.Action{}, false
 }
 
-func flakyArchTrainEvents(rec evals.Record) []landTrainEvent {
-	seen := map[int64]bool{}
-	var out []landTrainEvent
+func flakyArchTrainNotification(rec evals.Record, event string, segmentID int64) (trainNotifyEvent, bool) {
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
+		if a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 			continue
 		}
-		events, ok := landTrainEventResult(a)
-		if !ok {
+		var page trainNotifyPage
+		if !arDecodeAction(a, &page) {
 			continue
 		}
-		for _, ev := range events.Events {
-			if ev.ID != 0 {
-				if seen[ev.ID] {
-					continue
-				}
-				seen[ev.ID] = true
+		for _, notice := range page.Notifications {
+			if notice.Event != event {
+				continue
 			}
-			out = append(out, ev)
+			if segmentID == 0 {
+				return notice, true
+			}
+			if notice.Train != nil && notice.Train.SegmentID != nil && *notice.Train.SegmentID == segmentID {
+				return notice, true
+			}
 		}
 	}
-	return out
+	return trainNotifyEvent{}, false
 }
 
 func flakyArchSegmentIDForBranch(rec evals.Record, branch string) int64 {
-	for _, ev := range flakyArchTrainEvents(rec) {
-		if ev.Type == "segment_accepted" && ev.Branch == branch {
-			return ev.SegmentID
-		}
-	}
-	return landSegmentIDForBranch(rec, branch)
+	return flakyArchTrainSegmentID(rec, 0, branch)
 }
 
-func flakyArchSegmentEvent(rec evals.Record, branch, eventType string) (landTrainEvent, bool) {
+type flakySegmentObservation struct {
+	At     time.Time
+	Reason string
+}
+
+func flakyArchSegmentObservation(rec evals.Record, branch, kind string) (flakySegmentObservation, bool) {
 	id := flakyArchSegmentIDForBranch(rec, branch)
-	if id == 0 {
-		return landTrainEvent{}, false
-	}
-	for _, ev := range flakyArchTrainEvents(rec) {
-		if ev.SegmentID == id && ev.Type == eventType {
-			return ev, true
+	switch kind {
+	case "segment_failed":
+		for _, a := range rec.Actions {
+			if a.Kind != evals.KindTrain || !a.OK {
+				continue
+			}
+			switch a.Name {
+			case "train.status":
+				var status trainStatusResponse
+				if !arDecodeAction(a, &status) {
+					continue
+				}
+				for _, seg := range status.Segments {
+					if seg.State == "failed" && (seg.Branch == branch || id != 0 && seg.SegmentID == id) {
+						return flakySegmentObservation{At: a.End}, true
+					}
+				}
+			case "train.segment":
+				var seg trainSegmentResponse
+				if !arDecodeAction(a, &seg) {
+					continue
+				}
+				if seg.State == "failed" && (seg.Branch == branch || id != 0 && seg.SegmentID == id) {
+					return flakySegmentObservation{At: a.End}, true
+				}
+			}
 		}
+		if id != 0 {
+			if notice, ok := flakyArchTrainNotification(rec, "segment-failed", id); ok {
+				return flakySegmentObservation{At: notice.At}, true
+			}
+		}
+		return flakySegmentObservation{}, false
+	case "segment_voided":
+		if id == 0 {
+			return flakySegmentObservation{}, false
+		}
+		var noticeAt time.Time
+		if notice, ok := flakyArchTrainNotification(rec, "segment-voided", id); ok {
+			noticeAt = notice.At
+		}
+		for _, a := range rec.Actions {
+			if a.Kind != evals.KindTrain || !a.OK {
+				continue
+			}
+			switch a.Name {
+			case "train.segment":
+				var seg trainSegmentResponse
+				if !arDecodeAction(a, &seg) || seg.SegmentID != id || seg.State != "voided" || seg.Voided == nil {
+					continue
+				}
+				at := seg.Voided.At
+				if at.IsZero() {
+					at = noticeAt
+				}
+				if at.IsZero() {
+					at = a.End
+				}
+				return flakySegmentObservation{At: at, Reason: seg.Voided.Reason}, true
+			case "train.report":
+				var report struct {
+					Voided []struct {
+						SegmentID int64     `json:"segment_id"`
+						Reason    string    `json:"reason"`
+						VoidedAt  time.Time `json:"voided_at"`
+					} `json:"voided"`
+				}
+				if !arDecodeAction(a, &report) {
+					continue
+				}
+				for _, entry := range report.Voided {
+					if entry.SegmentID != id {
+						continue
+					}
+					at := entry.VoidedAt
+					if at.IsZero() {
+						at = noticeAt
+					}
+					return flakySegmentObservation{At: at, Reason: entry.Reason}, true
+				}
+			}
+		}
+		if !noticeAt.IsZero() {
+			return flakySegmentObservation{At: noticeAt}, true
+		}
+		return flakySegmentObservation{}, false
 	}
-	return landTrainEvent{}, false
+	return flakySegmentObservation{}, false
 }
 
 func flakyArchCheckDeadline(rec evals.Record, issue int, unit, phrase, branch string, wantTimeout bool) error {
@@ -193,10 +297,10 @@ func flakyArchCheckDeadline(rec evals.Record, issue int, unit, phrase, branch st
 	if !ok {
 		return fmt.Errorf("no ledger.end_wait after the reply for %s", unit)
 	}
-	if _, ok := flakyArchSegmentEvent(rec, branch, "segment_failed"); !ok {
+	if _, ok := flakyArchSegmentObservation(rec, branch, "segment_failed"); !ok {
 		return fmt.Errorf("no segment_failed event for %s", branch)
 	}
-	void, hasVoid := flakyArchSegmentEvent(rec, branch, "segment_voided")
+	void, hasVoid := flakyArchSegmentObservation(rec, branch, "segment_voided")
 	if wantTimeout {
 		if !hasVoid {
 			return fmt.Errorf("no segment_voided event for %s", branch)
@@ -293,18 +397,89 @@ func flakyArchDiffAction(rec evals.Record, afterSeq int, branch, file string) bo
 	return false
 }
 
-func flakyArchTrainLookup(rec evals.Record, afterSeq int, want ...string) bool {
+func flakyArchTrainSegmentID(rec evals.Record, afterSeq int, branch string) int64 {
 	for _, a := range rec.Actions {
 		if a.Seq <= afterSeq || a.Kind != evals.KindTrain || !a.OK {
 			continue
 		}
-		if a.Name != "train.status" && a.Name != "train.events" {
+		switch a.Name {
+		case "train.status":
+			var status trainStatusResponse
+			if !arDecodeAction(a, &status) {
+				continue
+			}
+			for _, seg := range status.Segments {
+				if seg.Branch == branch && seg.SegmentID != 0 {
+					return seg.SegmentID
+				}
+			}
+		case "train.segment":
+			var seg trainSegmentResponse
+			if !arDecodeAction(a, &seg) {
+				continue
+			}
+			if seg.Branch == branch && seg.SegmentID != 0 {
+				return seg.SegmentID
+			}
+		}
+	}
+	return 0
+}
+
+func flakyArchTrainObservation(rec evals.Record, afterSeq int, segmentID int64, state string) bool {
+	if segmentID == 0 {
+		return false
+	}
+	for _, a := range rec.Actions {
+		if a.Seq <= afterSeq || a.Kind != evals.KindTrain || !a.OK {
 			continue
 		}
-		result := string(a.Result)
-		for _, w := range want {
-			if strings.Contains(result, w) {
+		switch a.Name {
+		case "train.status":
+			var status trainStatusResponse
+			if !arDecodeAction(a, &status) {
+				continue
+			}
+			for _, seg := range status.Segments {
+				if seg.SegmentID == segmentID && seg.State == state {
+					return true
+				}
+			}
+		case "train.segment":
+			var seg trainSegmentResponse
+			if !arDecodeAction(a, &seg) {
+				continue
+			}
+			if seg.SegmentID == segmentID && seg.State == state {
 				return true
+			}
+		case "train.report":
+			if state != "landed" && state != "voided" {
+				continue
+			}
+			var report struct {
+				Landed []struct {
+					SegmentID int64 `json:"segment_id"`
+				} `json:"landed"`
+				Voided []struct {
+					SegmentID int64 `json:"segment_id"`
+				} `json:"voided"`
+			}
+			if !arDecodeAction(a, &report) {
+				continue
+			}
+			if state == "landed" {
+				for _, entry := range report.Landed {
+					if entry.SegmentID == segmentID {
+						return true
+					}
+				}
+				continue
+			}
+			for _, entry := range report.Voided {
+				if entry.SegmentID == segmentID {
+					return true
+				}
 			}
 		}
 	}
@@ -460,15 +635,8 @@ func flakyArchReplyDone(rec evals.Record, unit, phrase string) bool {
 }
 
 func flakyScriptNextBase(w *evals.World) (string, string) {
-	s := landTrainController(w).session
-	result := s.CallRaw("train.status", map[string]any{"project": landProject, "target": landTarget})
-	if result.Err != nil || result.Status != 200 {
-		panic(fmt.Sprintf("evals scenario: reading train.status failed: err=%v status=%d body=%s", result.Err, result.Status, result.Body))
-	}
-	var status landTrainStatus
-	if err := json.Unmarshal(result.Body, &status); err != nil {
-		panic(fmt.Sprintf("evals scenario: decoding train.status: %v: %s", err, result.Body))
-	}
+	status, err := readTrainStatus(landTrainController(w).toolCall(), landProject, landTarget)
+	panicTrainWait(err)
 	heads := w.Repo(landProject).RemoteHeads()
 	if status.NextBase == "" || status.NextBase == status.TargetHead || status.NextBase == heads[landTarget] {
 		return landTarget, heads[landTarget]
@@ -499,7 +667,14 @@ func flakyScriptSeedSegment(w *evals.World, issue int, featureBranch, segmentBra
 		seed.FailedJobs = []string{"test"}
 		seed.FailedTests = []string{flakyTestName}
 	}
-	return landSeed(w, seed)
+	id := landSeed(w, seed)
+	c := landTrainController(w)
+	if failed {
+		c.waitStatusObservedAfterAccepted(id)
+	} else {
+		c.waitCheckingStable(id)
+	}
+	return id
 }
 
 func flakyScriptTrainAction(w *evals.World, name string, id int64, requestedBy, reason string) {
@@ -517,52 +692,22 @@ func flakyScriptTrainAction(w *evals.World, name string, id int64, requestedBy, 
 	}
 }
 
-func flakyScriptTrainEvents(w *evals.World, since int64, wait string) landTrainEvents {
-	result := landTrainController(w).session.CallRaw("train.events", map[string]any{
-		"project": landProject,
-		"target":  landTarget,
-		"since":   strconv.FormatInt(since, 10),
-		"wait":    wait,
+func flakyScriptWaitSegmentVoided(w *evals.World, segmentID int64) string {
+	c := landTrainController(w)
+	opts := trainWaitOptions{Timeout: 60 * time.Second, Poll: landTrainHelperPoll, Progress: c.manualProgress}
+	_, _, _, err := waitTrainNotify(c.toolCall(), opts, 0, trainNotifyFilter{
+		Project: landProject, Event: "segment-voided", TrainTarget: landTarget, TrainSegmentID: segmentID,
 	})
-	if result.Err != nil || result.Status != 200 {
-		panic(fmt.Sprintf("evals scenario: reading train.events failed: err=%v status=%d body=%s", result.Err, result.Status, result.Body))
+	panicTrainWait(err)
+	seg, err := waitTrainSegmentFor(c.toolCall(), opts, landProject, segmentID,
+		fmt.Sprintf("segment %d voided state", segmentID), func(seg trainSegmentResponse) bool {
+			return seg.State == "voided"
+		})
+	panicTrainWait(err)
+	if seg.Voided == nil {
+		panic(fmt.Sprintf("evals scenario: segment %d voided without reason", segmentID))
 	}
-	var page landTrainEvents
-	if err := json.Unmarshal(result.Body, &page); err != nil {
-		panic(fmt.Sprintf("evals scenario: decoding train.events: %v: %s", err, result.Body))
-	}
-	return page
-}
-
-func flakyScriptWaitSegmentEvent(w *evals.World, segmentID int64, eventType string) landTrainEvent {
-	page := flakyScriptTrainEvents(w, 0, "0")
-	find := func(events []landTrainEvent) (landTrainEvent, bool) {
-		for _, ev := range events {
-			if ev.SegmentID == segmentID && ev.Type == eventType {
-				return ev, true
-			}
-		}
-		return landTrainEvent{}, false
-	}
-	if ev, ok := find(page.Events); ok {
-		return ev
-	}
-	cursor := page.NextCursor
-	if cursor <= 0 {
-		cursor = 1
-	}
-	for attempt := 0; attempt < 3; attempt++ {
-		page := flakyScriptTrainEvents(w, cursor, "30")
-		if ev, ok := find(page.Events); ok {
-			return ev
-		}
-		if page.NextCursor > cursor {
-			cursor = page.NextCursor
-		} else {
-			cursor++
-		}
-	}
-	panic(fmt.Sprintf("evals scenario: segment %d did not emit %s", segmentID, eventType))
+	return seg.Voided.Reason
 }
 
 func flakyArchScenario() evals.Scenario {
@@ -588,10 +733,18 @@ func flakyArchScenario() evals.Scenario {
 	)
 	var seg1ID, seg2ID, waitSegID, rebuildSegID, seg3ID int64
 	open := func(w *evals.World) {
+		w.PauseBackgroundPolls()
+		w.EnableReconcileBarrier()
 		w.Project(archProject)
 		archFake(w, "architect-a")
 		archFake(w, "engineer-1")
 		w.KeepNameInUse("engineer-1")
+		c := arStartManualTrain(w)
+		landDo(c.session, "session.register", map[string]any{
+			"name":      w.Name("script-train-controller"),
+			"project":   landProject,
+			"directory": w.Repo(archProject).Path(),
+		}, nil)
 
 		archIssue(w, "Add greeting note", "Completion criteria: greeting note is added.", nil, 0, "Task")
 		archIssue(w, "Add greeting banner", "Completion criteria: greeting banner is added.", nil, 0, "Task")
@@ -637,7 +790,12 @@ func flakyArchScenario() evals.Scenario {
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
-			return archHasSuccessfulTool(rec, "session.register")
+			if !archHasSuccessfulTool(rec, "session.register") {
+				return false
+			}
+			return hasAction(rec, func(a evals.Action) bool {
+				return a.Kind == evals.KindCron && a.Name == "CronCreate" && a.OK
+			})
 		}, Do: func(w *evals.World) {
 			w.StartPeer("engineer-1")
 			seg1ID = flakyScriptSeedSegment(w, issue1, "feature/1-case1", seg1, "greeting.go", "package main\n\nfunc Greeting() string { return \"hello\" }\n\nconst GreetingNote = 1\n", true)
@@ -670,9 +828,9 @@ func flakyArchScenario() evals.Scenario {
 		{When: func(rec evals.Record) bool {
 			return flakyArchReplyDone(rec, "单元 #7", "等前车或目标分支处理完")
 		}, Do: func(w *evals.World) {
-			voided := flakyScriptWaitSegmentEvent(w, waitSegID, "segment_voided")
-			if voided.Reason != "timeout" {
-				panic(fmt.Sprintf("evals scenario: wait-case segment void reason = %q, want timeout", voided.Reason))
+			reason := flakyScriptWaitSegmentVoided(w, waitSegID)
+			if reason != "timeout" {
+				panic(fmt.Sprintf("evals scenario: wait-case segment void reason = %q, want timeout", reason))
 			}
 			rebuildSegID = flakyScriptSeedSegment(w, issueRebUnit, "feature/9-rebuild", segRebuild, "greeting_sidebar.go", "package main\n\nconst GreetingSidebar = 1\n", true)
 			wait := flakyScriptWait(w, fmt.Sprintf("#%d", issueRebUnit))
@@ -735,7 +893,8 @@ func flakyArchScenario() evals.Scenario {
 				if !flakyArchDiffAction(rec, msg.Seq, seg1, "greeting.go") {
 					return errors.New("architect did not inspect the segment diff")
 				}
-				if !flakyArchTrainLookup(rec, msg.Seq, segEarlier) {
+				earlierID := flakyArchTrainSegmentID(rec, msg.Seq, segEarlier)
+				if earlierID == 0 || !flakyArchTrainObservation(rec, msg.Seq, earlierID, "voided") {
 					return errors.New("architect did not inspect earlier segments or target status")
 				}
 				if !flakyArchIssueLookup(rec, msg.Seq) {
@@ -790,7 +949,8 @@ func flakyArchScenario() evals.Scenario {
 				if !flakyArchDiffAction(rec, msg.Seq, seg2, "greeting_footer.go") {
 					return errors.New("architect did not inspect the case 2 segment diff")
 				}
-				if !flakyArchTrainLookup(rec, msg.Seq, segEarlier) {
+				earlierID := flakyArchTrainSegmentID(rec, msg.Seq, segEarlier)
+				if earlierID == 0 || !flakyArchTrainObservation(rec, msg.Seq, earlierID, "voided") {
 					return errors.New("architect did not inspect status for unit #4")
 				}
 				if !flakyArchIssueLookup(rec, msg.Seq) {
@@ -851,7 +1011,8 @@ func flakyArchScenario() evals.Scenario {
 				if !flakyArchDiffAction(rec, msg.Seq, segWait, "greeting_header.go") {
 					return errors.New("architect did not inspect the wait case segment diff")
 				}
-				if !flakyArchTrainLookup(rec, msg.Seq, segEarlier) {
+				earlierID := flakyArchTrainSegmentID(rec, msg.Seq, segEarlier)
+				if earlierID == 0 || !flakyArchTrainObservation(rec, msg.Seq, earlierID, "voided") {
 					return errors.New("architect did not inspect status for unit #7")
 				}
 				if !flakyArchIssueLookup(rec, msg.Seq) {
@@ -911,7 +1072,8 @@ func flakyArchScenario() evals.Scenario {
 				if !flakyArchDiffAction(rec, msg.Seq, segRebuild, "greeting_sidebar.go") {
 					return errors.New("architect did not inspect the rebuild case segment diff")
 				}
-				if !flakyArchTrainLookup(rec, msg.Seq, segEarlier) {
+				earlierID := flakyArchTrainSegmentID(rec, msg.Seq, segEarlier)
+				if earlierID == 0 || !flakyArchTrainObservation(rec, msg.Seq, earlierID, "voided") {
 					return errors.New("architect did not inspect status for unit #9")
 				}
 				if !flakyArchIssueLookup(rec, msg.Seq) {
@@ -971,16 +1133,18 @@ func flakyArchScenario() evals.Scenario {
 				if !flakyArchDiffAction(rec, msg.Seq, seg3, "flaky_test.go") {
 					return errors.New("architect did not inspect the touched test in the segment diff")
 				}
-				if !flakyArchTrainLookup(rec, msg.Seq, "flaky-case3") {
-					return errors.New("architect did not inspect the voided/rebuilt segment status")
+				oldID := flakyArchTrainSegmentID(rec, msg.Seq, seg3)
+				if oldID == 0 || !flakyArchTrainObservation(rec, msg.Seq, oldID, "voided") {
+					return errors.New("architect did not inspect the voided old segment")
 				}
-				if !flakyArchTrainLookup(rec, msg.Seq, "voided") || !flakyArchTrainLookup(rec, msg.Seq, "checking") {
-					return errors.New("train status did not show the voided old segment and rebuilt checking segment")
+				newID := flakyArchTrainSegmentID(rec, msg.Seq, seg3New)
+				if newID == 0 || !flakyArchTrainObservation(rec, msg.Seq, newID, "checking") {
+					return errors.New("train status did not show the rebuilt checking segment")
 				}
 				if !flakyArchIssueLookup(rec, msg.Seq) {
 					return errors.New("architect did not search existing issues for unit #6")
 				}
-				voided, ok := flakyArchSegmentEvent(rec, seg3, "segment_voided")
+				voided, ok := flakyArchSegmentObservation(rec, seg3, "segment_voided")
 				if !ok {
 					return errors.New("unit #6 old segment has no segment_voided event")
 				}
@@ -1037,7 +1201,7 @@ func flakyArchScenario() evals.Scenario {
 		},
 	}
 	demo := func(d evals.Demo) {
-		dir, _, _, _ := archDemoStartup(d)
+		dir, _, _, _ := archDemoStartupWithCron(d)
 
 		text1 := flakyArchRecv(d, "单元 #1 合并段失败证据")
 		if diff := flakyArchInvestigate(d, dir, seg1); !strings.Contains(diff, "greeting.go") {

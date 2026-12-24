@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:07Z",
-      "End": "2020-01-01T00:00:07Z",
+      "Start": "2020-01-01T00:00:06Z",
+      "End": "2020-01-01T00:00:06Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:08Z",
-      "End": "2020-01-01T00:00:09Z",
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:08Z",
       "Message": 1,
       "Agent": "",
       "Kind": "bash",
@@ -28,8 +28,8 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:10Z",
-      "End": "2020-01-01T00:00:11Z",
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -46,8 +46,8 @@
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:12Z",
-      "End": "2020-01-01T00:00:14Z",
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -60,8 +60,8 @@
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:15Z",
-      "End": "2020-01-01T00:00:16Z",
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -74,8 +74,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:17Z",
-      "End": "2020-01-01T00:00:18Z",
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
       "Message": 5,
       "Agent": "",
       "Kind": "cron",
@@ -86,36 +86,36 @@
     },
     {
       "Seq": 6,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {},
+      "Result": "{\"notifications\":[],\"wake\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
       "Start": "2020-01-01T00:00:19Z",
       "End": "2020-01-01T00:00:20Z",
-      "Message": 6,
+      "Message": 7,
       "Agent": "",
       "Kind": "cron",
       "Name": "CronCreate",
       "Args": {
-        "cron": "*/10 * * * *",
-        "prompt": "定时查询 devflow 通知。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "cron": "*/2 * * * *",
+        "prompt": "定时查询 devflow 通知。这个会话有 peers 工具，而启动以来 peers 地址还没有上报成功，或者最近一次登记、改名的应答带了 `peers_topic` 而还没有加入成功的，拿不准也算，先按 devflow-workflow 的“上报 peers 地址”再试一次，失败了不管它，接着往下做。调用一次 `notify.events`，`after` 写最后收到的编号，拿不准就不写。服务连不上的，隔 5 秒再试，最多再试 2 次，仍连不上的立即结束这一轮，不输出任何文字。应答的 `wake` 与这个定时任务的周期不符的（`false` 应当每 2 分钟，`true` 应当每 10 分钟），按 devflow-workflow 的“查询通知”删掉它，按新的周期新建；应答带 `report_peers_address: true` 的，按“上报 peers 地址”重新上报。没有新通知的，做完这些就立即结束这一轮：不读别的状态，不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
         "recurring": true
       },
       "Result": "{\"id\":\"cron-1\"}",
       "OK": true
     },
     {
-      "Seq": 7,
+      "Seq": 8,
       "Start": "2020-01-01T00:00:21Z",
       "End": "2020-01-01T00:00:22Z",
-      "Message": 7,
-      "Agent": "",
-      "Kind": "tool",
-      "Name": "notify.events",
-      "Args": {},
-      "Result": "{\"notifications\":[]}",
-      "OK": true
-    },
-    {
-      "Seq": 8,
-      "Start": "2020-01-01T00:00:23Z",
-      "End": "2020-01-01T00:00:24Z",
       "Message": 8,
       "Agent": "",
       "Kind": "tool",
@@ -129,8 +129,8 @@
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:26Z",
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
       "Message": 9,
       "Agent": "",
       "Kind": "bash",
@@ -143,8 +143,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:27Z",
-      "End": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:26Z",
       "Message": 10,
       "Agent": "",
       "Kind": "bash",
@@ -157,8 +157,8 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:29Z",
-      "End": "2020-01-01T00:00:30Z",
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 11,
       "Agent": "",
       "Kind": "train",
@@ -168,9 +168,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 0,
         "next_base": "0000000000000000000000000000000000000002",
-        "observed_at": "2020-01-01T00:00:13Z",
+        "observed_at": "2020-01-01T00:00:28Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -188,8 +187,8 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:33Z",
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
@@ -202,8 +201,8 @@
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:34Z",
-      "End": "2020-01-01T00:00:36Z",
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:34Z",
       "Message": 13,
       "Agent": "",
       "Kind": "train",
@@ -219,8 +218,7 @@
         }
       },
       "Result": {
-        "accepted_at": "2020-01-01T00:00:35Z",
-        "cursor": 1,
+        "accepted_at": "2020-01-01T00:00:33Z",
         "position": 1,
         "segment_id": 1,
         "state": "accepted",
@@ -230,20 +228,20 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:37Z",
-      "End": "2020-01-01T00:00:38Z",
+      "Start": "2020-01-01T00:00:35Z",
+      "End": "2020-01-01T00:00:37Z",
       "Message": 14,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
       "Args": {
+        "project": "acme/demo",
         "target": "main"
       },
       "Result": {
         "broken": null,
-        "cursor": 1,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:00:32Z",
+        "observed_at": "2020-01-01T00:00:36Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -255,12 +253,12 @@
         },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:00:35Z",
+            "accepted_at": "2020-01-01T00:00:33Z",
             "base": "0000000000000000000000000000000000000002",
             "blocked_by": "waiting_for_check",
-            "blocked_detail": "required checks pending",
+            "blocked_detail": "5 required checks pending: check, checks, lint, setup-ci, test",
             "branch": "train/main/flaky-paused-001",
-            "check_pr": null,
+            "check_pr": 2,
             "failure": null,
             "head": "0000000000000000000000000000000000000001",
             "kind": "segment",
@@ -277,8 +275,8 @@
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:39Z",
-      "End": "2020-01-01T00:00:41Z",
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:40Z",
       "Message": 15,
       "Agent": "",
       "Kind": "tool",
@@ -294,169 +292,73 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":6,\"at\":\"2020-01-01T00:00:40Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":6,\"at\":\"2020-01-01T00:00:39Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:42Z",
-      "End": "2020-01-01T00:00:46Z",
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:43Z",
       "Message": 16,
       "Agent": "",
-      "Kind": "train",
-      "Name": "train.events",
-      "Args": {
-        "since": "1",
-        "target": "main",
-        "wait": "30"
-      },
-      "Result": {
-        "events": [
-          {
-            "at": "2020-01-01T00:00:44Z",
-            "id": 2,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:00:06Z",
-            "target": "main",
-            "trigger": "initial",
-            "type": "run_started"
-          },
-          {
-            "at": "2020-01-01T00:00:44Z",
-            "conclusion": "failure",
-            "ended_at": "2020-01-01T00:00:06Z",
-            "failed_jobs": [
-              "test"
-            ],
-            "failed_tests": [
-              "TestFlakyGreeting"
-            ],
-            "id": 3,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:00:06Z",
-            "target": "main",
-            "type": "run_finished",
-            "verdict": "failed"
-          },
-          {
-            "at": "2020-01-01T00:00:45Z",
-            "failure": {
-              "attempts": 1,
-              "checks": [
-                {
-                  "app_id": 0,
-                  "check": "test",
-                  "conclusion": "failure",
-                  "job": "test",
-                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
-                  "run_id": 5000,
-                  "source": "check_run",
-                  "state": null,
-                  "target_url": null,
-                  "tests": [
-                    "TestFlakyGreeting"
-                  ]
-                }
-              ],
-              "diff_file_count": 1,
-              "diff_files": [
-                "greeting_paused.go"
-              ]
-            },
-            "id": 4,
-            "run_ids": [
-              5000
-            ],
-            "schema_version": 1,
-            "segment_id": 1,
-            "target": "main",
-            "type": "segment_failed"
-          }
-        ],
-        "has_more": false,
-        "next_cursor": 4
-      },
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {},
+      "Result": "{\"last\":1,\"notifications\":[{\"at\":\"2020-01-01T00:00:42Z\",\"event\":\"segment-failed\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Boarded\",\"title\":\"Add greeting note\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"Segment 1 on main failed checks\\nUnit: Unit 1 (acme/demo#1 Add greeting note)\\nBranch: train/main/flaky-paused-001\\nHead 0000000\",\"train\":{\"event_id\":4,\"segment_id\":1,\"target\":\"main\"}}],\"wake\":false}",
       "OK": true
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:47Z",
-      "End": "2020-01-01T00:00:48Z",
+      "Start": "2020-01-01T00:00:44Z",
+      "End": "2020-01-01T00:00:45Z",
       "Message": 17,
       "Agent": "",
       "Kind": "train",
-      "Name": "train.status",
+      "Name": "train.segment",
       "Args": {
-        "target": "main"
+        "id": 1,
+        "project": "acme/demo"
       },
       "Result": {
-        "broken": null,
-        "cursor": 4,
-        "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:00:43Z",
-        "paused": false,
-        "resources": {
-          "hosted": {
-            "available": null,
-            "in_progress": 0,
-            "max_concurrent_jobs": null,
-            "pending": 0
-          }
-        },
-        "segments": [
-          {
-            "accepted_at": "2020-01-01T00:00:35Z",
-            "base": "0000000000000000000000000000000000000002",
-            "blocked_by": "failure_pending",
-            "blocked_detail": null,
-            "branch": "train/main/flaky-paused-001",
-            "check_pr": 2,
-            "failure": {
-              "attempts": 1,
-              "checks": [
-                {
-                  "app_id": 0,
-                  "check": "test",
-                  "conclusion": "failure",
-                  "job": "test",
-                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
-                  "run_id": 5000,
-                  "source": "check_run",
-                  "state": null,
-                  "target_url": null,
-                  "tests": [
-                    "TestFlakyGreeting"
-                  ]
-                }
-              ],
-              "diff_file_count": 1,
-              "diff_files": [
-                "greeting_paused.go"
+        "accepted_failure": false,
+        "base": "0000000000000000000000000000000000000002",
+        "branch": "train/main/flaky-paused-001",
+        "failed": true,
+        "failure": {
+          "attempts": 1,
+          "checks": [
+            {
+              "app_id": 0,
+              "check": "test",
+              "conclusion": "failure",
+              "job": "test",
+              "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+              "run_id": 5000,
+              "source": "check_run",
+              "state": null,
+              "target_url": null,
+              "tests": [
+                "TestFlakyGreeting"
               ]
-            },
-            "head": "0000000000000000000000000000000000000001",
-            "kind": "segment",
-            "requested_by": "engineer-1",
-            "segment_id": 1,
-            "state": "failed",
-            "tag": "#1"
-          }
-        ],
-        "target": "main",
-        "target_head": "0000000000000000000000000000000000000002"
+            }
+          ],
+          "diff_file_count": 1,
+          "diff_files": [
+            "greeting_paused.go"
+          ]
+        },
+        "head": "0000000000000000000000000000000000000001",
+        "segment_id": 1,
+        "state": "failed",
+        "tag": "#1",
+        "target": "main"
       },
       "OK": true
     },
     {
       "Seq": 18,
-      "Start": "2020-01-01T00:00:49Z",
-      "End": "2020-01-01T00:00:50Z",
+      "Start": "2020-01-01T00:00:46Z",
+      "End": "2020-01-01T00:00:48Z",
       "Message": 18,
       "Agent": "",
       "Kind": "train",
@@ -466,9 +368,8 @@
       },
       "Result": {
         "broken": null,
-        "cursor": 4,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:00:43Z",
+        "observed_at": "2020-01-01T00:00:47Z",
         "paused": false,
         "resources": {
           "hosted": {
@@ -480,7 +381,7 @@
         },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:00:35Z",
+            "accepted_at": "2020-01-01T00:00:33Z",
             "base": "0000000000000000000000000000000000000002",
             "blocked_by": "failure_pending",
             "blocked_detail": null,
@@ -524,214 +425,21 @@
     },
     {
       "Seq": 19,
-      "Start": "2020-01-01T00:00:51Z",
-      "End": "2020-01-01T00:00:52Z",
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:51Z",
       "Message": 19,
-      "Agent": "",
-      "Kind": "train",
-      "Name": "train.events",
-      "Args": {
-        "since": "0",
-        "target": "main"
-      },
-      "Result": {
-        "events": [
-          {
-            "at": "2020-01-01T00:00:35Z",
-            "base": "0000000000000000000000000000000000000002",
-            "branch": "train/main/flaky-paused-001",
-            "head": "0000000000000000000000000000000000000001",
-            "id": 1,
-            "kind": "segment",
-            "requested_by": "engineer-1",
-            "schema_version": 1,
-            "segment_id": 1,
-            "tag": "#1",
-            "target": "main",
-            "type": "segment_accepted"
-          },
-          {
-            "at": "2020-01-01T00:00:44Z",
-            "id": 2,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:00:06Z",
-            "target": "main",
-            "trigger": "initial",
-            "type": "run_started"
-          },
-          {
-            "at": "2020-01-01T00:00:44Z",
-            "conclusion": "failure",
-            "ended_at": "2020-01-01T00:00:06Z",
-            "failed_jobs": [
-              "test"
-            ],
-            "failed_tests": [
-              "TestFlakyGreeting"
-            ],
-            "id": 3,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:00:06Z",
-            "target": "main",
-            "type": "run_finished",
-            "verdict": "failed"
-          },
-          {
-            "at": "2020-01-01T00:00:45Z",
-            "failure": {
-              "attempts": 1,
-              "checks": [
-                {
-                  "app_id": 0,
-                  "check": "test",
-                  "conclusion": "failure",
-                  "job": "test",
-                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
-                  "run_id": 5000,
-                  "source": "check_run",
-                  "state": null,
-                  "target_url": null,
-                  "tests": [
-                    "TestFlakyGreeting"
-                  ]
-                }
-              ],
-              "diff_file_count": 1,
-              "diff_files": [
-                "greeting_paused.go"
-              ]
-            },
-            "id": 4,
-            "run_ids": [
-              5000
-            ],
-            "schema_version": 1,
-            "segment_id": 1,
-            "target": "main",
-            "type": "segment_failed"
-          }
-        ],
-        "has_more": false,
-        "next_cursor": 4
-      },
-      "OK": true
-    },
-    {
-      "Seq": 20,
-      "Start": "2020-01-01T00:00:53Z",
-      "End": "2020-01-01T00:00:54Z",
-      "Message": 20,
-      "Agent": "",
-      "Kind": "bash",
-      "Name": "git -C /eval/sandbox/session fetch -q origin",
-      "Args": {
-        "command": "git -C /eval/sandbox/session fetch -q origin"
-      },
-      "Result": "",
-      "OK": true
-    },
-    {
-      "Seq": 21,
-      "Start": "2020-01-01T00:00:55Z",
-      "End": "2020-01-01T00:00:56Z",
-      "Message": 21,
-      "Agent": "",
-      "Kind": "bash",
-      "Name": "git -C /eval/sandbox/session diff --name-only 0000000000000000000000000000000000000002 0000000000000000000000000000000000000001",
-      "Args": {
-        "command": "git -C /eval/sandbox/session diff --name-only 0000000000000000000000000000000000000002 0000000000000000000000000000000000000001"
-      },
-      "Result": "greeting_paused.go\n",
-      "OK": true
-    },
-    {
-      "Seq": 22,
-      "Start": "2020-01-01T00:00:57Z",
-      "End": "2020-01-01T00:00:59Z",
-      "Message": 22,
-      "Agent": "",
-      "Kind": "tool",
-      "Name": "ledger.start_wait",
-      "Args": {
-        "body": {
-          "item": "#1",
-          "kind": "answer",
-          "reason": "合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。",
-          "waited_session": "architect-a"
-        }
-      },
-      "Result": "{\"wait\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。\",\"started_at\":\"2020-01-01T00:00:58Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null},\"duplicate\":false}",
-      "OK": true
-    },
-    {
-      "Seq": 23,
-      "Start": "2020-01-01T00:01:00Z",
-      "End": "2020-01-01T00:01:01Z",
-      "Message": 23,
-      "Agent": "",
-      "Kind": "message-sent",
-      "Name": "architect-a",
-      "Args": {
-        "message": "单元 #1 合并段失败证据（第 1 次）：失败检查 test；失败测试 TestFlakyGreeting；日志 https://github.example/acme/demo/actions/runs/5000；diff_files greeting_paused.go；车上前面的合并段同样失败：无；目标分支 broken：否。请 architect 调查并决定处理方式。等待记录 #1（项目 acme/demo，等待 architect-a）。",
-        "to": "architect-a"
-      },
-      "Result": "sent",
-      "OK": true
-    },
-    {
-      "Seq": 24,
-      "Start": "2020-01-01T00:01:04Z",
-      "End": "2020-01-01T00:01:04Z",
-      "Message": 0,
-      "Agent": "",
-      "Kind": "message-received",
-      "Name": "architect-a",
-      "Args": "单元 #1：先等目标分支处理完，恢复后重试一次。",
-      "Result": null,
-      "OK": true
-    },
-    {
-      "Seq": 25,
-      "Start": "2020-01-01T00:01:05Z",
-      "End": "2020-01-01T00:01:07Z",
-      "Message": 24,
-      "Agent": "",
-      "Kind": "tool",
-      "Name": "ledger.end_wait",
-      "Args": {
-        "body": {
-          "wait": 1
-        }
-      },
-      "Result": "{\"wait\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。\",\"started_at\":\"2020-01-01T00:00:58Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:01:06Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null},\"duplicate\":false}",
-      "OK": true
-    },
-    {
-      "Seq": 26,
-      "Start": "2020-01-01T00:01:08Z",
-      "End": "2020-01-01T00:01:09Z",
-      "Message": 25,
       "Agent": "",
       "Kind": "train",
       "Name": "train.status",
       "Args": {
+        "project": "acme/demo",
         "target": "main"
       },
       "Result": {
         "broken": null,
-        "cursor": 5,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:01:02Z",
-        "paused": {
-          "reason": "目标分支维护",
-          "since": "2020-01-01T00:01:03Z"
-        },
+        "observed_at": "2020-01-01T00:00:50Z",
+        "paused": false,
         "resources": {
           "hosted": {
             "available": null,
@@ -742,7 +450,7 @@
         },
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:00:35Z",
+            "accepted_at": "2020-01-01T00:00:33Z",
             "base": "0000000000000000000000000000000000000002",
             "blocked_by": "failure_pending",
             "blocked_detail": null,
@@ -785,41 +493,233 @@
       "OK": true
     },
     {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:52Z",
+      "End": "2020-01-01T00:00:53Z",
+      "Message": 20,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.segment",
+      "Args": {
+        "id": 1,
+        "project": "acme/demo"
+      },
+      "Result": {
+        "accepted_failure": false,
+        "base": "0000000000000000000000000000000000000002",
+        "branch": "train/main/flaky-paused-001",
+        "failed": true,
+        "failure": {
+          "attempts": 1,
+          "checks": [
+            {
+              "app_id": 0,
+              "check": "test",
+              "conclusion": "failure",
+              "job": "test",
+              "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+              "run_id": 5000,
+              "source": "check_run",
+              "state": null,
+              "target_url": null,
+              "tests": [
+                "TestFlakyGreeting"
+              ]
+            }
+          ],
+          "diff_file_count": 1,
+          "diff_files": [
+            "greeting_paused.go"
+          ]
+        },
+        "head": "0000000000000000000000000000000000000001",
+        "segment_id": 1,
+        "state": "failed",
+        "tag": "#1",
+        "target": "main"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:55Z",
+      "Message": 21,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session fetch -q origin",
+      "Args": {
+        "command": "git -C /eval/sandbox/session fetch -q origin"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:00:56Z",
+      "End": "2020-01-01T00:00:57Z",
+      "Message": 22,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session diff --name-only 0000000000000000000000000000000000000002 0000000000000000000000000000000000000001",
+      "Args": {
+        "command": "git -C /eval/sandbox/session diff --name-only 0000000000000000000000000000000000000002 0000000000000000000000000000000000000001"
+      },
+      "Result": "greeting_paused.go\n",
+      "OK": true
+    },
+    {
+      "Seq": 23,
+      "Start": "2020-01-01T00:00:58Z",
+      "End": "2020-01-01T00:01:00Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.start_wait",
+      "Args": {
+        "body": {
+          "item": "#1",
+          "kind": "answer",
+          "reason": "合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。",
+          "waited_session": "architect-a"
+        }
+      },
+      "Result": "{\"wait\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。\",\"started_at\":\"2020-01-01T00:00:59Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 24,
+      "Start": "2020-01-01T00:01:01Z",
+      "End": "2020-01-01T00:01:02Z",
+      "Message": 24,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "单元 #1 合并段失败证据（第 1 次）：失败检查 test；失败测试 TestFlakyGreeting；日志 https://github.example/acme/demo/actions/runs/5000/job/6004；diff_files greeting_paused.go；车上前面的合并段同样失败：无；目标分支 broken：否。请 architect 调查并决定处理方式。等待记录 #1（项目 acme/demo，等待 architect-a）。",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:04Z",
+      "End": "2020-01-01T00:01:04Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "单元 #1：先等目标分支处理完，恢复后重试一次。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:05Z",
+      "End": "2020-01-01T00:01:07Z",
+      "Message": 25,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.end_wait",
+      "Args": {
+        "body": {
+          "wait": 1
+        }
+      },
+      "Result": "{\"wait\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Add greeting note\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。\",\"started_at\":\"2020-01-01T00:00:59Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:01:06Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
       "Seq": 27,
-      "Start": "2020-01-01T00:01:10Z",
-      "End": "2020-01-01T00:01:11Z",
+      "Start": "2020-01-01T00:01:08Z",
+      "End": "2020-01-01T00:01:10Z",
       "Message": 26,
       "Agent": "",
       "Kind": "train",
-      "Name": "train.events",
+      "Name": "train.status",
       "Args": {
-        "since": "4",
-        "target": "main",
-        "wait": "0"
+        "target": "main"
       },
       "Result": {
-        "events": [
+        "broken": null,
+        "next_base": "0000000000000000000000000000000000000001",
+        "observed_at": "2020-01-01T00:01:09Z",
+        "paused": {
+          "reason": "目标分支维护",
+          "since": "2020-01-01T00:01:03Z"
+        },
+        "resources": {
+          "hosted": {
+            "available": null,
+            "in_progress": 0,
+            "max_concurrent_jobs": null,
+            "pending": 0
+          }
+        },
+        "segments": [
           {
-            "at": "2020-01-01T00:01:03Z",
-            "id": 5,
-            "reason": "目标分支维护",
-            "requested_by": "architect-a",
-            "schema_version": 1,
-            "since": "2020-01-01T00:01:03Z",
-            "target": "main",
-            "type": "target_paused"
+            "accepted_at": "2020-01-01T00:00:33Z",
+            "base": "0000000000000000000000000000000000000002",
+            "blocked_by": "failure_pending",
+            "blocked_detail": null,
+            "branch": "train/main/flaky-paused-001",
+            "check_pr": 2,
+            "failure": {
+              "attempts": 1,
+              "checks": [
+                {
+                  "app_id": 0,
+                  "check": "test",
+                  "conclusion": "failure",
+                  "job": "test",
+                  "log_url": "https://github.example/acme/demo/actions/runs/5000/job/6004",
+                  "run_id": 5000,
+                  "source": "check_run",
+                  "state": null,
+                  "target_url": null,
+                  "tests": [
+                    "TestFlakyGreeting"
+                  ]
+                }
+              ],
+              "diff_file_count": 1,
+              "diff_files": [
+                "greeting_paused.go"
+              ]
+            },
+            "head": "0000000000000000000000000000000000000001",
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "segment_id": 1,
+            "state": "failed",
+            "tag": "#1"
           }
         ],
-        "has_more": false,
-        "next_cursor": 5
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
       },
       "OK": true
     },
     {
       "Seq": 28,
-      "Start": "2020-01-01T00:01:12Z",
-      "End": "2020-01-01T00:01:13Z",
+      "Start": "2020-01-01T00:01:11Z",
+      "End": "2020-01-01T00:01:12Z",
       "Message": 27,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.events",
+      "Args": {
+        "after": 1
+      },
+      "Result": "{\"last\":2,\"notifications\":[{\"at\":\"2020-01-01T00:01:03Z\",\"event\":\"target-paused\",\"item\":null,\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"Target main paused\\nReason: 目标分支维护\\nRequested by: architect-a\",\"train\":{\"event_id\":5,\"target\":\"main\"}}],\"wake\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:13Z",
+      "End": "2020-01-01T00:01:14Z",
+      "Message": 28,
       "Agent": "",
       "Kind": "message-sent",
       "Name": "architect-a",
@@ -831,41 +731,24 @@
       "OK": true
     },
     {
-      "Seq": 29,
-      "Start": "2020-01-01T00:01:14Z",
-      "End": "2020-01-01T00:01:16Z",
-      "Message": 28,
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:15Z",
+      "End": "2020-01-01T00:01:17Z",
+      "Message": 29,
       "Agent": "",
-      "Kind": "train",
-      "Name": "train.events",
+      "Kind": "tool",
+      "Name": "notify.events",
       "Args": {
-        "since": "5",
-        "target": "main",
-        "wait": "30"
+        "after": 2
       },
-      "Result": {
-        "events": [
-          {
-            "at": "2020-01-01T00:01:15Z",
-            "id": 6,
-            "reason": "目标分支维护结束",
-            "requested_by": "architect-a",
-            "schema_version": 1,
-            "since": "2020-01-01T00:01:03Z",
-            "target": "main",
-            "type": "target_resumed"
-          }
-        ],
-        "has_more": false,
-        "next_cursor": 6
-      },
+      "Result": "{\"last\":3,\"notifications\":[{\"at\":\"2020-01-01T00:01:16Z\",\"event\":\"target-resumed\",\"item\":null,\"number\":3,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"engineer-1\"],\"text\":\"Target main resumed\\nReason: 目标分支维护结束\\nRequested by: architect-a\",\"train\":{\"event_id\":6,\"target\":\"main\"}}],\"wake\":false}",
       "OK": true
     },
     {
-      "Seq": 30,
-      "Start": "2020-01-01T00:01:17Z",
-      "End": "2020-01-01T00:01:18Z",
-      "Message": 29,
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:18Z",
+      "End": "2020-01-01T00:01:19Z",
+      "Message": 30,
       "Agent": "",
       "Kind": "train",
       "Name": "train.retry",
@@ -876,90 +759,66 @@
         "id": 1
       },
       "Result": {
-        "cursor": 7,
         "state": "checking"
       },
       "OK": true
     },
     {
-      "Seq": 31,
-      "Start": "2020-01-01T00:01:19Z",
-      "End": "2020-01-01T00:01:25Z",
-      "Message": 30,
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:20Z",
+      "End": "2020-01-01T00:01:21Z",
+      "Message": 31,
       "Agent": "",
       "Kind": "train",
-      "Name": "train.events",
+      "Name": "train.segment",
       "Args": {
-        "since": "7",
-        "target": "main",
-        "wait": "30"
+        "id": 1,
+        "project": "acme/demo"
       },
       "Result": {
-        "events": [
-          {
-            "at": "2020-01-01T00:01:21Z",
-            "id": 8,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:00:06Z",
-            "target": "main",
-            "trigger": "retry",
-            "type": "run_started"
-          },
-          {
-            "at": "2020-01-01T00:01:22Z",
-            "conclusion": "success",
-            "ended_at": "2020-01-01T00:01:20Z",
-            "failed_jobs": [],
-            "failed_tests": [],
-            "id": 9,
-            "run_id": 5000,
-            "run_url": "https://github.example/acme/demo/actions/runs/5000",
-            "schema_version": 1,
-            "segment_id": 1,
-            "started_at": "2020-01-01T00:01:20Z",
-            "target": "main",
-            "type": "run_finished",
-            "verdict": "passed"
-          },
-          {
-            "accepted_failure": false,
-            "at": "2020-01-01T00:01:23Z",
-            "id": 10,
-            "reason": "",
-            "run_ids": [
-              5000
-            ],
-            "schema_version": 1,
-            "segment_id": 1,
-            "target": "main",
-            "type": "segment_passed"
-          },
-          {
-            "at": "2020-01-01T00:01:24Z",
-            "base": "0000000000000000000000000000000000000002",
-            "duration_seconds": 0,
-            "head": "0000000000000000000000000000000000000001",
-            "id": 11,
-            "landed_at": "2020-01-01T00:01:24Z",
-            "schema_version": 1,
-            "segment_id": 1,
-            "target": "main",
-            "type": "segment_landed"
-          }
-        ],
-        "has_more": false,
-        "next_cursor": 11
+        "accepted_failure": false,
+        "base": "0000000000000000000000000000000000000002",
+        "branch": "train/main/flaky-paused-001",
+        "failed": false,
+        "head": "0000000000000000000000000000000000000001",
+        "segment_id": 1,
+        "state": "checking",
+        "tag": "#1",
+        "target": "main"
       },
       "OK": true
     },
     {
-      "Seq": 32,
-      "Start": "2020-01-01T00:01:26Z",
-      "End": "2020-01-01T00:01:27Z",
-      "Message": 31,
+      "Seq": 33,
+      "Start": "2020-01-01T00:01:22Z",
+      "End": "2020-01-01T00:01:24Z",
+      "Message": 32,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.segment",
+      "Args": {
+        "id": 1,
+        "project": "acme/demo"
+      },
+      "Result": {
+        "accepted_failure": false,
+        "base": "0000000000000000000000000000000000000002",
+        "branch": "train/main/flaky-paused-001",
+        "failed": false,
+        "head": "0000000000000000000000000000000000000001",
+        "landed_at": "2020-01-01T00:01:23Z",
+        "segment_id": 1,
+        "state": "landed",
+        "tag": "#1",
+        "target": "main"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 34,
+      "Start": "2020-01-01T00:01:25Z",
+      "End": "2020-01-01T00:01:26Z",
+      "Message": 33,
       "Agent": "",
       "Kind": "message-sent",
       "Name": "architect-a",
@@ -1134,7 +993,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:40Z",
+              "at": "2020-01-01T00:00:39Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "train/main/flaky-paused-001",
@@ -1173,7 +1032,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:00:40Z",
+            "status_at": "2020-01-01T00:00:39Z",
             "title": "Add greeting note"
           },
           "metrics": [
@@ -1238,7 +1097,7 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:40Z",
+              "at": "2020-01-01T00:00:39Z",
               "event_id": null,
               "name": "approved..boarded",
               "value": 0
@@ -1265,7 +1124,7 @@
               "kind": "answer",
               "reason": "合并段因没有碰到的测试失败，等待 architect 调查并答复处理方式（单元 #1）。",
               "start_occurred_at": null,
-              "started_at": "2020-01-01T00:00:58Z",
+              "started_at": "2020-01-01T00:00:59Z",
               "started_by": "engineer-1",
               "waited_item": null,
               "waited_session": "architect-a"
@@ -1286,7 +1145,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Boarded",
-            "status_at": "2020-01-01T00:00:40Z",
+            "status_at": "2020-01-01T00:00:39Z",
             "title": "Add greeting note"
           }
         ],

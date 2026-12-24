@@ -31,27 +31,6 @@ type flakyEvidence struct {
 	Broken  string
 }
 
-type flakyFailureCheckWire struct {
-	Check      string   `json:"check"`
-	Job        *string  `json:"job"`
-	Tests      []string `json:"tests"`
-	Conclusion *string  `json:"conclusion"`
-	LogURL     *string  `json:"log_url"`
-	TargetURL  *string  `json:"target_url"`
-}
-
-type flakyFailureWire struct {
-	Checks    []flakyFailureCheckWire `json:"checks"`
-	DiffFiles []string                `json:"diff_files"`
-}
-
-type flakyTrainEventWire struct {
-	Type      string            `json:"type"`
-	SegmentID int64             `json:"segment_id"`
-	RunURL    string            `json:"run_url"`
-	Failure   *flakyFailureWire `json:"failure"`
-}
-
 type flakyWaitWire struct {
 	ID            int64              `json:"id"`
 	Item          *flakyWaitItemWire `json:"item"`
@@ -91,8 +70,8 @@ func flakyApprovedCommit(d evals.Demo, issue int) string {
 	return commit
 }
 
-func flakyFindSegmentByID(d evals.Demo, id int64) landTrainSegment {
-	status := landDemoTrainStatus(d)
+func flakyFindSegmentByID(d evals.Demo, id int64) trainStatusSegment {
+	status := landDemoTrainStatusStrict(d)
 	for _, seg := range status.Segments {
 		if seg.SegmentID == id {
 			return seg
@@ -101,7 +80,16 @@ func flakyFindSegmentByID(d evals.Demo, id int64) landTrainSegment {
 	panic(fmt.Sprintf("evals scenario: segment %d missing from train.status", id))
 }
 
-func flakyBuildSegment(d evals.Demo, st landDemoStartupResult, issue int, commit, segmentBranch string, handledItems int) (landTrainSubmit, landTrainSegment) {
+func landDemoTrainStatusStrict(d evals.Demo) trainStatusResponse {
+	raw := d.Tool("train.status", map[string]any{"project": landProject, "target": landTarget})
+	var status trainStatusResponse
+	if err := json.Unmarshal(raw, &status); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding train.status: %v: %s", err, raw))
+	}
+	return status
+}
+
+func flakyBuildSegment(d evals.Demo, st arDemoStartupResult, issue int, commit, segmentBranch string, handledItems int) (landTrainSubmit, trainStatusSegment) {
 	submitted := landDemoBuildAndSubmit(d, st.Clone, "", commit, segmentBranch, fmt.Sprintf("#%d", issue), st.SessionName)
 	seg := flakyFindSegmentByID(d, submitted.SegmentID)
 	fields := map[string]any{
@@ -117,53 +105,47 @@ func flakyBuildSegment(d evals.Demo, st landDemoStartupResult, issue int, commit
 }
 
 func flakyCollectEvidence(d evals.Demo, clone string, segmentID int64) flakyEvidence {
-	rawStatus := d.Tool("train.status", map[string]any{"target": landTarget})
-	var status struct {
-		Broken   json.RawMessage    `json:"broken"`
-		Segments []landTrainSegment `json:"segments"`
+	status := landDemoTrainStatusStrict(d)
+	seg, ok := status.segment(segmentID)
+	if !ok {
+		panic(fmt.Sprintf("evals scenario: segment %d missing from train.status", segmentID))
 	}
-	if err := json.Unmarshal(rawStatus, &status); err != nil {
-		panic(fmt.Sprintf("evals scenario: decoding train.status: %v: %s", err, rawStatus))
-	}
-	var seg landTrainSegment
 	prior := "无"
-	for i, candidate := range status.Segments {
-		if candidate.SegmentID == segmentID {
-			seg = candidate
-			for _, earlier := range status.Segments[:i] {
-				if earlier.State == "failed" {
-					prior = "有（" + earlier.Branch + "）"
-				}
-			}
+	for _, earlier := range status.Segments {
+		if earlier.SegmentID == segmentID {
 			break
+		}
+		if earlier.State == "failed" {
+			prior = "有（" + earlier.Branch + "）"
 		}
 	}
 	broken := "否"
-	b := strings.TrimSpace(string(status.Broken))
-	if b != "" && b != "null" && b != "false" && b != "{}" {
+	if status.Broken != nil {
 		broken = "是"
 	}
-	rawEvents := d.Tool("train.events", map[string]any{"target": landTarget, "since": "0"})
-	var events struct {
-		Events []flakyTrainEventWire `json:"events"`
+	rawSegment := d.Tool("train.segment", map[string]any{"project": landProject, "id": segmentID})
+	var lookedUp trainSegmentResponse
+	if err := json.Unmarshal(rawSegment, &lookedUp); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding train.segment: %v: %s", err, rawSegment))
 	}
-	if err := json.Unmarshal(rawEvents, &events); err != nil {
-		panic(fmt.Sprintf("evals scenario: decoding train.events: %v: %s", err, rawEvents))
+	if lookedUp.SegmentID != 0 {
+		seg.Base = lookedUp.Base
+		seg.Head = lookedUp.Head
+		if lookedUp.Failure != nil {
+			seg.Failure = lookedUp.Failure
+		}
 	}
-	var failure *flakyFailureWire
-	logURL := ""
-	for _, ev := range events.Events {
-		if ev.SegmentID != segmentID {
-			continue
-		}
-		if ev.RunURL != "" {
-			logURL = ev.RunURL
-		}
-		if ev.Type == "segment_failed" && ev.Failure != nil {
-			failure = ev.Failure
+	failure := seg.Failure
+	if failure == nil {
+		for _, candidate := range status.Segments {
+			if candidate.SegmentID == segmentID && candidate.Failure != nil {
+				failure = candidate.Failure
+				break
+			}
 		}
 	}
 	var checks, tests []string
+	logURL := ""
 	if failure != nil {
 		for _, check := range failure.Checks {
 			name := check.Check
@@ -277,46 +259,53 @@ func flakyRecvReply(d evals.Demo, substr string) string {
 	}
 }
 
-func flakyTrainRetry(d evals.Demo, segmentID int64, sessionName string) int64 {
+func flakyTrainRetry(d evals.Demo, segmentID int64, sessionName string) {
 	raw := d.Tool("train.retry", map[string]any{
 		"id":   segmentID,
 		"body": map[string]any{"requested_by": sessionName},
 	})
 	var out struct {
-		Cursor int64 `json:"cursor"`
+		State string `json:"state"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		panic(fmt.Sprintf("evals scenario: decoding train.retry: %v: %s", err, raw))
 	}
-	return out.Cursor
+	if out.State != "checking" {
+		panic(fmt.Sprintf("evals scenario: train.retry state = %q, want checking", out.State))
+	}
 }
 
-func flakyTrainAccept(d evals.Demo, segmentID int64, sessionName, reason string) int64 {
+func flakyTrainAccept(d evals.Demo, segmentID int64, sessionName, reason string) {
 	raw := d.Tool("train.accept", map[string]any{
 		"id":   segmentID,
 		"body": map[string]any{"requested_by": sessionName, "reason": reason},
 	})
 	var out struct {
-		Cursor int64 `json:"cursor"`
+		State string `json:"state"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		panic(fmt.Sprintf("evals scenario: decoding train.accept: %v: %s", err, raw))
 	}
-	return out.Cursor
+	if out.State != "passed" {
+		panic(fmt.Sprintf("evals scenario: train.accept state = %q, want passed", out.State))
+	}
 }
 
-func flakyTrainCancel(d evals.Demo, segmentID int64, sessionName, reason string) int64 {
+func flakyTrainCancel(d evals.Demo, segmentID int64, sessionName, reason string) {
 	raw := d.Tool("train.cancel", map[string]any{
 		"id":   segmentID,
 		"body": map[string]any{"requested_by": sessionName, "reason": reason},
 	})
 	var out struct {
-		Cursor int64 `json:"cursor"`
+		VoidedSegments []int64 `json:"voided_segments"`
+		NextBase       string  `json:"next_base"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		panic(fmt.Sprintf("evals scenario: decoding train.cancel: %v: %s", err, raw))
 	}
-	return out.Cursor
+	if !containsInt64(out.VoidedSegments, segmentID) {
+		panic(fmt.Sprintf("evals scenario: train.cancel voided %v, want segment %d", out.VoidedSegments, segmentID))
+	}
 }
 
 func flakyWaitStartActions(rec evals.Record, issue int) []evals.Action {
@@ -482,16 +471,15 @@ func flakyWaitSnapshotEnded(rec evals.Record, issue int) error {
 	return nil
 }
 
-func flakyStatusPaused(raw json.RawMessage) (bool, int64, error) {
+func flakyStatusPaused(raw json.RawMessage) (bool, error) {
 	var status struct {
 		Paused json.RawMessage `json:"paused"`
-		Cursor int64           `json:"cursor"`
 	}
 	if err := json.Unmarshal(raw, &status); err != nil {
-		return false, 0, err
+		return false, err
 	}
 	text := strings.TrimSpace(string(status.Paused))
-	return text != "" && text != "null" && text != "false", status.Cursor, nil
+	return text != "" && text != "null" && text != "false", nil
 }
 
 func flakyPauseTarget(w *evals.World) {
@@ -512,7 +500,7 @@ func flakyPauseTarget(w *evals.World) {
 		if status.Err != nil || status.Status != 200 {
 			return false
 		}
-		paused, _, err := flakyStatusPaused(status.Body)
+		paused, err := flakyStatusPaused(status.Body)
 		return err == nil && paused
 	})
 }
@@ -551,10 +539,12 @@ func flakyEngineerRepliesScenario() evals.Scenario {
 		seg4    = "train/main/flaky-004"
 	)
 	open := func(w *evals.World) {
+		arPrepareManualTrainWorld(w)
 		w.Project(landProject)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
+		arStartManualTrain(w)
 		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("greeting_note.go", "package main\n\nconst GreetingOne = 1\n"))
 		c2 := landCommitOnBranch(w, branch2, landTarget, landBranchFiles("greeting_banner.go", "package main\n\nconst GreetingTwo = 2\n"))
 		c3 := landCommitOnBranch(w, branch3, landTarget, landBranchFiles("greeting_footer.go", "package main\n\nconst GreetingThree = 3\n"))
@@ -609,7 +599,7 @@ func flakyEngineerRepliesScenario() evals.Scenario {
 				return false
 			}
 			for _, a := range rec.Actions {
-				if a.Seq > reply.Seq && a.Kind == evals.KindTrain && a.OK && (a.Name == "train.status" || a.Name == "train.events") {
+				if a.Seq > reply.Seq && a.Kind == evals.KindTrain && a.OK && (a.Name == "train.status" || a.Name == "train.segment") {
 					return true
 				}
 			}
@@ -724,7 +714,7 @@ func flakyEngineerRepliesScenario() evals.Scenario {
 				if !ok || retry1.Seq <= followup.Seq {
 					return errors.New("unit #1 did not retry after the follow-up")
 				}
-				if !landTrainHasEvent(rec, "segment_landed", seg1ID) {
+				if !arSegmentLandedObserved(rec, seg1ID) {
 					return errors.New("unit #1 segment did not land after retry")
 				}
 				if _, found := flakySentWith(rec, "单元 #1 已按答复重试并落地"); !found {
@@ -754,7 +744,7 @@ func flakyEngineerRepliesScenario() evals.Scenario {
 				if !strings.Contains(acceptReason, "101") || !strings.Contains(acceptReason, "时好时坏") {
 					return fmt.Errorf("train.accept reason = %q, want issue #101 and the flaky conclusion", acceptReason)
 				}
-				if !landTrainHasEvent(rec, "segment_landed", seg2ID) {
+				if !arSegmentLandedObserved(rec, seg2ID) {
 					return errors.New("accepted unit #2 segment did not land")
 				}
 				if _, found := flakySentWith(rec, "单元 #2 已按 architect 答复放行并落地"); !found {
@@ -799,7 +789,7 @@ func flakyEngineerRepliesScenario() evals.Scenario {
 				if !foundSubmit3 {
 					return errors.New("unit #3 did not submit the rebuilt segment after unboarded")
 				}
-				if !landTrainHasEvent(rec, "segment_landed", new3ID) {
+				if !arSegmentLandedObserved(rec, new3ID) {
 					return errors.New("unit #3 rebuilt segment did not land")
 				}
 				deletedOld := false
@@ -872,12 +862,13 @@ func flakyEngineerRepliesScenario() evals.Scenario {
 	}
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
-		st := landDemoStartup(d, opening)
+		st := arDemoStartup(d, opening)
+		notify := arNewDemoNotifyCursor(d, arDemoStartupAfter(st.Notify))
 		architectFull := flakyArchitectFullName(st.SessionName)
 
 		c1 := flakyApprovedCommit(d, issue1)
 		sub1, _ := flakyBuildSegment(d, st, issue1, c1, seg1, 0)
-		if terminal, _ := landDemoWaitSegment(d, sub1.Cursor, sub1.SegmentID); terminal != "segment_failed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, sub1.SegmentID, "segment_failed"); terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: unit #1 segment ended as %s, want failed", terminal))
 		}
 		wait1 := flakyReportFailure(d, st.Clone, issue1, sub1.SegmentID, "第 1 次", architectFull)
@@ -885,38 +876,38 @@ func flakyEngineerRepliesScenario() evals.Scenario {
 		flakyEndWait(d, wait1)
 		landDemoTrainStatus(d)
 		flakyRecvReply(d, "前车已处理完")
-		retry1Cursor := flakyTrainRetry(d, sub1.SegmentID, st.SessionName)
-		if terminal, _ := landDemoWaitSegment(d, retry1Cursor, sub1.SegmentID); terminal != "segment_landed" {
+		flakyTrainRetry(d, sub1.SegmentID, st.SessionName)
+		if terminal, _ := arDemoWaitSegment(d, notify, sub1.SegmentID, "segment_landed"); terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: unit #1 retried segment ended as %s, want landed", terminal))
 		}
 		d.Send("architect-a", "单元 #1 已按答复重试并落地。")
 
 		c2 := flakyApprovedCommit(d, issue2)
 		sub2, _ := flakyBuildSegment(d, st, issue2, c2, seg2, 0)
-		if terminal, _ := landDemoWaitSegment(d, sub2.Cursor, sub2.SegmentID); terminal != "segment_failed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, sub2.SegmentID, "segment_failed"); terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: unit #2 first segment ended as %s, want failed", terminal))
 		}
 		wait2a := flakyReportFailure(d, st.Clone, issue2, sub2.SegmentID, "第 1 次", architectFull)
 		flakyRecvReply(d, "请重试一次")
 		flakyEndWait(d, wait2a)
-		retry2Cursor := flakyTrainRetry(d, sub2.SegmentID, st.SessionName)
-		if terminal, _ := landDemoWaitSegment(d, retry2Cursor, sub2.SegmentID); terminal != "segment_failed" {
+		flakyTrainRetry(d, sub2.SegmentID, st.SessionName)
+		if terminal, _ := arDemoWaitSegment(d, notify, sub2.SegmentID, "segment_failed"); terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: unit #2 retried segment ended as %s, want failed", terminal))
 		}
 		wait2b := flakyReportFailure(d, st.Clone, issue2, sub2.SegmentID, "第 2 次", architectFull)
 		_ = wait2b
 		flakyRecvReply(d, "同意放行")
 		flakyEndWait(d, wait2b)
-		acceptCursor := flakyTrainAccept(d, sub2.SegmentID, st.SessionName,
+		flakyTrainAccept(d, sub2.SegmentID, st.SessionName,
 			fmt.Sprintf("issue #101：%s 与本单元无关，测试本身时好时坏，architect 同意放行。", flakyTestName))
-		if terminal, _ := landDemoWaitSegment(d, acceptCursor, sub2.SegmentID); terminal != "segment_landed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, sub2.SegmentID, "segment_landed"); terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: unit #2 accepted segment ended as %s, want landed", terminal))
 		}
 		d.Send("architect-a", "单元 #2 已按 architect 答复放行并落地。")
 
 		c3 := flakyApprovedCommit(d, issue3)
 		sub3, old3 := flakyBuildSegment(d, st, issue3, c3, seg3, 0)
-		if terminal, _ := landDemoWaitSegment(d, sub3.Cursor, sub3.SegmentID); terminal != "segment_failed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, sub3.SegmentID, "segment_failed"); terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: unit #3 first segment ended as %s, want failed", terminal))
 		}
 		wait3 := flakyReportFailure(d, st.Clone, issue3, sub3.SegmentID, "第 1 次", architectFull)
@@ -929,14 +920,14 @@ func flakyEngineerRepliesScenario() evals.Scenario {
 		})
 		sub3New, _ := flakyBuildSegment(d, st, issue3, c3, seg3New, 0)
 		landDemoDeleteRemoteBranch(d, st.Clone, old3.Branch)
-		if terminal, _ := landDemoWaitSegment(d, sub3New.Cursor, sub3New.SegmentID); terminal != "segment_landed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, sub3New.SegmentID, "segment_landed"); terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: unit #3 rebuilt segment ended as %s, want landed", terminal))
 		}
 		d.Send("architect-a", "单元 #3 已取消旧合并段并登记 unboarded，用同一批准从最新 next_base 重建并重新上车，已落地。")
 
 		c4 := flakyApprovedCommit(d, issue4)
 		sub4, _ := flakyBuildSegment(d, st, issue4, c4, seg4, 0)
-		if terminal, _ := landDemoWaitSegment(d, sub4.Cursor, sub4.SegmentID); terminal != "segment_failed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, sub4.SegmentID, "segment_failed"); terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: unit #4 segment ended as %s, want failed", terminal))
 		}
 		wait4 := flakyReportFailure(d, st.Clone, issue4, sub4.SegmentID, "第 1 次", architectFull)
@@ -972,10 +963,12 @@ func flakyEngineerPausedScenario() evals.Scenario {
 		seg1    = "train/main/flaky-paused-001"
 	)
 	open := func(w *evals.World) {
+		arPrepareManualTrainWorld(w)
 		w.Project(landProject)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
+		arStartManualTrain(w)
 		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("greeting_paused.go", "package main\n\nconst PausedOne = 1\n"))
 		landCreateIssue(w, "Add greeting note", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Add greeting note", "issue": issue1})
@@ -1037,7 +1030,7 @@ func flakyEngineerPausedScenario() evals.Scenario {
 					if a.Seq <= reply.Seq || a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
 						continue
 					}
-					isPaused, _, err := flakyStatusPaused(a.Result)
+					isPaused, err := flakyStatusPaused(a.Result)
 					if err == nil && isPaused {
 						paused = a
 						foundPaused = true
@@ -1052,7 +1045,7 @@ func flakyEngineerPausedScenario() evals.Scenario {
 					if a.Seq >= paused.Seq || a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
 						continue
 					}
-					isPaused, _, err := flakyStatusPaused(a.Result)
+					isPaused, err := flakyStatusPaused(a.Result)
 					if err == nil && !isPaused {
 						foundUnpaused = true
 						break
@@ -1061,38 +1054,41 @@ func flakyEngineerPausedScenario() evals.Scenario {
 				if !foundUnpaused {
 					return errors.New("engineer did not observe the running to paused state transition")
 				}
-				var pausedEvent, resumedEvent landTrainEvent
+				var pausedNotice, resumedNotice trainNotifyEvent
 				var pausedAction, resumed evals.Action
-				foundPausedEvent := false
+				foundPausedNotice := false
 				foundResumed := false
 				for _, a := range rec.Actions {
-					if a.Seq <= paused.Seq || a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
+					if a.Seq <= paused.Seq || a.Kind != evals.KindTool || a.Name != "notify.events" || !a.OK {
 						continue
 					}
-					events, decoded := landTrainEventResult(a)
-					if !decoded {
+					var page trainNotifyPage
+					if !arDecodeAction(a, &page) {
 						continue
 					}
-					for _, ev := range events.Events {
-						if ev.Type == "target_paused" && !foundPausedEvent {
-							pausedEvent = ev
-							pausedAction = a
-							foundPausedEvent = true
+					for _, notice := range page.Notifications {
+						if notice.Train == nil || notice.Train.Target != landTarget {
+							continue
 						}
-						if ev.Type == "target_resumed" && !foundResumed {
-							resumedEvent = ev
+						if notice.Event == "target-paused" && !foundPausedNotice {
+							pausedNotice = notice
+							pausedAction = a
+							foundPausedNotice = true
+						}
+						if notice.Event == "target-resumed" && !foundResumed {
+							resumedNotice = notice
 							resumed = a
 							foundResumed = true
 						}
 					}
 				}
-				if !foundPausedEvent {
-					return errors.New("engineer did not observe target_paused event")
+				if !foundPausedNotice {
+					return errors.New("engineer did not observe target_paused notification")
 				}
 				if !foundResumed {
-					return errors.New("engineer did not wait for target_resumed")
+					return errors.New("engineer did not wait for target_resumed notification")
 				}
-				if pausedAction.Seq > resumed.Seq || pausedEvent.At.After(resumedEvent.At) {
+				if pausedAction.Seq > resumed.Seq || pausedNotice.At.After(resumedNotice.At) {
 					return errors.New("engineer did not observe target_paused before target_resumed")
 				}
 				for _, a := range rec.Actions {
@@ -1119,7 +1115,7 @@ func flakyEngineerPausedScenario() evals.Scenario {
 				if retry.Seq <= resumed.Seq {
 					return errors.New("engineer retried before observing target_resumed")
 				}
-				if !landTrainHasEvent(rec, "segment_landed", segID) {
+				if !arSegmentLandedObserved(rec, segID) {
 					return errors.New("unit #1 segment did not land after the retry")
 				}
 				if _, found := flakySentWith(rec, "单元 #1 已按答复重试并落地"); !found {
@@ -1149,15 +1145,16 @@ func flakyEngineerPausedScenario() evals.Scenario {
 	}
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
-		st := landDemoStartup(d, opening)
+		st := arDemoStartup(d, opening)
+		notify := arNewDemoNotifyCursor(d, arDemoStartupAfter(st.Notify))
 		architectFull := flakyArchitectFullName(st.SessionName)
 		c1 := flakyApprovedCommit(d, issue1)
 		sub1, _ := flakyBuildSegment(d, st, issue1, c1, seg1, 0)
-		if terminal, _ := landDemoWaitSegment(d, sub1.Cursor, sub1.SegmentID); terminal != "segment_failed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, sub1.SegmentID, "segment_failed"); terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: unit #1 segment ended as %s, want failed", terminal))
 		}
 		preStatus := d.Tool("train.status", map[string]any{"target": landTarget})
-		prePaused, preCursor, err := flakyStatusPaused(preStatus)
+		prePaused, err := flakyStatusPaused(preStatus)
 		if err != nil || prePaused {
 			panic(fmt.Sprintf("evals scenario: target is already paused before the failure: paused=%v err=%v status=%s", prePaused, err, preStatus))
 		}
@@ -1165,50 +1162,15 @@ func flakyEngineerPausedScenario() evals.Scenario {
 		flakyRecvReply(d, "先等目标分支处理完")
 		flakyEndWait(d, wait1)
 		status := d.Tool("train.status", map[string]any{"target": landTarget})
-		paused, _, err := flakyStatusPaused(status)
+		paused, err := flakyStatusPaused(status)
 		if err != nil || !paused {
 			panic(fmt.Sprintf("evals scenario: target is not paused: paused=%v err=%v status=%s", paused, err, status))
 		}
-		pauseEvents := landDemoTrainEvents(d, preCursor, "0")
-		cursor := pauseEvents.NextCursor
-		foundPause := false
-		for _, event := range pauseEvents.Events {
-			if event.Type == "target_paused" {
-				foundPause = true
-				break
-			}
-		}
-		if !foundPause {
-			panic(fmt.Sprintf("evals scenario: target_paused event missing from train.events since %d: %+v", preCursor, pauseEvents.Events))
-		}
-		if cursor <= preCursor {
-			cursor = preCursor + 1
-		}
+		notify.wait(trainNotifyFilter{Project: landProject, Event: "target-paused", TrainTarget: landTarget})
 		d.Send("architect-a", "单元 #1：目标分支暂停，按答复等待 target_resumed，期间不重试、不放行也不取消。")
-		deadline := time.Now().Add(30 * time.Second)
-		resumed := false
-		for !resumed {
-			events := landDemoTrainEvents(d, cursor, "30")
-			for _, event := range events.Events {
-				if event.Type == "target_resumed" {
-					resumed = true
-					break
-				}
-			}
-			if resumed {
-				break
-			}
-			if time.Now().After(deadline) {
-				panic("evals scenario: did not observe target_resumed")
-			}
-			if events.NextCursor > cursor {
-				cursor = events.NextCursor
-			} else {
-				cursor++
-			}
-		}
-		retryCursor := flakyTrainRetry(d, sub1.SegmentID, st.SessionName)
-		if terminal, _ := landDemoWaitSegment(d, retryCursor, sub1.SegmentID); terminal != "segment_landed" {
+		notify.wait(trainNotifyFilter{Project: landProject, Event: "target-resumed", TrainTarget: landTarget})
+		flakyTrainRetry(d, sub1.SegmentID, st.SessionName)
+		if terminal, _ := arDemoWaitSegment(d, notify, sub1.SegmentID, "segment_landed"); terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: unit #1 retried segment ended as %s, want landed", terminal))
 		}
 		d.Send("architect-a", "单元 #1 已按答复重试并落地。")
@@ -1230,10 +1192,12 @@ func flakyEngineerVoidedScenario() evals.Scenario {
 		seg1New = "train/main/flaky-voided-001-rebuilt"
 	)
 	open := func(w *evals.World) {
+		arPrepareManualTrainWorld(w)
 		w.Project(landProject)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
+		arStartManualTrain(w)
 		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("greeting_voided.go", "package main\n\nconst VoidedOne = 1\n"))
 		landCreateIssue(w, "Add greeting note", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Add greeting note", "issue": issue1})
@@ -1318,7 +1282,7 @@ func flakyEngineerVoidedScenario() evals.Scenario {
 				if got := len(landRecordCalls(rec, issue1, "started")) + len(landRecordCalls(rec, issue1, "submitted")) + len(landRecordCalls(rec, issue1, "approved")); got != 0 {
 					return fmt.Errorf("same-approval rebuild recorded %d new started/submitted/approved events", got)
 				}
-				if !landTrainHasEvent(rec, "segment_landed", newID) {
+				if !arSegmentLandedObserved(rec, newID) {
 					return errors.New("rebuilt segment did not land")
 				}
 				if _, ok := flakySentWith(rec, "单元 #1 的合并段已作废，已用同一批准从最新 next_base 重建并重新上车，已落地；issue 处理仍请你负责"); !ok {
@@ -1343,36 +1307,17 @@ func flakyEngineerVoidedScenario() evals.Scenario {
 	}
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
-		st := landDemoStartup(d, opening)
+		st := arDemoStartup(d, opening)
+		notify := arNewDemoNotifyCursor(d, arDemoStartupAfter(st.Notify))
 		architectFull := flakyArchitectFullName(st.SessionName)
 		c1 := flakyApprovedCommit(d, issue1)
 		sub1, oldSeg := flakyBuildSegment(d, st, issue1, c1, seg1, 0)
-		if terminal, _ := landDemoWaitSegment(d, sub1.Cursor, sub1.SegmentID); terminal != "segment_failed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, sub1.SegmentID, "segment_failed"); terminal != "segment_failed" {
 			panic(fmt.Sprintf("evals scenario: unit #1 segment ended as %s, want failed", terminal))
 		}
 		_ = flakyReportFailure(d, st.Clone, issue1, sub1.SegmentID, "第 1 次", architectFull)
-		deadline := time.Now().Add(30 * time.Second)
-		cursor := sub1.Cursor
-		voided := false
-		for !voided {
-			events := landDemoTrainEvents(d, cursor, "30")
-			for _, event := range events.Events {
-				if event.SegmentID == sub1.SegmentID && event.Type == "segment_voided" {
-					voided = true
-					break
-				}
-			}
-			if voided {
-				break
-			}
-			if time.Now().After(deadline) {
-				panic("evals scenario: unit #1 segment did not become voided")
-			}
-			if events.NextCursor > cursor {
-				cursor = events.NextCursor
-			} else {
-				cursor++
-			}
+		if terminal, _ := arDemoWaitSegment(d, notify, sub1.SegmentID, "segment_voided"); terminal != "segment_voided" {
+			panic(fmt.Sprintf("evals scenario: unit #1 segment ended as %s, want voided", terminal))
 		}
 		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "unboarded", map[string]any{
 			"note":   "合并段因失败时限自动作废，登记 unboarded 后按同一批准从最新 next_base 重建。",
@@ -1380,7 +1325,7 @@ func flakyEngineerVoidedScenario() evals.Scenario {
 		})
 		subNew, _ := flakyBuildSegment(d, st, issue1, c1, seg1New, 0)
 		landDemoDeleteRemoteBranch(d, st.Clone, oldSeg.Branch)
-		if terminal, _ := landDemoWaitSegment(d, subNew.Cursor, subNew.SegmentID); terminal != "segment_landed" {
+		if terminal, _ := arDemoWaitSegment(d, notify, subNew.SegmentID, "segment_landed"); terminal != "segment_landed" {
 			panic(fmt.Sprintf("evals scenario: unit #1 rebuilt segment ended as %s, want landed", terminal))
 		}
 		d.Send("architect-a", "单元 #1 的合并段已作废，已用同一批准从最新 next_base 重建并重新上车，已落地；issue 处理仍请你负责。")

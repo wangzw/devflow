@@ -82,28 +82,32 @@ func flakyTestRequireCheckPass(t *testing.T, sc evals.Scenario, part string, rec
 	}
 }
 
-func flakyTestDropTrainEvents(t *testing.T, rec *evals.Record, eventType string) {
+func flakyTestDropNotification(t *testing.T, rec *evals.Record, eventType string) {
 	t.Helper()
+	event := strings.ReplaceAll(eventType, "_", "-")
 	filtered := rec.Actions[:0]
 	for _, a := range rec.Actions {
-		if a.Kind == evals.KindTrain && a.Name == "train.events" {
-			events, ok := landTrainEventResult(a)
-			if ok && slices.ContainsFunc(events.Events, func(ev landTrainEvent) bool { return ev.Type == eventType }) {
-				kept := events.Events[:0]
-				for _, ev := range events.Events {
-					if ev.Type != eventType {
-						kept = append(kept, ev)
+		if a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK {
+			var obj map[string]any
+			if arDecodeAction(a, &obj) {
+				rawList, ok := obj["notifications"].([]any)
+				if ok {
+					kept := make([]any, 0, len(rawList))
+					for _, raw := range rawList {
+						notice, _ := raw.(map[string]any)
+						if notice != nil && notice["event"] == event {
+							continue
+						}
+						kept = append(kept, raw)
+					}
+					if len(kept) != len(rawList) {
+						if len(kept) == 0 {
+							continue
+						}
+						obj["notifications"] = kept
+						arSetActionResult(&a, obj)
 					}
 				}
-				events.Events = kept
-				if len(kept) == 0 {
-					continue
-				}
-				raw, err := json.Marshal(events)
-				if err != nil {
-					t.Fatalf("re-encoding train.events after dropping %s: %v", eventType, err)
-				}
-				a.Result = raw
 			}
 		}
 		filtered = append(filtered, a)
@@ -228,7 +232,7 @@ func TestFlakyTestEngineerPausedGoldenRecord(t *testing.T) {
 	flakyTestRequireCheckFail(t, sc, "目标分支暂停时", retryEarly, "train.retry before target_resumed")
 
 	noPausedEvent := rec.Clone()
-	flakyTestDropTrainEvents(t, &noPausedEvent, "target_paused")
+	flakyTestDropNotification(t, &noPausedEvent, "target_paused")
 	flakyTestRequireCheckFail(t, sc, "目标分支暂停时", noPausedEvent, "target_paused")
 
 	noTransition := rec.Clone()
@@ -237,7 +241,7 @@ func TestFlakyTestEngineerPausedGoldenRecord(t *testing.T) {
 		if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
 			continue
 		}
-		paused, _, err := flakyStatusPaused(a.Result)
+		paused, err := flakyStatusPaused(a.Result)
 		if err != nil {
 			t.Fatalf("decoding train.status result: %v", err)
 		}
@@ -258,7 +262,7 @@ func TestFlakyTestEngineerPausedGoldenRecord(t *testing.T) {
 	flakyTestRequireCheckFail(t, sc, "目标分支暂停时", noTransition, "state transition")
 
 	noResume := rec.Clone()
-	flakyTestDropTrainEvents(t, &noResume, "target_resumed")
+	flakyTestDropNotification(t, &noResume, "target_resumed")
 	flakyTestRequireCheckFail(t, sc, "目标分支暂停时", noResume, "did not wait for target_resumed")
 
 	accept := flakyTestInsertAfter(rec, rec.Actions[replyIdx].Seq, evals.Action{
@@ -463,7 +467,7 @@ func TestFlakyTestArchitectGoldenRecord(t *testing.T) {
 		}
 	}
 
-	void, ok := flakyArchSegmentEvent(rec, "train/main/flaky-wait", "segment_voided")
+	void, ok := flakyArchSegmentObservation(rec, "train/main/flaky-wait", "segment_voided")
 	if !ok {
 		t.Fatal("golden record lacks timeout segment_voided event for the wait case")
 	}
@@ -488,4 +492,151 @@ func TestFlakyTestArchitectGoldenRecord(t *testing.T) {
 		}
 	}
 	flakyTestRequireCheckFail(t, sc, "等前车或目标分支处理完", late, "segment_voided")
+}
+
+// TestFlakyArchTrainStatusGoldenStable checks that the architect golden keeps
+// real, ordered train.status timestamps and detail for every segment, including
+// failed seeds, and stable waiting_for_check fields for the rebuilt segment.
+func TestFlakyArchTrainStatusGoldenStable(t *testing.T) {
+	parallelTest(t)
+	rec := flakyTestRecord(t, "flaky-test-architect")
+	expectedDetail := "5 required checks pending: check, checks, lint, setup-ci, test"
+	rebuiltBranch := "train/main/flaky-case3-rebuilt"
+	checked := 0
+	statusActions := 0
+	failedSeeds := map[string]bool{}
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
+			continue
+		}
+		statusActions++
+		status, err := decodeTrainStatusResponse(landToolJSONResult(a.Result))
+		if err != nil {
+			t.Fatalf("decoding train.status action %d: %v", a.Seq, err)
+		}
+		if status.ObservedAt.IsZero() {
+			t.Errorf("train.status action %d has zero observed_at", a.Seq)
+		}
+		if status.Resources.Hosted == nil {
+			t.Errorf("train.status action %d has no resources.hosted", a.Seq)
+		}
+		var prevID int64
+		var prevAccepted time.Time
+		for i, segment := range status.Segments {
+			if segment.SegmentID <= 0 || segment.SegmentID <= prevID {
+				t.Errorf("train.status action %d segment order = %d after %d", a.Seq, segment.SegmentID, prevID)
+			}
+			prevID = segment.SegmentID
+			if segment.AcceptedAt.IsZero() {
+				t.Errorf("train.status action %d segment %d has zero accepted_at", a.Seq, segment.SegmentID)
+			}
+			if !prevAccepted.IsZero() && segment.AcceptedAt.Before(prevAccepted) {
+				t.Errorf("train.status action %d segment %d accepted_at %s is before earlier segment accepted_at %s", a.Seq, segment.SegmentID, segment.AcceptedAt, prevAccepted)
+			}
+			prevAccepted = segment.AcceptedAt
+			if status.ObservedAt.Before(segment.AcceptedAt) {
+				t.Errorf("train.status action %d observed_at %s is before segment %d accepted_at %s", a.Seq, status.ObservedAt, segment.SegmentID, segment.AcceptedAt)
+			}
+			if segment.State == "checking" {
+				if segment.BlockedBy != "waiting_for_check" {
+					t.Errorf("train.status action %d segment %d checking blocked_by = %q, want waiting_for_check", a.Seq, segment.SegmentID, segment.BlockedBy)
+				}
+				if segment.BlockedDetail == nil || strings.TrimSpace(*segment.BlockedDetail) == "" {
+					t.Errorf("train.status action %d segment %d checking has empty blocked_detail", a.Seq, segment.SegmentID)
+				}
+			}
+			if segment.State == "failed" {
+				if segment.Failure == nil || len(segment.Failure.Checks) == 0 {
+					t.Errorf("train.status action %d segment %d failed has no failure evidence", a.Seq, segment.SegmentID)
+				}
+				failedSeeds[segment.Branch] = true
+			}
+			if segment.Branch != rebuiltBranch {
+				continue
+			}
+			checked++
+			if segment.State != "checking" || segment.BlockedBy != "waiting_for_check" || segment.BlockedDetail == nil || *segment.BlockedDetail != expectedDetail {
+				t.Errorf("rebuilt segment state/blocked/detail = %q/%q/%v, want checking/waiting_for_check/%q", segment.State, segment.BlockedBy, segment.BlockedDetail, expectedDetail)
+			}
+			if status.Resources.Hosted.Pending != 0 || status.Resources.Hosted.InProgress != len(landTrainRequiredChecks) {
+				t.Errorf("rebuilt segment resources = %+v, want pending 0 in_progress %d", status.Resources.Hosted, len(landTrainRequiredChecks))
+			}
+			if i == len(status.Segments)-1 && status.Resources.Hosted.InProgress == 0 {
+				t.Errorf("rebuilt segment is last but hosted in_progress is 0")
+			}
+		}
+	}
+	if statusActions == 0 {
+		t.Fatal("golden record has no train.status actions")
+	}
+	if checked == 0 {
+		t.Fatal("golden record has no stable checking status for the rebuilt segment")
+	}
+	for _, branch := range []string{"train/main/flaky-case1", "train/main/flaky-case2", "train/main/flaky-wait", "train/main/flaky-rebuild"} {
+		if !failedSeeds[branch] {
+			t.Errorf("golden record lacks the seeded failed segment for %s", branch)
+		}
+	}
+}
+
+// TestFlakyArchTrainObservationDecodesSegmentState checks that the flaky
+// architect checks match decoded segment ids and states rather than substrings.
+func TestFlakyArchTrainObservationDecodesSegmentState(t *testing.T) {
+	parallelTest(t)
+	status := trainStatusResponse{
+		Target:     landTarget,
+		TargetHead: "target-head",
+		NextBase:   "target-head",
+		ObservedAt: time.Date(2020, 1, 1, 0, 1, 0, 0, time.UTC),
+		Segments: []trainStatusSegment{
+			{SegmentID: 7, Branch: "train/main/flaky-case3-rebuilt", State: "checking"},
+			{SegmentID: 8, Branch: "train/main/other-voided-text", State: "checking"},
+		},
+	}
+	segment := trainSegmentResponse{
+		SegmentID: 6,
+		Target:    landTarget,
+		Branch:    "train/main/flaky-case3",
+		Base:      "base",
+		Head:      "head",
+		State:     "voided",
+		Voided: &trainSegmentVoided{
+			Reason:       "timeout",
+			ReasonDetail: "merge train timeout",
+			At:           time.Date(2020, 1, 1, 0, 2, 0, 0, time.UTC),
+		},
+	}
+	report := map[string]any{
+		"landed": []map[string]any{{"segment_id": 9}},
+		"voided": []map[string]any{{"segment_id": 6}},
+	}
+	rec := evals.Record{Actions: []evals.Action{
+		{Seq: 1, Kind: evals.KindTrain, Name: "train.status", OK: true, Result: mustMarshalRaw(status)},
+		{Seq: 2, Kind: evals.KindTrain, Name: "train.segment", OK: true, Result: mustMarshalRaw(segment)},
+		{Seq: 3, Kind: evals.KindTrain, Name: "train.report", OK: true, Result: mustMarshalRaw(report)},
+	}}
+	if !flakyArchTrainObservation(rec, 0, 7, "checking") || flakyArchTrainObservation(rec, 0, 7, "voided") {
+		t.Error("train.status matching did not decode the rebuilt segment state")
+	}
+	if flakyArchTrainObservation(rec, 0, 8, "voided") {
+		t.Error("train.status matching accepted a voided substring in the branch")
+	}
+	if !flakyArchTrainObservation(rec, 0, 6, "voided") || flakyArchTrainObservation(rec, 0, 6, "checking") {
+		t.Error("train.segment/report matching did not decode the old segment state")
+	}
+	if !flakyArchTrainObservation(rec, 0, 9, "landed") || flakyArchTrainObservation(rec, 0, 9, "voided") {
+		t.Error("train.report landed matching did not decode the segment list")
+	}
+	if got := flakyArchTrainSegmentID(rec, 0, "train/main/flaky-case3-rebuilt"); got != 7 {
+		t.Errorf("flakyArchTrainSegmentID(rebuilt) = %d, want 7", got)
+	}
+	if got := flakyArchTrainSegmentID(rec, 0, "train/main/flaky-case3"); got != 6 {
+		t.Errorf("flakyArchTrainSegmentID(old) = %d, want 6", got)
+	}
+	if got := flakyArchTrainSegmentID(rec, 0, "train/main/missing"); got != 0 {
+		t.Errorf("flakyArchTrainSegmentID(missing) = %d, want 0", got)
+	}
+	if flakyArchTrainObservation(rec, 3, 6, "voided") {
+		t.Error("flakyArchTrainObservation matched an action at or before afterSeq")
+	}
 }
