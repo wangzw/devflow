@@ -7,7 +7,12 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 )
 
-func (s *service) rename(tx *gorm.DB, to, from string, c claim) (claimed, error) {
+func (s *service) rename(tx *gorm.DB, to, from string, c claim) (out claimed, err error) {
+	defer func() {
+		if err == nil {
+			out.RequestKey = c.Key
+		}
+	}()
 	project, err := s.findClaimProject(tx, c)
 	if err != nil {
 		return claimed{}, err
