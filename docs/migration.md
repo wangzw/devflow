@@ -30,8 +30,9 @@
 
    `--target` 不写时，新项目取 GitHub 的默认分支；已登记的项目重新登记时保留原来的目标分支。一个服务管理全部项目，登记新项目不需要改配置或重启服务。`project add` 调用正在运行的服务，不打开数据库，也不取得数据目录锁。
 
-7. 退出旧会话，按新的 skill 启动脚本重新启动会话。MCP 配置只在会话启动时读取，旧会话手里的 `/mcp/train` 配置不会自动换成 `/mcp`。新的会话工具名是 `mcp__devflow__train_*`；`train.watch` 仍只提供 HTTP SSE，不是 MCP 工具；`train.event` 是 `devflow` MCP 服务的 events 来源。
-8. 合并列车与观察面缺省启用，不需要显式开启；需要关闭时在配置中设置 `train.enabled: false` 或 `observe.enabled: false`，关闭合并列车时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe；`observe.metrics` 缺省仍为 `false`，需要指标时设 `observe.metrics: true`（观察面保持启用即可）。启用原因、依赖和门控见下文，改配置后重启服务生效。
+7. 退出旧会话，按新的 skill 启动脚本重新启动会话。MCP 配置只在会话启动时读取，旧会话手里的 `/mcp/train` 配置不会自动换成 `/mcp`。新的会话工具名是 `mcp__devflow__train_*`；旧版的 `train.events`、`train.watch`、`train.event` 和合并列车应答里的 `cursor` 字段已删除，没有替代的事件订阅工具。合并段的检查失败、作废、落地结果和目标分支变化由通知告知，用 `notify.events` 查询；单个合并段用 `train.segment` 查询，队列状态用 `train.status` 查询。旧的通知查询名 `notify.list` 也已删除，统一改为 `notify.events`，没有兼容别名；服务与 skill 要按同一版本一起切换，旧会话的查询通知定时任务按新 skill 的提示词重建，见下文“通知和合并列车接口的变化”。
+8. 合并列车、观察面与 peers 缺省启用，不需要显式开启；需要关闭时在配置中设置 `train.enabled: false`、`observe.enabled: false` 或 `peers.enabled: false`，关闭合并列车时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动，不自动关闭 observe；peers 不依赖其他开关；`observe.metrics` 缺省仍为 `false`，需要指标时设 `observe.metrics: true`（观察面保持启用即可）。启用原因、依赖和门控见下文，改配置后重启服务生效。
+9. peers 默认启用时，服务启动会连接 SDK 缺省选中的本机 peers Broker；会话的上报地址和加入专用话题由新 skill 在启动、恢复和改名时完成，不需要手工创建话题。`peers.topic` 由服务首次启动时生成在数据目录，Broker 未运行、版本对不上或 `peers.topic` 读不出、写不进都不阻止启动，只是 peers 通道不生效；`peers.enabled: false` 时不装配 peers，也不读写或删除 `peers.topic`。
 
 ## 旧配置键的对应关系
 
@@ -49,7 +50,7 @@
 | `MERGE_TRAIN_GITHUB_TOKEN` | 无 | 删除；改用本机 `gh auth login` 的登录，共享客户端懒加载 `gh auth token --hostname github.com`，执行前去掉 `GH_TOKEN` 和 `GITHUB_TOKEN` |
 | `MERGE_TRAIN_CONFIG`、`MERGE_TRAIN_GLOBAL_CONFIG` | 无 | 删除；配置只从 `--config` 指定的文件读取，缺省 `~/.config/devflow/config.yaml`，不读取环境变量 |
 
-devflow 中可写的配置都列在 [host 模块的配置表](design/modules/design-host.md#配置)里。只写规则文件即可使用缺省启用的合并列车与观察面；需要显式固定或关闭时，按如下写法（省略 `train` 或 `observe` 段、空值或没有 `enabled` 键视为启用，显式 `false` 才关闭）：
+devflow 中可写的配置都列在 [host 模块的配置表](design/modules/design-host.md#配置)里。只写规则文件即可使用缺省启用的合并列车、观察面与 peers；需要显式固定或关闭时，按如下写法（省略 `train`、`observe` 或 `peers` 段、空值或没有 `enabled` 键视为启用，显式 `false` 才关闭）：
 
 ```yaml
 reconcile:
@@ -63,15 +64,17 @@ train:
   enabled: true
 observe:
   enabled: true
+peers:
+  enabled: true
 ```
 
-关闭合并列车时要同时写 `train.enabled: false` 与 `observe.enabled: false`，否则观察面仍有效启用而 train 关闭，启动按 `config-error` 拒绝；不会自动关闭 observe。Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭，不是配置文件的生产缺省。
+关闭合并列车时要同时写 `train.enabled: false` 与 `observe.enabled: false`，否则观察面仍有效启用而 train 关闭，启动按 `config-error` 拒绝；不会自动关闭 observe。`peers.enabled` 不依赖 train 或 observe 开关，可与它们分别启停。Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭（不启用 train、observe 与 peers），不是配置文件的生产缺省。
 
 监听地址不是缺省值时，`http.listeners.main` 下的 `address`、`write-timeout` 和 `drain-timeout` 三项必须一起写出，少写一项会拒绝启动。日志写在 `<data-dir>/logs/devflow.log`，级别用 `log.level` 配置。端点、MCP 服务和网页的挂载位置固定在程序里，不能配置。
 
 ## train.* 配置
 
-train 配置位于顶层 `train.*`，由 host 统一解析、补缺省值并校验。`train.enabled` 是唯一的全局开关，缺省 `true`（省略、空值或没有 `enabled` 键时启用，显式 `false` 关闭）。关闭时不装配 train 运行时模块，train 路由、MCP 工具、`train.event` 和后台工作都不存在；全新或纯基线数据目录也没有 train 迁移和 schema 指纹贡献，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 留在迁移清单和指纹集内，表和记录保留。启用后全部已登记项目都使用 train，没有项目级 `enabled` 开关。
+train 配置位于顶层 `train.*`，由 host 统一解析、补缺省值并校验。`train.enabled` 是唯一的全局开关，缺省 `true`（省略、空值或没有 `enabled` 键时启用，显式 `false` 关闭）。关闭时不装配 train 运行时模块，train 路由、MCP 工具、`notify` 的 train 事件来源和后台工作都不存在；全新或纯基线数据目录也没有 train 迁移和 schema 指纹贡献，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 留在迁移清单和指纹集内，表和记录保留。启用后全部已登记项目都使用 train，没有项目级 `enabled` 开关。
 
 | 键 | 缺省 | 含义 |
 |---|---|---|
@@ -137,6 +140,22 @@ observe OpenAPI fragment 延后到 phase 4。当前 Task 3 的 `/openapi.json` �
 
 Dashboard 的 Trains 面板通过只读 observe HTTP 接口读取数据，不改变 `/api/v1/dashboard` 和 `/api/v1/replay` 的原有字段、路径和只读语义。面板的详细契约以 [dashboard 设计](design/modules/design-dashboard.md)和 [Dashboard PRD](prd/features/prd-dashboard.md)中由 #472 补充的文档为准，本文不重复。缺省配置下 observe 启用，面板默认有数据，按项目显示 target 状态和最近落地；显式 `observe.enabled: false` 时面板读取 observe 路由得到 404，保持安全不可用回退，不伪造数据。
 
+## peers.* 配置与行为
+
+peers 配置位于顶层 `peers.*`，只接受 `peers.enabled`，缺省 `true`（省略、空值或没有 `enabled` 键时启用，显式 `false` 关闭），不依赖 `train.enabled` 或 `observe.enabled`。启用时服务连接 SDK 缺省选中的本机 Broker，与会话的 peers 适配器用的是同一个，没有选择 Broker 的配置项；服务以 `devflow-service` 登记并加入专用话题。关闭时不装配 peers 模块，服务不向 Broker 登记，`session.register` 和 `session.rename` 的应答没有 `peers_topic`，会话没有有效的订阅时没有唤醒通道，只靠轮询，数据目录里已有的 `peers.topic` 保持原样。
+
+| 键 | 缺省 | 含义 |
+|---|---|---|
+| `peers.enabled` | `true` | peers 唤醒模块开关；缺省启用（省略 `peers` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭；不依赖 train 或 observe 开关 |
+
+启用 peers 时，本机没有 Broker、连不上或版本对不上，或者 `peers.topic` 读不出、写不进，服务都照常启动，写警告日志，只是这一次运行里 peers 通道不生效，服务在后台按 SDK 的方式重连。`peers.topic` 的格式、位置和备份规则见下文“数据目录”。
+
+## 通知和合并列车接口的变化
+
+- 通知查询现在只有 `notify.events` 一个入口，旧名 `notify.list` 已删除，没有兼容别名。它立即返回发给本会话的新通知，不等待；`after` 写最近一份查询应答的 `last`，`woken`、`pushed` 分别用于确认 peers 唤醒和订阅推送，应答的主要字段有 `notifications`、`last`、`more`、`reset`、`wake` 和需要时出现的 `report_peers_address`，通知对象可能带 `delayed`、`closed_anomalies` 等字段，完整语义见 [notify 设计](design/modules/design-notify.md#notifyevents)。
+- 旧的合并列车事件接口 `train.events`、`train.watch`、`train.event` 和对应的 MCP 事件订阅已删除，合并列车工具的应答也不再带旧字段 `cursor`。合并段的检查失败、作废、被保护规则挡住和落地结果，以及目标分支的变化，由通知送达并经 `notify.events` 查询；单个合并段的详情用 `train.segment` 查询，队列状态用 `train.status` 查询。
+- 因为改名和删除不保留兼容别名，服务与 skill 必须按同一版本一起切换；只换其中一个时，旧一侧调用的接口会不存在，或新一侧调用的接口旧服务不认识。仍在运行的会话要重新加载 skill，并删掉查询通知的定时任务，按新提示词重建，否则旧定时任务会继续调用已删除的接口而失败。
+
 ## 数据目录、备份与迁移
 
 ### 数据目录
@@ -150,12 +169,15 @@ devflow 的数据目录由 `host.data-dir` 指定，缺省 `~/.local/share/devfl
 ├── state.db-wal
 ├── state.db-shm
 ├── schema.fingerprint
+├── peers.topic
 ├── backups/
 │   └── state-<UTC>.db
 └── logs/devflow.log
 ```
 
 数据目录和 `backups/` 的权限是 0700，文件是 0600。项目克隆只用于只读校验和取出提交，不在项目目录保存运行状态、锁、日志或临时文件。merge-train 留下的项目内 `.merge-train/` 目录不由 devflow 读取或删除，可以自行归档或清理；其中的 `state.db`、配置和凭据不导入，`host` 只读取 `<data-dir>/state.db`。旧状态不会被自动转换，项目需要重新用 `devflow project add` 登记。
+
+`peers.topic` 是专用话题名文件，内容是一行话题名，格式为 `devflow-` 加 16 位小写十六进制随机串，权限 0600，末尾可以有一个换行。启用 peers 时，服务在启动读出它：不存在时生成并原子写入，内容不符合格式时重新生成并覆盖写入，写一条写明路径的警告日志，之后每次启动沿用；读不出或写不进时写警告日志，这一次运行里 peers 通道不生效，服务照常启动。`peers.enabled: false` 时本模块不读、不写也不删除它。它不在数据库里：迁移安全快照只复制数据库，不包含它，移走 `state.db` 从空的账重新开始时它保持不变，专用话题名因此跨重启和账的重建保持不变。
 
 ### 迁移安全快照与 schema 指纹
 
@@ -172,13 +194,13 @@ devflow 的数据目录由 `host.data-dir` 指定，缺省 `~/.local/share/devfl
 
 缺省配置首次在已有非空基线数据库上启动时，train 迁移是程序新增的迁移且 schema 指纹变化，按上表先保存一次迁移安全快照，再执行 train 迁移并写入新指纹；空数据库首次启动执行全部迁移，不创建备份目录；重复启动迁移集和指纹一致，不再备份。已有数据库记录过 train 迁移时，显式 `train.enabled: false` 不会把已发布的 train 迁移当作不认识的迁移拒绝启动：train 运行时模块不装配，已发布的 train 迁移仍留在迁移清单和指纹集（休眠 schema），pending train 迁移照常执行，已有表和记录保留；没有待定 train 迁移的开关切换（同一迁移集合）不产生额外备份或指纹变化，存在待定 train 迁移并执行时迁移集合变化，按正常迁移流程产生一次性安全备份并更新指纹；重新启用 train 同理，无待定迁移时不产生多余的备份或指纹变化。全新或只有基线的数据目录显式关闭 train 时保持纯基线，不创建 train 表。
 
-迁移安全快照使用 SQLite 备份，按 `host.backup-keep` 只保留最新的若干份（缺省 5，至少 1）。同一秒已有同名快照时顺延到下一秒，不覆盖已有文件。迁移中途失败时保留快照和旧指纹，错误写明失败的文件和快照路径；排除原因后下一次启动或 `devflow migrate` 从失败的文件继续。备份目录不存在时不会仅因启动而创建，只有需要保存迁移快照时才建立。
+迁移安全快照使用 SQLite 备份，按 `host.backup-keep` 只保留最新的若干份（缺省 5，至少 1）。同一秒已有同名快照时顺延到下一秒，不覆盖已有文件。迁移中途失败时保留快照和旧指纹，错误写明失败的文件和快照路径；排除原因后下一次启动或 `devflow migrate` 从失败的文件继续。备份目录不存在时不会仅因启动而创建，只有需要保存迁移快照时才建立。迁移安全快照只复制 `state.db`，不包含 `schema.fingerprint`、`peers.topic` 和日志；`peers.topic` 不在数据库备份内，回退并移走数据库后它保持不变。
 
 迁移安全快照只用于升级回退，不是通用账备份。devflow 不提供通用账备份命令；账损坏时拒绝启动，由用户决定是否移走文件从空的账重建，见 [host 模块的数据库损坏](design/modules/design-host.md#数据库损坏)。
 
 ### devflow migrate
 
-`devflow migrate --config <文件>` 在数据目录的单例锁下离线执行全部已声明的迁移。它不打开监听、不启动业务模块、不读取 GitHub 凭据，只注册声明了迁移的模块；缺省配置包含 train 迁移和 schema 指纹，显式 `train.enabled: false` 时按休眠规则处理：全新或纯基线数据目录不含 train 迁移，已记录 train 迁移的数据目录保留已发布的 train 迁移在迁移清单和指纹集内，pending train 迁移照常执行。`serve` 和 `devflow migrate` 不能同时使用同一数据目录。
+`devflow migrate --config <文件>` 在数据目录的单例锁下离线执行全部已声明的迁移。它不打开监听、不启动业务模块、不读取 GitHub 凭据，只注册声明了迁移的模块，也不启动 peers、不创建或改写 `peers.topic`；缺省配置包含 train 迁移和 schema 指纹，显式 `train.enabled: false` 时按休眠规则处理：全新或纯基线数据目录不含 train 迁移，已记录 train 迁移的数据目录保留已发布的 train 迁移在迁移清单和指纹集内，pending train 迁移照常执行。`serve` 和 `devflow migrate` 不能同时使用同一数据目录。
 
 `migrate` 使用与 `serve` 相同的 `DefaultModules` 选择，所以 train 迁移缺省参与迁移清单和指纹；显式关闭 train 时全新或纯基线数据目录不参与，已记录 train 迁移的数据目录保留已发布的 train 迁移。退出码 0 表示成功，2 表示参数或配置不合法，1 表示锁占用、数据库检查、备份或迁移失败。启动服务前先运行 `devflow migrate` 或让 `serve` 自行迁移，结果相同。
 
@@ -188,12 +210,12 @@ devflow 的数据目录由 `host.data-dir` 指定，缺省 `~/.local/share/devfl
 
 共享 GitHub 客户端内部的 `github.Error` 只在 train 边界映射为 `apperr.Error`：`Auth` 映射为 `auth-error`（502），`RateLimited` 映射为 `rate-limited`（503，保留 `Retry-After`），`BranchProtected` 映射为 `branch-protected`（409），`NotFound` 映射为 `not-found`（404），`Conflict` 映射为 `conflict`（409），其余映射为 `github-error`（502）。`external` 自己的读取失败在 `external` 边界映射为 `external-unavailable` 或 `invalid-argument`；服务停止时相关 operation 可返回 `stopping`（503），等待超时保留 `timeout`（504）。
 
-train 的 HTTP 路由和 MCP 工具接受可选的 `project=owner/repo` 查询参数；省略时使用当前会话的默认项目，没有会话的 HTTP 调用必须显式提供。项目格式不合法返回 400 `invalid-argument`，项目不存在返回 404 `not-found`。`train.event` 订阅的参数 `project` 与 `target` 都必填，`project` 写项目全名且必须显式提供，不读取会话默认项目；普通 `train.status` 调用的 Guard schema 中 `project` 可选。observe 的四个 JSON 路由同样要求显式 `project`；`observe.metrics` 的 `project` 可选，省略时覆盖全部已登记项目并在样本上标出项目。
+train 的 HTTP 路由和 MCP 工具（`train.status`、`train.segment`、`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.report`、`train.sync`、`train.pause`、`train.resume`、`train.config`）接受可选的 `project=owner/repo` 查询参数；省略时使用当前会话的默认项目，没有会话的 HTTP 调用必须显式提供。项目格式不合法返回 400 `invalid-argument`，项目不存在返回 404 `not-found`。train 没有事件订阅工具，也就没有订阅参数里必填 `project`、`target` 的 Guard schema。observe 的四个 JSON 路由同样要求显式 `project`；`observe.metrics` 的 `project` 可选，省略时覆盖全部已登记项目并在样本上标出项目。
 
 迁移后的调用方需要按新约定处理：
 
 - MCP 工具从旧的单独服务名改为 `mcp__devflow__*`，train 工具为 `mcp__devflow__train_*`；不再有 `/mcp/train`。
-- `train.event` 订阅的 `arguments` 中 `project`（项目全名 `owner/repo`，显式给出、不使用会话默认项目）与 `target` 都必填，可另带 `segment_id`、`types`。
+- 通知查询入口改为 `notify.events`，旧 `notify.list`、`train.events`、`train.watch`、`train.event` 和合并列车应答的 `cursor` 字段已删除；合并段的检查失败、作废、被保护规则挡住和落地结果以及目标分支变化用 `notify.events` 查询，单个合并段用 `train.segment` 查询，队列用 `train.status` 查询。
 - observe 端点只走 HTTP，不导出 MCP 工具；客户端按 `urn:devflow:` 前缀和 29-code 目录解析错误，不再识别旧前缀或旧别名。
 - 项目用 `devflow project add` 登记后，全部模块共用这份项目登记；train 和 observe 不另建项目表。
 
@@ -201,18 +223,18 @@ train 的 HTTP 路由和 MCP 工具接受可选的 `project=owner/repo` 查询�
 
 ### 升级 devflow
 
-升级 devflow 时先换服务，再换 skill，因为新规则文件可能使用旧服务不认识的写法。升级后不能只把程序换回旧版本继续使用同一个数据库，旧程序不认识新的迁移。
+程序和 skill 在同一次发布里一起给出，版本相同。新规则文件用到旧服务不认识的写法时，先升级服务再更新 skill；次序反了会出现 `rules-invalid` 异常，升级服务后自动消失。发布改变服务与 skill 之间的契约、改名或删除工具和字段时（例如 `notify.list` 改名为 `notify.events`，或删除合并列车事件接口和应答的 `cursor` 字段），服务和 skill 必须按同一版本一起切换；旧 skill 和旧会话里的查询通知定时任务会继续调用已经不存在的接口，升级后要重新加载 skill，并删掉旧定时任务、按新提示词重建。升级后不能只把程序换回旧版本继续使用同一个数据库，旧程序不认识新的迁移。
 
 1. 停止服务。
 2. 替换程序，按[升级步骤](../README.md#upgrading)替换 skill。
-3. 可以选择先运行 `devflow migrate --config <文件>` 离线迁移，也可以直接启动服务。已有非空数据库且 schema 指纹变化时，两个入口都会先保存迁移安全快照；从旧版本升级到缺省启用 train/observe 的版本时，已有非空基线数据库会因新增 train 迁移先保存一次迁移安全快照并写入新指纹，空数据库不备份，重复启动不再备份。
-4. 启动服务，确认迁移成功；运行中的会话按 README 的说明重新加载或重启。
+3. 可以选择先运行 `devflow migrate --config <文件>` 离线迁移，也可以直接启动服务。离线的 `devflow migrate` 不启动业务模块和 peers，也不创建 `peers.topic`。已有非空数据库且 schema 指纹变化时，两个入口都会先保存迁移安全快照；从旧版本升级到缺省启用 train/observe 的版本时，已有非空基线数据库会因新增 train 迁移先保存一次迁移安全快照并写入新指纹，空数据库不备份，重复启动不再备份。
+4. 启动服务，确认迁移成功；运行中的会话按 README 的说明重新加载或重启，并重建查询通知的定时任务。
 
 旧版本的状态目录和配置不会自动导入，devflow 只读取当前 `host.data-dir` 下的数据库。
 
 ### 回退 devflow 升级
 
-迁移安全快照只保存数据库，不保存 `schema.fingerprint`。需要回退到升级前的程序和数据时：
+迁移安全快照只保存升级前的数据库，不保存升级之后写入的状态，也不保存 `schema.fingerprint` 和 `peers.topic`。`peers.topic` 不在数据库里，回退步骤不运行 `devflow migrate`，也不改写它；回退时它留在数据目录中，不用复制、恢复或删除，专用话题名保持不变。需要回退到升级前的程序和数据时：
 
 1. 停止服务，确认服务进程已退出。
 2. 如需保留当前状态，先把当前数据目录中的 `state.db`、`state.db-wal`、`state.db-shm` 和 `schema.fingerprint` 复制到别处。

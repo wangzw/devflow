@@ -85,6 +85,8 @@ gh release view vX.Y.Z --repo wangzw/devflow --json body --jq .body
 
 之后重跑发布流水线或重新执行 `tools/publish-release.sh` 不会覆盖已经写入的正文。
 
+发布说明还必须写明会改变已安装用户的升级要求。发布改变服务与 skill 之间的契约，或者改名、删除工具和字段时（例如通知查询入口改名，或删除合并列车事件工具和应答里的字段），发布说明必须写明：服务与 skill 要按同一版本一起升级切换，不能只升级其中一个；运行中的会话要重新加载或重启，并删掉旧的查询通知定时任务、按新 skill 重建，因为旧提示词可能调用已删除的接口；升级后不能用旧程序继续使用新的数据库，需要回退时按[迁移指南](migration.md#回退-devflow-升级)恢复升级前的迁移安全快照和 `schema.fingerprint`，`peers.topic` 不在快照内。升级步骤见 [README 的 Upgrading](../README.md#upgrading)。
+
 ## 失败和修复
 
 `tools/publish-release.sh` 根据远端标签和已有 Release 的状态决定动作：
@@ -104,4 +106,5 @@ prerelease 判定只看标签去掉 `v` 后的版本号是否含有 `-`。草稿
 - 安装或运行本版程序，确认 `devflow version` 输出去掉开头 `v` 的版本号。
 - 确认 `README.md` 的 Installation 示例版本与本次发布一致。README 不在发布流水线中修改，版本示例需要单独在仓库里更新。
 - 已有的历史验收记录（`tools/acceptance/records/`）保持原样，不为发布改写。
-- 升级顺序、回退限制和安全边界以 [README](../README.md) 与[迁移指南](migration.md) 为准：先升级服务再更新 skill，升级后不能用旧程序继续使用同一个新数据库，完整步骤见 [README 的 Upgrading](../README.md#upgrading) 与[迁移指南的升级与回退](migration.md#升级与回退)；监听、认证和跨机访问的安全边界见 [README](../README.md#keeping-the-service-running) 与[架构的安全边界](design/architecture.md#安全边界)。
+- 若本次发布改变服务与 skill 之间的契约，或者改名、删除工具和字段，确认发布说明写明了服务与 skill 同版本升级、会话重新加载或重启并重建查询通知定时任务，以及升级后不能退回旧程序的限制。
+- 升级顺序、回退限制和安全边界以 [README](../README.md) 与[迁移指南](migration.md) 为准：规则文件使用新写法时先升级服务再更新 skill；改名或删除服务与 skill 契约的发布中两者按同一版本一起切换，旧会话要重建查询通知的定时任务；升级后不能用旧程序继续使用同一个新数据库，迁移安全快照不含 `schema.fingerprint` 和 `peers.topic`。完整步骤见 [README 的 Upgrading](../README.md#upgrading) 与[迁移指南的升级与回退](migration.md#升级与回退)；监听、认证和跨机访问的安全边界见 [README](../README.md#keeping-the-service-running) 与[架构的安全边界](design/architecture.md#安全边界)。
