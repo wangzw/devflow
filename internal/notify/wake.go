@@ -27,13 +27,18 @@ type wakeExecutor struct {
 	loop   *worker.Loop
 	logger *slog.Logger
 
-	mu         sync.Mutex
-	started    bool
-	starting   bool
-	stopped    bool
-	cancel     context.CancelFunc
-	startWG    sync.WaitGroup
-	scannedMax int64
+	address *wakeAddressState
+
+	mu                    sync.Mutex
+	started               bool
+	starting              bool
+	stopped               bool
+	cancel                context.CancelFunc
+	startWG               sync.WaitGroup
+	scannedMax            int64
+	registrationInstalled bool
+	registrationPending   bool
+	sendGateOpen          bool
 
 	// deliverSignals hands scanned per-session maxima to the send stage.
 	deliverSignals func(ctx context.Context, signals map[session.SessionID]int64)
@@ -43,9 +48,10 @@ var _ background = (*wakeExecutor)(nil)
 
 func newWakeExecutor(m *module) *wakeExecutor {
 	e := &wakeExecutor{
-		m:      m,
-		db:     m.db,
-		logger: m.logger,
+		m:       m,
+		db:      m.db,
+		logger:  m.logger,
+		address: newWakeAddressState(m),
 	}
 	e.loop = worker.New(m.clock, worker.Options{
 		Name:  wakeWorkerName,
@@ -59,6 +65,7 @@ func (e *wakeExecutor) signal() {
 }
 
 func (e *wakeExecutor) Start(ctx context.Context) {
+	e.installRegistration()
 	e.mu.Lock()
 	if e.started || e.stopped {
 		e.mu.Unlock()
@@ -107,8 +114,9 @@ func (e *wakeExecutor) Stop() {
 func (e *wakeExecutor) Idle() bool {
 	e.mu.Lock()
 	starting := e.starting
+	pending := e.registrationPending && !e.stopped
 	e.mu.Unlock()
-	if starting {
+	if starting || pending {
 		return false
 	}
 	return e.loop.Idle()
@@ -138,6 +146,10 @@ func (e *wakeExecutor) readMaxNotificationNumber(ctx context.Context) (int64, er
 }
 
 func (e *wakeExecutor) run(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	e.handleRegistration(ctx)
 	if ctx.Err() != nil {
 		return nil
 	}

@@ -23,25 +23,29 @@ type fakePeersMessage struct {
 type fakePeers struct {
 	clk clock.Clock
 
-	mu            sync.Mutex
-	topic         string
-	registered    bool
-	callbacks     []func()
-	members       []string
-	membersErr    error
-	sendErr       error
-	failSend      map[string]error
-	listed        []time.Time
-	sent          []fakePeersMessage
-	attempts      []fakePeersMessage
-	membersCalls  int
-	sendCalls     int
-	topicCalls    int
-	registeredReq int
-	listCtxs      []context.Context
-	sendCtxs      []context.Context
-	membersHook   func()
-	sendHook      func()
+	mu             sync.Mutex
+	topic          string
+	registered     bool
+	callbacks      []func()
+	members        []string
+	membersErr     error
+	sendErr        error
+	failSend       map[string]error
+	listed         []time.Time
+	sent           []fakePeersMessage
+	attempts       []fakePeersMessage
+	membersCalls   int
+	sendCalls      int
+	topicCalls     int
+	registeredReq  int
+	listCtxs       []context.Context
+	sendCtxs       []context.Context
+	membersHook    func()
+	sendHook       func()
+	membersHookCtx func(context.Context)
+	calls          []string
+	callbackCalls  int
+	registeredHook func()
 }
 
 var _ peers.Service = (*fakePeers)(nil)
@@ -63,18 +67,25 @@ func (p *fakePeers) SetRegistered(ok bool) {
 	p.mu.Lock()
 	if !ok {
 		p.registered = false
+		p.calls = append(p.calls, "set-registered-false")
 		p.mu.Unlock()
 		return
 	}
 	callbacks := slices.Clone(p.callbacks)
 	p.mu.Unlock()
 	for _, callback := range callbacks {
-		if callback != nil {
-			callback()
+		if callback == nil {
+			continue
 		}
+		p.mu.Lock()
+		p.callbackCalls++
+		p.calls = append(p.calls, "callback")
+		p.mu.Unlock()
+		callback()
 	}
 	p.mu.Lock()
 	p.registered = true
+	p.calls = append(p.calls, "set-registered-true")
 	p.mu.Unlock()
 }
 
@@ -118,8 +129,15 @@ func (p *fakePeers) Topic() string {
 
 func (p *fakePeers) Registered() bool {
 	p.mu.Lock()
+	hook := p.registeredHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.registeredReq++
+	p.calls = append(p.calls, "registered")
 	return p.registered
 }
 
@@ -129,6 +147,7 @@ func (p *fakePeers) OnRegistered(f func()) {
 	}
 	p.mu.Lock()
 	p.callbacks = append(p.callbacks, f)
+	p.calls = append(p.calls, "on-registered")
 	p.mu.Unlock()
 }
 
@@ -138,15 +157,23 @@ func (p *fakePeers) Members(ctx context.Context) ([]string, error) {
 	}
 	p.mu.Lock()
 	hook := p.membersHook
+	hookCtx := p.membersHookCtx
 	p.mu.Unlock()
+	if hookCtx != nil {
+		hookCtx(ctx)
+	}
 	if hook != nil {
 		hook()
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.membersCalls++
 	p.listCtxs = append(p.listCtxs, ctx)
 	p.listed = append(p.listed, p.clk.Now())
+	p.calls = append(p.calls, "members")
 	if p.membersErr != nil {
 		return nil, p.membersErr
 	}
@@ -167,6 +194,7 @@ func (p *fakePeers) Send(ctx context.Context, address, text string) error {
 	defer p.mu.Unlock()
 	p.sendCalls++
 	p.sendCtxs = append(p.sendCtxs, ctx)
+	p.calls = append(p.calls, "send")
 	err := p.sendErr
 	if mapped, ok := p.failSend[address]; ok {
 		err = mapped
@@ -215,6 +243,24 @@ func (p *fakePeers) OnRegisteredCount() int {
 	return len(p.callbacks)
 }
 
+func (p *fakePeers) RegisteredCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.registeredReq
+}
+
+func (p *fakePeers) CallbackCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.callbackCalls
+}
+
+func (p *fakePeers) Calls() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.calls)
+}
+
 func (p *fakePeers) MembersContexts() []context.Context {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -236,6 +282,18 @@ func (p *fakePeers) setMembersHook(hook func()) {
 func (p *fakePeers) setSendHook(hook func()) {
 	p.mu.Lock()
 	p.sendHook = hook
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) setMembersHookContext(hook func(context.Context)) {
+	p.mu.Lock()
+	p.membersHookCtx = hook
+	p.mu.Unlock()
+}
+
+func (p *fakePeers) setRegisteredHook(hook func()) {
+	p.mu.Lock()
+	p.registeredHook = hook
 	p.mu.Unlock()
 }
 

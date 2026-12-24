@@ -109,6 +109,9 @@ func Module(o Options) core.Module {
 			if !ok || m == nil {
 				return fmt.Errorf("notify: Start received %T, want a notify module", instance)
 			}
+			if m.wake != nil {
+				m.wake.installRegistration()
+			}
 			m.Start(ctx)
 			return nil
 		},
