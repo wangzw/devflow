@@ -171,6 +171,8 @@ if [ -n "$telemetry_settings_env" ]; then
 fi
 settings="${settings}}"
 
+export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
+
 # --mcp-config accepts multiple values and must be followed by another option; put the opening message last, separated by --
 exec "${CR_CLAUDE:-claude}" \
   --mcp-config "$skill_dir/assets/mcp.json" \

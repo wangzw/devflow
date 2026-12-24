@@ -14,7 +14,7 @@ failed=0
 cat >"$work/claude" <<'EOF'
 #!/usr/bin/env bash
 {
-  env | grep -E '^(DEVFLOW_[A-Z]+|CLAUDE_CODE_ENABLE_TELEMETRY|OTEL_[A-Z0-9_]+)='
+  env | grep -E '^(DEVFLOW_[A-Z]+|CLAUDE_CODE_ENABLE_TELEMETRY|CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG|OTEL_[A-Z0-9_]+)='
   for arg in "$@"; do printf 'arg:%s\n' "$arg"; done
 } >"$CR_TEST_OUT"
 EOF
@@ -147,6 +147,7 @@ check_telemetry_env() {
   while IFS=$'\t' read -r key value; do
     env_is "$label launch env" "$key" "$value"
   done <<<"$expected"
+  env_is "$label launch env" CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG 1
   settings=$(settings_of)
   if python3 -I - "$settings" "$expected" "$allow_json" <<'PY'
 import json, sys
@@ -298,6 +299,7 @@ for name in "${telemetry_names[@]}"; do
 done
 env_absent "telemetry off" DEVFLOW_TELEMETRY
 env_is "telemetry off" DEVFLOW_URL "$url"
+env_is "telemetry off" CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG 1
 if [[ $(session_of) =~ ^[0-9a-f]{32}$ ]]; then ok; else bad "telemetry off session key: $(session_of)"; fi
 check_settings_without_env "telemetry off"
 env_names_are "telemetry off" "$(printf '%s\n' DEVFLOW_SESSION DEVFLOW_URL | sort)"
