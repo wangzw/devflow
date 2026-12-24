@@ -18,10 +18,10 @@ const (
 	eventsPath        = "/notify/events"
 	eventsRoutePath   = "/api/v1/notify/events"
 	eventsDescription = "Immediately return notifications sent to this session with a number greater than the read start; does not wait for new notifications. " +
-		"after is optional: an after no greater than this session's offered position is adopted as the read start and advances the acknowledged position to at least after; an after greater than offered is not adopted, sets reset to true, and reads from the acknowledged position. " +
+		"after is optional: an after no greater than this session's offered position is adopted as the read start and advances the acknowledged position to at least after; an after greater than offered is not adopted, sets reset to true, and reads from the acknowledged position: when a retained notification for this session exists between the acknowledged position and after, the response returns only notifications numbered below after, and otherwise reads without an upper bound. " +
 		"When after is omitted, reading starts after the acknowledged position. " +
 		"last is the highest number returned by this call, to pass as after in the next query. " +
-		"more is present as true only when more notifications for this session remain. " +
+		"more is present as true only when a notification for this session with a number greater than the last returned number remains, including numbers at or above an unadopted after; when no notifications are returned, it is present only when one remains after the read start. " +
 		"reset is present as true only when after was not adopted. " +
 		"wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. " +
 		"When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. " +
@@ -32,14 +32,14 @@ const (
 var notifyEventsDocument []byte
 
 type notifyEventsInput struct {
-	After *int64 `query:"after" description:"Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true. When omitted, reading starts after the acknowledged position"`
+	After *int64 `query:"after" description:"Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true, and when a retained notification for this session exists between the acknowledged position and after only notifications numbered below after are returned. When omitted, reading starts after the acknowledged position"`
 	Woken *int64 `query:"woken" description:"Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"`
 }
 
 type notifyEventsOutput struct {
 	Notifications      []notifyNotification `json:"notifications" required:"true" description:"Notifications returned by this query, ordered by number ascending"`
 	Last               *int64               `json:"last,omitempty" description:"Highest number returned by this call"`
-	More               *bool                `json:"more,omitempty" description:"Present as true only when more notifications remain unreturned"`
+	More               *bool                `json:"more,omitempty" description:"Present as true only when a notification for this session with a number greater than the last returned number remains, including numbers at or above an unadopted after; when no notifications are returned, only when one remains after the read start"`
 	Reset              bool                 `json:"reset,omitempty" description:"Present as true only when after was not adopted"`
 	Wake               bool                 `json:"wake" required:"true" description:"Whether the session can be woken"`
 	ReportPeersAddress bool                 `json:"report_peers_address,omitempty" description:"Present as true when the session should report its peers address again"`

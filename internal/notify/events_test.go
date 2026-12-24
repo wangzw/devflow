@@ -1520,7 +1520,7 @@ func TestEventsHTTPAndMCP(t *testing.T) {
 			t.Errorf("tool input properties include body: %v", properties)
 		}
 		afterProperty, _ := properties["after"].(map[string]any)
-		const wantAfterDescription = "Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true. When omitted, reading starts after the acknowledged position"
+		const wantAfterDescription = "Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true, and when a retained notification for this session exists between the acknowledged position and after only notifications numbered below after are returned. When omitted, reading starts after the acknowledged position"
 		if got, _ := afterProperty["description"].(string); got != wantAfterDescription {
 			t.Errorf("after property description = %v, want %q", afterProperty["description"], wantAfterDescription)
 		} else {

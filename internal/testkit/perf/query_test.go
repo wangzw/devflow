@@ -149,16 +149,22 @@ func TestQueries(t *testing.T) {
 	})
 
 	t.Run("notify.events idle", func(t *testing.T) {
-		after := highestNotificationNumber(t, book.Sessions)
+		after := highestNotificationNumber(t, session)
 		args := map[string]any{"after": after}
 		res := session.Call("notify.events", args)
 		requireQueryOK(t, "notify.events idle", res)
 		var page struct {
 			Notifications []json.RawMessage `json:"notifications"`
+			More          bool              `json:"more"`
+			Reset         bool              `json:"reset"`
 		}
 		res.Decode(t, &page)
-		if len(page.Notifications) != 0 {
-			t.Fatalf("perf: notify.events after %d returned %d notifications, want an empty list", after, len(page.Notifications))
+		if page.Reset {
+			t.Fatalf("perf: notify.events after %d reset, want an adopted idle query", after)
+		}
+		if len(page.Notifications) != 0 || page.More {
+			t.Fatalf("perf: notify.events after %d returned %d notifications and more=%v, want an empty list",
+				after, len(page.Notifications), page.More)
 		}
 		t.Logf("perf: notify.events idle after %d returned an empty list", after)
 		Measure(t, "notify.events idle", queryLimit, queryCall(session, "notify.events", args))
@@ -311,34 +317,32 @@ func queryCall(session *testkit.FakeSession, tool string, args any) func() error
 	}
 }
 
-func highestNotificationNumber(t *testing.T, sessions []*testkit.FakeSession) int64 {
+func highestNotificationNumber(t *testing.T, session *testkit.FakeSession) int64 {
 	t.Helper()
 	var highest int64
-	for _, session := range sessions {
-		after := int64(0)
-		for {
-			res := session.Call("notify.events", map[string]any{"after": after})
-			requireQueryOK(t, "notify.events pagination", res)
-			var page struct {
-				Notifications []json.RawMessage `json:"notifications"`
-				Last          int64             `json:"last"`
-				More          bool              `json:"more"`
-			}
-			res.Decode(t, &page)
-			if len(page.Notifications) == 0 {
-				break
-			}
-			if page.Last > highest {
-				highest = page.Last
-			}
-			if !page.More {
-				break
-			}
-			if page.Last <= after {
-				t.Fatalf("perf: notify.events pagination did not advance past %d", after)
-			}
-			after = page.Last
+	after := int64(0)
+	for {
+		res := session.Call("notify.events", map[string]any{"after": after})
+		requireQueryOK(t, "notify.events pagination", res)
+		var page struct {
+			Notifications []json.RawMessage `json:"notifications"`
+			Last          int64             `json:"last"`
+			More          bool              `json:"more"`
 		}
+		res.Decode(t, &page)
+		if len(page.Notifications) == 0 {
+			break
+		}
+		if page.Last > highest {
+			highest = page.Last
+		}
+		if !page.More {
+			break
+		}
+		if page.Last <= after {
+			t.Fatalf("perf: notify.events pagination did not advance past %d", after)
+		}
+		after = page.Last
 	}
 	if highest == 0 {
 		t.Fatal("perf: no notifications found in the built ledger")

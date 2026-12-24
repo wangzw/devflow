@@ -427,7 +427,12 @@ func Received(t testing.TB, h *testkit.Harness, s *testkit.FakeSession, after in
 	var out []testkit.Notification
 	cursor := after
 	for {
-		list := s.Notifications(cursor)
+		var list testkit.NotificationList
+		if cursor == 0 {
+			s.Do(t, "notify.events", map[string]any{"after": int64(0)}, &list)
+		} else {
+			list = s.Notifications(cursor)
+		}
 		out = append(out, list.Notifications...)
 		if !list.More {
 			break

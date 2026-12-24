@@ -497,6 +497,17 @@ func TestSessionPeersContract(t *testing.T) {
 	})
 }
 
+func TestNoticeListWireResetDecoding(t *testing.T) {
+	var out noticeListWire
+	decodeStrict(t, []byte(`{"notifications":[],"reset":true,"wake":false}`), &out)
+	if out.Reset == nil || !*out.Reset {
+		t.Fatalf("decoded reset = %v, want true", out.Reset)
+	}
+	if len(out.Notifications) != 0 || out.Wake {
+		t.Fatalf("decoded response = %+v, want an empty non-waking list", out)
+	}
+}
+
 // TestSessionShowPendingItems checks strict ledger.show decoding of pending items with and without an owning item.
 func TestSessionShowPendingItems(t *testing.T) {
 	h := startSessionHarness(t, project)

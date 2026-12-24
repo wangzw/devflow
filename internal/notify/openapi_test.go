@@ -341,7 +341,15 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 		t.Errorf("operationId = %v, want %q", get["operationId"], "notify.events")
 	}
 	description, _ := get["description"].(string)
-	const wantDescription = "Immediately return notifications sent to this session with a number greater than the read start; does not wait for new notifications. after is optional: an after no greater than this session's offered position is adopted as the read start and advances the acknowledged position to at least after; an after greater than offered is not adopted, sets reset to true, and reads from the acknowledged position. When after is omitted, reading starts after the acknowledged position. last is the highest number returned by this call, to pass as after in the next query. more is present as true only when more notifications for this session remain. reset is present as true only when after was not adopted. wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. woken confirms a wake message number without changing which notifications are returned."
+	const wantDescription = "Immediately return notifications sent to this session with a number greater than the read start; does not wait for new notifications. " +
+		"after is optional: an after no greater than this session's offered position is adopted as the read start and advances the acknowledged position to at least after; an after greater than offered is not adopted, sets reset to true, and reads from the acknowledged position: when a retained notification for this session exists between the acknowledged position and after, the response returns only notifications numbered below after, and otherwise reads without an upper bound. " +
+		"When after is omitted, reading starts after the acknowledged position. " +
+		"last is the highest number returned by this call, to pass as after in the next query. " +
+		"more is present as true only when a notification for this session with a number greater than the last returned number remains, including numbers at or above an unadopted after; when no notifications are returned, it is present only when one remains after the read start. " +
+		"reset is present as true only when after was not adopted. " +
+		"wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. " +
+		"When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. " +
+		"woken confirms a wake message number without changing which notifications are returned."
 	if description != wantDescription {
 		t.Errorf("description = %q, want %q", description, wantDescription)
 	}
@@ -365,7 +373,7 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	if required, _ := after["required"].(bool); required {
 		t.Error("after parameter is required, want optional")
 	}
-	const wantAfterDescription = "Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true. When omitted, reading starts after the acknowledged position"
+	const wantAfterDescription = "Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true, and when a retained notification for this session exists between the acknowledged position and after only notifications numbered below after are returned. When omitted, reading starts after the acknowledged position"
 	if afterDescription, _ := after["description"].(string); afterDescription != wantAfterDescription {
 		t.Errorf("after description = %q, want %q", afterDescription, wantAfterDescription)
 	} else {
@@ -440,6 +448,15 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	resetSchema := eventsOpenAPIObject(t, properties["reset"], "reset schema")
 	if resetSchema["type"] != "boolean" {
 		t.Errorf("reset schema type = %v, want boolean", resetSchema["type"])
+	}
+	const wantResetDescription = "Present as true only when after was not adopted"
+	if resetSchema["description"] != wantResetDescription {
+		t.Errorf("reset description = %q, want %q", resetSchema["description"], wantResetDescription)
+	}
+	moreSchema := eventsOpenAPIObject(t, properties["more"], "more schema")
+	const wantMoreDescription = "Present as true only when a notification for this session with a number greater than the last returned number remains, including numbers at or above an unadopted after; when no notifications are returned, only when one remains after the read start"
+	if moreSchema["description"] != wantMoreDescription {
+		t.Errorf("more description = %q, want %q", moreSchema["description"], wantMoreDescription)
 	}
 	for _, name := range []string{"notifications", "wake"} {
 		if !slices.Contains(required, name) {
