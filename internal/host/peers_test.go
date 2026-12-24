@@ -89,6 +89,44 @@ func TestPeersTopicOfflineMigrate(t *testing.T) {
 		}
 		dataDirTestCheckFile(t, topic, 0o644, content)
 	})
+
+	t.Run("unwritable file is preserved", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath, dataDir := migrateTestWriteConfig(t, dir, "peers:\n  enabled: true\n")
+		topic := pathsOf(dataDir).PeersTopic
+		if err := os.MkdirAll(filepath.Dir(topic), 0o700); err != nil {
+			t.Fatalf("mkdir data dir: %v", err)
+		}
+		const content = "not-a-valid-topic\n"
+		dataDirTestWriteFile(t, topic, 0o400, content)
+		if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+		dataDirTestCheckFile(t, topic, 0o400, content)
+	})
+
+	t.Run("directory at peers.topic is preserved", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath, dataDir := migrateTestWriteConfig(t, dir, "peers:\n  enabled: true\n")
+		topic := pathsOf(dataDir).PeersTopic
+		if err := os.MkdirAll(filepath.Dir(topic), 0o700); err != nil {
+			t.Fatalf("mkdir data dir: %v", err)
+		}
+		if err := os.Mkdir(topic, 0o755); err != nil {
+			t.Fatalf("mkdir peers.topic: %v", err)
+		}
+		if err := os.Chmod(topic, 0o755); err != nil {
+			t.Fatalf("chmod peers.topic: %v", err)
+		}
+		const sentinel = "keep\n"
+		sentinelPath := filepath.Join(topic, "sentinel")
+		dataDirTestWriteFile(t, sentinelPath, 0o600, sentinel)
+		if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+		dataDirTestCheckDir(t, topic, 0o755)
+		dataDirTestCheckFile(t, sentinelPath, 0o600, sentinel)
+	})
 }
 
 // TestPeersTopicNotBackedUp checks that a migration safety snapshot copies only

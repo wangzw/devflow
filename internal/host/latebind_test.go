@@ -2,11 +2,13 @@ package host
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
@@ -104,28 +106,9 @@ func lateBindFakeReconcileModule(name string, svc *lateBindFakeReconcileService,
 	}
 }
 
-func lateBindRegistry(modules []core.Module) *core.Registry {
-	reg := core.New()
-	for _, module := range modules {
-		reg.Register(module)
-	}
-	registerLateBind(reg, modules)
-	return reg
-}
-
-func driveLateBindRegistry(t *testing.T, reg *core.Registry, events *[]string) error {
-	t.Helper()
-	participants := make([]string, 0)
-	for _, module := range reg.Modules() {
-		participants = append(participants, module.Name)
-	}
-	return reg.Drive(context.Background(), core.Drive{
-		Depth:        core.StageStart,
-		Participants: participants,
-		Action: func(context.Context, *core.Registry) error {
-			*events = append(*events, "action")
-			return nil
-		},
+func lateBindStartOptions(dir string, modules []core.Module) StartOptions {
+	return startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
+		return modules
 	})
 }
 
@@ -133,7 +116,8 @@ func driveLateBindRegistry(t *testing.T, reg *core.Registry, events *[]string) e
 // binding module only when notify and reconcile providers are present, calls
 // SetAnomalyStates once with the resolved reconcile service after both modules
 // are constructed and before any module starts, skips missing providers,
-// propagates resolution errors, and keeps offline migrate free of the binding.
+// returns resolution failures as assembly errors, and keeps offline migrate
+// free of the binding.
 func TestHostAnomalyStatesBinding(t *testing.T) {
 	t.Run("descriptor has only Init", func(t *testing.T) {
 		mod := lateBindModule()
@@ -159,6 +143,7 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 	})
 
 	t.Run("both providers bind once before start", func(t *testing.T) {
+		dir := t.TempDir()
 		var events []string
 		notifySvc := &lateBindFakeNotifyService{recorder: &events}
 		reconcileSvc := &lateBindFakeReconcileService{}
@@ -166,12 +151,12 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 			lateBindFakeNotifyModule("fake-notify", notifySvc, &events),
 			lateBindFakeReconcileModule("fake-reconcile", reconcileSvc, &events),
 		}
-		reg := lateBindRegistry(modules)
-		if _, ok := reg.Lookup(hostNotifyAnomalyStatesModuleName); !ok {
-			t.Fatalf("late binding module was not registered: %v", moduleNames(reg))
+		inst := startTestStart(t, context.Background(), lateBindStartOptions(dir, modules))
+		if _, ok := inst.registry.Lookup(hostNotifyAnomalyStatesModuleName); !ok {
+			t.Fatalf("late binding module was not registered: %v", moduleNames(inst.registry))
 		}
-		if err := driveLateBindRegistry(t, reg, &events); err != nil {
-			t.Fatalf("Drive: %v", err)
+		if !inst.registry.Participating(hostNotifyAnomalyStatesModuleName) {
+			t.Errorf("late binding module is not participating: %v", moduleNames(inst.registry))
 		}
 		calls := notifySvc.setCalls()
 		if len(calls) != 1 || calls[0] != notify.AnomalyStates(reconcileSvc) {
@@ -194,8 +179,14 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 				t.Errorf("module started before binding: %v", events)
 			}
 		}
-		if action := slices.Index(events, "action"); action < bind {
-			t.Errorf("action at %d ran before bind at %d: %v", action, bind, events)
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := inst.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if calls := notifySvc.setCalls(); len(calls) != 1 {
+			t.Errorf("SetAnomalyStates calls after Stop = %#v, want still one call", calls)
 		}
 	})
 
@@ -223,16 +214,17 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
 			var events []string
 			notifySvc := &lateBindFakeNotifyService{recorder: &events}
 			reconcileSvc := &lateBindFakeReconcileService{}
 			modules := tc.modules(notifySvc, reconcileSvc, &events)
-			reg := lateBindRegistry(modules)
-			if _, ok := reg.Lookup(hostNotifyAnomalyStatesModuleName); ok {
-				t.Fatalf("late binding module registered without both providers: %v", moduleNames(reg))
+			inst := startTestStart(t, context.Background(), lateBindStartOptions(dir, modules))
+			if _, ok := inst.registry.Lookup(hostNotifyAnomalyStatesModuleName); ok {
+				t.Fatalf("late binding module registered without both providers: %v", moduleNames(inst.registry))
 			}
-			if err := driveLateBindRegistry(t, reg, &events); err != nil {
-				t.Fatalf("Drive: %v", err)
+			if inst.registry.Participating(hostNotifyAnomalyStatesModuleName) {
+				t.Errorf("late binding module participating without both providers: %v", moduleNames(inst.registry))
 			}
 			if calls := notifySvc.setCalls(); len(calls) != 0 {
 				t.Errorf("SetAnomalyStates calls = %#v, want none", calls)
@@ -240,22 +232,43 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 		})
 	}
 
-	t.Run("resolution failures are returned", func(t *testing.T) {
-		mod := lateBindModule()
-		if err := mod.Init(context.Background(), core.New(), nil); err == nil {
-			t.Fatal("Init with no providers succeeded, want an error")
-		}
+	t.Run("resolution failure returns an assembly error", func(t *testing.T) {
+		dir := t.TempDir()
 		var events []string
-		notifySvc := &lateBindFakeNotifyService{recorder: &events}
-		reg := core.New()
-		reg.Register(lateBindFakeNotifyModule("fake-notify", notifySvc, &events))
-		reg.Supply(notifySvc, "fake-notify")
-		if err := mod.Init(context.Background(), reg, nil); err == nil {
-			t.Fatal("Init without reconcile provider succeeded, want an error")
+		notifyA := &lateBindFakeNotifyService{recorder: &events}
+		notifyB := &lateBindFakeNotifyService{}
+		reconcileSvc := &lateBindFakeReconcileService{}
+		modules := []core.Module{
+			lateBindFakeNotifyModule("fake-notify-a", notifyA, &events),
+			lateBindFakeNotifyModule("fake-notify-b", notifyB, &events),
+			lateBindFakeReconcileModule("fake-reconcile", reconcileSvc, &events),
 		}
-		if calls := notifySvc.setCalls(); len(calls) != 0 {
-			t.Errorf("SetAnomalyStates calls = %#v, want none on resolution failure", calls)
+		inst, err := Start(context.Background(), lateBindStartOptions(dir, modules))
+		if err == nil {
+			t.Cleanup(func() {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = inst.Stop(stopCtx)
+			})
+			t.Fatal("Start succeeded, want a late binding resolution error")
 		}
+		if inst != nil {
+			t.Errorf("Start returned instance %v on error, want nil", inst)
+		}
+		startErr := startTestExpectStartError(t, err, StartModule)
+		if !errors.Is(err, core.ErrAmbiguousProvider) {
+			t.Errorf("Start error = %v, want ErrAmbiguousProvider", err)
+		}
+		if !strings.Contains(startErr.Error(), hostNotifyAnomalyStatesModuleName) {
+			t.Errorf("Start error = %q, want late binding module %q", startErr.Error(), hostNotifyAnomalyStatesModuleName)
+		}
+		if calls := notifyA.setCalls(); len(calls) != 0 {
+			t.Errorf("SetAnomalyStates calls on first notify provider = %#v, want none", calls)
+		}
+		if calls := notifyB.setCalls(); len(calls) != 0 {
+			t.Errorf("SetAnomalyStates calls on second notify provider = %#v, want none", calls)
+		}
+		startTestAssertLockFree(t, dir)
 	})
 
 	t.Run("offline migrate does not construct or bind modules", func(t *testing.T) {

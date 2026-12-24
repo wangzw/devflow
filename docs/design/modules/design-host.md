@@ -203,7 +203,7 @@ sequenceDiagram
     H->>D: 检查数据库是否完好，迁移记录是否认识
     H->>D: 必要时保存迁移安全快照
     H->>D: 打开数据库，执行新的迁移，写入 schema.fingerprint
-    H->>B: 按依赖启动（peers）、external、session、（train）、ledger、notify、reconcile、telemetry、stats、（observe）、dashboard、webui
+    H->>B: 按依赖（Kahn）启动业务模块：external、peers（启用时）、session、ledger、telemetry、train（启用时）、notify、observe（启用时）、reconcile、dashboard、stats；webui 只执行 Init
     H->>W: 打开监听
     Note over H,W: 运行中
     M->>H: 停止信号
