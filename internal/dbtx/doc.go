@@ -16,6 +16,10 @@
 // Read transactions run with SQLite's query_only enforcement: a write or
 // schema change made through the transaction is refused with SQLITE_READONLY
 // and reported as an internal error with that SQLite error as its cause.
+// The connection-pool wrappers installed by Write and Read implement
+// gorm.GetDBConnector and return the original *sql.DB, so gorm.DB() and
+// speeddb.PoolOf identify the pool inside transactions and in Read's pre-read
+// and post-state queries.
 // SQLite statements run with a context whose Done is nil, so cancellation
 // takes effect at statement boundaries: a statement started after cancellation
 // does not run, and a running statement is not interrupted. A running statement

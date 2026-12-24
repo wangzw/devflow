@@ -6,6 +6,16 @@ import (
 	"errors"
 	"sync"
 	"testing"
+
+	"gorm.io/gorm"
+)
+
+var (
+	_ gorm.GetDBConnector = (*statementPool)(nil)
+	_ gorm.GetDBConnector = (*statementTxPool)(nil)
+	_ gorm.GetDBConnector = (*readSchemaTracker)(nil)
+	_ gorm.TxCommitter    = (*statementTxPool)(nil)
+	_ gorm.TxCommitter    = (*readSchemaTracker)(nil)
 )
 
 type recordedPoolCall struct {
@@ -189,5 +199,127 @@ func TestStatementPoolNilContext(t *testing.T) {
 	}
 	if !calls[0].doneNil || calls[0].ctx.Err() != nil {
 		t.Errorf("ExecContext received a cancellable context: doneNil=%v err=%v", calls[0].doneNil, calls[0].ctx.Err())
+	}
+}
+
+type recordingTx struct {
+	*recordingPool
+	commits   int
+	rollbacks int
+}
+
+func (t *recordingTx) Commit() error {
+	t.commits++
+	return nil
+}
+
+func (t *recordingTx) Rollback() error {
+	t.rollbacks++
+	return nil
+}
+
+// TestStatementPoolConnector checks that statementPool returns its original pool and reports gorm.ErrInvalidDB when the pool is unknown.
+func TestStatementPoolConnector(t *testing.T) {
+	sqlDB := sql.OpenDB(failingConnector{err: errors.New("test pool")})
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close pool: %v", err)
+		}
+	})
+
+	pool := &statementPool{inner: &recordingPool{}, ctx: context.Background(), db: sqlDB}
+	got, err := pool.GetDBConn()
+	if err != nil {
+		t.Fatalf("GetDBConn error = %v, want nil", err)
+	}
+	if got != sqlDB {
+		t.Errorf("GetDBConn pool = %p, want %p", got, sqlDB)
+	}
+
+	unknown := &statementPool{inner: &recordingPool{}, ctx: context.Background()}
+	got, err = unknown.GetDBConn()
+	if got != nil {
+		t.Errorf("GetDBConn without pool = %p, want nil", got)
+	}
+	if !errors.Is(err, gorm.ErrInvalidDB) {
+		t.Errorf("GetDBConn without pool error = %v, want gorm.ErrInvalidDB", err)
+	}
+}
+
+// TestStatementTxPoolConnectorAndCommitter checks that statementTxPool returns the original pool, delegates Commit and Rollback and reports write transactions.
+func TestStatementTxPoolConnectorAndCommitter(t *testing.T) {
+	sqlDB := sql.OpenDB(failingConnector{err: errors.New("test pool")})
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close pool: %v", err)
+		}
+	})
+
+	for _, write := range []bool{true, false} {
+		inner := &recordingTx{recordingPool: &recordingPool{}}
+		pool := newStatementTxPool(inner, sqlDB, context.Background(), write)
+
+		got, err := pool.GetDBConn()
+		if err != nil {
+			t.Fatalf("write=%v GetDBConn error = %v, want nil", write, err)
+		}
+		if got != sqlDB {
+			t.Errorf("write=%v GetDBConn pool = %p, want %p", write, got, sqlDB)
+		}
+		if err := pool.Commit(); err != nil {
+			t.Errorf("write=%v Commit error = %v, want nil", write, err)
+		}
+		if err := pool.Rollback(); err != nil {
+			t.Errorf("write=%v Rollback error = %v, want nil", write, err)
+		}
+		if inner.commits != 1 || inner.rollbacks != 1 {
+			t.Errorf("write=%v inner commits=%d rollbacks=%d, want 1 each", write, inner.commits, inner.rollbacks)
+		}
+		if pool.IsWriteTransaction() != write {
+			t.Errorf("IsWriteTransaction() = %v, want %v", pool.IsWriteTransaction(), write)
+		}
+	}
+}
+
+// TestReadSchemaTrackerConnector checks that readSchemaTracker forwards GetDBConn to a connector, reports gorm.ErrInvalidDB otherwise, is not a write transaction and still delegates Commit and Rollback.
+func TestReadSchemaTrackerConnector(t *testing.T) {
+	sqlDB := sql.OpenDB(failingConnector{err: errors.New("test pool")})
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close pool: %v", err)
+		}
+	})
+
+	inner := &recordingTx{recordingPool: &recordingPool{}}
+	txPool := newStatementTxPool(inner, sqlDB, context.Background(), false)
+	tracker := &readSchemaTracker{conn: txPool, ctx: context.Background()}
+
+	got, err := tracker.GetDBConn()
+	if err != nil {
+		t.Fatalf("GetDBConn error = %v, want nil", err)
+	}
+	if got != sqlDB {
+		t.Errorf("GetDBConn pool = %p, want %p", got, sqlDB)
+	}
+	if _, ok := any(tracker).(interface{ IsWriteTransaction() bool }); ok {
+		t.Error("readSchemaTracker implements IsWriteTransaction, want no write-transaction marker")
+	}
+	if err := tracker.Commit(); err != nil {
+		t.Errorf("Commit error = %v, want nil", err)
+	}
+	if err := tracker.Rollback(); err != nil {
+		t.Errorf("Rollback error = %v, want nil", err)
+	}
+	if inner.commits != 1 || inner.rollbacks != 1 {
+		t.Errorf("inner commits=%d rollbacks=%d, want 1 each", inner.commits, inner.rollbacks)
+	}
+
+	plain := &readSchemaTracker{conn: inner, ctx: context.Background()}
+	got, err = plain.GetDBConn()
+	if got != nil {
+		t.Errorf("GetDBConn without connector = %p, want nil", got)
+	}
+	if !errors.Is(err, gorm.ErrInvalidDB) {
+		t.Errorf("GetDBConn without connector error = %v, want gorm.ErrInvalidDB", err)
 	}
 }
