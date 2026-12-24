@@ -104,4 +104,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/vislake/speed/pkg => github.com/wangzw/speed/pkg v0.0.0-20261223205443-e9ba7b8e7634
+replace github.com/vislake/speed/pkg => github.com/wangzw/speed/pkg v0.0.0-20261224135642-0cd276aea07b
