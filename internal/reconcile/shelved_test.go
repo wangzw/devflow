@@ -780,7 +780,7 @@ func TestNotificationShelvedNotice(t *testing.T) {
 	})
 }
 
-func TestCheckPublishedAfterCommit(t *testing.T) {
+func TestCheckCommitsNoticesAfterCommit(t *testing.T) {
 	t.Parallel()
 
 	now := checkBase
@@ -789,33 +789,25 @@ func TestCheckPublishedAfterCommit(t *testing.T) {
 	f.ext.putOutages(1, external.Outage{Source: external.SourceGitHub, From: now.Add(-5 * time.Minute), Detail: "cannot read"})
 	f.notifier.setShelved(shelvedTestChange(1, "external", 1, 1, "external failure", now.Add(-time.Hour), now.Add(-time.Minute)))
 
-	var hookCalls int
-	f.notifier.setPublishedHook(func() {
-		hookCalls++
-		checkNoOpenTransaction(t, f.db)
-		if rows := loadCheckAnomalies(t, f.db); len(rows) != 2 {
-			t.Errorf("Published saw %d committed anomalies, want 2: %+v", len(rows), rows)
-		}
-		if notices := loadStandInNotices(t, f.db); len(notices) != 2 {
-			t.Errorf("Published saw %d committed notices, want 2: %+v", len(notices), notices)
-		}
-	})
-
 	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	if hookCalls != 1 || f.notifier.publishedCallCount() != 1 {
-		t.Errorf("Published calls hook=%d total=%d, want 1", hookCalls, f.notifier.publishedCallCount())
-	}
-	if rows := loadCheckAnomalies(t, f.db); len(rows) != 2 {
+	checkNoOpenTransaction(t, f.db)
+	rows := loadCheckAnomalies(t, f.db)
+	if len(rows) != 2 {
 		t.Errorf("anomalies = %d, want 2: %+v", len(rows), rows)
+	}
+	for _, row := range rows {
+		if row.NotifiedAt == nil || !row.NotifiedAt.Equal(now) {
+			t.Errorf("anomaly = %+v, want notified at %v", row, now)
+		}
 	}
 	if notices := loadStandInNotices(t, f.db); len(notices) != 2 {
 		t.Errorf("notices = %d, want 2: %+v", len(notices), notices)
 	}
 }
 
-func TestCheckPublishedNotOnErrors(t *testing.T) {
+func TestCheckDoesNotCommitNoticesOnErrors(t *testing.T) {
 	t.Parallel()
 
 	t.Run("publish error", func(t *testing.T) {
@@ -831,14 +823,14 @@ func TestCheckPublishedNotOnErrors(t *testing.T) {
 		if !errors.Is(err, publishErr) {
 			t.Fatalf("check error = %v, want %v", err, publishErr)
 		}
-		if got := f.notifier.publishedCallCount(); got != 0 {
-			t.Errorf("Published calls = %d, want 0 after publish error", got)
-		}
 		if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
 			t.Errorf("anomalies after publish error = %+v, want none", rows)
 		}
 		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
 			t.Errorf("notices after publish error = %+v, want none", notices)
+		}
+		if pos, ok := checkFlowPosition(t, f.db, 1); ok {
+			t.Errorf("flow position after publish error = %+v, want absent", pos)
 		}
 	})
 
@@ -848,7 +840,7 @@ func TestCheckPublishedNotOnErrors(t *testing.T) {
 		now := checkBase
 		fault := dbtest.NewWriteFault()
 		faultModule := core.Module{
-			Name:      "test-check-published-write-fault",
+			Name:      "test-check-write-fault",
 			Resources: []any{fault.Plugin()},
 		}
 		db := dbtest.Open(t, Module(Options{}), standInNoticeTableModule(t), faultModule)
@@ -866,14 +858,14 @@ func TestCheckPublishedNotOnErrors(t *testing.T) {
 		if !fault.Fired() {
 			t.Fatalf("write fault did not fire for the fourth write: %v", err)
 		}
-		if got := f.notifier.publishedCallCount(); got != 0 {
-			t.Errorf("Published calls = %d, want 0 after rolled-back write", got)
-		}
 		if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
 			t.Errorf("anomalies after rolled-back write = %+v, want none", rows)
 		}
 		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
 			t.Errorf("notices after rolled-back write = %+v, want none", notices)
+		}
+		if pos, ok := checkFlowPosition(t, f.db, 1); ok {
+			t.Errorf("flow position after rolled-back write = %+v, want absent", pos)
 		}
 	})
 
@@ -891,14 +883,14 @@ func TestCheckPublishedNotOnErrors(t *testing.T) {
 		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}); err != nil {
 			t.Fatalf("check: %v", err)
 		}
-		if got := f.notifier.publishedCallCount(); got != 0 {
-			t.Errorf("Published calls = %d, want 0 after clock rollback", got)
-		}
 		if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
 			t.Errorf("anomalies after clock rollback = %+v, want none", rows)
 		}
 		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
 			t.Errorf("notices after clock rollback = %+v, want none", notices)
+		}
+		if pos, ok := checkFlowPosition(t, f.db, 1); ok {
+			t.Errorf("flow position after clock rollback = %+v, want absent", pos)
 		}
 	})
 
@@ -911,14 +903,18 @@ func TestCheckPublishedNotOnErrors(t *testing.T) {
 		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}); err != nil {
 			t.Fatalf("check: %v", err)
 		}
-		if rows := loadCheckAnomalies(t, f.db); len(rows) != 1 {
+		rows := loadCheckAnomalies(t, f.db)
+		if len(rows) != 1 {
 			t.Fatalf("anomalies = %+v, want 1 raised without recipients", rows)
+		}
+		if rows[0].NotifiedAt != nil {
+			t.Errorf("anomaly notified_at = %v, want nil without recipients", rows[0].NotifiedAt)
 		}
 		if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
 			t.Fatalf("notices = %+v, want none without recipients", notices)
 		}
-		if got := f.notifier.publishedCallCount(); got != 0 {
-			t.Errorf("Published calls = %d, want 0 when nothing was published", got)
+		if got := f.notifier.callCount(); got != 0 {
+			t.Errorf("Publish calls = %d, want 0 when nothing was published", got)
 		}
 	})
 }
