@@ -198,7 +198,24 @@ func TestWakeStartupUnregisteredCallback(t *testing.T) {
 	requireWakeOrder(t, env.peer.Calls(), "on-registered", "registered")
 
 	newest := seedWakeNotice(t, env.db, at, 1)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseListing := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseListing)
+	var enteredOnce sync.Once
+	env.sess.setPeersAddressesHook(func(*gorm.DB) {
+		enteredOnce.Do(func() {
+			close(entered)
+			<-release
+		})
+	})
 	env.peer.SetRegistered(true)
+	select {
+	case <-entered:
+	case <-time.After(wakeWaitLimit):
+		t.Fatal("timed out waiting for post-registration listing")
+	}
 	if env.peer.CallbackCalls() != 1 {
 		t.Fatalf("callback calls = %d, want 1", env.peer.CallbackCalls())
 	}
@@ -209,6 +226,7 @@ func TestWakeStartupUnregisteredCallback(t *testing.T) {
 		t.Fatalf("callback called peers methods: callbacks=%d members=%d",
 			env.peer.OnRegisteredCount(), env.peer.MembersCalls())
 	}
+	releaseListing()
 
 	env.waitIdle(t, "registration listing and backfill")
 	requireWakeSignals(t, nextWakeSignals(t, env.signals), map[session.SessionID]int64{1: newest})
