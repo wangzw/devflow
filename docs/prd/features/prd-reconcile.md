@@ -662,8 +662,8 @@ owner 说明原因之后，同一个单元同一种上限的异常不得再提�
 会话对 `notification-shelved` 异常说明原因时，系统必须拒绝。
 
 - **验收**：对 `notification-shelved` 说明原因，返回不能说明的错误，异常仍在清单里；同一批里还有可以说明的异常，整批都不生效。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/reconcile/dismiss_test.go` `TestDismissNotDismissible`、`internal/reconcile/tools_test.go` `TestToolsDismissErrors`
 
 ### REQ-reconcile-080
 

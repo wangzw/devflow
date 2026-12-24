@@ -113,8 +113,8 @@ target head 从断枝起点前进且新 head 的检查重新通过后，系统�
 已通过的合并段落地被目标分支的保护规则拒绝时，系统必须记下一条阻塞事件；同一个合并段的阻塞原因不变时不重复记。
 
 - **验收**：目标分支声明了必需检查，合并段通过后落地被 GitHub 以必需检查保护拒绝：合并段保持通过，target 不变，事件里出现一条 `segment_blocked`，带合并段编号、阻塞原因 `branch_protected` 与 GitHub 的消息，经 `observe.changes` 读得到；快照里该段的阻塞原因同样是 `branch_protected`。之后的 tick 再次以同样的原因被拒绝，不产生新的 `segment_blocked`，GitHub 的消息与上一次不同也不产生；两次拒绝之间有一次落地因限流或网络错误失败，之后再以同样的原因被拒绝，也不产生；保护修好后合并段照常落地。会话怎样得知落地被拒绝，见[通知](prd-notice.md)。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现
+- **端到端测试**：`internal/train/segment_blocked_test.go` `TestSegmentBlocked`、`internal/testkit/l1/train/protection_test.go` `TestProtectionRejectsLanding`、`internal/testkit/l2/observe/observability_changes_events_test.go` `TestObservabilityChangesNewEventTypes`
 
 ## 外部接口需求
 
