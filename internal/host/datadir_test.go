@@ -28,6 +28,7 @@ func TestDataDirPathsOf(t *testing.T) {
 		Log:         filepath.Join(dir, "logs", "devflow.log"),
 		Fingerprint: filepath.Join(dir, "schema.fingerprint"),
 		Backups:     filepath.Join(dir, "backups"),
+		PeersTopic:  filepath.Join(dir, "peers.topic"),
 	}
 	if got != want {
 		t.Fatalf("pathsOf(%q) = %+v, want %+v", dir, got, want)
@@ -270,6 +271,61 @@ func TestDataDirPrepareFilesDanglingSymlink(t *testing.T) {
 	if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("prepareFiles created the link target; stat got %v", statErr)
 	}
+}
+
+// TestDataDirPeersTopicUntouched checks that prepareFiles leaves peers.topic
+// alone: it neither creates a missing file nor modifies existing content,
+// modes or a directory at that path.
+func TestDataDirPeersTopicUntouched(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing file is not created", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		p := pathsOf(dir)
+		if err := prepareFiles(p); err != nil {
+			t.Fatalf("prepareFiles: %v", err)
+		}
+		if _, err := os.Stat(p.PeersTopic); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("prepareFiles created peers.topic; stat got %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		mode    os.FileMode
+		content string
+	}{
+		{name: "valid file", mode: 0o644, content: "devflow-0123456789abcdef\n"},
+		{name: "corrupt file", mode: 0o666, content: "not-a-topic\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			p := pathsOf(dir)
+			dataDirTestWriteFile(t, p.PeersTopic, tc.mode, tc.content)
+			if err := prepareFiles(p); err != nil {
+				t.Fatalf("prepareFiles: %v", err)
+			}
+			dataDirTestCheckFile(t, p.PeersTopic, tc.mode, tc.content)
+		})
+	}
+
+	t.Run("directory at peers.topic is not an error", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		p := pathsOf(dir)
+		if err := os.Mkdir(p.PeersTopic, 0o755); err != nil {
+			t.Fatalf("mkdir peers.topic: %v", err)
+		}
+		if err := os.Chmod(p.PeersTopic, 0o755); err != nil {
+			t.Fatalf("chmod peers.topic: %v", err)
+		}
+		if err := prepareFiles(p); err != nil {
+			t.Fatalf("prepareFiles: %v", err)
+		}
+		dataDirTestCheckDir(t, p.PeersTopic, 0o755)
+	})
 }
 
 func dataDirTestWriteFile(t *testing.T, path string, mode os.FileMode, content string) {
