@@ -32,7 +32,7 @@ var errorCodeTable = []codeRow{
 	{apperr.EventNotApplicable, 400, "urn:devflow:event-not-applicable", "Bad Request"},
 	{apperr.NoSessionKey, 401, "urn:devflow:no-session-key", "Unauthorized"},
 	{apperr.NotRegistered, 401, "urn:devflow:not-registered", "Unauthorized"},
-	{apperr.TakenOver, 409, "urn:devflow:taken-over", "Conflict"},
+	{apperr.TakenOver, 410, "urn:devflow:taken-over", "Gone"},
 	{apperr.NameInUse, 409, "urn:devflow:name-in-use", "Conflict"},
 	{apperr.AlreadyRegistered, 409, "urn:devflow:already-registered", "Conflict"},
 	{apperr.ProjectMismatch, 409, "urn:devflow:project-mismatch", "Conflict"},
@@ -190,7 +190,7 @@ func TestUnknownCodeLogsAndAnswersInternal(t *testing.T) {
 	}
 }
 
-// TestResponsesCoverEveryStatus checks that Responses keeps its eight legacy status entries and declares urn:devflow:invalid-argument for 400.
+// TestResponsesCoverEveryStatus checks that Responses keeps its nine legacy status entries and declares urn:devflow:invalid-argument for 400.
 func TestResponsesCoverEveryStatus(t *testing.T) {
 	t.Parallel()
 
@@ -204,6 +204,7 @@ func TestResponsesCoverEveryStatus(t *testing.T) {
 		{http.StatusUnauthorized, "Missing session identifier or unregistered identifier", ""},
 		{http.StatusNotFound, "The requested object does not exist", ""},
 		{http.StatusConflict, "The request conflicts with the current state", ""},
+		{http.StatusGone, "The identifier was taken over by another session, or the cursor has expired", ""},
 		{http.StatusUnprocessableEntity, "Commit does not exist", ""},
 		{http.StatusInternalServerError, "Internal service error", ""},
 		{http.StatusBadGateway, "External system unavailable", ""},
@@ -237,6 +238,7 @@ func TestResponsesCoverEveryStatus(t *testing.T) {
 		http.StatusUnauthorized:        true,
 		http.StatusNotFound:            true,
 		http.StatusConflict:            true,
+		http.StatusGone:                true,
 		http.StatusUnprocessableEntity: true,
 		http.StatusInternalServerError: true,
 		http.StatusBadGateway:          true,

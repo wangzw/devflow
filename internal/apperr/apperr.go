@@ -97,7 +97,7 @@ var codeTable = map[Code]codeInfo{
 	EventNotApplicable:  {http.StatusBadRequest, "Bad Request"},
 	NoSessionKey:        {http.StatusUnauthorized, "Unauthorized"},
 	NotRegistered:       {http.StatusUnauthorized, "Unauthorized"},
-	TakenOver:           {http.StatusConflict, "Conflict"},
+	TakenOver:           {http.StatusGone, "Gone"},
 	NameInUse:           {http.StatusConflict, "Conflict"},
 	AlreadyRegistered:   {http.StatusConflict, "Conflict"},
 	ProjectMismatch:     {http.StatusConflict, "Conflict"},
@@ -305,13 +305,14 @@ func Handler[In, Out any](h func(context.Context, In) (Out, error)) func(context
 	}
 }
 
-// Responses returns one failure response for each of the eight legacy generic statuses, for operation declarations; it intentionally does not cover every status in the 29-code table (410 and 504 are omitted), and the 400 response's ProblemType is urn:devflow:invalid-argument.
+// Responses returns one failure response for each of the nine legacy generic statuses, for operation declarations; it intentionally does not cover every status in the 29-code table (504 is omitted), the 410 response has no ProblemType and covers both taken-over and cursor-expired, and the 400 response's ProblemType is urn:devflow:invalid-argument.
 func Responses() []speedhttp.Response {
 	return []speedhttp.Response{
 		speedhttp.ProblemResponseOf(http.StatusBadRequest, "Invalid request parameters or format", typeOf(InvalidArgument)),
 		speedhttp.ProblemResponse(http.StatusUnauthorized, "Missing session identifier or unregistered identifier"),
 		speedhttp.ProblemResponse(http.StatusNotFound, "The requested object does not exist"),
 		speedhttp.ProblemResponse(http.StatusConflict, "The request conflicts with the current state"),
+		speedhttp.ProblemResponse(http.StatusGone, "The identifier was taken over by another session, or the cursor has expired"),
 		speedhttp.ProblemResponse(http.StatusUnprocessableEntity, "Commit does not exist"),
 		speedhttp.ProblemResponse(http.StatusInternalServerError, "Internal service error"),
 		speedhttp.ProblemResponse(http.StatusBadGateway, "External system unavailable"),

@@ -261,6 +261,7 @@ func TestHandlerResponses(t *testing.T) {
 
 	causeDirect := errors.New("underlying cause secret")
 	causeWrapped := errors.New("decision already exists secret")
+	causeTakenOver := errors.New("name claimed by another session secret")
 	causePlain := errors.New("database connection lost secret")
 	cases := []struct {
 		name        string
@@ -291,6 +292,16 @@ func TestHandlerResponses(t *testing.T) {
 			secret:      causeWrapped.Error(),
 			wantLevel:   "WARN",
 			wantLogText: causeWrapped.Error(),
+		},
+		{
+			name:        "TakenOver",
+			returned:    apperr.Wrap(apperr.TakenOver, causeTakenOver, "name was registered by another session"),
+			wantStatus:  http.StatusGone,
+			wantType:    "urn:devflow:taken-over",
+			wantDetail:  "name was registered by another session",
+			secret:      causeTakenOver.Error(),
+			wantLevel:   "WARN",
+			wantLogText: causeTakenOver.Error(),
 		},
 		{
 			name:        "ordinary error",
