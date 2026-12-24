@@ -57,9 +57,14 @@ const (
 
 // ReadState is the notification read state of one session.
 type ReadState struct {
-	Session       session.SessionID
-	LastQueriedAt *time.Time // nil when the session has never queried.
-	Wake          Wake
+	Session           session.SessionID
+	Acked             int64      // acked, 0 without a notify_reads row.
+	Offered           int64      // offered, 0 without a notify_reads row.
+	Unread            int        // number of unread notifications.
+	OldestUnreadAt    *time.Time // earliest unread notification created_at, nil when none.
+	OldestUnofferedAt *time.Time // earliest unoffered notification created_at, nil when none.
+	LastQueriedAt     *time.Time // nil when the session has never queried.
+	Wake              Wake
 }
 
 // Service provides notification operations to other modules.
