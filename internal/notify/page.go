@@ -104,35 +104,17 @@ func hasNotificationBetween(tx *gorm.DB, id session.SessionID, after, before int
 }
 
 func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page, error) {
-	result, err := m.readPageWindow(tx, id, after, nil)
+	chosen, err := m.readPageRows(tx, id, after, nil)
 	if err != nil {
 		return page{}, err
 	}
-	if err := m.projectPage(tx, &result); err != nil {
+	result := page{}
+	notifications, err := m.renderRows(tx, chosen)
+	if err != nil {
 		return page{}, err
 	}
-	return result, nil
-}
-
-func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, before *int64) (page, error) {
-	statement := `SELECT n.number, n.item_id, n.event, n.at, n.text, n.data, n.created_at
-		FROM notifications n
-		JOIN notification_recipients r ON r.number = n.number
-		WHERE r.session_id = ? AND r.number > ?`
-	args := []any{int64(id), after}
-	if before != nil {
-		statement += ` AND r.number < ?`
-		args = append(args, *before)
-	}
-	statement += ` ORDER BY r.number ASC LIMIT ?`
-	args = append(args, maxPageNotifications+1)
-
-	var rows []pageRow
-	if err := tx.Raw(statement, args...).Scan(&rows).Error; err != nil {
-		return page{}, err
-	}
-	result := page{Notifications: make([]notifyNotification, 0, min(len(rows), maxPageNotifications))}
-	if len(rows) == 0 {
+	result.Notifications = notifications
+	if len(chosen) == 0 {
 		more, err := hasNotificationAfter(tx, id, after)
 		if err != nil {
 			return page{}, err
@@ -140,20 +122,30 @@ func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, 
 		result.More = more
 		return result, nil
 	}
-
-	chosen := make([]pageRow, 0, min(len(rows), maxPageNotifications))
-	totalTextBytes := 0
-	for _, row := range rows {
-		if len(chosen) >= maxPageNotifications {
-			break
-		}
-		if len(chosen) > 0 && totalTextBytes+len(row.Text) > maxPageTextBytes {
-			break
-		}
-		chosen = append(chosen, row)
-		totalTextBytes += len(row.Text)
+	result.Last = notifications[len(notifications)-1].Number
+	result.LastCreatedAt = chosen[len(chosen)-1].CreatedAt
+	more, err := hasNotificationAfter(tx, id, result.Last)
+	if err != nil {
+		return page{}, err
 	}
+	result.More = more
+	return result, nil
+}
 
+func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, before *int64) (page, error) {
+	chosen, err := m.readPageRows(tx, id, after, before)
+	if err != nil {
+		return page{}, err
+	}
+	result := page{Notifications: make([]notifyNotification, 0, min(len(chosen), maxPageNotifications))}
+	if len(chosen) == 0 {
+		more, err := hasNotificationAfter(tx, id, after)
+		if err != nil {
+			return page{}, err
+		}
+		result.More = more
+		return result, nil
+	}
 	for _, row := range chosen {
 		notification, err := notificationFromRow(row)
 		if err != nil {
@@ -171,15 +163,69 @@ func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, 
 	return result, nil
 }
 
+func (m *module) readPageRows(tx *gorm.DB, id session.SessionID, after int64, before *int64) ([]pageRow, error) {
+	statement := `SELECT n.number, n.item_id, n.event, n.at, n.text, n.data, n.created_at
+		FROM notifications n
+		JOIN notification_recipients r ON r.number = n.number
+		WHERE r.session_id = ? AND r.number > ?`
+	args := []any{int64(id), after}
+	if before != nil {
+		statement += ` AND r.number < ?`
+		args = append(args, *before)
+	}
+	statement += ` ORDER BY r.number ASC LIMIT ?`
+	args = append(args, maxPageNotifications+1)
+
+	var rows []pageRow
+	if err := tx.Raw(statement, args...).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	chosen := make([]pageRow, 0, min(len(rows), maxPageNotifications))
+	totalTextBytes := 0
+	for _, row := range rows {
+		if len(chosen) >= maxPageNotifications {
+			break
+		}
+		if len(chosen) > 0 && totalTextBytes+len(row.Text) > maxPageTextBytes {
+			break
+		}
+		chosen = append(chosen, row)
+		totalTextBytes += len(row.Text)
+	}
+	return chosen, nil
+}
+
+// renderRows converts rows to notifications with recipient session names and
+// closed anomalies filled in. It writes nothing and is shared by readPage and
+// subscription event matching.
+func (m *module) renderRows(tx *gorm.DB, rows []pageRow) ([]notifyNotification, error) {
+	notifications := make([]notifyNotification, 0, len(rows))
+	for _, row := range rows {
+		notification, err := notificationFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		notifications = append(notifications, notification)
+	}
+	if err := m.projectNotifications(tx, notifications); err != nil {
+		return nil, err
+	}
+	return notifications, nil
+}
+
 // projectPage fills recipient session names and closed anomalies for the
 // notifications selected into result. It writes nothing.
 func (m *module) projectPage(tx *gorm.DB, result *page) error {
-	if len(result.Notifications) == 0 {
+	return m.projectNotifications(tx, result.Notifications)
+}
+
+func (m *module) projectNotifications(tx *gorm.DB, notifications []notifyNotification) error {
+	if len(notifications) == 0 {
 		return nil
 	}
-	numbers := make([]int64, 0, len(result.Notifications))
-	for i := range result.Notifications {
-		numbers = append(numbers, result.Notifications[i].Number)
+	numbers := make([]int64, 0, len(notifications))
+	for i := range notifications {
+		numbers = append(numbers, notifications[i].Number)
 	}
 	var recipientRows []struct {
 		Number    int64 `gorm:"column:number"`
@@ -191,7 +237,7 @@ func (m *module) projectPage(tx *gorm.DB, result *page) error {
 	).Scan(&recipientRows).Error; err != nil {
 		return err
 	}
-	byNumber := make(map[int64][]session.SessionID, len(result.Notifications))
+	byNumber := make(map[int64][]session.SessionID, len(notifications))
 	ids := make([]session.SessionID, 0)
 	seen := make(map[session.SessionID]struct{})
 	for _, row := range recipientRows {
@@ -208,8 +254,8 @@ func (m *module) projectPage(tx *gorm.DB, result *page) error {
 	if err != nil {
 		return err
 	}
-	for i := range result.Notifications {
-		notification := &result.Notifications[i]
+	for i := range notifications {
+		notification := &notifications[i]
 		sessionIDs := byNumber[notification.Number]
 		notification.Recipients = make([]string, 0, len(sessionIDs))
 		for _, sid := range sessionIDs {
@@ -220,7 +266,7 @@ func (m *module) projectPage(tx *gorm.DB, result *page) error {
 			notification.Recipients = append(notification.Recipients, name)
 		}
 	}
-	return m.projectClosedAnomalies(tx, result.Notifications)
+	return m.projectClosedAnomalies(tx, notifications)
 }
 
 func notificationFromRow(row pageRow) (notifyNotification, error) {
