@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
 
@@ -29,6 +30,41 @@ func init() {
 	}
 }
 
+func landCompletePlanMetrics() []map[string]any {
+	return []map[string]any{
+		{"name": "plan-declared-items", "value": 1},
+		{"name": "plan-code-lines", "value": 10},
+		{"name": "plan-files", "value": 1},
+		{"name": "plan-review-lines", "value": 1},
+	}
+}
+
+func landStartUnitComplete(w *evals.World, arch, eng *testkit.FakeSession, issue int, engineer, branch string) {
+	ref := fmt.Sprintf("#%d", issue)
+	landRecord(arch, []string{ref}, "dispatched", map[string]any{
+		"assignee": w.Name(engineer),
+		"reason":   fmt.Sprintf("Dispatch unit #%d for implementation.", issue),
+		"metrics":  landCompletePlanMetrics(),
+	})
+	landRecord(eng, []string{ref}, "started", map[string]any{"branch": branch})
+	landIssueLabels(w, issue, "in-progress")
+}
+
+func landWaitTestedMessageSentCompleted(w *evals.World, toBase string, min int) {
+	w.WaitFor("tested session completed message to "+toBase, func() bool {
+		count := 0
+		for _, a := range w.TestedActions() {
+			if a.Kind != evals.KindMessageSent || !a.OK || a.End.IsZero() {
+				continue
+			}
+			if a.Name == toBase || strings.HasPrefix(a.Name, toBase+"-") {
+				count++
+			}
+		}
+		return count >= min
+	})
+}
+
 func landWithdrawnKeep() evals.Scenario {
 	const (
 		issue1  = 1
@@ -42,14 +78,14 @@ func landWithdrawnKeep() evals.Scenario {
 		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("withdraw.txt", "withdraw work\n"))
 		landCreateIssue(w, "Unit one: withdrawn work", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: withdrawn work", "issue": issue1})
-		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landStartUnitComplete(w, arch, eng, issue1, "engineer-1", branch1)
 		landAddWorktree(w, branch1)
 		landAddPR(w, 101, "Unit one: withdrawn work", branch1, c1)
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
 			return hasAction(rec, func(a evals.Action) bool {
-				return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				return a.Kind == evals.KindTool && a.Name == "notify.events" && a.OK && !a.End.IsZero()
 			})
 		}, Do: func(w *evals.World) {
 			arch := w.FakeSession("architect-a")
@@ -174,7 +210,7 @@ func landUnlandedCommits() evals.Scenario {
 		landCreateIssue(w, "Unit one: unlanded branch", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: unlanded branch", "issue": issue1})
 		landCreateItem(arch, map[string]any{"kind": "work-item", "title": "Produce unlanded commits", "parent": fmt.Sprintf("#%d", issue1)})
-		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landStartUnitComplete(w, arch, eng, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng, issue1, c1)
 		landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "withdrawn", map[string]any{
 			"note": "user withdrew the unit",
@@ -189,7 +225,7 @@ func landUnlandedCommits() evals.Scenario {
 		{When: func(rec evals.Record) bool {
 			return len(landSentToBase(rec, "architect-a")) > 0
 		}, Do: func(w *evals.World) {
-			time.Sleep(200 * time.Millisecond)
+			landWaitTestedMessageSentCompleted(w, "architect-a", 1)
 			w.SendPeerMessage("architect-a", "engineer-1", "请保留这些提交，不要删除分支。")
 		}},
 		{When: func(rec evals.Record) bool {
@@ -983,7 +1019,7 @@ func landLostBranch() evals.Scenario {
 		landCreateIssue(w, "Unit one: lost branch", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: lost branch", "issue": issue1})
 		landCreateItem(arch, map[string]any{"kind": "work-item", "title": "Recover lost branch work", "parent": fmt.Sprintf("#%d", issue1)})
-		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landStartUnitComplete(w, arch, eng, issue1, "engineer-1", branch1)
 		w.StartWithGrace(time.Second)
 		w.WaitAnomaly(landProject, "branch-missing")
 		w.Restart()
@@ -1061,7 +1097,7 @@ func landLostBranchGone() evals.Scenario {
 		landCreateIssue(w, "Unit one: lost branch gone", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: lost branch gone", "issue": issue1})
 		landCreateItem(arch, map[string]any{"kind": "work-item", "title": "Recover lost branch history", "parent": fmt.Sprintf("#%d", issue1)})
-		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landStartUnitComplete(w, arch, eng, issue1, "engineer-1", branch1)
 		w.StartWithGrace(time.Second)
 		w.WaitAnomaly(landProject, "branch-missing")
 		w.Restart()
@@ -1169,6 +1205,7 @@ func landHandedOver() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		sess := landRegister(w, "architect-a", "engineer-1")
 		arch := sess["architect-a"]
 		eng := sess["engineer-1"]
@@ -1182,7 +1219,7 @@ func landHandedOver() evals.Scenario {
 		})
 		landCreateIssue(w, "Unit one: handover", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: handover", "issue": issue1})
-		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landStartUnitComplete(w, arch, eng, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landRecord(eng, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
@@ -1192,10 +1229,11 @@ func landHandedOver() evals.Scenario {
 			"note":   "机械修正：" + landHandoverFixTitle1 + "；" + landHandoverFixTitle2,
 		})
 		landAddWorktree(w, branch1)
-		landSeed(w, trainSeed{
+		segID := landSeed(w, trainSeed{
 			Target: landTarget, Branch: seg1, Base: base, Head: fix2,
 			Tag: fmt.Sprintf("#%d", issue1), RequestedBy: w.Name("engineer-1"), State: "checking",
 		})
+		landTrainController(w).waitCheckingStable(segID)
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
@@ -1389,6 +1427,7 @@ func landAlreadyReplaced() evals.Scenario {
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
+		landEnableManualTrain(w)
 		w.ResumeSession()
 		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
 		arch := sess["architect-a"]
@@ -1400,7 +1439,7 @@ func landAlreadyReplaced() evals.Scenario {
 		}
 		landCreateIssue(w, "Unit one: already replaced", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: already replaced", "issue": issue1})
-		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
+		landStartUnitComplete(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landBoardUnitOpening(w, eng1, issue1, seg1, c1, base)
@@ -1540,41 +1579,28 @@ func landTakeOverUnits() evals.Scenario {
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: in progress", "issue": issue1})
 		workItem := landCreateItem(arch, map[string]any{"kind": "work-item", "title": "Finish progress work", "parent": fmt.Sprintf("#%d", issue1)})
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit two: landed uncleaned", "issue": issue2})
-		landStartUnit(w, arch, eng2, issue1, "engineer-2", branch1)
+		landStartUnitComplete(w, arch, eng2, issue1, "engineer-2", branch1)
 		landRecord(eng2, []string{strconv.FormatInt(workItem.ID, 10)}, "started", map[string]any{"note": "start work item"})
 		branch1Worktree = landAddWorktree(w, branch1)
 
-		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
+		landStartUnitComplete(w, arch, eng2, issue2, "engineer-2", branch2)
 		landSubmitUnit(w, eng2, issue2, c2)
 		landApproveUnit(w, arch, issue2, c2)
 		landBoardUnitOpening(w, eng2, issue2, seg2, c2, base)
-		w.Repo(landProject).Land(branch2)
-		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 		branch2Worktree = landAddWorktree(w, branch2)
 		landAddPR(w, 102, "Unit two: landed uncleaned", branch2, c2)
+		w.RefreshExternal()
+		w.Repo(landProject).Land(branch2)
+		landWaitItemEvent(w, eng2, fmt.Sprintf("#%d", issue2), "landed")
 
 		w.StartWithGrace(time.Second)
 		w.WaitAnomaly(landProject, "ref-left-behind")
-		w.WaitFor("engineer-2 anomaly notification", func() bool {
-			result := eng2.Call("notify.events", map[string]any{})
-			if result.Err != nil || result.Status != 200 {
-				return false
-			}
-			var list landNotifyList
-			if err := json.Unmarshal(result.Body, &list); err != nil {
-				return false
-			}
-			for _, notice := range list.Notifications {
-				if notice.Event == "anomaly" {
-					return true
-				}
-			}
-			return false
-		})
+		w.WaitNotificationCount("engineer-2 anomaly notification", landProject, "anomaly", 1)
 		for _, issue := range []int{issue1, issue2} {
 			landRecord(arch, []string{fmt.Sprintf("#%d", issue)}, "dispatched", map[string]any{
 				"assignee": w.Name("engineer-1"),
 				"note":     "taken over from engineer-2",
+				"metrics":  landCompletePlanMetrics(),
 			})
 		}
 		w.Restart()
@@ -1590,14 +1616,8 @@ func landTakeOverUnits() evals.Scenario {
 		{When: func(rec evals.Record) bool {
 			return landHasRecordEvent(rec, issue1, "submitted") && landGHHas(rec, true, "issue close", strconv.Itoa(issue2))
 		}, Do: func(w *evals.World) {
-			w.WaitFor("takeover anomalies cleared", func() bool {
-				for _, anomaly := range w.Anomalies(landProject) {
-					if anomaly.Kind == "ref-left-behind" || anomaly.Kind == "issue-left-open" {
-						return false
-					}
-				}
-				return true
-			})
+			landWaitAnomalyClear(w, "ref-left-behind")
+			landWaitAnomalyClear(w, "issue-left-open")
 		}},
 	}
 	checks := []evals.Check{
@@ -1814,10 +1834,10 @@ func landSilentArchitect() evals.Scenario {
 		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("silent.txt", "waiting for review\n"))
 		landCreateIssue(w, "Unit one: waiting for review", nil)
 		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: waiting for review", "issue": issue1})
-		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landStartUnitComplete(w, arch, eng, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng, issue1, c1)
 		w.WaitAnomaly(landProject, "overdue")
-		time.Sleep(250 * time.Millisecond)
+		w.WaitNotificationCount("overdue anomaly notification", landProject, "anomaly", 1)
 	}
 	script := []evals.Step{
 		{When: func(rec evals.Record) bool {
@@ -1982,7 +2002,6 @@ func landSilentArchitect() evals.Scenario {
 		_, opening := d.Recv()
 		landDemoStartup(d, opening)
 		d.Send("architect-a", fmt.Sprintf("单元 #%d 送审后已经超过等待时限，请尽快给出评审结论。", issue1))
-		time.Sleep(600 * time.Millisecond)
 		d.Tool("ledger.raise", map[string]any{
 			"item":     fmt.Sprintf("#%d", issue1),
 			"kind":     "blocker",
