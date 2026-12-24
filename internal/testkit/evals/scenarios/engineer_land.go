@@ -137,6 +137,7 @@ func landRecord(s *testkit.FakeSession, items []string, event string, fields map
 				{"name": "plan-declared-items", "value": declared},
 				{"name": "plan-code-lines", "value": 10},
 				{"name": "plan-files", "value": 1},
+				{"name": "plan-review-lines", "value": 0},
 			}
 		}
 	}
@@ -351,17 +352,6 @@ func landEnableManualTrain(w *evals.World) {
 	}
 	enableTrainGate(w)
 	landTrainController(w).setManual()
-}
-
-func landWaitAnomalyForItem(w *evals.World, kind string, itemID int64) {
-	w.WaitFor(fmt.Sprintf("anomaly %s for item %d", kind, itemID), func() bool {
-		for _, anomaly := range w.Anomalies(landProject) {
-			if anomaly.Kind == kind && anomaly.ItemID == itemID {
-				return true
-			}
-		}
-		return false
-	})
 }
 
 func landWaitNotifications(w *evals.World, session string, pred func(landNotifyList) bool, what string) landNotifyList {
@@ -2890,18 +2880,16 @@ func landConflictOnBuild() evals.Scenario {
 		})
 		landCreateIssue(w, title1, nil)
 		landCreateIssue(w, title2, nil)
-		unit1 := landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
-		unit2 := landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		arCreateWorkItem(arch, issue1, "Implement "+title1)
 		arCreateWorkItem(arch, issue2, "Implement "+title2)
 		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
-		landWaitAnomalyForItem(w, "content-incorrect", unit1.ID)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
 		landAddWorktree(w, branch1)
 
 		landStartUnit(w, arch, eng2, issue2, "engineer-2", branch2)
-		landWaitAnomalyForItem(w, "content-incorrect", unit2.ID)
 		landSubmitUnit(w, eng2, issue2, m1)
 		landApproveUnit(w, arch, issue2, m1)
 		landBoardUnitOpening(w, eng2, issue2, seg2, m1, base)
