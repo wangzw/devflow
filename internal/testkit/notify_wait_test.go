@@ -128,9 +128,16 @@ func TestHarnessWaitNotify(t *testing.T) {
 		})
 		srv := state.start(t, "")
 		rec := newHarnessTB(t)
-		h := &Harness{t: rec, opts: options{timeout: 30 * time.Millisecond}}
+		// Warm the MCP connection and tool listing before the timed wait so
+		// connection setup is outside WaitNotify's deadline. Each poll still
+		// performs tools/list and notify.events, which under -race and parallel
+		// load needs more than a few milliseconds of real time.
+		s := newFakeSession(rec, srv.URL, "wait-notify-timeout-key")
+		if _, err := s.Tools(); err != nil {
+			t.Fatalf("warming wait-notify session: %v", err)
+		}
+		h := &Harness{t: rec, opts: options{timeout: 500 * time.Millisecond}}
 		runInHarnessGoroutine(func() {
-			s := newFakeSession(rec, srv.URL, "wait-notify-timeout-key")
 			defer s.Exit()
 			h.WaitNotify("matching notification", s, 5, func(NotificationList) bool { return false })
 		})
