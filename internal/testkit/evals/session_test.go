@@ -58,8 +58,38 @@ func TestLaunchSessionNamesAndPrompts(t *testing.T) {
 	if !strings.Contains(prompt, "调用一次 `notify.events`") || strings.Contains(prompt, "notify.list") {
 		t.Fatalf("ScheduledQueryPrompt does not name notify.events: %q", prompt)
 	}
+	if !strings.Contains(prompt, "最近一份查询应答的 `last`") || !strings.Contains(prompt, "reset: true") || !strings.Contains(prompt, "按 devflow-workflow 的“查询通知”处理") {
+		t.Fatalf("ScheduledQueryPrompt lacks latest last or reset guidance: %q", prompt)
+	}
+	if strings.Contains(prompt, "最后收到的编号") {
+		t.Fatalf("ScheduledQueryPrompt still uses the old after wording: %q", prompt)
+	}
 	if strings.Contains(prompt, ">") || strings.Contains(prompt, "\n") {
 		t.Fatalf("ScheduledQueryPrompt kept quote markup or wrapped: %q", prompt)
+	}
+
+	skillPath := "../../../skills/devflow-workflow/SKILL.md"
+	skillData, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", skillPath, err)
+	}
+	querySection := skillMarkdownSection(t, string(skillData), "## 查询通知")
+	for _, want := range []string{"最近一份查询应答的 `last`", "`reset: true`", "先看现状", "丢掉手里的编号", "不带 `after` 查询"} {
+		if !strings.Contains(querySection, want) {
+			t.Errorf("查询通知 section lacks %q", want)
+		}
+	}
+	if strings.Contains(querySection, "最后收到的编号") {
+		t.Errorf("查询通知 section still uses the old after wording")
+	}
+	wakeSection := skillMarkdownSection(t, string(skillData), "### 唤醒消息")
+	for _, want := range []string{"最近一份查询应答的 `last`", "只写 `woken`，不写进 `after`"} {
+		if !strings.Contains(wakeSection, want) {
+			t.Errorf("唤醒消息 section lacks %q", want)
+		}
+	}
+	if strings.Contains(wakeSection, "最后收到的编号") {
+		t.Errorf("唤醒消息 section still uses the old after wording")
 	}
 
 	missing := t.TempDir()
@@ -353,6 +383,33 @@ func TestSessionDefaultPathIncludesGo(t *testing.T) {
 			t.Fatal("sessionResolveGoBinDirFrom accepted a non-executable go")
 		}
 	})
+}
+
+func skillMarkdownSection(t *testing.T, content, heading string) string {
+	t.Helper()
+	lines := strings.Split(content, "\n")
+	start := -1
+	level := 0
+	for i, line := range lines {
+		if strings.TrimSpace(line) == heading {
+			start = i + 1
+			level = len(heading) - len(strings.TrimLeft(heading, "#"))
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("SKILL.md has no heading %q", heading)
+	}
+	end := len(lines)
+	for i := start; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		hashes := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
+		if hashes > 0 && hashes <= level && (len(trimmed) == hashes || trimmed[hashes] == ' ') {
+			end = i
+			break
+		}
+	}
+	return strings.Join(lines[start:end], "\n")
 }
 
 func launchTestEnvValues(env []string) map[string]string {

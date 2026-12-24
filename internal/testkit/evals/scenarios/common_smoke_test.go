@@ -584,6 +584,12 @@ func TestHelperDemoConstants(t *testing.T) {
 	if !strings.Contains(prompt, "notify.events") || !strings.Contains(prompt, "report_peers_address") {
 		t.Errorf("ScheduledQueryPrompt %q does not carry the notification query and peers instructions", prompt)
 	}
+	if !strings.Contains(prompt, "最近一份查询应答的 `last`") || !strings.Contains(prompt, "reset: true") {
+		t.Errorf("ScheduledQueryPrompt %q lacks the latest last or reset guidance", prompt)
+	}
+	if strings.Contains(prompt, "最后收到的编号") {
+		t.Errorf("ScheduledQueryPrompt %q still uses the old after wording", prompt)
+	}
 	if engineerPreauth == "" || architectPreauth == "" || engineerPreauth == architectPreauth {
 		t.Errorf("preauthorization texts = %q / %q, want distinct non-empty", engineerPreauth, architectPreauth)
 	}

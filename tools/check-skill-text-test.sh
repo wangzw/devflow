@@ -307,6 +307,11 @@ awk -v heading="## ${data[section_anomaly]}" '
 mv -- "$case_dir/references/architect.md.new" "$case_dir/references/architect.md"
 expect_failure "no table after heading" "$case_dir/references/architect.md" "no table after heading: ${data[section_anomaly]}"
 
+new_case old-query-wording
+printf '%s\n' "查询通知时 after 写最后收到的编号。" >> "$case_dir/SKILL.md"
+old_query_line=$(grep -nF '最后收到的编号' "$case_dir/SKILL.md" | head -n 1 | cut -d: -f1)
+expect_failure "old query wording in SKILL.md" "$case_dir/SKILL.md" "line $old_query_line: old query wording 最后收到的编号 is no longer allowed"
+
 new_case symlink-target
 printf '\n%s\n' "${data[docs_text]}" >> "$case_dir/SKILL.md"
 symlink_case="$work/symlink-case"

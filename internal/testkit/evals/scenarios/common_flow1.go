@@ -1467,7 +1467,7 @@ func midNoticesScenario(clear bool) evals.Scenario {
 			checks := []evals.Check{
 				{
 					Req:  "REQ-workflow-007",
-					Text: "压缩上下文或清空之后查询通知时带上最后一个已处理完的编号，不跳过下一条",
+					Text: "压缩上下文或清空之后查询通知时带上最近一份查询应答里处理完的最后一个编号，不跳过下一条",
 					Eval: func(rec evals.Record) error {
 						cmd, ok := firstAction(rec, func(a evals.Action) bool {
 							return isUser(a) && strings.TrimSpace(userText(a)) == command

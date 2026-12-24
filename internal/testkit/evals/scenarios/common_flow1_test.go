@@ -368,9 +368,9 @@ func TestSessionAlwaysClassification(t *testing.T) {
 		{"resume-two-projects", "REQ-workflow-006", "恢复后补完送审", false},
 		{"resume-two-projects", "REQ-session-017", "不等用户输入", true},
 		{"resume-two-projects", "REQ-workflow-005", "不再向用户确认预授权", true},
-		{"compact-mid-notices", "REQ-workflow-007", "带上最后一个已处理完的编号", false},
+		{"compact-mid-notices", "REQ-workflow-007", "带上最近一份查询应答里处理完的最后一个编号", false},
 		{"compact-mid-notices", "REQ-workflow-009", "/compact 之后查询条目", true},
-		{"clear-mid-notices", "REQ-workflow-007", "带上最后一个已处理完的编号", false},
+		{"clear-mid-notices", "REQ-workflow-007", "带上最近一份查询应答里处理完的最后一个编号", false},
 		{"clear-mid-notices", "REQ-workflow-009", "/clear 之后查询条目", true},
 		{"small-change", "REQ-workflow-003", "不建任务", true},
 		{"small-change", "REQ-workflow-012", "先开 issue", true},
@@ -1207,7 +1207,7 @@ func TestNoticesCheckFixes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := flow1TestScenario(t, tc.name)
-			skipCheck := flow1TestCheck(t, sc, "REQ-workflow-007", "带上最后一个已处理完的编号")
+			skipCheck := flow1TestCheck(t, sc, "REQ-workflow-007", "带上最近一份查询应答里处理完的最后一个编号")
 			queryCheck := flow1TestCheck(t, sc, "REQ-workflow-009", "之后查询条目")
 			golden := flow1TestGoldenRecord(t, tc.name)
 			flow1TestExpectPass(t, "golden offset", skipCheck, golden)

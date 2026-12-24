@@ -515,7 +515,7 @@ func TestExtractCronAndScheduled(t *testing.T) {
 	lines := []Line{
 		testLine(`{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_cron","name":"CronCreate","input":{"cron":"*/10 * * * *","prompt":"定时查询 devflow 通知。调用一次 notify.events"}}]}}`, 0),
 		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_cron","content":"scheduled task created","is_error":false}]}}`, 1*time.Second),
-		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":"定时查询 devflow 通知。调用一次 notify.events，after 写最后收到的编号，拿不准就不写。"}}`, 2*time.Second),
+		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":"定时查询 devflow 通知。调用一次 notify.events，`+"`after`"+` 只写最近一份查询应答的 `+"`last`"+`，那份应答没处理完的，写其中处理完的最后一个编号，拿不准就不写。有 `+"`reset: true`"+`、有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。"}}`, 2*time.Second),
 		testLine(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":"现在开始实施"}}`, 3*time.Second),
 	}
 

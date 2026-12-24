@@ -325,6 +325,37 @@ check_forbidden_refs() {
   done <<<"$refs"
 }
 
+# The old query offset wording is obsolete; skill prose must use the latest
+# notify.events response's last number instead.
+extract_old_query_wording() {
+  local file="$1"
+  grep -nF '最后收到的编号' -- "$file"
+}
+
+check_old_query_wording() {
+  local file="$1"
+  local refs status result line_no
+
+  if refs=$(extract_old_query_wording "$file"); then
+    :
+  else
+    status=$?
+    if [ "$status" -eq 1 ]; then
+      return 0
+    fi
+    add_error "$file: failed to read old query wording (grep exited $status)"
+    return 0
+  fi
+
+  while IFS= read -r result; do
+    if [ -z "$result" ]; then
+      continue
+    fi
+    line_no="${result%%:*}"
+    add_error "$file: line $line_no: old query wording 最后收到的编号 is no longer allowed"
+  done <<<"$refs"
+}
+
 extract_links() {
   local file="$1"
   awk '
@@ -431,6 +462,7 @@ fi
 for file in "${markdown_files[@]}"; do
   check_tool_names "$file"
   check_forbidden_refs "$file"
+  check_old_query_wording "$file"
   check_relative_links "$file"
 done
 
