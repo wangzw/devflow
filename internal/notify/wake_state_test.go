@@ -524,6 +524,7 @@ func newWakeReadStateFixture(t *testing.T) (*readStateFixture, *testclock.Clock,
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
 	handle := dbtest.Open(t, Module(Options{Clock: clk})).WithContext(t.Context())
+	deleteNotifyReadMarker(t, handle)
 	peer := newFakePeers(clk)
 	peer.SetRegistered(true)
 	logs := &bytes.Buffer{}

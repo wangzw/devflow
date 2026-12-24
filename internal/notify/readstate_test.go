@@ -23,6 +23,7 @@ type readStateFixture struct {
 func newReadStateFixture(t *testing.T) *readStateFixture {
 	t.Helper()
 	handle := dbtest.Open(t, Module(Options{})).WithContext(t.Context())
+	deleteNotifyReadMarker(t, handle)
 	sess := &fakeSession{}
 	return &readStateFixture{
 		db:      handle,
@@ -54,6 +55,27 @@ func insertNotifyReadNull(t *testing.T, tx *gorm.DB, id session.SessionID) {
 	t.Helper()
 	if err := tx.Exec(`INSERT INTO notify_reads (session_id, queried_at) VALUES (?, NULL)`, id).Error; err != nil {
 		t.Fatalf("insert null notify_reads for session %d: %v", id, err)
+	}
+}
+
+func seedNotifyRead(t *testing.T, tx *gorm.DB, id session.SessionID, acked, offered int64, queriedAt *time.Time) {
+	t.Helper()
+	if err := tx.Exec(
+		`INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(session_id) DO UPDATE SET
+			acked = excluded.acked,
+			offered = excluded.offered,
+			queried_at = excluded.queried_at`,
+		int64(id), acked, offered, queriedAt,
+	).Error; err != nil {
+		t.Fatalf("seed notify_reads for session %d: %v", id, err)
+	}
+}
+
+func deleteNotifyReadMarker(t *testing.T, tx *gorm.DB) {
+	t.Helper()
+	if err := tx.Exec(`DELETE FROM notify_reads WHERE session_id = 0`).Error; err != nil {
+		t.Fatalf("delete notify_reads marker: %v", err)
 	}
 }
 

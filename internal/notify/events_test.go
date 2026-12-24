@@ -48,6 +48,7 @@ func newEventsToolFixture(t *testing.T) *eventsToolFixture {
 	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
 	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
 	handle := assembly.DB
+	deleteNotifyReadMarker(t, handle)
 	sess := &fakeSession{}
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -162,7 +163,7 @@ func (f *eventsToolFixture) seed(t *testing.T, seed eventsToolSeed) int64 {
 
 func (f *eventsToolFixture) events(t *testing.T, after int64) notifyEventsOutput {
 	t.Helper()
-	out, err := f.mod.events(t.Context(), notifyEventsInput{After: after})
+	out, err := f.mod.events(t.Context(), notifyEventsInput{After: afterPtr(after)})
 	if err != nil {
 		t.Fatalf("notify.events(after=%d): %v", after, err)
 	}
@@ -188,6 +189,8 @@ func eventsToolMarshal(t *testing.T, out notifyEventsOutput) []byte {
 }
 
 func wokenPtr(value int64) *int64 { return &value }
+
+func afterPtr(value int64) *int64 { return &value }
 
 func eventsToolNumbers(out notifyEventsOutput) []int64 {
 	numbers := make([]int64, len(out.Notifications))
@@ -430,29 +433,41 @@ func TestEventsMoreOnlyOtherSessions(t *testing.T) {
 }
 
 // TestEventsAfterBoundaries checks after values equal to, above and far above
-// the largest existing notification number.
+// the caller's offered position against adoption and reset semantics.
 func TestEventsAfterBoundaries(t *testing.T) {
 	t.Parallel()
 	f := newEventsToolFixture(t)
 	f.setCaller(1, "engineer-1")
 
 	empty := f.events(t, 50)
-	if got := string(eventsToolMarshal(t, empty)); got != `{"notifications":[],"wake":false}` {
-		t.Fatalf("new database after=50 response = %s, want exact empty", got)
+	if got := string(eventsToolMarshal(t, empty)); got != `{"notifications":[],"reset":true,"wake":false}` {
+		t.Fatalf("new database after=50 response = %s, want empty with reset", got)
+	}
+	if empty.Last != nil || empty.More != nil || !empty.Reset {
+		t.Errorf("empty reset fields = last %v more %v reset %v, want absent/absent/true",
+			empty.Last, empty.More, empty.Reset)
 	}
 
 	first := f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
 	afterLarge := f.events(t, 50)
 	if got := eventsToolNumbers(afterLarge); !slices.Equal(got, []int64{first}) {
-		t.Fatalf("after=50 on max %d returned %v, want [%d]", first, got, first)
+		t.Fatalf("after=50 with notification %d returned %v, want [%d]", first, got, first)
 	}
-	afterEqual := f.events(t, first)
-	if got := string(eventsToolMarshal(t, afterEqual)); got != `{"notifications":[],"wake":false}` {
-		t.Fatalf("after=max response = %s, want exact empty", got)
+	if !afterLarge.Reset || afterLarge.Last == nil || *afterLarge.Last != first {
+		t.Errorf("after=50 reset/last = %v/%v, want true/%d", afterLarge.Reset, afterLarge.Last, first)
+	}
+	if afterLarge.More != nil {
+		t.Errorf("after=50 more = %v, want absent", afterLarge.More)
 	}
 	afterZero := f.events(t, 0)
-	if !bytes.Equal(eventsToolMarshal(t, afterLarge), eventsToolMarshal(t, afterZero)) {
-		t.Errorf("after larger than max and after=0 returned different pages")
+	if got := eventsToolNumbers(afterZero); !slices.Equal(got, []int64{first}) {
+		t.Errorf("after=0 returned %v, want [%d]", got, first)
+	}
+	if afterZero.Reset || afterZero.Last == nil || *afterZero.Last != first {
+		t.Errorf("after=0 reset/last = %v/%v, want false/%d", afterZero.Reset, afterZero.Last, first)
+	}
+	if bytes.Contains(eventsToolMarshal(t, afterZero), []byte(`"reset"`)) {
+		t.Error("after=0 response contains reset, want omitted")
 	}
 	afterOmitted := f.query(t, notifyEventsInput{})
 	if !bytes.Equal(eventsToolMarshal(t, afterZero), eventsToolMarshal(t, afterOmitted)) {
@@ -461,31 +476,48 @@ func TestEventsAfterBoundaries(t *testing.T) {
 
 	second := f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
 	afterMax := f.events(t, second)
-	if got := string(eventsToolMarshal(t, afterMax)); got != `{"notifications":[],"wake":false}` {
-		t.Fatalf("after=max %d response = %s, want exact empty", second, got)
+	if got := eventsToolNumbers(afterMax); !slices.Equal(got, []int64{first}) {
+		t.Fatalf("after=offered+1 %d returned %v, want [%d]", second, got, first)
+	}
+	if !afterMax.Reset || afterMax.Last == nil || *afterMax.Last != first {
+		t.Errorf("after=offered+1 reset/last = %v/%v, want true/%d", afterMax.Reset, afterMax.Last, first)
+	}
+	if afterMax.More == nil || !*afterMax.More {
+		t.Errorf("after=offered+1 more = %v, want true for notification %d", afterMax.More, second)
+	}
+	if got := string(eventsToolMarshal(t, afterMax)); !strings.Contains(got, `"reset":true`) {
+		t.Errorf("after=offered+1 response %s missing reset:true", got)
 	}
 	afterHuge := f.events(t, 1000)
 	if got := eventsToolNumbers(afterHuge); !slices.Equal(got, []int64{first, second}) {
 		t.Fatalf("after=1000 returned %v, want [%d %d]", got, first, second)
 	}
+	if !afterHuge.Reset || afterHuge.Last == nil || *afterHuge.Last != second || afterHuge.More != nil {
+		t.Errorf("after=1000 reset/last/more = %v/%v/%v, want true/%d/absent",
+			afterHuge.Reset, afterHuge.Last, afterHuge.More, second)
+	}
+	afterEqual := f.events(t, second)
+	if got := string(eventsToolMarshal(t, afterEqual)); got != `{"notifications":[],"wake":false}` {
+		t.Fatalf("after=offered response = %s, want exact empty", got)
+	}
 }
 
 // TestEventsAfterAboveSessionMaximum checks that after is compared with the
-// largest notification number overall rather than the caller's own largest.
+// caller's offered position rather than the largest notification number overall.
 func TestEventsAfterAboveSessionMaximum(t *testing.T) {
 	t.Parallel()
 	f := newEventsToolFixture(t)
 	f.setCaller(1, "engineer-1")
 	f.session.putName(2, "architect")
-	f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
+	first := f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
 	second := f.seed(t, eventsToolSeed{Recipients: []session.SessionID{2}})
 
 	out := f.events(t, second)
-	if got := string(eventsToolMarshal(t, out)); got != `{"notifications":[],"wake":false}` {
-		t.Errorf("response after=%d = %s, want exact empty", second, got)
+	if got := eventsToolNumbers(out); !slices.Equal(got, []int64{first}) {
+		t.Errorf("response after=%d numbers = %v, want [%d]", second, got, first)
 	}
-	if out.Last != nil || out.More != nil {
-		t.Errorf("last/more = %v/%v, want both absent", out.Last, out.More)
+	if !out.Reset || out.Last == nil || *out.Last != first || out.More != nil {
+		t.Errorf("reset/last/more = %v/%v/%v, want true/%d/absent", out.Reset, out.Last, out.More, first)
 	}
 }
 
@@ -529,10 +561,10 @@ func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 
 			for _, in := range []notifyEventsInput{
 				{},
-				{After: -1},
+				{After: afterPtr(-1)},
 				{Woken: wokenPtr(-1)},
 				{Woken: wokenPtr(0)},
-				{After: 0, Woken: wokenPtr(1)},
+				{After: afterPtr(0), Woken: wokenPtr(1)},
 			} {
 				out, err := f.mod.events(t.Context(), in)
 				if !errors.Is(err, want) {
@@ -556,7 +588,7 @@ func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 		f := newEventsToolFixture(t)
 		f.setCaller(1, "engineer-1")
 		f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
-		out, err := f.mod.events(t.Context(), notifyEventsInput{After: -1})
+		out, err := f.mod.events(t.Context(), notifyEventsInput{After: afterPtr(-1)})
 		if err == nil {
 			t.Fatal("notify.events with negative after returned no error")
 		}
@@ -609,7 +641,7 @@ func TestEventsRequireErrorsAndInvalidArguments(t *testing.T) {
 		t.Parallel()
 		f := newEventsToolFixture(t)
 		f.setCaller(1, "engineer-1")
-		_, err := f.mod.events(t.Context(), notifyEventsInput{After: -1, Woken: wokenPtr(-1)})
+		_, err := f.mod.events(t.Context(), notifyEventsInput{After: afterPtr(-1), Woken: wokenPtr(-1)})
 		var problem *apperr.Error
 		if !errors.As(err, &problem) || problem.Code != apperr.InvalidArgument {
 			t.Fatalf("error = %v, want invalid-argument", err)
@@ -682,9 +714,9 @@ func TestEventsUsesOneWriteTransaction(t *testing.T) {
 	}
 }
 
-// TestEventsReadsRowsInsertedInRequireTransaction checks that maxNumber and
-// readPage see rows inserted through the write transaction returned by Require
-// instead of a separate connection.
+// TestEventsReadsRowsInsertedInRequireTransaction checks that the read
+// position baseline and readPage see rows inserted through the write
+// transaction returned by Require instead of a separate connection.
 func TestEventsReadsRowsInsertedInRequireTransaction(t *testing.T) {
 	t.Parallel()
 	f := newEventsToolFixture(t)
@@ -709,6 +741,13 @@ func TestEventsReadsRowsInsertedInRequireTransaction(t *testing.T) {
 			Text:       "inserted in require",
 			Recipients: []session.SessionID{1},
 		}, f.clock.Now())
+		if hookErr != nil {
+			return
+		}
+		hookErr = tx.Exec(
+			`INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, 0, ?, NULL)`,
+			int64(1), after,
+		).Error
 	})
 
 	out := f.events(t, after)
@@ -720,6 +759,9 @@ func TestEventsReadsRowsInsertedInRequireTransaction(t *testing.T) {
 	}
 	if out.Last == nil || *out.Last != target {
 		t.Errorf("last = %v, want %d", out.Last, target)
+	}
+	if out.Reset {
+		t.Error("after below offered was not adopted")
 	}
 	if out.Notifications[0].Text != "inserted in require" {
 		t.Errorf("text = %q, want inserted in require", out.Notifications[0].Text)
@@ -738,9 +780,10 @@ func TestEventsWoken(t *testing.T) {
 	first := f.seed(t, eventsToolSeed{Text: "one", Recipients: []session.SessionID{1}})
 	second := f.seed(t, eventsToolSeed{Text: "two", Recipients: []session.SessionID{1}})
 	third := f.seed(t, eventsToolSeed{Text: "three", Recipients: []session.SessionID{1}})
+	seedNotifyRead(t, f.db, 1, 0, third, nil)
 
-	baseline := eventsToolMarshal(t, f.query(t, notifyEventsInput{After: 1}))
-	withPositive := f.query(t, notifyEventsInput{After: 1, Woken: wokenPtr(7)})
+	baseline := eventsToolMarshal(t, f.query(t, notifyEventsInput{After: afterPtr(1)}))
+	withPositive := f.query(t, notifyEventsInput{After: afterPtr(1), Woken: wokenPtr(7)})
 	if got := eventsToolNumbers(withPositive); !slices.Equal(got, []int64{second, third}) {
 		t.Fatalf("After=1 Woken=7 numbers = %v, want [%d %d]", got, second, third)
 	}
@@ -757,12 +800,12 @@ func TestEventsWoken(t *testing.T) {
 		t.Errorf("woken without after changed the response body")
 	}
 
-	emptyWithWoken := f.query(t, notifyEventsInput{After: third, Woken: wokenPtr(9)})
+	emptyWithWoken := f.query(t, notifyEventsInput{After: afterPtr(third), Woken: wokenPtr(9)})
 	if got := string(eventsToolMarshal(t, emptyWithWoken)); got != `{"notifications":[],"wake":false}` {
 		t.Errorf("empty response with woken = %s, want exact empty", got)
 	}
 
-	combined := f.query(t, notifyEventsInput{After: first, Woken: wokenPtr(99)})
+	combined := f.query(t, notifyEventsInput{After: afterPtr(first), Woken: wokenPtr(99)})
 	if got := eventsToolNumbers(combined); !slices.Equal(got, []int64{second, third}) {
 		t.Errorf("After=%d Woken=99 numbers = %v, want [%d %d]", first, got, second, third)
 	}
@@ -980,8 +1023,11 @@ func TestEventsQueriedAtRules(t *testing.T) {
 			t.Errorf("queried_at after paged last created_at earlier than stored = %v, want unchanged %v", at, future)
 		}
 
+		if page.Last == nil || *page.Last != 100 {
+			t.Fatalf("paged last = %v, want 100", page.Last)
+		}
 		f.clock.Reset(future.Add(time.Minute))
-		f.events(t, 102)
+		f.events(t, *page.Last)
 		at, ok = eventsQueriedAt(t, f.db, 1)
 		if !ok || !at.Equal(future.Add(time.Minute)) {
 			t.Errorf("queried_at after later current time = %v, want %v", at, future.Add(time.Minute))
@@ -1154,6 +1200,7 @@ func TestEventsConcurrentQueries(t *testing.T) {
 	for range 20 {
 		f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})
 	}
+	seedNotifyRead(t, f.db, 1, 0, 20, nil)
 
 	ctx := t.Context()
 	errCh := make(chan error, 21)
@@ -1162,7 +1209,7 @@ func TestEventsConcurrentQueries(t *testing.T) {
 		wg.Add(1)
 		go func(after int64) {
 			defer wg.Done()
-			out, err := f.mod.events(ctx, notifyEventsInput{After: after})
+			out, err := f.mod.events(ctx, notifyEventsInput{After: afterPtr(after)})
 			if err != nil {
 				errCh <- fmt.Errorf("after %d: %w", after, err)
 				return
@@ -2486,7 +2533,7 @@ func TestEventsClosedAnomaliesWithWake(t *testing.T) {
 		type queryKey struct{}
 		ctx := context.WithValue(t.Context(), queryKey{}, "req")
 
-		out, err := f.mod.events(ctx, notifyEventsInput{After: 0, Woken: wokenPtr(61)})
+		out, err := f.mod.events(ctx, notifyEventsInput{After: afterPtr(0), Woken: wokenPtr(61)})
 		if err != nil {
 			t.Fatalf("notify.events: %v", err)
 		}

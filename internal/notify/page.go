@@ -71,21 +71,66 @@ func maxNumber(tx *gorm.DB) (int64, error) {
 	return number, nil
 }
 
-func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page, error) {
-	var rows []pageRow
+func hasNotificationAfter(tx *gorm.DB, id session.SessionID, after int64) (bool, error) {
+	var exists int64
 	if err := tx.Raw(
-		`SELECT n.number, n.item_id, n.event, n.at, n.text, n.data, n.created_at
+		`SELECT EXISTS (
+			SELECT 1
+			FROM notifications n
+			JOIN notification_recipients r ON r.number = n.number
+			WHERE r.session_id = ? AND r.number > ?
+		)`,
+		int64(id), after,
+	).Scan(&exists).Error; err != nil {
+		return false, err
+	}
+	return exists != 0, nil
+}
+
+func hasNotificationBetween(tx *gorm.DB, id session.SessionID, after, before int64) (bool, error) {
+	var exists int64
+	if err := tx.Raw(
+		`SELECT EXISTS (
+			SELECT 1
+			FROM notifications n
+			JOIN notification_recipients r ON r.number = n.number
+			WHERE r.session_id = ? AND r.number > ? AND r.number < ?
+		)`,
+		int64(id), after, before,
+	).Scan(&exists).Error; err != nil {
+		return false, err
+	}
+	return exists != 0, nil
+}
+
+func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page, error) {
+	return m.readPageWindow(tx, id, after, nil)
+}
+
+func (m *module) readPageWindow(tx *gorm.DB, id session.SessionID, after int64, before *int64) (page, error) {
+	statement := `SELECT n.number, n.item_id, n.event, n.at, n.text, n.data, n.created_at
 		FROM notifications n
 		JOIN notification_recipients r ON r.number = n.number
-		WHERE r.session_id = ? AND r.number > ?
-		ORDER BY r.number ASC
-		LIMIT ?`,
-		int64(id), after, maxPageNotifications+1,
-	).Scan(&rows).Error; err != nil {
+		WHERE r.session_id = ? AND r.number > ?`
+	args := []any{int64(id), after}
+	if before != nil {
+		statement += ` AND r.number < ?`
+		args = append(args, *before)
+	}
+	statement += ` ORDER BY r.number ASC LIMIT ?`
+	args = append(args, maxPageNotifications+1)
+
+	var rows []pageRow
+	if err := tx.Raw(statement, args...).Scan(&rows).Error; err != nil {
 		return page{}, err
 	}
 	result := page{Notifications: make([]notifyNotification, 0, min(len(rows), maxPageNotifications))}
 	if len(rows) == 0 {
+		more, err := hasNotificationAfter(tx, id, after)
+		if err != nil {
+			return page{}, err
+		}
+		result.More = more
 		return result, nil
 	}
 
@@ -101,7 +146,6 @@ func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page,
 		chosen = append(chosen, row)
 		totalTextBytes += len(row.Text)
 	}
-	result.More = len(chosen) < len(rows)
 
 	numbers := make([]int64, 0, len(chosen))
 	for _, row := range chosen {
@@ -114,12 +158,17 @@ func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page,
 	}
 	result.Last = result.Notifications[len(result.Notifications)-1].Number
 	result.LastCreatedAt = chosen[len(chosen)-1].CreatedAt
+	more, err := hasNotificationAfter(tx, id, result.Last)
+	if err != nil {
+		return page{}, err
+	}
+	result.More = more
 
 	var recipientRows []struct {
 		Number    int64 `gorm:"column:number"`
 		SessionID int64 `gorm:"column:session_id"`
 	}
-	if err := tx.Raw(
+	if err = tx.Raw(
 		`SELECT number, session_id FROM notification_recipients WHERE number IN ? ORDER BY number ASC, session_id ASC`,
 		numbers,
 	).Scan(&recipientRows).Error; err != nil {

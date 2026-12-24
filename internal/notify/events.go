@@ -17,20 +17,22 @@ const (
 	eventsOperationID = "notify.events"
 	eventsPath        = "/notify/events"
 	eventsRoutePath   = "/api/v1/notify/events"
-	eventsDescription = "Immediately return notifications sent to this session with a number greater than after; does not wait for new notifications. " +
+	eventsDescription = "Immediately return notifications sent to this session with a number greater than the read start; does not wait for new notifications. " +
+		"after is optional: an after no greater than this session's offered position is adopted as the read start and advances the acknowledged position to at least after; an after greater than offered is not adopted, sets reset to true, and reads from the acknowledged position. " +
+		"When after is omitted, reading starts after the acknowledged position. " +
 		"last is the highest number returned by this call, to pass as after in the next query. " +
-		"more is present as true only when more notifications remain unreturned. " +
+		"more is present as true only when more notifications for this session remain. " +
+		"reset is present as true only when after was not adopted. " +
 		"wake always reports whether the session can be woken, and report_peers_address is present when the session should report its peers address again. " +
 		"When there are no notifications, notifications is an empty list and last, more and report_peers_address are omitted. " +
-		"woken confirms a wake message number without changing which notifications are returned. " +
-		"When after is omitted or greater than the highest existing number, all notifications within the retention period are returned."
+		"woken confirms a wake message number without changing which notifications are returned."
 )
 
 //go:embed openapi/notify_events.json
 var notifyEventsDocument []byte
 
 type notifyEventsInput struct {
-	After int64  `query:"after" description:"Notification number; returns notifications with a greater number. When omitted or greater than the highest existing number, returns all notifications within the retention period"`
+	After *int64 `query:"after" description:"Notification number from the last query response. Adopted when no greater than the session's offered position; otherwise reading starts after the acknowledged position and reset is true. When omitted, reading starts after the acknowledged position"`
 	Woken *int64 `query:"woken" description:"Notification number from a wake message; confirms wake delivery without changing the notifications returned. Must be positive"`
 }
 
@@ -38,6 +40,7 @@ type notifyEventsOutput struct {
 	Notifications      []notifyNotification `json:"notifications" required:"true" description:"Notifications returned by this query, ordered by number ascending"`
 	Last               *int64               `json:"last,omitempty" description:"Highest number returned by this call"`
 	More               *bool                `json:"more,omitempty" description:"Present as true only when more notifications remain unreturned"`
+	Reset              bool                 `json:"reset,omitempty" description:"Present as true only when after was not adopted"`
 	Wake               bool                 `json:"wake" required:"true" description:"Whether the session can be woken"`
 	ReportPeersAddress bool                 `json:"report_peers_address,omitempty" description:"Present as true when the session should report its peers address again"`
 }
@@ -76,19 +79,15 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		if err = validateEventsInput(in); err != nil {
 			return err
 		}
-		after := in.After
-		maximum, err := maxNumber(tx)
+		plan, err := planQueryRead(tx, caller.Session.ID, in.After)
 		if err != nil {
 			return err
 		}
-		if after > maximum {
-			after = 0
-		}
-		result, err := m.readPage(tx, caller.Session.ID, after)
+		result, err := m.readPageWindow(tx, caller.Session.ID, plan.readAfter, plan.before)
 		if err != nil {
 			return err
 		}
-		if err = m.updateQueriedAt(tx, caller.Session.ID, result); err != nil {
+		if err = m.updateQueriedAt(tx, caller.Session.ID, plan, result); err != nil {
 			return err
 		}
 		if in.Woken != nil {
@@ -100,6 +99,7 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		}
 		out = notifyEventsOutput{
 			Notifications: result.Notifications,
+			Reset:         plan.reset,
 		}
 		if out.Notifications == nil {
 			out.Notifications = make([]notifyNotification, 0)
@@ -107,10 +107,10 @@ func (m *module) events(ctx context.Context, in notifyEventsInput) (notifyEvents
 		if len(result.Notifications) > 0 {
 			last := result.Last
 			out.Last = &last
-			if result.More {
-				more := true
-				out.More = &more
-			}
+		}
+		if result.More {
+			more := true
+			out.More = &more
 		}
 		return nil
 	})
