@@ -107,7 +107,7 @@ func TestNotifyMigrateBackfillsIssueMarksAndKeepsExisting(t *testing.T) {
 		{ProjectID: 1, Issue: 42},
 		{ProjectID: 2, Issue: 7},
 	}}
-	m := &module{db: db, external: ext}
+	m := &module{db: db, external: ext, session: &fakeSession{}}
 
 	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -249,7 +249,24 @@ func TestNotifyMigrateSQLOnlyKeepsMarkerThenBackfills(t *testing.T) {
 		t.Fatalf("notify_issue_marks after Migrate = %+v, want %+v", got, want)
 	}
 	if got := readRows(); !slices.Equal(got, wantReads) {
-		t.Fatalf("notify_reads marker after Migrate = %+v, want %+v", got, wantReads)
+		t.Fatalf("notify_reads marker after issue mark migration = %+v, want %+v", got, wantReads)
+	}
+
+	sess := &fakeSession{}
+	sess.setSessions(
+		session.Session{ID: 7, Name: "recipient"},
+		session.Session{ID: 8, Name: "other"},
+	)
+	m.session = sess
+	if err := m.migrateReads(t.Context()); err != nil {
+		t.Fatalf("migrateNotifyReads: %v", err)
+	}
+	wantBackfilled := []notifyReadRow{
+		{SessionID: 7, Acked: 0, Offered: 100, QueriedAt: nil},
+		{SessionID: 8, Acked: 0, Offered: 100, QueriedAt: nil},
+	}
+	if got := readRows(); !slices.Equal(got, wantBackfilled) {
+		t.Fatalf("notify_reads after read migration = %+v, want %+v", got, wantBackfilled)
 	}
 }
 
@@ -473,6 +490,308 @@ func countNotifications(t *testing.T, db *gorm.DB) int64 {
 	return count
 }
 
+type migrateReadRow struct {
+	SessionID int64      `gorm:"column:session_id"`
+	Acked     int64      `gorm:"column:acked"`
+	Offered   int64      `gorm:"column:offered"`
+	QueriedAt *time.Time `gorm:"column:queried_at"`
+}
+
+func readMigrateReadRows(t *testing.T, db *gorm.DB) []migrateReadRow {
+	t.Helper()
+	var rows []migrateReadRow
+	if err := db.Raw("SELECT session_id, acked, offered, queried_at FROM notify_reads ORDER BY session_id").Scan(&rows).Error; err != nil {
+		t.Fatalf("read notify_reads: %v", err)
+	}
+	return rows
+}
+
+func requireMigrateReadRows(t *testing.T, db *gorm.DB, want []migrateReadRow, times map[int64]time.Time) {
+	t.Helper()
+	rows := readMigrateReadRows(t, db)
+	if len(rows) != len(want) {
+		t.Fatalf("notify_reads = %+v, want %+v", rows, want)
+	}
+	for i, expected := range want {
+		row := rows[i]
+		if row.SessionID != expected.SessionID || row.Acked != expected.Acked || row.Offered != expected.Offered {
+			t.Errorf("notify_reads[%d] = %+v, want session %d acked %d offered %d",
+				i, row, expected.SessionID, expected.Acked, expected.Offered)
+		}
+		wantAt, hasTime := times[expected.SessionID]
+		if !hasTime {
+			if row.QueriedAt != nil {
+				t.Errorf("notify_reads[%d].queried_at = %v, want NULL", i, *row.QueriedAt)
+			}
+			continue
+		}
+		if row.QueriedAt == nil || !row.QueriedAt.Equal(wantAt) {
+			t.Errorf("notify_reads[%d].queried_at = %v, want %v", i, row.QueriedAt, wantAt)
+		}
+	}
+}
+
+func TestNotifyMigrateReadsBackfillsAndMergesSessions(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "UPDATE notify_reads SET acked = 9, offered = 100 WHERE session_id = 0")
+	queriedAt := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	execSQL(t, db, "INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)",
+		5, 40, 30, queriedAt)
+
+	sess := &fakeSession{}
+	sess.setSessions(
+		session.Session{ID: 5, Name: "existing"},
+		session.Session{ID: 8, Name: "missing"},
+	)
+	m := &module{db: db, session: sess}
+	if err := m.migrateReads(t.Context()); err != nil {
+		t.Fatalf("migrateReads: %v", err)
+	}
+	if got := sess.allCallCount(); got != 1 {
+		t.Errorf("session.All calls = %d, want 1", got)
+	}
+	if handle := sess.lastAllHandle(); handle == nil || handle == db {
+		t.Errorf("session.All handle = %p, want the migration write transaction", handle)
+	}
+	requireMigrateReadRows(t, db, []migrateReadRow{
+		{SessionID: 5, Acked: 40, Offered: 100},
+		{SessionID: 8, Acked: 0, Offered: 100},
+	}, map[int64]time.Time{5: queriedAt})
+
+	second := &fakeSession{}
+	second.setSessions(
+		session.Session{ID: 5, Name: "existing"},
+		session.Session{ID: 8, Name: "missing"},
+	)
+	m.session = second
+	before := dbtest.Dump(t, db)
+	if err := m.migrateReads(t.Context()); err != nil {
+		t.Fatalf("second migrateReads: %v", err)
+	}
+	if got := second.allCallCount(); got != 0 {
+		t.Errorf("second session.All calls = %d, want 0", got)
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Errorf("database changed on second migrateReads without marker\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestNotifyMigrateReadsKeepsHigherOffered(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "UPDATE notify_reads SET offered = 100 WHERE session_id = 0")
+	queriedAt := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	execSQL(t, db, "INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)",
+		5, 20, 150, queriedAt)
+	sess := &fakeSession{}
+	sess.setSessions(session.Session{ID: 5, Name: "existing"})
+	m := &module{db: db, session: sess}
+
+	if err := m.migrateReads(t.Context()); err != nil {
+		t.Fatalf("migrateReads: %v", err)
+	}
+	requireMigrateReadRows(t, db, []migrateReadRow{
+		{SessionID: 5, Acked: 20, Offered: 150},
+	}, map[int64]time.Time{5: queriedAt})
+}
+
+func TestNotifyMigrateReadsZeroMarkerCreatesRowsAndDeletesMarker(t *testing.T) {
+	t.Parallel()
+	t.Run("creates rows for sessions", func(t *testing.T) {
+		t.Parallel()
+		db := dbtest.Open(t, Module(Options{}))
+		sess := &fakeSession{}
+		sess.setSessions(
+			session.Session{ID: 5, Name: "one"},
+			session.Session{ID: 8, Name: "two"},
+		)
+		m := &module{db: db, session: sess}
+
+		if err := m.migrateReads(t.Context()); err != nil {
+			t.Fatalf("migrateReads: %v", err)
+		}
+		if got := sess.allCallCount(); got != 1 {
+			t.Errorf("session.All calls = %d, want 1", got)
+		}
+		requireMigrateReadRows(t, db, []migrateReadRow{
+			{SessionID: 5, Acked: 0, Offered: 0},
+			{SessionID: 8, Acked: 0, Offered: 0},
+		}, nil)
+		if got := readMigrateReadRows(t, db); len(got) != 2 {
+			t.Errorf("notify_reads rows = %+v, want only session rows", got)
+		}
+	})
+
+	t.Run("deletes marker without sessions", func(t *testing.T) {
+		t.Parallel()
+		db := dbtest.Open(t, Module(Options{}))
+		sess := &fakeSession{}
+		m := &module{db: db, session: sess}
+
+		if err := m.migrateReads(t.Context()); err != nil {
+			t.Fatalf("migrateReads: %v", err)
+		}
+		if got := sess.allCallCount(); got != 1 {
+			t.Errorf("session.All calls = %d, want 1", got)
+		}
+		if got := readMigrateReadRows(t, db); len(got) != 0 {
+			t.Errorf("notify_reads rows = %+v, want none", got)
+		}
+	})
+}
+
+func TestNotifyMigrateReadsNoMarkerIsNoOp(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t, Module(Options{}))
+	execSQL(t, db, "DELETE FROM notify_reads WHERE session_id = 0")
+	queriedAt := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	execSQL(t, db, "INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)",
+		5, 12, 34, queriedAt)
+	sess := &fakeSession{}
+	sess.setSessions(
+		session.Session{ID: 5, Name: "one"},
+		session.Session{ID: 8, Name: "two"},
+	)
+	m := &module{db: db, session: sess}
+	before := dbtest.Dump(t, db)
+
+	if err := m.migrateReads(t.Context()); err != nil {
+		t.Fatalf("migrateReads: %v", err)
+	}
+	if got := sess.allCallCount(); got != 0 {
+		t.Errorf("session.All calls without marker = %d, want 0", got)
+	}
+	if after := dbtest.Dump(t, db); after != before {
+		t.Errorf("database changed without marker\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestNotifyMigrateReadsErrorsRollBackThenRetry(t *testing.T) {
+	t.Parallel()
+	queriedAt := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	wantRows := []migrateReadRow{
+		{SessionID: 5, Acked: 40, Offered: 100},
+		{SessionID: 8, Acked: 0, Offered: 100},
+	}
+	wantTimes := map[int64]time.Time{5: queriedAt}
+
+	t.Run("session service unavailable", func(t *testing.T) {
+		t.Parallel()
+		db := dbtest.Open(t, Module(Options{}))
+		execSQL(t, db, "UPDATE notify_reads SET offered = 100 WHERE session_id = 0")
+		execSQL(t, db, "INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)",
+			5, 40, 30, queriedAt)
+		m := &module{db: db}
+		before := dbtest.Dump(t, db)
+
+		err := m.migrateReads(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "session service is unavailable") {
+			t.Fatalf("migrateReads error = %v, want unavailable session service", err)
+		}
+		if after := dbtest.Dump(t, db); after != before {
+			t.Errorf("database changed without session service\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+
+		sess := &fakeSession{}
+		sess.setSessions(
+			session.Session{ID: 5, Name: "existing"},
+			session.Session{ID: 8, Name: "missing"},
+		)
+		m.session = sess
+		if err := m.migrateReads(t.Context()); err != nil {
+			t.Fatalf("migrateReads retry: %v", err)
+		}
+		requireMigrateReadRows(t, db, wantRows, wantTimes)
+	})
+
+	t.Run("session list error", func(t *testing.T) {
+		t.Parallel()
+		db := dbtest.Open(t, Module(Options{}))
+		execSQL(t, db, "UPDATE notify_reads SET offered = 100 WHERE session_id = 0")
+		execSQL(t, db, "INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)",
+			5, 40, 30, queriedAt)
+		failure := errors.New("session list failed")
+		sess := &fakeSession{}
+		sess.setSessions(
+			session.Session{ID: 5, Name: "existing"},
+			session.Session{ID: 8, Name: "missing"},
+		)
+		sess.setAllErr(failure)
+		m := &module{db: db, session: sess}
+		before := dbtest.Dump(t, db)
+
+		err := m.migrateReads(t.Context())
+		if !errors.Is(err, failure) {
+			t.Fatalf("migrateReads error = %v, want %v", err, failure)
+		}
+		if after := dbtest.Dump(t, db); after != before {
+			t.Errorf("database changed after session list error\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+
+		sess.setAllErr(nil)
+		if err := m.migrateReads(t.Context()); err != nil {
+			t.Fatalf("migrateReads retry: %v", err)
+		}
+		requireMigrateReadRows(t, db, wantRows, wantTimes)
+	})
+
+	t.Run("write errors roll back", func(t *testing.T) {
+		t.Parallel()
+		fault := dbtest.NewWriteFault()
+		faultModule := core.Module{
+			Name:      "test-notify-reads-migrate-fault",
+			Resources: []any{fault.Plugin()},
+		}
+		db := dbtest.Open(t, Module(Options{}), faultModule)
+		execSQL(t, db, "UPDATE notify_reads SET offered = 100 WHERE session_id = 0")
+		execSQL(t, db, "INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)",
+			5, 40, 30, queriedAt)
+		sess := &fakeSession{}
+		sess.setSessions(
+			session.Session{ID: 5, Name: "existing"},
+			session.Session{ID: 8, Name: "missing"},
+		)
+		m := &module{db: db, session: sess}
+
+		dbtest.FailEachWrite(t, db, fault, func() error {
+			return m.migrateReads(t.Context())
+		})
+		requireMigrateReadRows(t, db, wantRows, wantTimes)
+	})
+
+	t.Run("marker delete row count mismatch", func(t *testing.T) {
+		t.Parallel()
+		db := dbtest.Open(t, Module(Options{}))
+		execSQL(t, db, "UPDATE notify_reads SET offered = 100 WHERE session_id = 0")
+		execSQL(t, db, "INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)",
+			5, 40, 30, queriedAt)
+		execSQL(t, db, `CREATE TRIGGER ignore_read_marker_delete BEFORE DELETE ON notify_reads
+			WHEN OLD.session_id = 0 BEGIN SELECT RAISE(IGNORE); END`)
+		sess := &fakeSession{}
+		sess.setSessions(
+			session.Session{ID: 5, Name: "existing"},
+			session.Session{ID: 8, Name: "missing"},
+		)
+		m := &module{db: db, session: sess}
+		before := dbtest.Dump(t, db)
+
+		err := m.migrateReads(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "deleted 0 rows, want 1") {
+			t.Fatalf("migrateReads error = %v, want deleted 0 rows", err)
+		}
+		if after := dbtest.Dump(t, db); after != before {
+			t.Errorf("database changed after marker delete mismatch\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+
+		execSQL(t, db, "DROP TRIGGER ignore_read_marker_delete")
+		if err := m.migrateReads(t.Context()); err != nil {
+			t.Fatalf("migrateReads retry: %v", err)
+		}
+		requireMigrateReadRows(t, db, wantRows, wantTimes)
+	})
+}
+
 // TestModuleMigrateTrainWritesLatestPosition checks Migrate writes the latest train source bound when no train position exists.
 func TestModuleMigrateTrainWritesLatestPosition(t *testing.T) {
 	t.Parallel()
@@ -480,7 +799,7 @@ func TestModuleMigrateTrainWritesLatestPosition(t *testing.T) {
 	fm := &fakeTrainManager{}
 	fm.setBounds(1, 12)
 	ext := &migrateExternal{}
-	m := &module{db: db, external: ext, train: fm}
+	m := &module{db: db, external: ext, session: &fakeSession{}, train: fm}
 
 	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -529,7 +848,7 @@ func TestModuleMigrateTrainKeepsExistingPosition(t *testing.T) {
 	execSQL(t, db, "INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", streamTrain, 4)
 	fm := &fakeTrainManager{}
 	fm.setBounds(1, 12)
-	m := &module{db: db, external: &migrateExternal{}, train: fm}
+	m := &module{db: db, external: &migrateExternal{}, session: &fakeSession{}, train: fm}
 
 	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -549,7 +868,7 @@ func TestModuleMigrateTrainEmptyTableWritesZero(t *testing.T) {
 	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
 	fm := &fakeTrainManager{}
 	fm.setBounds(1, 0)
-	m := &module{db: db, external: &migrateExternal{}, train: fm}
+	m := &module{db: db, external: &migrateExternal{}, session: &fakeSession{}, train: fm}
 
 	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -564,8 +883,9 @@ func TestModuleMigrateTrainDisabledSkips(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t, Module(Options{}))
 	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
+	execSQL(t, db, "DELETE FROM notify_reads WHERE session_id = 0")
 	execSQL(t, db, "INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", streamLedger, 42)
-	m := &module{db: db, external: &migrateExternal{}}
+	m := &module{db: db, external: &migrateExternal{}, session: &fakeSession{}}
 	before := dbtest.Dump(t, db)
 
 	if err := Module(Options{}).Migrate(t.Context(), nil, m); err != nil {
@@ -599,7 +919,7 @@ func TestModuleMigrateTrainBoundsErrorRollsBack(t *testing.T) {
 	failure := errors.New("train bounds failed")
 	fm := &fakeTrainManager{}
 	fm.setBoundsErr(failure)
-	m := &module{db: db, external: &migrateExternal{}, train: fm}
+	m := &module{db: db, external: &migrateExternal{}, session: &fakeSession{}, train: fm}
 	before := dbtest.Dump(t, db)
 
 	err := Module(Options{}).Migrate(t.Context(), nil, m)
@@ -626,7 +946,7 @@ func TestModuleMigrateTrainWriteErrorRollsBack(t *testing.T) {
 	execSQL(t, db, "DELETE FROM notify_issue_marks WHERE project_id = 0 AND issue = 0")
 	fm := &fakeTrainManager{}
 	fm.setBounds(1, 12)
-	m := &module{db: db, external: &migrateExternal{}, train: fm}
+	m := &module{db: db, external: &migrateExternal{}, session: &fakeSession{}, train: fm}
 	before := dbtest.Dump(t, db)
 
 	fault.Arm(1)

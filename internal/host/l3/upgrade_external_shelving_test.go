@@ -101,6 +101,40 @@ func u22ReadIssueMarks(t *testing.T, db *gorm.DB) []u22IssueMark {
 	return rows
 }
 
+type u22NotifyRead struct {
+	SessionID int64      `gorm:"column:session_id"`
+	Acked     int64      `gorm:"column:acked"`
+	Offered   int64      `gorm:"column:offered"`
+	QueriedAt *time.Time `gorm:"column:queried_at"`
+}
+
+func u22ReadNotifyReads(t *testing.T, db *gorm.DB) []u22NotifyRead {
+	t.Helper()
+	var rows []u22NotifyRead
+	if err := db.Raw(`SELECT session_id, acked, offered, queried_at FROM notify_reads ORDER BY session_id`).Scan(&rows).Error; err != nil {
+		t.Fatalf("read notify_reads: %v", err)
+	}
+	return rows
+}
+
+func u22NotifyReadsEqual(rows, want []u22NotifyRead) bool {
+	if len(rows) != len(want) {
+		return false
+	}
+	for i := range rows {
+		if rows[i].SessionID != want[i].SessionID || rows[i].Acked != want[i].Acked || rows[i].Offered != want[i].Offered {
+			return false
+		}
+		if (rows[i].QueriedAt == nil) != (want[i].QueriedAt == nil) {
+			return false
+		}
+		if rows[i].QueriedAt != nil && !rows[i].QueriedAt.Equal(*want[i].QueriedAt) {
+			return false
+		}
+	}
+	return true
+}
+
 func u22ReadNotifyPosition(t *testing.T, db *gorm.DB, stream string) int64 {
 	t.Helper()
 	var seq int64
@@ -424,6 +458,7 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	sessionKey := "u22-upgrade-session-key"
 	session := testkit.Connect(t, baseURL, sessionKey)
 	registerSession(t, session, projectA, repoA.Path(), "architect-1")
+	registerSession(t, testkit.Connect(t, baseURL, "u22-upgrade-engineer-session-key"), "", "", "engineer-1")
 	var ownerCreated upgradeCreated
 	session.Do(t, "ledger.create", map[string]any{
 		"project": projectA,
@@ -648,6 +683,13 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 	if got := queryInt(t, f.dataDir, `SELECT count(*) FROM notify_reads WHERE session_id = 0 AND acked = 0 AND offered = ? AND queried_at IS NULL`, u22LegacyNoticeMax); got != 1 {
 		t.Errorf("notify_reads marker after offline migrate count = %d, want 1 with acked 0, offered %d, null queried_at", got, u22LegacyNoticeMax)
 	}
+	var architectSessionID, engineerSessionID int64
+	if err := postRead.Raw(`SELECT id FROM sessions WHERE name = ?`, "architect-1").Scan(&architectSessionID).Error; err != nil || architectSessionID == 0 {
+		t.Fatalf("read architect session id = %d (err %v), want registered session", architectSessionID, err)
+	}
+	if err := postRead.Raw(`SELECT id FROM sessions WHERE name = ?`, "engineer-1").Scan(&engineerSessionID).Error; err != nil || engineerSessionID == 0 {
+		t.Fatalf("read engineer session id = %d (err %v), want registered session", engineerSessionID, err)
+	}
 	if got := queryInt(t, f.dataDir, `SELECT count(*) FROM notify_shelved`); got != 0 {
 		t.Errorf("notify_shelved rows after offline migrate = %d, want 0", got)
 	}
@@ -660,6 +702,11 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 		t.Errorf("notify external position after offline migrate = %d, want 2", got)
 	}
 	closePostRead()
+	preQueriedAt := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	writeDB, closeWrite = u22OpenWritable(t, f.dataDir)
+	u22Exec(t, writeDB, `INSERT INTO notify_reads (session_id, acked, offered, queried_at) VALUES (?, ?, ?, ?)`,
+		engineerSessionID, 40, 30, preQueriedAt)
+	closeWrite()
 
 	// First serve runs notify.Migrate, ensures CI baselines and reads external
 	// state. Hold the initial CI list requests before they respond so the
@@ -691,6 +738,13 @@ func TestUpgradeExternalHistoryOfflineMigrate(t *testing.T) {
 			{ProjectID: projectAID, Issue: 2, Seq: 2},
 		}
 		return slices.Equal(rows, want)
+	})
+	u22Wait(t, "notify reads marker migrated and session rows backfilled", func() bool {
+		want := []u22NotifyRead{
+			{SessionID: architectSessionID, Acked: 0, Offered: u22LegacyNoticeMax, QueriedAt: nil},
+			{SessionID: engineerSessionID, Acked: 40, Offered: u22LegacyNoticeMax, QueriedAt: &preQueriedAt},
+		}
+		return u22NotifyReadsEqual(u22ReadNotifyReads(t, readDB), want)
 	})
 	u22Wait(t, "project A and B initial CI baselines and comments baseline", func() bool {
 		a, aOK := u22ReadGithubPosition(t, readDB, projectAID)

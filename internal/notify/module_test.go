@@ -1204,6 +1204,18 @@ type fakeDatabase struct {
 
 func (f *fakeDatabase) DB() *gorm.DB { return f.handle }
 
+// TestModuleMigrateRejectsWrongInstance checks Migrate keeps validating the
+// module instance before running any migration step.
+func TestModuleMigrateRejectsWrongInstance(t *testing.T) {
+	t.Parallel()
+	for _, instance := range []any{struct{}{}, (*module)(nil)} {
+		err := Module(Options{}).Migrate(t.Context(), nil, instance)
+		if err == nil || !strings.Contains(err.Error(), "want a notify module") {
+			t.Errorf("Migrate instance %T error = %v, want wrong instance type", instance, err)
+		}
+	}
+}
+
 // TestModuleLifecycle checks that the notify module starts and stops through
 // the real speed registry and SQLite module, resolves both capabilities, and
 // reports a running background worker as busy until it has returned.
