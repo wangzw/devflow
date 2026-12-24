@@ -438,6 +438,7 @@ func queryPlanMetrics() []map[string]any {
 	return []map[string]any{
 		{"name": "plan-declared-items", "value": 1},
 		{"name": "plan-code-lines", "value": 0},
+		{"name": "plan-review-lines", "value": 0},
 		{"name": "plan-files", "value": 0},
 	}
 }

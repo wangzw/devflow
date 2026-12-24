@@ -247,6 +247,7 @@ func TestStatsReportData(t *testing.T) {
 		"metrics": []map[string]any{
 			{"name": "plan-declared-items", "value": 2},
 			{"name": "plan-code-lines", "value": 300},
+			{"name": "plan-review-lines", "value": 0},
 			{"name": "plan-files", "value": 3},
 		},
 	})
@@ -269,6 +270,7 @@ func TestStatsReportData(t *testing.T) {
 		"metrics": []map[string]any{
 			{"name": "plan-declared-items", "value": 6},
 			{"name": "plan-code-lines", "value": 900},
+			{"name": "plan-review-lines", "value": 0},
 			{"name": "plan-files", "value": 14},
 		},
 	})
@@ -301,6 +303,7 @@ func TestStatsReportData(t *testing.T) {
 		"metrics": []map[string]any{
 			{"name": "plan-declared-items", "value": 7},
 			{"name": "plan-code-lines", "value": 1000},
+			{"name": "plan-review-lines", "value": 0},
 			{"name": "plan-files", "value": 15},
 		},
 	})
@@ -362,6 +365,7 @@ func TestStatsReportData(t *testing.T) {
 		"metrics": []map[string]any{
 			{"name": "plan-declared-items", "value": 999},
 			{"name": "plan-code-lines", "value": 50000},
+			{"name": "plan-review-lines", "value": 0},
 			{"name": "plan-files", "value": 700},
 		},
 	})
