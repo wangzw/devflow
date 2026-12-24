@@ -42,6 +42,9 @@ type service struct {
 	mu     sync.Mutex
 	online map[string]time.Time
 
+	displacedMu sync.Mutex
+	displaced   map[string]*displacedEntry
+
 	// claimCommitMu must stay held from before the transaction until the post-commit
 	// forgetCall returns so a delayed forget cannot clear a newer registration's call time.
 	claimCommitMu sync.Mutex
@@ -54,10 +57,11 @@ func newService(db *gorm.DB, ext external.Service, c clock.Clock) *service {
 		c = clock.Real()
 	}
 	return &service{
-		ext:    ext,
-		clock:  c,
-		db:     db,
-		online: make(map[string]time.Time),
+		ext:       ext,
+		clock:     c,
+		db:        db,
+		online:    make(map[string]time.Time),
+		displaced: make(map[string]*displacedEntry),
 	}
 }
 
