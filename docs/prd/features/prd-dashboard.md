@@ -124,11 +124,11 @@ Now 视图的 Tasks 面板常驻、不折叠；按任务列出没有结束的任
 
 ### REQ-dashboard-012
 
-Agent anomalies 的完整面板位于 Audit 视图（Now 视图保留非展开简表，始终显示，列出前 6 个当前异常分组摘要，其余链接到 Audit 的 Agent anomalies，并可跳到 Audit 的 Agent anomalies；没有当前异常时写“No active anomalies.”，有 7 天汇总时附上 `Last 7 days: <raised> raised · <cleared> cleared · <dismissed> dismissed · <recurring> recurring`，不展开完整收敛和卡片明细，见 REQ-dashboard-057），默认不折叠，不显示条数折叠标题。先显示说明“These anomalies are handled by agent sessions, not by you. Unassigned anomalies wait for a session to pick them up.”，再按项目、种类和接收者把当前异常分组（接收者顺序不同归入同组，未分配异常单独成组）；没有接收者的组和超过一天的组排在前面，异常分组首屏 12 个、每页 24 个，组内异常首屏 10 个、每页 20 个（REQ-dashboard-060）；组摘要写明项目、种类、活跃数、负责接收者和最早出现的年龄分级，组默认收起、可点击或键盘展开，刷新和出错回滚后保持状态。当前异常之后显示收敛汇总（可在 `Last 7 days` 和 `Last 30 days` 之间切换，包含 `Raised`、`Cleared`、`Dismissed`、`Recurring` 和按种类表），然后显示 `Top dismiss reasons`（首屏 3 条、每页 20 条），最后显示 `Rule improvement signals`（首屏 4 条、每页 20 条；没有重复说明原因时写“No repeated dismissal signal.”）。组内同一项目、种类、接收者、条目和说明文字相同的活动异常合并为一张卡片并保留全部异常 ID，不同文字或条目不合并；卡片写明说明文字、条目链接、条目数、发现时间（`Discovered`）、重现次数（`Recurrence`）、相关说明原因及次数（`Related dismiss reason`），并在展开明细中保留 `Handled by`、`Last recorded`、`Age grade`（`fresh`、`aging`、`stalled`、`unknown`）、`Next step`、`Close when` 和 `Improvement tracker`；每张卡片按接收者显示“Active, handled by session”或“Active, no session assigned yet”，没有接收者时写“None”和 `Unassigned`，下一步写“Assign an owner or assignee session to handle it.”。没有接收者的异常、有接收者但发现已满 24 小时的异常和搁置变化进入关注项（REQ-dashboard-047）；服务读不到 GitHub 时这条异常也列入并保持可见；`shelved_changes[]` 存在时显示无项目搁置变化的来源、序号、失败次数、最近错误和首次/最近失败时间（REQ-dashboard-055），字段缺失时省略该部分且不报错。主页面只显示当前异常和由 `anomaly_summary` 汇总出的收敛信息，已说明或已清除的异常明细在回放页面。没有异常也没有历史时显示说明和“No anomalies.”。
+Agent anomalies 的完整面板位于 Audit 视图（Now 视图保留非展开简表，始终显示，列出前 6 个当前异常分组摘要，其余链接到 Audit 的 Agent anomalies，并可跳到 Audit 的 Agent anomalies；没有当前异常时写“No active anomalies.”，有 7 天汇总时附上 `Last 7 days: <raised> raised · <cleared> cleared · <dismissed> dismissed · <recurring> recurring`，不展开完整收敛和卡片明细，见 REQ-dashboard-057），默认不折叠，不显示条数折叠标题，正文不设说明段。当前异常按项目、种类和接收者分组（接收者顺序不同归入同组，未分配异常单独成组）；没有接收者的组和超过一天的组排在前面，异常分组首屏 12 个、每页 24 个，组内异常首屏 10 个、每页 20 个（REQ-dashboard-060）；组摘要写明项目、种类、活跃数、负责接收者和最早出现的年龄分级，组默认收起、可点击或键盘展开，刷新和出错回滚后保持状态。当前异常之后显示收敛汇总（可在 `Last 7 days` 和 `Last 30 days` 之间切换，包含 `Raised`、`Cleared`、`Dismissed`、`Recurring` 和按种类表），然后显示 `Top dismiss reasons`（首屏 3 条、每页 20 条），最后显示 `Rule improvement signals`（首屏 4 条、每页 20 条；没有重复说明原因时写“No repeated dismissal signal.”）。组内同一项目、种类、接收者、条目和说明文字相同的活动异常合并为一张卡片并保留全部异常 ID，不同文字或条目不合并；卡片写明说明全文、条目链接、发现时间、首次出现或重现次数、相关说明的次数，合并了两条以上异常时写明合并的条数；展开明细保留 `Handled by`、`Last recorded`、`Age grade`（`fresh`、`aging`、`stalled`、`unknown`）、`Next step`、`Close when`、`Related dismiss reason`（相关说明的原因原文）和 `Improvement tracker`；没有接收者时组摘要带 `unassigned` 标签，卡片另起一行提示“Assign an owner or assignee session to handle it.”，明细的 `Handled by` 和 `Last recorded` 写“None”，下一步写同一句提示。没有接收者的异常、有接收者但发现已满 24 小时的异常和搁置变化进入关注项（REQ-dashboard-047）；服务读不到 GitHub 时这条异常也列入并保持可见；`shelved_changes[]` 存在时每条无项目的搁置变化占一行，点开后列出全部字段，含首次失败时间（REQ-dashboard-055），字段缺失时省略该部分且不报错。主页面只显示当前异常和由 `anomaly_summary` 汇总出的收敛信息，已说明或已清除的异常明细在回放页面。当前异常、收敛汇总、`Top dismiss reasons` 和 `Rule improvement signals` 四个小节始终列出，没有内容时各自显示空状态：当前异常写“No active anomalies.”，收敛汇总写“No anomaly history.”（没有汇总时）或“No anomalies in this window.”（窗口内没有异常时），`Top dismiss reasons` 写“None”，`Rule improvement signals` 写“No repeated dismissal signal.”。
 
-- **验收**：完整面板在 Audit 视图，说明文字先出现，不显示条数折叠标题；当前异常按项目、种类和接收者分组，接收者顺序不同归入同组，未分配异常单独成组，没有接收者的组和超过一天的组排在前面，组可点击或键盘展开，刷新和出错回滚后状态保持；异常分组首屏 12 个、每次再显示 24 个，组内异常首屏 10 个、每次再显示 20 个，刷新后展开页码保持；当前异常之后是收敛汇总，有合法 `anomaly_summary` 时显示 7 天和 30 天两个窗口并可切换，包含 `Raised`、`Cleared`、`Dismissed`、`Recurring` 和按种类表，随后是 `Top dismiss reasons`（首屏 3 条、每页 20 条）和 `Rule improvement signals`（首屏 4 条、每页 20 条），没有重复说明原因时写“No repeated dismissal signal.”；缺少或畸形 `anomaly_summary` 时降级显示可用内容且不报错；相同项目、种类、接收者、条目和说明文字的活动异常合并为一张卡片并保留全部异常 ID，不同文字或条目不合并；卡片写明说明文字、条目链接、条目数、发现时间、重现次数、相关说明原因及次数，展开明细保留 `Handled by`、`Last recorded`、`Age grade`、`Next step`、`Close when`、`Improvement tracker`，接收者和未分配文案正确；服务读不到 GitHub 的异常仍可见；全部项目视图和项目过滤都只显示当前异常；`shelved_changes[]` 存在时显示搁置变化明细，缺失时省略该部分且不影响其他内容；没有异常也没有历史时显示“No anomalies.”。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **验收**：完整面板在 Audit 视图，正文没有说明段，不显示条数折叠标题；当前异常按项目、种类和接收者分组，接收者顺序不同归入同组，未分配异常单独成组，没有接收者的组和超过一天的组排在前面，组可点击或键盘展开，刷新和出错回滚后状态保持；异常分组首屏 12 个、每次再显示 24 个，组内异常首屏 10 个、每次再显示 20 个，刷新后展开页码保持；当前异常之后是收敛汇总，有合法 `anomaly_summary` 时显示 7 天和 30 天两个窗口并可切换，包含 `Raised`、`Cleared`、`Dismissed`、`Recurring` 和按种类表，随后是 `Top dismiss reasons`（首屏 3 条、每页 20 条）和 `Rule improvement signals`（首屏 4 条、每页 20 条），没有重复说明原因时写“No repeated dismissal signal.”；缺少或畸形 `anomaly_summary` 时降级显示可用内容且不报错；相同项目、种类、接收者、条目和说明文字的活动异常合并为一张卡片并保留全部异常 ID，不同文字或条目不合并；卡片写明说明全文、条目链接、发现时间、重现次数、相关说明的次数和合并的条数，展开明细保留 `Handled by`、`Last recorded`、`Age grade`、`Next step`、`Close when`、`Related dismiss reason`、`Improvement tracker`，接收者和未分配文案正确；服务读不到 GitHub 的异常仍可见；全部项目视图和项目过滤都只显示当前异常；`shelved_changes[]` 存在时每条搁置变化占一行、点开后显示全部字段，缺失时省略该部分且不影响其他内容；没有异常也没有历史时四个小节都在，各自显示空状态。
+- **状态**：已实现（Audit 视图；`shelved_changes[]` 按可选字段显示，API 字段由 #729 提供）
+- **端到端测试**：`internal/testkit/l2/dashboard/redesign_audit_test.go` `TestPageRedesignAudit`（真实服务分组、保留字段、收敛、筛选、批次、语言、只读请求、缺失 `shelved_changes`、失败 stale 与恢复）、`internal/dashboard/redesign_audit_test.go` `TestRedesignAuditAnomalies`、`TestRedesignAuditConvergence`、`TestRedesignAuditState`（含搁置变化存在和缺失输入）
 
 ### REQ-dashboard-013
 
@@ -148,11 +148,11 @@ Work 视图 Board 的 Done 列列出 7 天以内结束的任务和单元，默�
 
 ### REQ-dashboard-015
 
-Decisions 位于 Audit 视图，默认不折叠、不显示条数折叠标题；顶部有 `All`、`User`、`Agent`、`Dismissals` 四个分类筛选，选中状态用 `aria-pressed` 表示，筛选只切换显示，不重新请求。分类顺序固定为用户决策置顶、Agent 决策其次、异常说明决策放在独立的折叠中，不混入主决策列表；单独选择 `Dismissals` 时展开这个折叠，显示该分类和批次。相同时间和相同原因的异常说明决策折叠成批次，批次摘要写明决策数、涉及异常数、原因和时间，单条异常说明决策直接显示为决策行。每个分组、异常说明批次和一批里的决策按首屏 15、每页 30 分页展开并在刷新后保持展开页码（REQ-dashboard-060）。每条决策行收起时显示项目、问题、选择、登记的会话（`recorded by`）、登记时间、分类标签（`User decision`、`Agent decision` 或 `Anomaly dismissal`），更正过的显示“Corrected”和最近一次更正的时间；展开后显示 `Options`、`Reason`、`How to undo`、`Item`、`Source` 和 `Decided by`；用户决策为空的选项、理由和撤销办法仍隐藏，Agent 自己作的带理由和撤销办法。分类内保持接口原有顺序，筛选后空分组显示 `None`；没有决策时显示 `None`。单项目上下文去重只影响页面生成的项目徽章和 issue 前缀，不改变决策的分类、聚合或内容（REQ-dashboard-019、REQ-dashboard-003）。
+Decisions 位于 Audit 视图，默认不折叠、不显示条数折叠标题；顶部有 `All`、`User`、`Agent`、`Dismissals` 四个分类筛选，选中状态用 `aria-pressed` 表示，筛选只切换显示，不重新请求。分类顺序固定为用户决策置顶、Agent 决策其次、异常说明决策放在独立的折叠中，不混入主决策列表；单独选择 `Dismissals` 时展开这个折叠，显示该分类和批次。相同时间和相同原因的异常说明决策折叠成批次，只有一条的也成一批，批次摘要写明决策数、涉及异常数、原因和时间，折叠标题写的批数等于列表里的批次数。每个分组、异常说明批次和一批里的决策按首屏 15、每页 30 分页展开并在刷新后保持展开页码（REQ-dashboard-060）。每条决策行收起时显示项目、问题、选择、登记的会话（`recorded by`）、登记时间、分类标签（`User decision`、`Agent decision` 或 `Anomaly dismissal`），更正过的显示“Corrected”和最近一次更正的时间；展开后显示 `Choice`、`Source`、`Decided by` 和 `Recorded`，`Options`、`Reason`、`How to undo` 和 `Item` 只在有值时显示；`Source` 的 `user` 和 `session` 按当前语言显示，其他取值照原文。分类内保持接口原有顺序，筛选后空分组显示 `None`；没有决策时显示 `None`。单项目上下文去重只影响页面生成的项目徽章和 issue 前缀，不改变决策的分类、聚合或内容（REQ-dashboard-019、REQ-dashboard-003）。
 
-- **验收**：Audit 视图显示 Decisions，默认不折叠，没有条数折叠标题；出现 `All`、`User`、`Agent`、`Dismissals` 四个筛选按钮，点击 `User` 只显示用户决策，点击 `Agent` 只显示 Agent 决策，点击 `Dismissals` 展开独立折叠并显示该分类和批次，按钮的 `aria-pressed` 正确变化且不发送新请求；用户决策排在 Agent 决策之前，异常说明决策在单独的默认收起折叠中；同一时间同一原因的两条以上异常说明决策合成一个可展开批次，摘要写明决策数、异常数、原因和时间，不同时间或原因不合并，单条不包批次；每个分组、异常说明批次和一批里的决策首屏显示 15 条，每次再显示 30 条，刷新后展开页码保持；决策行显示问题、选择、登记会话、登记时间、分类标签、更正标记和最近更正时间，展开后显示 `Options`、`Reason`、`How to undo`、`Item`、`Source`、`Decided by`，用户决策为空的选项、理由和撤销办法隐藏；单项目上下文同项目决策省略项目徽章并写 `#N`，跨项目目标保留 `repo#N` 和完整 issue；没有决策时显示 `None`。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **验收**：Audit 视图显示 Decisions，默认不折叠，没有条数折叠标题；出现 `All`、`User`、`Agent`、`Dismissals` 四个筛选按钮，点击 `User` 只显示用户决策，点击 `Agent` 只显示 Agent 决策，点击 `Dismissals` 展开独立折叠并显示该分类和批次，按钮的 `aria-pressed` 正确变化且不发送新请求；用户决策排在 Agent 决策之前，异常说明决策在单独的默认收起折叠中；同一时间同一原因的异常说明决策合成一个可展开批次，只有一条的也成一批，摘要写明决策数、异常数、原因和时间，不同时间或原因不合并，折叠标题写的批数与打开后列表里的批次数相同；每个分组、异常说明批次和一批里的决策首屏显示 15 条，每次再显示 30 条，刷新后展开页码保持；决策行显示问题、选择、登记会话、登记时间、分类标签、更正标记和最近更正时间，展开后显示 `Choice`、`Source`、`Decided by`、`Recorded`，`Options`、`Reason`、`How to undo`、`Item` 为空时不显示；单项目上下文同项目决策省略项目徽章并写 `#N`，跨项目目标保留 `repo#N` 和完整 issue；没有决策时显示 `None`。
+- **状态**：已实现（Audit 视图）
+- **端到端测试**：`internal/testkit/l2/dashboard/redesign_audit_test.go` `TestPageRedesignAudit`（真实服务筛选、分页、批次、语言和请求检查）、`internal/dashboard/redesign_audit_test.go` `TestRedesignAuditDecisions`、`TestRedesignAuditState`（筛选、批次、分页、键盘和状态保持）
 
 ### REQ-dashboard-016
 
@@ -183,8 +183,8 @@ Stats 视图必须给出本机时区最近 30 个日历日自报内容的质量�
 Audit 视图的 Decisions 必须标明决定是用户作的还是 Agent 作的，用户的决定写明由哪个会话记录；分类标签仍可见，`Source` 和 `Decided by` 放在展开明细中。
 
 - **验收**：architect-a 登记用户的一个决定，Audit 的 Decisions 行显示分类标签和登记的会话，展开后显示 `Source` 和 `Decided by` 为 architect-a 和用户，能看出内容有没有记错；Agent 决策同样标明决定方和登记会话。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **状态**：已实现（Audit 视图）
+- **端到端测试**：`internal/testkit/l2/dashboard/redesign_audit_test.go` `TestPageRedesignAudit`（真实用户、Agent 和异常说明决策的 `Source`/`Decided by`）、`internal/dashboard/redesign_audit_test.go` `TestRedesignAuditDecisions`、`TestRedesignAuditState`
 
 ### REQ-dashboard-020
 
@@ -449,11 +449,11 @@ Now 的 Sessions 面板每张会话卡片在字段存在时必须显示 `last_qu
 
 ### REQ-dashboard-055
 
-Audit 视图的 Agent anomalies 面板在字段存在时必须显示通知处理器[搁置](../../glossary.md)的、认不出所属项目的变化（`shelved_changes[]`），写明来源、序号、失败次数、最近一次的错误、首次和最近一次失败的时间；它们不属于任何项目，全部项目视图和单项目视图都显示；错误文字作为文本插入，不查消息目录翻译。该字段由 #729 提供，在 API 尚未提供时按可选字段处理：存在时按上述字段和文案显示，缺失时省略这一部分且不报错、不阻塞其他异常和收敛内容。
+Audit 视图的 Agent anomalies 面板在字段存在时必须显示通知处理器[搁置](../../glossary.md)的、认不出所属项目的变化（`shelved_changes[]`）：每条变化占一行，写明来源、序号、失败次数、最近一次的错误和最近一次失败的时间，最多列 10 条，其余只写条数；用指针或键盘点开一行后，展开的明细列出来源、序号、失败次数、最近一次的错误、首次失败时间和最近一次失败时间；它们不属于任何项目，全部项目视图和单项目视图都显示；错误文字作为文本插入，不查消息目录翻译。该字段由 #729 提供，在 API 尚未提供时按可选字段处理：存在时按上述字段和文案显示，缺失时省略这一部分且不报错、不阻塞其他异常和收敛内容。
 
-- **验收**：字段存在时，一条认不出所属项目的变化连续处理失败而被搁置后，Audit 的 Agent anomalies 面板显示它的来源、序号、失败次数、最近一次的错误和两个按浏览器本地时间显示的失败时间（悬停或明细为完整本地时刻），只选一个项目时也能看到；错误文字里的 HTML 标签按原文显示；重试成功之后刷新页面，它不再显示；没有这样的变化时不显示这一部分；字段缺失时整个搁置变化部分省略，其他异常、收敛汇总和页面刷新不受影响。
-- **状态**：未实现
-- **端到端测试**：未实现
+- **验收**：字段存在时，一条认不出所属项目的变化连续处理失败而被搁置后，Audit 的 Agent anomalies 面板用一行显示它的来源、序号、失败次数、最近一次的错误和最近一次失败的完整本地时刻，点开这一行后明细显示首次和最近一次失败时间（按浏览器本地时间，悬停为完整本地时刻），只选一个项目时也能看到；超过 10 条时只列前 10 条并写明其余条数；错误文字里的 HTML 标签按原文显示；重试成功之后刷新页面，它不再显示；没有这样的变化时不显示这一部分；字段缺失时整个搁置变化部分省略，其他异常、收敛汇总和页面刷新不受影响。
+- **状态**：已实现（Audit 视图按可选字段显示；`shelved_changes[]` API 字段由 #729 提供）
+- **端到端测试**：`internal/testkit/l2/dashboard/redesign_audit_test.go` `TestPageRedesignAudit`（真实服务缺失 `shelved_changes` 时无报错）、`internal/dashboard/redesign_audit_test.go` `TestRedesignAuditAnomalies`、`TestRedesignAuditState`（搁置变化存在和缺失输入）
 
 ### REQ-dashboard-056
 
