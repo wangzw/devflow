@@ -72,6 +72,7 @@ type judgeInput struct {
 	Events            map[ledger.ItemID][]ledger.EventRecord // includes items in Others
 	Deps              map[ledger.ItemID][]ledger.Dependency
 	Branches          []ledger.RegisteredBranch
+	AgentLinks        []ledger.AgentLink // active links of kind agent in the project
 	Pendings          map[ledger.ItemID][]ledger.Span
 	Blocking          map[ledger.ItemID]*ledger.Blocking              // ledger.Blocked results; dependency time limits start from Since
 	Blocked           map[ledger.ItemID]map[ledger.Step][]ledger.Span // ledger.BlockedSpans results; used only to subtract untimed periods

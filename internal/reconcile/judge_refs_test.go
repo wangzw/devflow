@@ -1917,3 +1917,192 @@ func TestJudgeRefsLeftBehindFailedSegmentWorktrees(t *testing.T) {
 	f.in.Facts.Branches = append(f.in.Facts.Branches, judgeRefsRemoteBranch("merge/unit-105-2", now))
 	check("reboard")
 }
+
+func judgeRefsAgentLink(f *judgeFixture, item ledger.ItemID, ref string) {
+	f.in.AgentLinks = append(f.in.AgentLinks, ledger.AgentLink{
+		ID:      ledger.LinkID(len(f.in.AgentLinks) + 1),
+		Project: f.in.Project.ID,
+		Item:    item,
+		Kind:    ledger.LinkAgent,
+		Ref:     ref,
+	})
+}
+
+func judgeRefsLocalBranch(name string, at time.Time) external.Branch {
+	return external.Branch{Name: name, AppearedAt: at, Places: []external.Place{{Clone: "/c1"}}}
+}
+
+// TestJudgeRefsAgentBranchOpenUnit checks a subagent branch linked to a work item of an unfinished unit raises no anomaly whether or not a worktree exists.
+func TestJudgeRefsAgentBranchOpenUnit(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+	cases := []struct {
+		name      string
+		worktrees []external.Worktree
+	}{
+		{name: "no worktree"},
+		{name: "worktree checks out the branch", worktrees: []external.Worktree{
+			{Path: "/w/agent", Clone: "/c1", Branch: "worktree-agent-a7f20e", AppearedAt: now},
+		}},
+		{name: "worktree checks out the work branch", worktrees: []external.Worktree{
+			{Path: "/w/agent", Clone: "/c1", Branch: "feature/wi", AppearedAt: now},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(now)
+			unit := f.item(ledger.KindUnit, 0, 45, "unit")
+			wi := f.item(ledger.KindWorkItem, unit, 0, "work item")
+			f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+			f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi"})
+			judgeRefsAgentLink(f, wi, "a7f20e")
+			f.in.Facts.Branches = []external.Branch{
+				judgeRefsLocalBranch("feature/wi", now),
+				judgeRefsLocalBranch("worktree-agent-a7f20e", now),
+			}
+			f.in.Facts.Worktrees = tc.worktrees
+
+			j := judgeRefs(f.in, newJudgeIndex(f.in))
+			if len(j.Found) != 0 {
+				t.Fatalf("Found = %s, want none", judgeRefsFoundKeys(j))
+			}
+		})
+	}
+}
+
+// TestJudgeRefsAgentBranchLinkedToUnit checks a subagent branch linked directly to an unfinished unit raises no anomaly.
+func TestJudgeRefsAgentBranchLinkedToUnit(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+	f := newJudgeFixture(now)
+	unit := f.item(ledger.KindUnit, 0, 45, "unit")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/u"})
+	judgeRefsAgentLink(f, unit, "a7f20e")
+	f.in.Facts.Branches = []external.Branch{
+		judgeRefsLocalBranch("feature/u", now),
+		judgeRefsLocalBranch("worktree-agent-a7f20e", now),
+	}
+
+	j := judgeRefs(f.in, newJudgeIndex(f.in))
+	if len(j.Found) != 0 {
+		t.Fatalf("Found = %s, want none", judgeRefsFoundKeys(j))
+	}
+}
+
+// TestJudgeRefsAgentBranchLeftBehind checks a subagent branch still present after its unit ended is reported as left behind to the assignee and disappears with the branch.
+func TestJudgeRefsAgentBranchLeftBehind(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+	f := newJudgeFixture(now)
+	unit := f.item(ledger.KindUnit, 0, 45, "unit")
+	wi := f.item(ledger.KindWorkItem, unit, 0, "work item")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi"})
+	ended := f.record(unit, ledger.EventRecord{Event: ledger.EventLanded})
+	judgeRefsAgentLink(f, wi, "a7f20e")
+	appeared := now.Add(-3 * time.Hour)
+	f.in.Facts.Branches = []external.Branch{judgeRefsLocalBranch("worktree-agent-a7f20e", appeared)}
+
+	key := fmt.Sprintf("item/%d/branch/worktree-agent-a7f20e", unit)
+	j := judgeRefs(f.in, newJudgeIndex(f.in))
+	if len(j.Found) != 1 {
+		t.Fatalf("Found = %s, want only %s", judgeRefsFoundKeys(j), key)
+	}
+	c := judgeRefsWant(t, j, KindRefLeftBehind, key)
+	judgeRefsSameRoles(t, c.Tell, []rules.Role{rules.RoleAssignee})
+	if want := fmt.Sprintf("event:%d;appeared:%s", ended, judgeExpectedBasisTime(appeared)); c.Basis != want {
+		t.Errorf("Basis = %q, want %q", c.Basis, want)
+	}
+
+	f.in.Facts.Branches = nil
+	j = judgeRefs(f.in, newJudgeIndex(f.in))
+	if len(j.Found) != 0 {
+		t.Fatalf("Found after the branch is deleted = %s, want none", judgeRefsFoundKeys(j))
+	}
+}
+
+// TestJudgeRefsAgentBranchOtherOpenUnit checks a subagent branch tied to two units, by link on one and by registration on the other, is left alone until both have ended.
+func TestJudgeRefsAgentBranchOtherOpenUnit(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+	cases := []struct {
+		name       string
+		registered int // 0 for unit a, 1 for unit b
+	}{
+		{name: "link on the ended unit, registration on the open one", registered: 1},
+		{name: "registration on the ended unit, link on the open one", registered: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(now)
+			a := f.item(ledger.KindUnit, 0, 45, "unit a")
+			b := f.item(ledger.KindUnit, 0, 46, "unit b")
+			f.record(a, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+			f.record(b, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+			units := []ledger.ItemID{a, b}
+			f.record(units[tc.registered], ledger.EventRecord{Event: ledger.EventStarted, Branch: "worktree-agent-a7f20e"})
+			judgeRefsAgentLink(f, units[1-tc.registered], "a7f20e")
+			f.record(a, ledger.EventRecord{Event: ledger.EventLanded})
+			f.in.Facts.Branches = []external.Branch{judgeRefsLocalBranch("worktree-agent-a7f20e", now)}
+
+			j := judgeRefs(f.in, newJudgeIndex(f.in))
+			if len(j.Found) != 0 {
+				t.Fatalf("Found with unit b open = %s, want none", judgeRefsFoundKeys(j))
+			}
+
+			f.record(b, ledger.EventRecord{Event: ledger.EventLanded})
+			j = judgeRefs(f.in, newJudgeIndex(f.in))
+			if len(j.Found) != 2 {
+				t.Fatalf("Found with both units ended = %s, want one per unit", judgeRefsFoundKeys(j))
+			}
+			judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/worktree-agent-a7f20e", a))
+			judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/worktree-agent-a7f20e", b))
+		})
+	}
+}
+
+// TestJudgeRefsAgentBranchRegisteredAndLinked checks a unit that both registered the branch and has a link for it gets one left-behind anomaly.
+func TestJudgeRefsAgentBranchRegisteredAndLinked(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+	f := newJudgeFixture(now)
+	unit := f.item(ledger.KindUnit, 0, 45, "unit")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "worktree-agent-a7f20e"})
+	judgeRefsAgentLink(f, unit, "a7f20e")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventLanded})
+	f.in.Facts.Branches = []external.Branch{judgeRefsLocalBranch("worktree-agent-a7f20e", now)}
+
+	j := judgeRefs(f.in, newJudgeIndex(f.in))
+	if len(j.Found) != 1 {
+		t.Fatalf("Found = %s, want one left-behind anomaly", judgeRefsFoundKeys(j))
+	}
+	judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/worktree-agent-a7f20e", unit))
+}
+
+// TestJudgeRefsAgentBranchNameMismatch checks branch names that are not exactly the prefix followed by a link's ref stay unrecorded.
+func TestJudgeRefsAgentBranchNameMismatch(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+	f := newJudgeFixture(now)
+	unit := f.item(ledger.KindUnit, 0, 45, "unit")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/u"})
+	judgeRefsAgentLink(f, unit, "a7f20e")
+	f.in.Facts.Branches = []external.Branch{judgeRefsLocalBranch("feature/u", now)}
+	names := []string{"worktree-agent-a7f20e-x", "worktree-a7f20e", "Worktree-Agent-a7f20e", "worktree-agent-A7F20E"}
+	for _, name := range names {
+		f.in.Facts.Branches = append(f.in.Facts.Branches, judgeRefsLocalBranch(name, now))
+	}
+
+	j := judgeRefs(f.in, newJudgeIndex(f.in))
+	if len(j.Found) != len(names) {
+		t.Fatalf("Found = %s, want one unrecorded anomaly per name", judgeRefsFoundKeys(j))
+	}
+	for _, name := range names {
+		judgeRefsWant(t, j, KindRefUnrecorded, "branch/"+name)
+	}
+}

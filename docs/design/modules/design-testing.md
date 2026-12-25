@@ -527,7 +527,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 |---|---|---|
 | 当前状态与依赖的推导 | L0 | REQ-ledger-018、REQ-ledger-019、REQ-ledger-020、REQ-ledger-021、REQ-ledger-024、REQ-ledger-025、REQ-ledger-026、REQ-notice-005 |
 | 接收者的查表 | L0 | REQ-notice-002、REQ-notice-003、REQ-notice-004、REQ-notice-006、REQ-notice-009、REQ-notice-012、REQ-notice-013、REQ-notice-015、REQ-notice-016、REQ-notice-018、REQ-notice-019 |
-| 核对外部与账 | L0 | REQ-reconcile-005、REQ-reconcile-006、REQ-reconcile-007、REQ-reconcile-008、REQ-reconcile-009、REQ-reconcile-010、REQ-reconcile-011、REQ-reconcile-012、REQ-reconcile-013、REQ-reconcile-014、REQ-reconcile-015、REQ-reconcile-042 |
+| 核对外部与账 | L0 | REQ-reconcile-005、REQ-reconcile-006、REQ-reconcile-007、REQ-reconcile-008、REQ-reconcile-009、REQ-reconcile-010、REQ-reconcile-011、REQ-reconcile-012、REQ-reconcile-013、REQ-reconcile-014、REQ-reconcile-015、REQ-reconcile-042、REQ-reconcile-086 |
 | 核对流程规则与计时 | L0 | REQ-reconcile-019、REQ-reconcile-020、REQ-reconcile-021、REQ-reconcile-022、REQ-reconcile-023、REQ-reconcile-024、REQ-reconcile-025、REQ-reconcile-026、REQ-reconcile-027、REQ-reconcile-028、REQ-reconcile-029、REQ-reconcile-030、REQ-reconcile-041、REQ-reconcile-074 |
 | 核对自报内容 | L0 | REQ-reconcile-043、REQ-reconcile-044、REQ-reconcile-045、REQ-reconcile-046、REQ-reconcile-047、REQ-reconcile-048、REQ-reconcile-049、REQ-reconcile-051 |
 | 说明原因之后还提不提出 | L0 | REQ-reconcile-036、REQ-reconcile-037、REQ-reconcile-038、REQ-reconcile-039、REQ-reconcile-079 |

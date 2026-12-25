@@ -62,6 +62,7 @@ var limitReadLedgerMethods = map[string]bool{
 	"Usual":              true,
 	"UsualCI":            true,
 	"RegisteredBranches": true,
+	"AgentLinks":         true,
 	"UnitOf":             true,
 	"Changes":            true,
 	"LastSeq":            true,

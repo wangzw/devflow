@@ -1216,6 +1216,7 @@ func TestGatherLowerMethodErrors(t *testing.T) {
 		{name: "BlockedMany", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("BlockedMany", sentinel) }},
 		{name: "BlockedSpans", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("BlockedSpans", sentinel) }},
 		{name: "RegisteredBranches", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("RegisteredBranches", sentinel) }},
+		{name: "AgentLinks", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("AgentLinks", sentinel) }},
 		{name: "Usual", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Usual", sentinel) }},
 		{name: "UsualCI", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("UsualCI", sentinel) }},
 		{name: "UnitOf", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("UnitOf", sentinel) }},
@@ -1780,5 +1781,36 @@ func TestGatherOtherProjectTaskCloseoutInput(t *testing.T) {
 		if !strings.Contains(cand.Text, want) && !strings.Contains(cand.Basis, want) {
 			t.Errorf("candidate missing %q: text %q basis %q", want, cand.Text, cand.Basis)
 		}
+	}
+}
+
+// TestGatherAgentLinks checks gather reads the project's active agent links once, in the shared transaction, and puts them in the judge input.
+func TestGatherAgentLinks(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 9, 10, 11, 12, 13, 0, time.UTC)
+	db, led, ext, svc := newGatherService(t, now)
+	req := gatherConfigureAllCalls(led, ext, now)
+	links := []ledger.AgentLink{
+		{ID: 1, Project: req.Project.ID, Item: 10, Kind: ledger.LinkAgent, Ref: "a1b2c3"},
+		{ID: 2, Project: req.Project.ID, Item: 10, Kind: ledger.LinkAgent, Ref: "a4d5e6"},
+	}
+	led.putAgentLinks(req.Project.ID, links...)
+
+	in, _, tx := gatherRunTx(t, db, svc, req)
+
+	calls := gatherCallsByMethod(led.calls, "AgentLinks")
+	if len(calls) != 1 {
+		t.Fatalf("AgentLinks calls = %+v, want exactly one", calls)
+	}
+	if calls[0].Tx != tx {
+		t.Error("AgentLinks used a different transaction")
+	}
+	wantFilter := ledger.LinkFilter{Project: req.Project.ID, Kind: ledger.LinkAgent, Active: true}
+	if !reflect.DeepEqual(calls[0].LinkFilter, wantFilter) {
+		t.Errorf("AgentLinks filter = %+v, want %+v", calls[0].LinkFilter, wantFilter)
+	}
+	if !slices.Equal(in.AgentLinks, links) {
+		t.Errorf("AgentLinks = %+v, want %+v", in.AgentLinks, links)
 	}
 }

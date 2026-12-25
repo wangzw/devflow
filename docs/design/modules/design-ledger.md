@@ -22,7 +22,7 @@
 - 推导条目的当前状态、是否已结束、依赖是否满足、正被哪一步的依赖挡住。
 - 登记决策、待定事项和待定事项的结果。
 - 登记和结束会话的[等待记录](../../glossary.md)；条目开工、上车或结束时，在同一个事务里结束其中不再成立的。
-- 登记和撤销 [agent 归属](../../glossary.md)，供 [telemetry](design-telemetry.md) 把 token 算到单元上。
+- 登记和撤销 [agent 归属](../../glossary.md)，供 [telemetry](design-telemetry.md) 把 token 算到单元上，供 [reconcile](design-reconcile.md) 把 subagent 的 worktree 分支算到单元上。
 - 登记和修改 [Bug 修复单元](../../glossary.md)的引入于；Bug 修复单元落地之后做一次代码追溯，把结果连同证据保存下来（REQ-ledger-088 至 REQ-ledger-097）。
 - 观察到登记过的合并段进入目标分支时登记落地，写入 CI 的耗时（[ADR-landing-from-target](../../adr/adr-landing-from-target.md)）。
 - 在登记事件时写入各段用时，计算平时用时。

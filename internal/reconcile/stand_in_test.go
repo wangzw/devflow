@@ -82,6 +82,7 @@ type fakeLedger struct {
 	events       map[ledger.ItemID][]ledger.EventRecord
 	deps         map[ledger.ItemID][]ledger.Dependency
 	branches     map[external.ProjectID][]ledger.RegisteredBranch
+	agentLinks   map[external.ProjectID][]ledger.AgentLink
 	pendingSpans map[ledger.ItemID][]ledger.Span
 	blocking     map[ledger.ItemID]*ledger.Blocking
 	blockedSpans map[ledger.ItemID]map[ledger.Step][]ledger.Span
@@ -121,6 +122,7 @@ type ledgerStandInCall struct {
 	Events     []ledger.Event
 	EventIDs   []ledger.EventID
 	AfterEvent ledger.EventID
+	LinkFilter ledger.LinkFilter
 }
 
 func (f *fakeLedger) failure(method string) error {
@@ -242,6 +244,15 @@ func (f *fakeLedger) putBranches(project external.ProjectID, branches ...ledger.
 		f.branches = make(map[external.ProjectID][]ledger.RegisteredBranch)
 	}
 	f.branches[project] = append([]ledger.RegisteredBranch(nil), branches...)
+}
+
+func (f *fakeLedger) putAgentLinks(project external.ProjectID, links ...ledger.AgentLink) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.agentLinks == nil {
+		f.agentLinks = make(map[external.ProjectID][]ledger.AgentLink)
+	}
+	f.agentLinks[project] = append([]ledger.AgentLink(nil), links...)
 }
 
 func (f *fakeLedger) putPendingSpans(id ledger.ItemID, spans ...ledger.Span) {
@@ -677,6 +688,16 @@ func (f *fakeLedger) RegisteredBranches(tx *gorm.DB, project external.ProjectID)
 		return nil, err
 	}
 	return slices.Clone(f.branches[project]), nil
+}
+
+func (f *fakeLedger) AgentLinks(tx *gorm.DB, filter ledger.LinkFilter) ([]ledger.AgentLink, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "AgentLinks", Tx: tx, LinkFilter: filter})
+	if err := f.failure("AgentLinks"); err != nil {
+		return nil, err
+	}
+	return slices.Clone(f.agentLinks[filter.Project]), nil
 }
 
 func (f *fakeLedger) Usual(tx *gorm.DB, project external.ProjectID, kind ledger.Kind, from ledger.Event, to []ledger.Event) (time.Duration, int, error) {

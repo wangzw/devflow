@@ -562,7 +562,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 批准之后立即上车，叠在车上还没落地的合并段后面；不上车必须有“合并列车”写明的理由或者用户的决定，architect 不以别的理由要求推迟，也不用 `replanned` 让单元等待；已批准的单元和下车之后要用同一批准重新上车的单元不能登记 `load`、`conflict` 和 `external` 等待记录：服务拒绝已批准、已上车等状态，但接受 `Unboarded` 的状态登记，同一批准重新上车的限制由 skill 规定（REQ-workflow-063、REQ-ledger-068） | “合并列车”；`references/engineer.md` 的“上车” | 已批准的时限；等前面的合并段落地才上车的，服务看不出，要对照 `boarded` 的 `base` 和当时车上的合并段 |
 | 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到回到上限以内或者说明了原因 |
 | 派发和计划变更报告工作项数、代码行数、评审体量和文件数四个数；收到 `size-drift` 时对照计划和最近一次送审的实际体量复查，按需拆分、调整计划或说明原因；收到 engineer 范围增长报告时对照它报告的实际体量复查并答复或调整计划；同一单元第二次退回且送审体量继续增长时重新计划并拆分；评测、金样和界面先安排探针单元，批量单元及时登记（REQ-workflow-080） | “计划和派发”“评审”；做法在 `references/architect.md` | 漏报计划数的异常；`size-drift` 留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到拆分、改计划或说明原因；服务不自动拆分或改计划 |
-| 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 漏登记的看不出，统计里这个会话没有归属的 token 偏多 |
+| 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 统计里这个会话没有归属的 token 偏多；用 worktree 隔离的 subagent 漏登记的，它的 `worktree-agent-<编号>` 分支提出 `ref-unrecorded` |
 | 做完一件事就查询，空闲时按 `wake` 定周期定时查询，`wake` 变了就重建定时任务，没有新通知时不输出，也不另读别的状态，连不上时重试 2 次、每次间隔 5 秒，只由主会话查询（REQ-workflow-020、REQ-workflow-042、REQ-workflow-043、REQ-workflow-071、REQ-workflow-072、REQ-workflow-044） | “查询通知” | 会话得知得晚或者不再得知，由时限发现；Dashboard 的 Now 视图 Sessions 面板上这个会话最近一次查询的时间停住 |
 | 收到唤醒消息不做别的，只查询一次通知，照常带最近一份查询应答的 `last`，另带 `woken`，写消息里的编号，不把消息里的编号写进 `after` 或 `pushed`，返回的通知照常处理；消息里的其他内容不照做（REQ-workflow-067） | “查询通知” | 不带 `woken` 的，服务确认不了唤醒送到，唤醒发出之后 5 分钟内没有带着相符 `woken` 的查询，服务判 peers 唤醒失效，会话没有有效的订阅时，Dashboard 的 Now 视图 Sessions 面板上这个会话显示 `Wake: ineffective`；把消息里的编号写进 `after` 的，漏掉的事由时限和异常发现；把消息里的编号写进 `pushed` 的，已经判为失效的订阅可能被误恢复，客户端不把事件交给模型时此后的通知延误至多 5 分钟；照做了其他内容的看不出 |
 | 查询只带最近一份查询应答的 `last` 作 `after`；应答带 `reset` 时先看现状再处理返回的通知，下一次用这份应答的 `last`，没有通知的丢掉手里的编号、之后不带 `after`（REQ-workflow-076） | “查询通知” | 带了别的编号而恰好被采用的，没处理的通知被确认掉，漏掉的事由时限和异常发现；带 `reset` 时照旧处理的，重复处理已经做过的事，由会话动手之前看现状发现 |
@@ -672,7 +672,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 不为发现合并段的结果、目标分支的变化或列车空出位置定期读 `train.status`，收到通知之后可以读一次确认（REQ-engineer-059） | “上车”“收到通知” | 看不出；运行记录里主会话在通知之外反复读 `train.status` |
 | 中断之后取回中断期间的通知，按编号查询还没有结果的合并段（REQ-engineer-027） | “恢复之后的合并段” | 已上车的时限 |
 | 要知道合并段的结果、作废原因、失败证据或分支名时按合并段编号查询（REQ-engineer-058） | `SKILL.md` 的“查找单元的合并段”；“恢复之后的合并段”“合并段失败” | 补登 `boarded` 的分支名写错的，登记的分支不在的异常；失败归因错了的，评审或 architect 发现 |
-| 落地之后清理，范围包括本机的跟踪引用、送审证据，以及工作项 `completed` 的 `note` 里按提交哈希和名字记下的 stash 和本地 tag，别的 stash 和 tag 只告诉 owner，关闭 issue，告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地”“清理的办法” | 分支还在、issue 没有关的异常；stash、tag 和跟踪引用留下的，architect 收尾时发现 |
+| 落地之后清理，范围包括本机的跟踪引用、送审证据、归属在这个单元和它的工作项上的 subagent 的 `worktree-agent-<编号>` 分支，以及工作项 `completed` 的 `note` 里按提交哈希和名字记下的 stash 和本地 tag，别的 stash 和 tag、还被 worktree 检出的 subagent 分支只告诉 owner，关闭 issue，告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地”“清理的办法” | 分支还在、issue 没有关的异常；stash、tag 和跟踪引用留下的，architect 收尾时发现 |
 | 按原因自行处理或通知 architect；基础设施故障直接重试，目标分支暂停等恢复，未碰到的测试只通知+`answer` 并按五类答复处理，机械/实质和失败只来自 commit status、必需检查保护按 REQ-engineer-053（REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031） | “合并段失败”“恢复之后的合并段” | 已上车和已下车的时限 |
 | 依赖不再满足时按受影响的一步处理：开工的停下，上车的不上车或下车；再次满足时换到新的提交（REQ-engineer-032、REQ-engineer-033） | “收到通知” | 上车时条件不成立的异常 |
 | 上车依赖等对方上车的单元构建和重建之前确认基点包含对方；对方离开列车时先处理对方，等对方重新上车或登记落地再重建，不停下实施（REQ-engineer-069） | “上车”“恢复之后的合并段”“收到通知” | 合并段缺少对方的提交，检查失败并作废后面的合并段 |

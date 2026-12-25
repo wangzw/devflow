@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -32,6 +33,8 @@ func judgeRefs(in judgeInput, x *judgeIndex) judgement {
 	return j
 }
 
+const agentBranchPrefix = "worktree-agent-"
+
 type refState struct {
 	in           judgeInput
 	x            *judgeIndex
@@ -39,6 +42,7 @@ type refState struct {
 	worktrees    map[string][]external.Worktree
 	pullRequests map[string][]external.PullRequest
 	registered   map[string]bool
+	agentUnits   map[string][]ledger.ItemID
 	regsByBranch map[string][]ledger.RegisteredBranch
 	unitRegs     map[ledger.ItemID][]ledger.RegisteredBranch
 	unitBranches map[ledger.ItemID][]string
@@ -52,6 +56,7 @@ func newRefState(in judgeInput, x *judgeIndex) *refState {
 		worktrees:    make(map[string][]external.Worktree),
 		pullRequests: make(map[string][]external.PullRequest),
 		registered:   make(map[string]bool),
+		agentUnits:   make(map[string][]ledger.ItemID),
 		regsByBranch: make(map[string][]ledger.RegisteredBranch),
 		unitRegs:     make(map[ledger.ItemID][]ledger.RegisteredBranch),
 		unitBranches: make(map[ledger.ItemID][]string),
@@ -94,6 +99,23 @@ func newRefState(in judgeInput, x *judgeIndex) *refState {
 			}
 			branches[rb.Branch] = true
 		}
+	}
+	for _, link := range in.AgentLinks {
+		unit, ok := refOwnerUnit(x, link.Item)
+		if !ok {
+			continue
+		}
+		name := agentBranchPrefix + link.Ref
+		if slices.Contains(s.agentUnits[name], unit) {
+			continue
+		}
+		s.agentUnits[name] = append(s.agentUnits[name], unit)
+		branches := byUnit[unit]
+		if branches == nil {
+			branches = make(map[string]bool)
+			byUnit[unit] = branches
+		}
+		branches[name] = true
 	}
 	for unit, set := range byUnit {
 		names := make([]string, 0, len(set))
@@ -152,7 +174,7 @@ func judgeRefsUnrecorded(s *refState) []candidate {
 
 	var out []candidate
 	for _, name := range sortedNames {
-		if s.registered[name] {
+		if s.registered[name] || len(s.agentUnits[name]) > 0 {
 			continue
 		}
 		branch, hasBranch := s.branches[name]
@@ -472,6 +494,11 @@ func (s *refState) branchRegisteredOnOtherOpenUnit(branch string, unit ledger.It
 			continue
 		}
 		if !s.x.ended(owner) {
+			return true
+		}
+	}
+	for _, owner := range s.agentUnits[branch] {
+		if owner != unit && !s.x.ended(owner) {
 			return true
 		}
 	}

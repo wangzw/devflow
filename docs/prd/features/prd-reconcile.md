@@ -91,7 +91,7 @@ issue 已关而条目没有结束时，系统必须提出异常，发给 owner�
 
 ### REQ-reconcile-008
 
-分支、worktree 或 PR 没有对应的条目时，系统必须提出异常，发给本项目所有条目的 owner；目标分支、登记过的合并段分支和工作项登记过的分支不算。
+分支、worktree 或 PR 没有对应的条目时，系统必须提出异常，发给本项目所有条目的 owner；目标分支、登记过的合并段分支、工作项登记过的分支，以及有 agent 归属的 subagent 分支（见 REQ-reconcile-086）不算。
 
 - **验收**：手工建一个分支，owner 收到异常；合并段的分支、工作项登记过的分支和目标分支没有异常。
 - **状态**：已实现
@@ -717,6 +717,15 @@ train 必须用持久表 `train_target_unavailable` 按项目和 target 保存 `
 - **状态**：已实现
 - **端到端测试**：未实现
 
+### REQ-reconcile-086
+
+Claude Code 给用 worktree 隔离的 subagent 建的分支，名字是 `worktree-agent-` 接上这个 subagent 的编号。本项目账上有这个编号、种类是 `agent`、没有撤销的 [agent 归属](../../glossary.md) 时，系统必须把这个分支算作归属所在单元的分支，归属登记在工作项上的算作工作项所属的单元，检出它的 worktree 和用它的 PR 随分支一起算。这样的分支不得提出 `ref-unrecorded`。它算作的单元只要有一个没有结束，不论 worktree 还在不在、分支指向哪个提交，系统都不得按单元已结束为它提出 `ref-left-behind`；这些单元全部结束而分支、worktree 或 PR 还在时，系统必须在每个单元上提出 `ref-left-behind`，发给 assignee。没有这样的归属的，照 REQ-reconcile-008 提出 `ref-unrecorded`。
+
+- **验收**：engineer-1 派出 subagent `a7f20e` 实施单元 15 的工作项 41 并登记了归属，本机克隆里有分支 `worktree-agent-a7f20e` 和它的 worktree，worktree 里检出单元的工作分支。单元 15 没有结束时，worktree 还在和移除之后都没有异常；单元 15 落地之后分支还在，engineer-1 收到 `ref-left-behind`，删掉分支之后异常消失。另一个分支 `worktree-agent-a3d81c` 没有归属，owner 收到 `ref-unrecorded`；把 `a3d81c` 补登到一个没有结束的单元上之后，这条异常消失。
+- **状态**：已实现
+- **端到端测试**：未实现
+
 ## 假设与依赖
 
 - 会话改 issue、清理分支时使用用户的 GitHub 账号，系统分不清一个 issue 或分支是人建的还是会话建的。
+- subagent 分支的名字 `worktree-agent-<编号>` 是 Claude Code 的约定。Claude Code 改了这个约定的，在服务跟着改之前，这类分支按没有对应条目的分支提出。

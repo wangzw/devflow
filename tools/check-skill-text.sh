@@ -505,7 +505,7 @@ check_table_names "$engineer_md" "${text_data[section_notice]}" "notification ta
 # Anomaly kinds come from the anomaly kinds section of docs/design/modules/design-reconcile.md.
 check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table" \
   issue-unrecorded issue-closed-early issue-left-open issue-reopened \
-  issue-state-mismatch ref-unrecorded target-commit-unrecorded \
+  issue-state-mismatch ref-unrecorded ref-left-behind target-commit-unrecorded \
   commits-after-submit landed-commit-missing dependency-never-met \
   unit-start-dependency-gap \
   wait-conflict-ended wait-load-idle wait-overdue overdue \

@@ -419,7 +419,7 @@ engineer 遇到要决定的事，先问条目的 `owner`。architect 能定的�
 
 会话启动 Workflow 运行或派出 subagent 之后，随即调用 `ledger.link_agent`，把它服务的条目写进 `item`，`kind` 写 `workflow` 或 `agent`，`ref` 写 Claude Code 返回的编号。`workflow` 的编号以 `wf_` 开头，`agent` 的编号以 `a` 开头，其余只有字母、数字、`_` 和 `-`，最长 64 个字符。
 
-Workflow 运行登记到它服务的单元；subagent 登记到它实施的工作项，或者它只为一个单元工作时登记到那个单元。每个 Workflow 运行和每个 subagent 各登记一条，包括 Workflow 中再派出的 subagent。主会话自己的请求不登记归属。
+Workflow 运行登记到它服务的单元；subagent 登记到它实施的工作项，或者它只为一个单元工作时登记到那个单元。每个 Workflow 运行和每个 subagent 各登记一条，包括 Workflow 中再派出的 subagent。主会话自己的请求不登记归属。用 worktree 隔离派出的 subagent，Claude Code 还给它建一个 `worktree-agent-<编号>` 分支，服务靠这条归属把分支算到单元上：单元没有结束时不当作异常，单元结束之后还在的，作为单元遗留的分支提出；没有登记归属的，作为没有对应条目的分支提出。
 
 登记错的用 `ledger.unlink_agent` 撤销，`link` 写归属编号，`reason` 写明原因；任何登记过名字的会话都可以撤销。编号和已撤销的记录从 `ledger.show` 写 `item` 时的 `agents[]` 看。撤销之后再用 `ledger.link_agent` 登记到正确的条目。
 

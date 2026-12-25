@@ -105,6 +105,12 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 	}
 	in.Branches = branches
 
+	agentLinks, err := s.ledger.AgentLinks(tx, ledger.LinkFilter{Project: g.Project.ID, Kind: ledger.LinkAgent, Active: true})
+	if err != nil {
+		return gatherFail("agent links", err)
+	}
+	in.AgentLinks = agentLinks
+
 	items, err := s.ledger.List(tx, ledger.Filter{Project: g.Project.ID})
 	if err != nil {
 		return gatherFail("items", err)

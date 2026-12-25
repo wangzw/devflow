@@ -295,12 +295,12 @@ flowchart TB
 
 清理 worktree、本地和远端的分支、还开着的 PR，以及这个单元留下的 stash、tag、本机的跟踪引用和送审证据，交给 subagent 照下面的次序做。提示词逐条写明要它在项目根目录运行的命令，以及各工作项 `completed` 的 `note` 里记下的 stash 和 tag：
 
-1. 在项目根目录用相对路径 `git worktree remove <路径>`，删到一半的用 `git worktree prune` 清掉，再 `git branch -d <分支>`。`-d` 拒绝，而 `git cherry <目标分支> <分支>` 没有 `+` 开头的行的，用 `git branch -D`。
+1. 在项目根目录用相对路径 `git worktree remove <路径>`，删到一半的用 `git worktree prune` 清掉，再 `git branch -d <分支>`。`-d` 拒绝，而 `git cherry <目标分支> <分支>` 没有 `+` 开头的行的，用 `git branch -D`。用 worktree 隔离派出的 subagent，Claude Code 还建了 `worktree-agent-<编号>` 分支，也照这样删：主会话用 `ledger.show` 逐个查这个单元和它的工作项，从 `agents[]` 里取没有撤销、`kind` 是 `agent` 的编号，不论是哪个会话登记的，把对应的分支名写进提示词；分支还被某个 worktree 检出、git 拒绝删除的，不删，告诉 `owner`。做清理的 subagent 不用 worktree 隔离派出，免得又留下一个这样的分支。
 2. 用 `gh pr list --state open --head <分支>` 找出还开着的 PR 并关闭，再用 `git push origin --delete <分支>` 删除远端分支。
 3. 合并段的分支照“上车”第 3 步提交被拒后的删除、下车时删除合并段分支的规则，以及“恢复之后的合并段”和“合并段失败”里写的规则清理；存放机械修正的合并段分支照“恢复之后的合并段”最后一段的例外留着。train 模块只删除它自己记为落地的合并段的分支；合并段作废之后才随目标分支的外部改动进入目标分支的，分支由自己删除，见“目标分支故障”里 `target-changed-externally` 一条。
 4. `git cherry` 有 `+` 开头的行，说明有提交没有落地。与落地的合并段对照，内容已经包含在里面的可以删除；拿不准的先问 architect，得到答复之前不删。
 5. 这个单元留下的其他东西也清掉。stash 用 `git stash list --format='%gd %H %gs'` 列出来核对：按提交哈希找到实施时记下、清楚里面是什么的，用 `git stash drop stash@{n}` 逐条删掉，每删一条重新列一次，因为删掉一条之后排在它后面的各条的 `stash@{n}` 会变；别的不删，包括建在这个单元的分支上而实施时没有记下的，告诉 `owner`，因为丢掉的 stash 找不回来，里面可能是别人没有提交的工作。tag 只删实施时记下名字、不是发布用的：本地的用 `git tag -d` 删掉，已经推到远端的告诉 `owner`，不自己删；认不出来历的不删，也告诉 `owner`。这个单元的工作分支和合并段分支在本机留下的跟踪引用，远端已经没有的，用 `git branch -r -d` 删掉。送审证据的目录 `.workflow/tmp/evidence-<issue 号>/` 用写明的绝对路径删掉。
-6. 最后用 `git worktree list`、`git branch -vv`、`git branch -r`、`git ls-remote --heads origin`、`gh pr list --state open`、`git stash list` 和 `git tag` 确认没有留下。除外的有三样：第 3 步照例外留着的、存放机械修正的合并段分支；第 3、4 步先问了 architect、在等它答复的分支；第 5 步不删的 stash 和 tag。
+6. 最后用 `git worktree list`、`git branch -vv`、`git branch -r`、`git ls-remote --heads origin`、`gh pr list --state open`、`git stash list` 和 `git tag` 确认没有留下。除外的有四样：第 3 步照例外留着的、存放机械修正的合并段分支；第 3、4 步先问了 architect、在等它答复的分支；第 5 步不删的 stash 和 tag；第 1 步还被 worktree 检出、告诉了 `owner` 的 subagent 分支。
 
 单元动过其他仓库的，那里的远端分支、本地分支和 worktree 也照样清理；服务只核对登记过的项目，这部分只能自己查。清理完毕的报告写明查过哪些仓库。
 
