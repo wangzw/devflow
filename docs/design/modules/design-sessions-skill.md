@@ -72,7 +72,7 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 | `close` | 目标 | `closed`、`was_running` |
 | `note` | tmux session 名，`--topic`，`--manager` | 记录之后该 tmux session 的选项 |
 
-`start` 的 `--claude` 缺省 `claude`，`--split` 取 `right` 或 `below`，缺省 `right`。`--window` 给出要放进的 window，不存在时新建，存在时在其中最后一个会话的旁边分出 pane。`--beside` 给出要分开的会话。两者都不给时，会话独占一个以会话名命名的 window。话题和地址先取 tmux session 记着的值：记着的，沿用记着的话题和地址，给了 `--topic` 也不用它，不给 `--topic` 和 `--manager` 时同样沿用；`--manager` 与记着的地址不同时拒绝；都没记着的，才用 `--topic` 和 `--manager`。这样定下的话题和地址要么都有，要么都没有，都没有表示没有 peers。`start` 只在新建 tmux session 时把话题和地址记在 session 上，已有的 session 没记的，用 `note` 补记。`--resume` 用于 pane 已不存在的会话，它和新建一样重写这个会话的补充提示词文件，engineer 的设置文件也照当前的缺省值和 `sandbox-extra.json` 重写。`resume --planned` 表示用户安排的重启，`--again` 表示明知几分钟内再次退出仍要恢复。
+`start` 的 `--claude` 缺省 `claude`，`--split` 取 `right` 或 `below`，缺省 `right`。`--window` 给出要放进的 window，不存在时新建，存在时在其中最后一个会话的旁边分出 pane。`--beside` 给出要分开的会话。两者都不给时，会话独占一个以会话名命名的 window。话题和地址先取 tmux session 记着的值：记着的，沿用记着的话题和地址，给了 `--topic` 也不用它，不给 `--topic` 和 `--manager` 时同样沿用；`--manager` 与记着的地址不同时拒绝；都没记着的，才用 `--topic` 和 `--manager`。这样定下的话题和地址要么都有，要么都没有，都没有表示没有 peers。新建 tmux session 时，`start` 把话题和地址记在 session 上；已有的 session 没记话题和地址、这次给了 `--topic` 和 `--manager` 的，`start` 同样把它们记到 session 上。`note` 仍可单独补记。`--resume` 用于 pane 已不存在的会话，它和新建一样重写这个会话的补充提示词文件，engineer 的设置文件也照当前的缺省值和 `sandbox-extra.json` 重写。`resume --planned` 表示用户安排的重启，`--again` 表示明知几分钟内再次退出仍要恢复。
 
 退出码：0 完成；2 用法错误；3 拒绝执行，原因以 `{"refused": ...}` 写在标准错误；4 所需的工具失败，以 `{"failed": ...}` 写在标准错误。
 

@@ -415,6 +415,9 @@ def cmd_start(a):
             raise Refused("tmux session %s records %s as the address to trust, not %s" % (project, manager, a.manager))
         topic = topic or a.topic or ""
         manager = manager or a.manager or ""
+        if a.topic and a.manager and not s["topic"] and not s["manager"]:
+            for k, v in (("@ds-topic", topic), ("@ds-manager", manager)):
+                tmux("set-option", "-t", "=" + project + ":", k, v)
     else:
         topic, manager = a.topic or "", a.manager or ""
     if bool(topic) != bool(manager):

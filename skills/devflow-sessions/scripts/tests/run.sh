@@ -345,6 +345,20 @@ o=$(ds start --project-dir "$other" --role architect --name other-proj-architect
 code $? 3 "a tmux session this skill did not create is left alone"
 ds screen other-proj:0 >/dev/null 2>&1; code $? 3 "an unmanaged tmux session cannot be read through the skill"
 
+# A tmux session created without a topic gets one recorded when a later start gives it.
+late="$root/late-proj"
+git init -q "$late"
+git -C "$late" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+o=$(ds start --project-dir "$late" --role architect --name late-proj-architect-default --claude "$fake" 2>&1)
+has "$o" '"started": "late-proj:late-proj-architect-default"' "a tmux session is created without a topic"
+o=$(ds start --project-dir "$late" --role engineer --name late-proj-engineer-default --claude "$fake" \
+  --topic late-proj-1a2b --manager 'tester@host#abcdef' 2>&1)
+has "$o" '"started": "late-proj:late-proj-engineer-default"' "a start with a topic joins the tmux session that has none"
+o=$(ds check --project-dir "$late")
+has "$o" '"topic": "late-proj-1a2b"' "start records the topic on an existing tmux session that had none"
+has "$o" '"manager": "tester@host#abcdef"' "start records the address to trust on an existing tmux session that had none"
+case "$o" in *new_topic*) bad "no new topic is offered once start has recorded one" ;; *) ok "no new topic is offered once start has recorded one" ;; esac
+
 nb=$(tm list-panes -t "demo-proj:$W" | wc -l)
 o=$(ds close "$A" 2>&1); has "$o" '"closed"' "close removes a session's pane"
 code "$(tm list-panes -t "demo-proj:$W" | wc -l)" $((nb - 1)) "the other sessions in that window keep their panes"
