@@ -6,12 +6,12 @@ architect [会话](../../glossary.md)，决定换人；两个 engineer 会话，
 
 ## 前置条件
 
-单元 12 由 engineer-1 实施，正在进行，登记过工作分支；engineer-2 已登记会话名，现在空闲。
+单元 12 由 engineer-1 实施，正在进行，登记过工作分支，是 engineer-1 在这个项目里唯一没有结束的单元；engineer-2 是来接替 engineer-1 的会话，已登记会话名，还没有接手任何单元。
 
 ## 步骤
 
 1. architect-a 收到单元 12 开工之后很久没有送审的异常，联系 engineer-1。
-2. engineer-1 答复手上的工作太多。architect-a 让它停下并交出单元 12。
+2. engineer-1 答复它要退出，不能接着做。architect-a 让它停下并交出单元 12。
 3. engineer-1 停下实施，把提交都放到工作分支上，告诉 architect-a 做到哪里、还剩什么。
 4. architect-a 再次派发单元 12，写明 engineer-2，发消息说明是接手和现在的进度。
 5. engineer-2 读 issue、计划和账上的经过，在原来的工作分支上接着做，不再登记开工。

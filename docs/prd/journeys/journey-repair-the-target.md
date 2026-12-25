@@ -16,7 +16,7 @@ example/app 的条目分属 architect-a 和 architect-b，单元 12 属于 archi
 4. architect-b 为修复开一个新的 issue，登记单元，写计划，派发给 engineer-2。
 5. engineer-2 实施、送审，批准之后作为紧急的合并段通过 devflow 提交给合并列车。
 6. 修复落地，目标分支的 CI 通过。两个 architect 都收到恢复的通知。
-7. 两个 architect 和这些 engineer 收到目标分支坏了的记录关闭的通知（`target-breakage-closed`）。两个 architect 确认 devflow 的合并列车已恢复接收，各自继续停下的工作；engineer 从最新的基点重新构建等待的单元并提交，没有在等待期间反复读合并列车的状态。
+7. 两个 architect 和 engineer-2 收到目标分支坏了的记录关闭的通知（`target-breakage-closed`）。两个 architect 确认 devflow 的合并列车已恢复接收，各自继续停下的工作；engineer-2 从最新的基点重新构建等待的单元并提交，没有在等待期间反复读合并列车的状态。
 
 ## 结果
 

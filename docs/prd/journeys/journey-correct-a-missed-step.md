@@ -23,7 +23,7 @@ architect-a 开了 issue #51 忘记登记，用户自己开了 #52；engineer-1 
 
 ## 备选路径
 
-- 登记错了：architect-a 把单元 13 误登记为批准，engineer-2 负责的单元 14 正等它批准。architect-a 删除这件批准，单元 13 回到“Submitted”，engineer-2 收到依赖不再满足的通知。查询单元 13 时，仍能看到这次误登记和删除的原因。
+- 登记错了：architect-a 把单元 13 误登记为批准，engineer-1 负责的单元 14 正等它批准。architect-a 删除这件批准，单元 13 回到“Submitted”，engineer-1 收到依赖不再满足的通知。查询单元 13 时，仍能看到这次误登记和删除的原因。
 
 ## 覆盖的需求
 

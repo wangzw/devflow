@@ -578,6 +578,10 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 写明缘由、起因和发生时间（REQ-workflow-045、REQ-workflow-046、REQ-workflow-048） | “动作的次序” | 漏写缘由的异常；起因和发生时间漏写看不出 |
 | 更正自己填错的内容，登记落地时写明基点（REQ-workflow-049、REQ-workflow-050） | “收到异常”“动作的次序” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，并计入自报内容的质量 |
 | 服务停着时只做不用登记的工作，恢复之后先登记（REQ-workflow-031、REQ-workflow-032） | “devflow 服务连不上时” | 次序和 issue 状态的异常 |
+| 派给 Workflow 和 subagent 的提示词写明边界：只在给它的 worktree、导出的副本和提示词指定的目录里写文件和运行命令，项目根目录的工作树只读，即不改那里检出的文件、暂存区、`HEAD` 和检出的分支，这里不含嵌在其中的 worktree 和根目录的 `.workflow/`；提示词交给它的、只改共用的引用和 worktree 记录的命令可以在那里运行，`git stash drop` 只删提示词写明的；动过的如实交回（REQ-workflow-083） | “主会话和后台工作” | 看不出；项目根目录的 `git status` 出现不是会话自己做的改动 |
+| 后台工作只停止和删除自己启动的进程、容器、网络和卷，按启动时记下的编号或名字找（REQ-workflow-084） | “主会话和后台工作” | 看不出；别的运行的进程或容器中途消失 |
+| 后台工作抓取和克隆不用浅抓取：几个 worktree 共用一个仓库，浅抓取会截断共同的历史（REQ-workflow-085） | “主会话和后台工作” | 仓库变成浅克隆，之后变基或落地报历史不相关 |
+| 写进账的文字用与用户交流的语言，字段名、事件名、状态名、异常的种类、工具名、错误码、提交、分支、issue 号、路径、命令、代码里的标识符和用户的原话照原样（REQ-workflow-086） | “动作的次序” | 看不出；用户在 Dashboard 上读到另一种语言 |
 
 architect 的要求，章节名指 `references/architect.md`：
 
@@ -592,7 +596,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 送审之前查清未查明的引入于，写错的改正，确实查不出的说明原因（REQ-architect-052） | “评审”“收到异常” | 送审时引入于仍未查明的异常；引入于与代码追溯冲突的异常 |
 | Bug issue 的 Introduced by 一节写与账上相同的引入于，一并修改（REQ-architect-053） | “建立条目”“收到异常” | 看不出，devflow 以账上的为准 |
 | 先写计划，写好一个派发一个，要用依赖结果的等通知；所有已确定的任务和单元都及时登记并在 Dashboard 的 Now 和 Work 视图可见，不得为规避 `overdue` 噪声而延迟或跳过登记；有单元级限制开工依赖的积压单元把限制开工依赖登记在单元上（`blocks: start`），#474 落地后依赖满足前不计建立或重新开始到派发的超时，依赖满足后及时派发或调整计划；工作项上的限制开工依赖和限制上车依赖不暂停派发计时；#474、#480 尚未落地时由 owner 为被单元开工依赖挡住的 `created -> dispatched` `overdue` 说明原因，保持登记完整；#480 的复查提示不替代登记（REQ-architect-005、REQ-architect-006、REQ-architect-007） | “计划和派发” | 单元很久没有派发的异常；engineer 提问；漏登记、推迟登记或改为改写登记来消音；积压单元只把限制开工依赖写在某个工作项上的仍按时限报派发超时 |
-| 有重叠的派给同一个 engineer（REQ-architect-008） | “计划和派发” | 构建合并段时冲突 |
+| 一个项目同时只有一个 engineer，单元都派给它，不为分担工作另派；换 engineer 换的是这个项目的，交接期间新旧并存（REQ-architect-008） | “计划和派发”；`SKILL.md` 的“角色和分工” | 账上同一个项目未结束单元的 `assignee` 不止一个 |
 | 派发和改计划时登记并写明（REQ-architect-009、REQ-architect-010） | “计划和派发” | engineer 提问 |
 | 派发和计划变更时报计划的工作项数、预计的行数和文件数（REQ-architect-047） | “计划和派发” | 漏写的异常；工作项数对不上的异常 |
 | 留存每一版计划（REQ-architect-049） | “计划和派发” | 看不出 |
@@ -625,12 +629,16 @@ architect 的要求，章节名指 `references/architect.md`：
 | engineer 告知合并段上的冲突解决或机械修正时，在合并段检查期间查看，不挡住上车；改变了已批准行为的按批准之后发现问题处理（REQ-architect-063） | “评审”“批准之后发现问题” | 看不出；改变了已批准行为的解决已经落地的，评审之后的单元或目标分支的检查发现 |
 | engineer 通知合并段没有碰到的测试失败时，调查合并段有没有碰到这个测试或它所测的代码、前车和目标分支是否同样失败、是否已有登记的 issue；负责 Bug issue 的全生命周期：开 Bug issue、用 `ledger.create` 登记为修复单元并先于功能开发派发，或在原 issue 补这一轮记录，按需关闭；在 train 模块的失败时限（默认 30 分钟）内五选一答复：重试一次、放行（`reason` 写 issue 号和结论，已知有必需检查保护不放行）、等前车或目标分支处理完、取消后用同一批准重建、按实质问题处理；修复目标分支的单元以紧急方式提交、在目标分支还坏着时失败的合并段，包括失败只来自 commit status 而重试被拒的，不答复等前车或目标分支处理完；重试仍失败再次通知时再决定，答复前已作废的仍负责 issue 处理（REQ-architect-064） | “目标分支故障”“收到异常” | issue 开着而账上没有登记的异常；答复晚了的，合并段因失败时限作废 |
 | 收到 `unit-start-dependency-gap` 时先看计划：整个单元等待就补或改单元的限制开工依赖并调整计划，部分工作项等待而没有可先开工的就调整工作项依赖或计划或补单元依赖，确有原因保持现状的说明原因（REQ-reconcile-072） | “收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到调整依赖或说明原因 |
+| 评审的 subagent 对 engineer 的 worktree 只读，要运行工具的在 `git archive` 导出的副本里以只读方式运行，测试和门禁仍不运行（REQ-architect-067） | “职责和限制” | engineer 的 worktree 出现不是它做的改动 |
+| 逐项核对送审的验证结果在送审的提交上运行或者写明了中间的改动为什么不影响它，写了汇总行，证据里的用例确实运行过，只写通过的按问题退回（REQ-architect-068） | “怎样评审” | 看不出；合并段检查失败 |
+| 发现上游项目的问题，查清所属项目和它已登记的 issue 之后带证据告诉那个项目的 architect，要等上游的单元登记跨项目依赖或在计划里写明前提（REQ-architect-069） | “上游项目的问题” | 看不出 |
+| 为 Bug issue 建立的修复单元，在写计划、派发和评审中的同一类事上先于功能单元，派发时写明优先（REQ-architect-070） | “流程”“计划和派发” | 账上修复单元的派发或结论晚于同时在等的功能单元 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
 
 | 要求 | 章节 | 没有照做时 |
 |---|---|---|
-| 先问 owner，不受影响的照做，核对计划之间的冲突（REQ-engineer-001、REQ-engineer-002、REQ-engineer-003） | “收到派发” | 评审时发现 |
+| 先问 owner，计划写明要先问的和要定下设计约定的也先问，不受影响的照做，核对计划之间的冲突（REQ-engineer-001、REQ-engineer-002、REQ-engineer-003） | “收到派发”“决定由谁作” | 评审时发现 |
 | 依赖满足之后才开工（REQ-engineer-004） | “收到派发” | 条件不成立的异常 |
 | 限制开工的工作项依赖没有满足时不交给 agent；所有活动工作项都被挡时不开工、不靠登记单元 `started` 绕过异常和计时、不按已开工送审，应等依赖或请 architect 补依赖、调整计划；已开工后确实等工作项依赖时，收到 `overdue` 用 `reconcile.dismiss` 写明未完成工作项和阻挡依赖条目（REQ-engineer-044） | “收到派发”“开工”“工作项”“收到通知”“收到异常” | 看不出依赖、工作项提前开工或单元开工依赖缺口和计时被绕过 |
 | 几个单元同时推进（REQ-engineer-005） | “流程” | 已派发的单元超过时限 |
@@ -659,7 +667,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 不为发现合并段的结果、目标分支的变化或列车空出位置定期读 `train.status`，收到通知之后可以读一次确认（REQ-engineer-059） | “上车”“收到通知” | 看不出；运行记录里主会话在通知之外反复读 `train.status` |
 | 中断之后取回中断期间的通知，按编号查询还没有结果的合并段（REQ-engineer-027） | “恢复之后的合并段” | 已上车的时限 |
 | 要知道合并段的结果、作废原因、失败证据或分支名时按合并段编号查询（REQ-engineer-058） | `SKILL.md` 的“查找单元的合并段”；“恢复之后的合并段”“合并段失败” | 补登 `boarded` 的分支名写错的，登记的分支不在的异常；失败归因错了的，评审或 architect 发现 |
-| 落地之后清理、关闭 issue、告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地” | 分支还在、issue 没有关的异常 |
+| 落地之后清理，范围包括本机的跟踪引用、送审证据，以及实施时记下的 stash 和本地 tag，别的 stash 和 tag 只告诉 owner，关闭 issue，告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地”“清理的办法” | 分支还在、issue 没有关的异常；stash、tag 和跟踪引用留下的，architect 收尾时发现 |
 | 按原因自行处理或通知 architect；基础设施故障直接重试，目标分支暂停等恢复，未碰到的测试只通知+`answer` 并按五类答复处理，机械/实质和失败只来自 commit status、必需检查保护按 REQ-engineer-053（REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031） | “合并段失败”“恢复之后的合并段” | 已上车和已下车的时限 |
 | 依赖不再满足时停下，再次满足时换到新的提交（REQ-engineer-032、REQ-engineer-033） | “收到通知” | 上车时条件不成立的异常 |
 | 撤回之后清理，先问没有落地的提交（REQ-engineer-034、REQ-engineer-035） | “收到撤回”“收到异常” | 分支还在的异常 |
@@ -668,6 +676,11 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 接手时查询单元已有的异常并处理（REQ-engineer-041） | “换 engineer” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上 |
 | 计划有 8 个或更多工作项，或者预计超过 3,000 行且没写不拆理由时先问 owner，计划变更后同样核对（REQ-engineer-049） | “收到派发” | 评审时发现 |
 | 实施中或送审前发现实际体量明显超出计划，尽早向 owner 报告实际体量并请它决定；需要等答复的部分登记 `answer` 等待记录，`waited_session` 写 owner，其余照做；不自行拆分，收到 `replanned` 或拆分安排后按新计划实施（REQ-engineer-060） | “工作项”“送审”“退回和返工” | 超出的体量继续送审或返工，评审时发现；`answer` 等待记录超时 |
+| 送审附的证据放在项目根目录的 `.workflow/tmp/evidence-<issue 号>/`，在 worktree 里产生的也放这里，单元结束之后删掉（REQ-engineer-063） | `SKILL.md` 的“工作文件的位置”；“送审”“清理的办法” | 评审时读不到证据；单元结束之后目录还在的，architect 收尾时发现 |
+| 送审写明的验证结果带运行的提交和输出结尾的汇总行，不是送审的提交的写明中间的改动为什么不影响它（REQ-engineer-064） | “送审” | 评审时退回 |
+| 收到派发先在账上核对单元、issue、assignee 和消息写的计划文件，对不上的不照做、不建任何东西；消息没写计划文件而要读计划的，向 owner 要（REQ-engineer-065） | “收到派发” | 照着建了分支的，没有对应条目的分支的异常 |
+| 发现上游项目的问题，带证据告诉条目的 owner（REQ-engineer-066） | “决定由谁作” | 看不出 |
+| 核对落地或部署带来了什么时，看前后目标分支末端之间的全部提交（REQ-engineer-067） | “落地” | 看不出 |
 
 ### 项目的准备
 
@@ -775,3 +788,4 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 查询只带最近一份查询应答的 `last`，`reset` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`internal/testkit/evals/session_test.go`、`tools/check-skill-text.sh` |
 | 打开通知订阅，收到推送的事件时带 `pushed` 查询，收到截断标记时查询，订阅以被接替结束时停下 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/setup.md` |
 | 从通知得知合并段的结果和目标分支的变化，按编号查询合并段 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/architect.md` |
+| 后台工作的边界、送审证据的位置和评审的核对、派发的核验、上游问题、遗留的清理和落地范围的核对、账上文字的语言、修复缺陷的单元优先、一个项目一个 engineer | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |

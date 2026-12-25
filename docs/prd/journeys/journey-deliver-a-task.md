@@ -6,14 +6,14 @@
 
 ## 前置条件
 
-项目已登记，architect-a、engineer-1 和 engineer-2 已登记会话名，现在空闲，devflow 服务已启用合并列车并能接收合并段。
+项目已登记，architect-a 和 engineer-1 已登记会话名，现在空闲，devflow 服务已启用合并列车并能接收合并段。
 
 ## 步骤
 
 1. 用户向 architect-a 提出工作，定下目标、范围和完成标准。
 2. architect-a 开一个任务的 issue 和三个单元的子 issue，登记四个条目和单元之间的依赖。
-3. architect-a 写好第一个单元的计划就派发给 engineer-1，接着写下一个，派发给 engineer-2。
-4. 两个 engineer 各自核对计划、开工，同时实施几个工作项，把 issue 改为 In progress。
+3. architect-a 写好第一个单元的计划就派发给 engineer-1，接着写下一个，写好也派发给 engineer-1。
+4. engineer-1 逐个核对计划、开工，几个单元的工作项同时实施，把 issue 改为 In progress。
 5. engineer-1 完成全部工作项，运行检查，登记送审，改 issue，发消息给 architect-a。
 6. architect-a 评审送审的提交，批准。
 7. engineer-1 马上构建合并段，通过 devflow 的合并列车提交上车，等待期间做下一个单元。
