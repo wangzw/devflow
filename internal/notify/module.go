@@ -40,6 +40,9 @@ type Options struct {
 	Clock clock.Clock
 	// Retention is how long notifications are kept before deletion.
 	Retention time.Duration
+	// OfflineAfter is the offline limit named in questions about offline
+	// sessions; zero does not assemble the background work that asks them.
+	OfflineAfter time.Duration
 }
 
 //go:embed migrations
@@ -208,6 +211,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	m := &module{
 		clock:            o.Clock,
 		retention:        o.Retention,
+		offlineAfter:     o.OfflineAfter,
 		db:               database.DB(),
 		external:         ext,
 		session:          sess,
@@ -227,6 +231,10 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		m.subscriptionWakeBackfill = m.wake.backfillSubscriptionNow
 		m.subscriptionWakeBackfillDeferred = m.wake.enqueueSubscriptionBackfillQuery
 		m.background = append(m.background, m.wake)
+	}
+	if m.offlineAfter > 0 {
+		m.sessionQuestions = newSessionQuestions(m)
+		m.background = append(m.background, m.sessionQuestions)
 	}
 	return m, nil
 }

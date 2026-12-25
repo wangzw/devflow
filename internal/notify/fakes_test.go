@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -742,6 +743,14 @@ type fakeLedger struct {
 	handles      []handleCall
 	subscribers  map[int]chan struct{}
 	nextSub      int
+
+	now            func() time.Time
+	waits          []ledger.Wait
+	lastRecorded   map[session.SessionID]time.Time
+	raised         []ledger.SessionQuestion
+	resolved       []sessionQuestionResolve
+	afterCommits   int
+	questionHandle *gorm.DB
 }
 
 func (f *fakeLedger) putItem(item ledger.Item) {
@@ -1083,6 +1092,15 @@ func (f *fakeLedger) Pendings(handle *gorm.DB, filter ledger.Filter) ([]ledger.P
 		if filter.Pending != 0 && pending.ID != filter.Pending {
 			continue
 		}
+		if !filter.From.IsZero() {
+			end := pending.ResolvedAt
+			if end.IsZero() {
+				end = f.nowLocked()
+			}
+			if !pending.RaisedAt.Before(filter.To) || end.Before(filter.From) {
+				continue
+			}
+		}
 		out = append(out, pending)
 	}
 	f.mu.Unlock()
@@ -1257,6 +1275,187 @@ func (f *fakeLedger) Subscribe() <-chan struct{} {
 	f.nextSub++
 	f.subscribers[f.nextSub] = ch
 	return ch
+}
+
+func (f *fakeLedger) nowLocked() time.Time {
+	if f.now != nil {
+		return f.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (f *fakeLedger) List(handle *gorm.DB, filter ledger.Filter) ([]ledger.Item, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordHandleLocked("List", handle)
+	out := make([]ledger.Item, 0, len(f.items))
+	for _, item := range f.items {
+		if filter.Project != 0 && item.Project != filter.Project {
+			continue
+		}
+		if len(filter.Kinds) > 0 && !slices.Contains(filter.Kinds, item.Kind) {
+			continue
+		}
+		if filter.Ended != nil && item.Ended != *filter.Ended {
+			continue
+		}
+		if filter.Owner != 0 && item.Owner != filter.Owner {
+			continue
+		}
+		if filter.Assignee != 0 && item.Assignee != filter.Assignee {
+			continue
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (f *fakeLedger) putWait(w ledger.Wait) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waits = append(f.waits, w)
+}
+
+func (f *fakeLedger) Waits(handle *gorm.DB, filter ledger.WaitFilter) ([]ledger.Wait, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordHandleLocked("Waits", handle)
+	out := make([]ledger.Wait, 0, len(f.waits))
+	for _, w := range f.waits {
+		if filter.Project != 0 && w.Project != filter.Project {
+			continue
+		}
+		if filter.StartedBy != 0 && w.StartedBy != filter.StartedBy {
+			continue
+		}
+		if filter.Open != nil && w.EndedAt.IsZero() != *filter.Open {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+func (f *fakeLedger) putLastRecorded(id session.SessionID, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lastRecorded == nil {
+		f.lastRecorded = make(map[session.SessionID]time.Time)
+	}
+	f.lastRecorded[id] = at
+}
+
+func (f *fakeLedger) LastRecorded(handle *gorm.DB, id session.SessionID) (time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordHandleLocked("LastRecorded", handle)
+	return f.lastRecorded[id], nil
+}
+
+func (f *fakeLedger) RaiseSessionQuestion(handle *gorm.DB, q ledger.SessionQuestion) (ledger.PendingID, func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordHandleLocked("RaiseSessionQuestion", handle)
+	f.questionHandle = handle
+	q.Options = append([]string(nil), q.Options...)
+	f.raised = append(f.raised, q)
+	for _, p := range f.pendings {
+		if p.Session == q.Session && p.ResolvedAt.IsZero() {
+			return p.ID, f.afterCommit, nil
+		}
+	}
+	var next ledger.PendingID
+	for _, p := range f.pendings {
+		if p.ID > next {
+			next = p.ID
+		}
+	}
+	next++
+	f.pendings = append(f.pendings, ledger.Pending{
+		ID:       next,
+		Project:  q.Project,
+		Kind:     ledger.PendingDecision,
+		Question: q.Question,
+		Context:  q.Context,
+		Options:  q.Options,
+		RaisedAt: f.nowLocked(),
+		Session:  q.Session,
+	})
+	return next, f.afterCommit, nil
+}
+
+func (f *fakeLedger) ResolveSessionQuestion(handle *gorm.DB, id ledger.PendingID, resolution string) (func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordHandleLocked("ResolveSessionQuestion", handle)
+	f.questionHandle = handle
+	f.resolved = append(f.resolved, sessionQuestionResolve{id: id, resolution: resolution})
+	for i, p := range f.pendings {
+		if p.ID != id {
+			continue
+		}
+		if p.ResolvedAt.IsZero() {
+			f.pendings[i].Resolution = resolution
+			f.pendings[i].ResolvedAt = f.nowLocked()
+		}
+		return f.afterCommit, nil
+	}
+	return func() {}, apperr.New(apperr.NotFound, "fakeLedger: pending item %d does not exist", id)
+}
+
+func (f *fakeLedger) afterCommit() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.afterCommits++
+}
+
+func (f *fakeLedger) resolveByUser(id ledger.PendingID, by session.SessionID, resolution string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, p := range f.pendings {
+		if p.ID == id {
+			f.pendings[i].Resolution = resolution
+			f.pendings[i].ResolvedBy = by
+			f.pendings[i].ResolvedAt = f.nowLocked()
+		}
+	}
+}
+
+func (f *fakeLedger) raisedQuestions() []ledger.SessionQuestion {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ledger.SessionQuestion(nil), f.raised...)
+}
+
+func (f *fakeLedger) resolvedQuestions() []sessionQuestionResolve {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sessionQuestionResolve(nil), f.resolved...)
+}
+
+func (f *fakeLedger) sessionQuestions() []ledger.Pending {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []ledger.Pending
+	for _, p := range f.pendings {
+		if p.Session != 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (f *fakeLedger) afterCommitCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.afterCommits
+}
+
+func (f *fakeLedger) lastQuestionHandle() *gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.questionHandle
 }
 
 type trainEventsQuery struct {

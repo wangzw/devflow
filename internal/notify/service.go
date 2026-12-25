@@ -29,6 +29,7 @@ type background interface {
 type module struct {
 	clock            clock.Clock
 	retention        time.Duration
+	offlineAfter     time.Duration
 	db               *gorm.DB
 	external         external.Service
 	session          session.Service
@@ -38,6 +39,7 @@ type module struct {
 	peers            peers.Service
 	train            train.ManagerService
 	wake             *wakeExecutor
+	sessionQuestions *worker.Loop
 	background       []background
 	logger           *slog.Logger
 	recorder         metrics.Recorder
