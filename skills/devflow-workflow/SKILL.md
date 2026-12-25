@@ -54,7 +54,8 @@ devflow 是在本机一直运行的一个服务，为几个 Claude Code 会话�
 - 给一个单元或一项工作安排一次后台工作，不为它可以拆开的子任务各派一个常驻 agent。同一件事已经有后台在做的，不在主会话重做，也不再派一个。
 - 后台交回结果后，主会话核对结论和需要决定的事，安排下一步。需要主会话记的账和回的消息随即处理，不重新做后台已经做过的调查。
 - 没有要处理的事、查询通知也没有新通知时，主会话直接结束这一轮，不预读材料、不预先调查或起草，不自己找下一件事做。
-- 派给 Workflow 和 subagent 的提示词写明它的边界。它只在给它的 worktree、导出的副本和提示词指定的目录里写文件，构建、生成、测试以及查看工具的帮助和用法这类命令也只在那里运行。项目根目录的工作树对它只读，指的是不改那里检出的文件、暂存区、`HEAD` 和检出的分支：不写文件，不用 `git stash` 保存、弹出或应用，不做 `git reset`、`git checkout`、`git clean`，也不切换分支；这里说的项目根目录的工作树不含嵌在项目目录里的各个 worktree，也不含项目根目录的 `.workflow/`，后者照[工作文件的位置](#工作文件的位置)写。提示词明确交给它的、只改仓库共用的引用和 worktree 记录的命令，可以在项目根目录运行，例如清理时用相对路径运行的 `git worktree remove`，以及 `git worktree prune`、`git branch -d`、`git branch -D`、`git branch -r -d`、`git tag -d`、推送和删除远端分支。`git stash drop` 只删提示词逐条写明的 stash：丢掉的 stash 找不回来，里面可能是别人没有提交的工作。动过项目根目录的工作树的，在交回的结果里如实写明，不悄悄改回去。只停止和删除这次运行自己启动的进程、容器、网络和卷，按启动时记下的编号或名字找，不按名字模式、命令行或存在时间找；别的运行留下的，看起来没用了也只报告，不动。`git fetch`、`git clone` 和 `git pull` 不带 `--depth`、`--shallow-since`、`--shallow-exclude` 或 `--deepen`：几个 worktree 共用一个仓库，浅抓取会截断它们共同的历史。
+- 派给 Workflow 和 subagent 的提示词写明它的边界。它只在给它的 worktree、导出的副本和提示词指定的目录里写文件，构建、生成、测试以及查看工具的帮助和用法这类命令也只在那里运行。项目根目录的工作树对它只读，指的是不改那里检出的文件、暂存区、`HEAD` 和检出的分支：不写文件，不用 `git stash` 保存、弹出或应用，不做 `git reset`、`git checkout`、`git clean`，也不切换分支；这里说的项目根目录的工作树不含嵌在项目目录里的各个 worktree，也不含项目根目录的 `.workflow/`，后者照[工作文件的位置](#工作文件的位置)写。提示词明确交给它的、只改仓库共用的引用和 worktree 记录的命令，可以在项目根目录运行，例如建 worktree 时用相对路径运行的 `git worktree add`，清理时用相对路径运行的 `git worktree remove`，以及 `git worktree prune`、`git branch -d`、`git branch -D`、`git branch -r -d`、`git tag -d`、推送和删除远端分支。会话在 Claude Code 的沙箱里运行的，这些命令和指向 worktree 的 git 命令照 [setup.md](references/setup.md#在沙箱里启动-engineer) 的“在沙箱里启动 engineer”写的办法运行。`git stash drop` 只删提示词逐条写明的 stash：丢掉的 stash 找不回来，里面可能是别人没有提交的工作。动过项目根目录的工作树的，在交回的结果里如实写明，不悄悄改回去。只停止和删除这次运行自己启动的进程、容器、网络和卷，按启动时记下的编号或名字找，不按名字模式、命令行或存在时间找；别的运行留下的，看起来没用了也只报告，不动。`git fetch`、`git clone` 和 `git pull` 不带 `--depth`、`--shallow-since`、`--shallow-exclude` 或 `--deepen`：几个 worktree 共用一个仓库，浅抓取会截断它们共同的历史。
+- worktree 一律用 `git worktree add` 建在项目根目录的 `.workflow/worktrees/` 下，位置和名字见[工作文件的位置](#工作文件的位置)。两种角色都不用 Agent 工具的 worktree 隔离、`EnterWorktree` 或 `--worktree` 建立或进入 worktree，派出评审、调查和清理的 subagent 也一样：这几种办法建的 worktree 不在 `.workflow/` 下，以 worktree 为工作目录在沙箱里运行命令，还会在 worktree 里留下占位文件，使它删不掉。会话和 subagent 的工作目录留在项目根目录，用绝对路径改 worktree 里的文件，用 `git -C`、`make -C` 这类参数在 worktree 里运行命令；没有 `-C` 参数的工具用 `env -C <worktree> <命令>`。
 
 ## 工作分三层
 
@@ -419,7 +420,7 @@ engineer 遇到要决定的事，先问条目的 `owner`。architect 能定的�
 
 会话启动 Workflow 运行或派出 subagent 之后，随即调用 `ledger.link_agent`，把它服务的条目写进 `item`，`kind` 写 `workflow` 或 `agent`，`ref` 写 Claude Code 返回的编号。`workflow` 的编号以 `wf_` 开头，`agent` 的编号以 `a` 开头，其余只有字母、数字、`_` 和 `-`，最长 64 个字符。
 
-Workflow 运行登记到它服务的单元；subagent 登记到它实施的工作项，或者它只为一个单元工作时登记到那个单元。每个 Workflow 运行和每个 subagent 各登记一条，包括 Workflow 中再派出的 subagent。主会话自己的请求不登记归属。用 worktree 隔离派出的 subagent，Claude Code 还给它建一个 `worktree-agent-<编号>` 分支，服务靠这条归属把分支算到单元上：单元没有结束时不当作异常，单元结束之后还在的，作为单元遗留的分支提出；没有登记归属的，作为没有对应条目的分支提出。
+Workflow 运行登记到它服务的单元；subagent 登记到它实施的工作项，或者它只为一个单元工作时登记到那个单元。每个 Workflow 运行和每个 subagent 各登记一条，包括 Workflow 中再派出的 subagent。主会话自己的请求不登记归属。skill 不用 worktree 隔离派出 subagent，见[主会话和后台工作](#主会话和后台工作)。Claude Code 给用 worktree 隔离派出的 subagent 建一个 `worktree-agent-<编号>` 分支；本机出现这类分支，是以前留下的，或者有会话违反规定用了隔离。处理这类遗留时，可以参考服务怎样认它：服务靠这条归属把分支算到单元上，单元没有结束时不当作异常，单元结束之后还在的，作为单元遗留的分支提出；没有登记归属的，作为没有对应条目的分支提出。
 
 登记错的用 `ledger.unlink_agent` 撤销，`link` 写归属编号，`reason` 写明原因；任何登记过名字的会话都可以撤销。编号和已撤销的记录从 `ledger.show` 写 `item` 时的 `agents[]` 看。撤销之后再用 `ledger.link_agent` 登记到正确的条目。
 
@@ -537,8 +538,11 @@ architect 负责调查和 issue 的整个生命周期：对照合并段的改动
 |---|---|
 | 计划、草稿、接口清单 | `.workflow/<主题>/` |
 | 会话的状态 | `.workflow/sessions/<会话名>.md`，名字里不能用于文件名的字符换成 `-` |
+| worktree | 项目根目录的 `.workflow/worktrees/<名字>/`，名字的规则见表后；建它的会话删除它 |
 | 临时文件、试验副本、导出的旧版本 | 所在检出根目录的 `.workflow/tmp/<用途>/`：在项目根目录里是项目根目录的，在 worktree 里是那个 worktree 的；用完删掉 |
 | 送审附的证据，例如检查和测试的输出、日志、渲染结果 | 项目根目录的 `.workflow/tmp/evidence-<issue 号>/`，在 worktree 里产生的也放这里，因为 worktree 清理时会一起删掉；单元结束之后，engineer 清理时删掉 |
+
+worktree 的名字以单元的 issue 号开头，只用字母、数字和 `-`，不超过 32 个字符：单元的 worktree 用 `<issue 号>-<单元的简短描述>`，描述取自单元的名字；同时进行的工作项各用 `<issue 号>-<工作项的简短描述>`；合并段用 `<issue 号>-train-<UTC 时间>`，时间照合并段分支名 `train/<目标分支>/<UTC 时间>` 里的原样写，例如 `1037-train-20261217T073822`，其中有大写的 `T`；探查和只跑不提交的用 `<issue 号>-probe-<用途>`。除了合并段名字里的时间，名字全用小写。要建的目录已经存在的，不重用也不删，换一个名字，例如加上 `-2`，并把已有的目录报告出来。`git worktree list` 里路径在 `.workflow/worktrees/` 下、名字以 `<issue 号>-` 开头的各项，就是这个单元的全部 worktree：清理、核对清理，以及恢复或清空上下文之后核对进展，都照这个找，不凭记忆。建 worktree 的会话负责删掉它，工作完成、失败或放弃都一样，不留给用户。subagent 建的，由它在交回之前删掉；删不掉的，由派出它的会话另派 subagent 删。单元的 worktree 例外：它在开工时建，跨 subagent 留着，建它的 subagent 不删，到落地之后照 [engineer](references/engineer.md#清理的办法) 的“清理的办法”清理、单元撤回或返工换分支时才删。删法见 [engineer](references/engineer.md#删除-worktree) 的“删除 worktree”。
 
 会话和它派出的 subagent 不往 `/tmp` 写文件，`TMPDIR` 指向 `/tmp` 之下时也不用它；产生的文件尽量写在项目目录里。临时文件、试验副本和导出的旧版本放在所在检出根目录的 `.workflow/tmp/<用途>/` 下，各用各的目录，几个 worktree 同时工作时互不相干。用完必须删掉，不留下，做失败了也一样。
 

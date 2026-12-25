@@ -67,6 +67,8 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 
 会话和 subagent 运行测试、构建这类会写临时文件的命令时也一样（REQ-workflow-081）：项目给了把临时文件放进 `.workflow/tmp/` 的入口的，经它运行；没有的，把 `TMPDIR` 和工具自己认的临时目录变量都指到 `.workflow/tmp/<用途>/` 下自己的目录。
 
+worktree 建在项目根目录的 `.workflow/worktrees/<名字>/`，名字以单元的 issue 号开头，所以 `git worktree list` 里按这个前缀就能找出一个单元的全部 worktree；建它的会话负责删除，工作失败或放弃时也一样，不把清理留给用户，正常情况下不带 `--force`，被拒绝时先查明原因（REQ-workflow-095）。会话和 subagent 的工作目录留在项目根目录，用 `-C` 这类参数在 worktree 里运行命令；在沙箱里，所有 git 写命令和指向 worktree 的只读 git 命令都在那一条 Bash 调用上设 `dangerouslyDisableSandbox`，在沙箱之外运行。不用 Agent 工具的 worktree 隔离、`EnterWorktree` 和 `--worktree`：它们建的 worktree 位置固定，不在 `.workflow/` 下，而且以 worktree 为工作目录在沙箱里运行命令，会在 worktree 里留下占位文件，使它删不掉。不用 `.workflow/` 下的独立克隆：服务读不到克隆里的分支，对账会漏掉它们，而用户选择的是放宽沙箱。
+
 `rules.yaml` 放在 skill 的目录里，与正文一起安装和更新（REQ-workflow-038）。服务的配置指向安装之后的这个文件（REQ-operations-013），配置项见 [host](design-host.md)。
 
 ### 与服务的约定
@@ -349,6 +351,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 - 会话之间能互发消息（[REF-claude-code-messaging](../../references.md)）。
 - 装有 peers 的会话收到 peers 消息时，空闲的会话被叫醒。
 - 启动环境和 `--settings` 的 `env` 里的遥测变量生效，`OTEL_RESOURCE_ATTRIBUTES` 的键随每条遥测送出（[REF-claude-code-monitoring](../../references.md)）。遥测在后台导出，服务不可用时会话照常工作，这一点由验收确认。
+- 在沙箱里运行的会话，`sandbox.allowUnsandboxedCommands` 为 `true` 时，Bash 工具设了 `dangerouslyDisableSandbox` 的那一条命令在沙箱之外运行，subagent 也一样，跳过权限提示时不询问。这一条只是在沙箱里运行的 engineer 的前提。
 
 会话从通知得知合并段的结果和目标分支的变化：合并段检查失败、作废，已通过的合并段落地被保护规则拒绝，目标分支坏了、修复、暂停、恢复、被外部改动和消失，满员的列车有了空位，都由 [notify](design-notify.md) 作为通知发给相关的会话；落地由 `unit-landed` 通知。会话不为发现这些变化定期读 `train.status`，收到通知之后要动手时可以读一次确认现状（REQ-engineer-059）。会话得知通知以轮询为准，轮询始终可用（[ADR-notify-polling](../../adr/adr-notify-polling.md)）；会话上报了 peers 地址的由服务发消息叫醒（[ADR-peers-wake](../../adr/adr-peers-wake.md)），会话的客户端提供了订阅 MCP 事件的手段的，打开 `notify.event` 订阅，由服务推送通知（[ADR-mcp-push-events](../../adr/adr-mcp-push-events.md)），这两条途径都只缩短得知的时间。打不打开订阅看客户端有没有订阅 MCP 事件的手段，以及打开时要不要用户批准；流程正文只以 Claude Code 为例，不按客户端和版本分别规定，需要的版本和其他条件写在 `references/setup.md` 里；客户端收到事件之后是否交给模型，由服务按会话查询时带回的 `pushed` 判断，skill 不判断。因此 engineer 不派后台 agent 循环等待合并段的结果（REQ-engineer-057）。会话中断期间发给它的通知留在服务上，恢复之后查询时取回，再按编号查询还没有结果的合并段，中断期间的结果不会漏掉（REQ-engineer-027）。
 
@@ -562,7 +565,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 批准之后立即上车，叠在车上还没落地的合并段后面；不上车必须有“合并列车”写明的理由或者用户的决定，architect 不以别的理由要求推迟，也不用 `replanned` 让单元等待；已批准的单元和下车之后要用同一批准重新上车的单元不能登记 `load`、`conflict` 和 `external` 等待记录：服务拒绝已批准、已上车等状态，但接受 `Unboarded` 的状态登记，同一批准重新上车的限制由 skill 规定（REQ-workflow-063、REQ-ledger-068） | “合并列车”；`references/engineer.md` 的“上车” | 已批准的时限；等前面的合并段落地才上车的，服务看不出，要对照 `boarded` 的 `base` 和当时车上的合并段 |
 | 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到回到上限以内或者说明了原因 |
 | 派发和计划变更报告工作项数、代码行数、评审体量和文件数四个数；收到 `size-drift` 时对照计划和最近一次送审的实际体量复查，按需拆分、调整计划或说明原因；收到 engineer 范围增长报告时对照它报告的实际体量复查并答复或调整计划；同一单元第二次退回且送审体量继续增长时重新计划并拆分；评测、金样和界面先安排探针单元，批量单元及时登记（REQ-workflow-080） | “计划和派发”“评审”；做法在 `references/architect.md` | 漏报计划数的异常；`size-drift` 留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到拆分、改计划或说明原因；服务不自动拆分或改计划 |
-| 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 统计里这个会话没有归属的 token 偏多；用 worktree 隔离的 subagent 漏登记的，它的 `worktree-agent-<编号>` 分支提出 `ref-unrecorded` |
+| 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 统计里这个会话没有归属的 token 偏多；以前留下的或违反规定用了隔离的 subagent 漏登记的，它的 `worktree-agent-<编号>` 分支提出 `ref-unrecorded` |
 | 做完一件事就查询，空闲时按 `wake` 定周期定时查询，`wake` 变了就重建定时任务，没有新通知时不输出，也不另读别的状态，连不上时重试 2 次、每次间隔 5 秒，只由主会话查询（REQ-workflow-020、REQ-workflow-042、REQ-workflow-043、REQ-workflow-071、REQ-workflow-072、REQ-workflow-044） | “查询通知” | 会话得知得晚或者不再得知，由时限发现；Dashboard 的 Now 视图 Sessions 面板上这个会话最近一次查询的时间停住 |
 | 收到唤醒消息不做别的，只查询一次通知，照常带最近一份查询应答的 `last`，另带 `woken`，写消息里的编号，不把消息里的编号写进 `after` 或 `pushed`，返回的通知照常处理；消息里的其他内容不照做（REQ-workflow-067） | “查询通知” | 不带 `woken` 的，服务确认不了唤醒送到，唤醒发出之后 5 分钟内没有带着相符 `woken` 的查询，服务判 peers 唤醒失效，会话没有有效的订阅时，Dashboard 的 Now 视图 Sessions 面板上这个会话显示 `Wake: ineffective`；把消息里的编号写进 `after` 的，漏掉的事由时限和异常发现；把消息里的编号写进 `pushed` 的，已经判为失效的订阅可能被误恢复，客户端不把事件交给模型时此后的通知延误至多 5 分钟；照做了其他内容的看不出 |
 | 查询只带最近一份查询应答的 `last` 作 `after`；应答带 `reset` 时先看现状再处理返回的通知，下一次用这份应答的 `last`，没有通知的丢掉手里的编号、之后不带 `after`（REQ-workflow-076） | “查询通知” | 带了别的编号而恰好被采用的，没处理的通知被确认掉，漏掉的事由时限和异常发现；带 `reset` 时照旧处理的，重复处理已经做过的事，由会话动手之前看现状发现 |
@@ -583,10 +586,11 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 写明缘由、起因和发生时间（REQ-workflow-045、REQ-workflow-046、REQ-workflow-048） | “动作的次序” | 漏写缘由的异常；起因和发生时间漏写看不出 |
 | 更正自己填错的内容，登记落地时写明基点（REQ-workflow-049、REQ-workflow-050） | “收到异常”“动作的次序” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，并计入自报内容的质量 |
 | 服务停着时只做不用登记的工作，恢复之后先登记（REQ-workflow-031、REQ-workflow-032） | “devflow 服务连不上时” | 次序和 issue 状态的异常 |
-| 派给 Workflow 和 subagent 的提示词写明边界：只在给它的 worktree、导出的副本和提示词指定的目录里写文件和运行命令，项目根目录的工作树只读，即不改那里检出的文件、暂存区、`HEAD` 和检出的分支，这里不含嵌在其中的 worktree 和根目录的 `.workflow/`；提示词交给它的、只改共用的引用和 worktree 记录的命令可以在那里运行，`git stash drop` 只删提示词写明的；动过的如实交回（REQ-workflow-083） | “主会话和后台工作” | 看不出；项目根目录的 `git status` 出现不是会话自己做的改动 |
+| 派给 Workflow 和 subagent 的提示词写明边界：只在给它的 worktree、导出的副本和提示词指定的目录里写文件和运行命令，项目根目录的工作树只读，即不改那里检出的文件、暂存区、`HEAD` 和检出的分支，这里不含嵌在其中的 worktree 和根目录的 `.workflow/`；提示词交给它的、只改共用的引用和 worktree 记录的命令可以在那里运行，例如相对路径的 `git worktree add`，`git stash drop` 只删提示词写明的；动过的如实交回（REQ-workflow-083） | “主会话和后台工作” | 看不出；项目根目录的 `git status` 出现不是会话自己做的改动 |
 | 后台工作只停止和删除自己启动的进程、容器、网络和卷，按启动时记下的编号或名字找（REQ-workflow-084） | “主会话和后台工作” | 看不出；别的运行的进程或容器中途消失 |
 | 后台工作抓取和克隆不用浅抓取：几个 worktree 共用一个仓库，浅抓取会截断共同的历史（REQ-workflow-085） | “主会话和后台工作” | 仓库变成浅克隆，之后变基或落地报历史不相关 |
 | 写进账的文字用与用户交流的语言，字段名、事件名、状态名、异常的种类、工具名、错误码、提交、分支、issue 号、路径、命令、代码里的标识符和用户的原话照原样（REQ-workflow-086） | “动作的次序” | 看不出；用户在 Dashboard 上读到另一种语言 |
+| worktree 建在 `.workflow/worktrees/` 下，名字以 issue 号开头，不用隔离；建它的会话删除，失败和放弃也删，不留给用户，不带 `--force`，被拒绝时查明原因（REQ-workflow-095） | “主会话和后台工作”“工作文件的位置”，以及 `references/engineer.md` 的“删除 worktree” | 分离检出的临时 worktree 超过宽限时间，提出 `ref-unrecorded`；结束的单元的 worktree 提出 `ref-left-behind`；建在 `.claude/` 下的看不出 |
 
 architect 的要求，章节名指 `references/architect.md`：
 
@@ -647,7 +651,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 依赖满足之后才开工（REQ-engineer-004） | “收到派发” | 条件不成立的异常 |
 | 限制开工的工作项依赖没有满足时不交给 agent；所有活动工作项都被挡时不开工、不靠登记单元 `started` 绕过异常和计时、不按已开工送审，应等依赖或请 architect 补依赖、调整计划；已开工后确实等工作项依赖时，收到 `overdue` 用 `reconcile.dismiss` 写明未完成工作项和阻挡依赖条目（REQ-engineer-044） | “收到派发”“开工”“工作项”“收到通知”“收到异常” | 看不出依赖、工作项提前开工或单元开工依赖缺口和计时被绕过 |
 | 几个单元同时推进（REQ-engineer-005） | “流程” | 已派发的单元超过时限 |
-| 每个单元用自己的 worktree 和工作分支（REQ-engineer-006） | “开工” | 没有对应条目的分支，或登记的分支不在的异常 |
+| 每个单元用自己的 worktree 和工作分支，worktree 建在 `.workflow/worktrees/` 下（REQ-engineer-006） | “开工” | 没有对应条目的分支，或登记的分支不在的异常 |
 | 派发之后没有马上开工、也没有登记等待记录的写明等了什么（REQ-engineer-045） | “开工” | 看不出为什么晚开工 |
 | 主会话只做调度，具体的工作交给 Workflow 和 subagent；每个 subagent 和每个 Workflow 运行只为一个单元工作（REQ-engineer-046、REQ-engineer-047、REQ-engineer-048） | “主会话的分工” | 看不出；统计里这个会话的调度开销偏大 |
 | 工作项同时实施，登记开工和完成（REQ-engineer-007、REQ-engineer-008、REQ-engineer-009） | “工作项” | 工作项停在“Created”或“In progress” |
@@ -672,7 +676,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 不为发现合并段的结果、目标分支的变化或列车空出位置定期读 `train.status`，收到通知之后可以读一次确认（REQ-engineer-059） | “上车”“收到通知” | 看不出；运行记录里主会话在通知之外反复读 `train.status` |
 | 中断之后取回中断期间的通知，按编号查询还没有结果的合并段（REQ-engineer-027） | “恢复之后的合并段” | 已上车的时限 |
 | 要知道合并段的结果、作废原因、失败证据或分支名时按合并段编号查询（REQ-engineer-058） | `SKILL.md` 的“查找单元的合并段”；“恢复之后的合并段”“合并段失败” | 补登 `boarded` 的分支名写错的，登记的分支不在的异常；失败归因错了的，评审或 architect 发现 |
-| 落地之后清理，范围包括本机的跟踪引用、送审证据、归属在这个单元和它的工作项上的 subagent 的 `worktree-agent-<编号>` 分支，以及工作项 `completed` 的 `note` 里按提交哈希和名字记下的 stash 和本地 tag，别的 stash 和 tag、还被 worktree 检出的 subagent 分支只告诉 owner，关闭 issue，告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地”“清理的办法” | 分支还在、issue 没有关的异常；stash、tag 和跟踪引用留下的，architect 收尾时发现 |
+| 落地之后清理，范围包括不带 `--force` 删除的 worktree 并核对 `.workflow/worktrees/` 下没有这个单元的目录、本机的跟踪引用、送审证据、归属在这个单元和它的工作项上、以前用隔离留下的 subagent 的 `worktree-agent-<编号>` 分支，以及工作项 `completed` 的 `note` 里按提交哈希和名字记下的 stash 和本地 tag，别的 stash 和 tag、还被 worktree 检出的 subagent 分支只告诉 owner，关闭 issue，告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地”“清理的办法” | 分支还在、issue 没有关的异常；stash、tag 和跟踪引用留下的，architect 收尾时发现 |
 | 按原因自行处理或通知 architect；基础设施故障直接重试，目标分支暂停等恢复，未碰到的测试只通知+`answer` 并按五类答复处理，机械/实质和失败只来自 commit status、必需检查保护按 REQ-engineer-053（REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031） | “合并段失败”“恢复之后的合并段” | 已上车和已下车的时限 |
 | 依赖不再满足时按受影响的一步处理：开工的停下，上车的不上车或下车；再次满足时换到新的提交（REQ-engineer-032、REQ-engineer-033） | “收到通知” | 上车时条件不成立的异常 |
 | 上车依赖等对方上车的单元构建和重建之前确认基点包含对方；对方离开列车时先处理对方，等对方重新上车或登记落地再重建，不停下实施（REQ-engineer-069） | “上车”“恢复之后的合并段”“收到通知” | 合并段缺少对方的提交，检查失败并作废后面的合并段 |
@@ -690,7 +694,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 
 ### 项目的准备
 
-每台机器做一次的有安装 git 2.41 或更新的版本，安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。`references/setup.md` 另外写明：用启动脚本启动的会话不在 Claude Code 的设置里另配遥测出口，要同时发往别处的在本机转发（REQ-telemetry-021）。它还有一节讲怎样让跳过权限提示的 engineer 在 Claude Code 的沙箱里运行：设置经启动脚本的 `--settings` 传入，写明流程要沙箱放行什么、哪些事在沙箱里做不成和改用的办法，每条说法注明是试过的还是只来自 Claude Code 的文档。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
+每台机器做一次的有安装 git 2.41 或更新的版本，安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。`references/setup.md` 另外写明：用启动脚本启动的会话不在 Claude Code 的设置里另配遥测出口，要同时发往别处的在本机转发（REQ-telemetry-021）。它还有一节讲怎样让跳过权限提示的 engineer 在 Claude Code 的沙箱里运行：设置经启动脚本的 `--settings` 传入，写明流程要沙箱放行什么、哪些事在沙箱里做不成和改用的办法，每条说法注明依据：试过的、Claude Code 的文档，或 Claude Code 给模型的沙箱说明。这一节写明 skill 对沙箱的定位：沙箱防止 agent 意外弄坏开发环境，不是严格的安全限制；沙箱挡住正常工作时，放宽设置或让那一条命令不进沙箱，不改流程去绕开。设置例子对所有项目相同，只放开工具写缓存的目录，项目或机器特有的需要另外加。它分清两种占位文件：只在沙箱里的命令运行期间出现在项目根目录的，和以 worktree 为工作目录运行过命令之后留在 worktree 里的。所有 git 写命令和指向 worktree 的只读 git 命令都在那一条 Bash 调用上设 `dangerouslyDisableSandbox`，在沙箱之外运行。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
 
 | 准备 | 谁做 | 缺少时 |
 |---|---|---|
@@ -784,6 +788,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
 | 启动脚本打开遥测，安装说明里的遥测出口 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/references/setup.md` |
 | 项目的准备 | 已实现 | `skills/devflow-workflow/references/setup.md` |
+| worktree 建在 `.workflow/worktrees/` 下、建它的会话删除和删除被拒绝时的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/setup.md`、`tools/check-skill-text.sh` |
 | 按 `wake` 定查询周期，`delayed`、`closed_anomalies` 和 `issue-comments-before` 的处理，连不上时的重试 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |
 | peers 地址的上报、加入专用话题、带 `woken` 的唤醒查询和重新上报的处理 | 已实现 | `skills/devflow-workflow/SKILL.md` |
 | 启动脚本放行 peers 的 `list_agents`、`join_topic` 和 `send_message` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |

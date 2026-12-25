@@ -4,3 +4,4 @@ section_waits	等待记录
 section_notice	收到通知
 section_anomaly	收到异常
 colon	：
+section_locations	工作文件的位置

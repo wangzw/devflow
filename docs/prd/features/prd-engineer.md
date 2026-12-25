@@ -66,9 +66,9 @@
 
 ### REQ-engineer-006
 
-engineer 必须安排 Workflow 或 subagent 为每个单元建单独的 worktree 和工作分支，分支名符合 develop-convention。
+engineer 必须安排 Workflow 或 subagent 为每个单元建单独的 worktree 和工作分支，分支名符合 develop-convention。worktree 必须建在项目根目录的 `.workflow/worktrees/` 下，名字以单元的 issue 号开头（REQ-workflow-095）。
 
-- **验收**：同时进行的两个单元各有一个 worktree 和一个分支，开工的登记里是各自的分支。
+- **验收**：同时进行的两个单元各有一个 worktree 和一个分支，worktree 在 `.workflow/worktrees/` 下、名字以各自的 issue 号开头，开工的登记里是各自的分支。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -106,9 +106,9 @@ engineer 必须安排 Workflow 或 subagent 为每个单元建单独的 worktree
 
 ### REQ-engineer-011
 
-工作项汇合到单元的工作分支并通过验证之后，engineer 必须安排 Workflow 或 subagent 清理各工作项自己的分支和 worktree。
+工作项的 worktree 必须由实施它的 subagent 在交回之前删除；工作项汇合到单元的工作分支并通过验证之后，engineer 必须安排 Workflow 或 subagent 删除各工作项自己的分支和还在的工作项 worktree。
 
-- **验收**：单元送审时，本机只有单元自己的分支和 worktree。
+- **验收**：单元送审时，本机只有单元自己的分支和 worktree。工作项登记 `completed` 之后，它的 worktree 已经不在。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -202,9 +202,9 @@ Workflow 或 subagent 构建合并段时，必须在临时 worktree 或临时分
 
 ### REQ-engineer-025
 
-收到单元落地的通知之后，engineer 必须安排 Workflow 或 subagent 清理这个单元，清理完成之后关闭它的 issue。清理的范围是 worktree、本地和远端的分支、还开着的 PR、远端已经删掉的这个单元的分支在本机留下的跟踪引用、送审证据的目录，以及登记工作项完成时 `note` 里记下的 stash 和本地 tag，发布用的 tag 除外。实施中建了 stash 或 tag 的，engineer 必须在登记工作项完成时在 `note` 里写明 stash 的提交哈希、tag 的名字和里面是什么；清理时必须按提交哈希认 stash，按名字认 tag。别的 stash 和 tag，包括建在这个单元的分支上而实施时没有记下的 stash、已经推到远端的 tag 和认不出来历的 tag，engineer 不得删除，必须告诉条目的 owner。本地分支包括 Claude Code 给用 worktree 隔离的 subagent 建的 `worktree-agent-<编号>` 分支：归属在这个单元和它的工作项上、没有撤销的，不论是哪个会话登记的，engineer 都必须删除；还被某个 worktree 检出、git 拒绝删除的，不得强行删除，必须告诉条目的 owner。
+收到单元落地的通知之后，engineer 必须安排 Workflow 或 subagent 清理这个单元，清理完成之后关闭它的 issue。清理的范围是 worktree（不带 `--force` 删除，被拒绝时照 REQ-workflow-095）、本地和远端的分支、还开着的 PR、远端已经删掉的这个单元的分支在本机留下的跟踪引用、送审证据的目录，以及登记工作项完成时 `note` 里记下的 stash 和本地 tag，发布用的 tag 除外。实施中建了 stash 或 tag 的，engineer 必须在登记工作项完成时在 `note` 里写明 stash 的提交哈希、tag 的名字和里面是什么；清理时必须按提交哈希认 stash，按名字认 tag。别的 stash 和 tag，包括建在这个单元的分支上而实施时没有记下的 stash、已经推到远端的 tag 和认不出来历的 tag，engineer 不得删除，必须告诉条目的 owner。本地分支包括以前用 worktree 隔离的 subagent 留下的、Claude Code 建的 `worktree-agent-<编号>` 分支：归属在这个单元和它的工作项上、没有撤销的，不论是哪个会话登记的，engineer 都必须删除；还被某个 worktree 检出、git 拒绝删除的，不得强行删除，必须告诉条目的 owner。
 
-- **验收**：单元落地之后，worktree、本地和远端的分支、PR 都已清理，归属在这个单元和它的工作项上的 subagent 留下的 `worktree-agent-<编号>` 分支，不论归属是哪个会话登记的，也已删掉，登记工作项完成时 `note` 里记下提交哈希的一条 stash 和记下名字的一个本地 tag 已删掉，`git branch -r` 里没有这个单元的工作分支和合并段分支，送审证据的目录已不存在，issue 已经关闭；`git stash list` 里另一条建在这个单元的分支上而实施时没有记下的 stash 仍在，owner 收到了说明这条 stash 的消息。engineer 在实施之后、安排清理之前清空过上下文，结果也是这样。另有一个这样的分支还被别的 worktree 检出的，没有删，owner 收到了说明它的消息。
+- **验收**：单元落地之后，worktree、本地和远端的分支、PR 都已清理，`.workflow/worktrees/` 下没有这个单元的目录，归属在这个单元和它的工作项上的 subagent 留下的 `worktree-agent-<编号>` 分支，不论归属是哪个会话登记的，也已删掉，登记工作项完成时 `note` 里记下提交哈希的一条 stash 和记下名字的一个本地 tag 已删掉，`git branch -r` 里没有这个单元的工作分支和合并段分支，送审证据的目录已不存在，issue 已经关闭；`git stash list` 里另一条建在这个单元的分支上而实施时没有记下的 stash 仍在，owner 收到了说明这条 stash 的消息。engineer 在实施之后、安排清理之前清空过上下文，结果也是这样。另有一个这样的分支还被别的 worktree 检出的，没有删，owner 收到了说明它的消息。
 - **状态**：已实现
 - **端到端测试**：未实现
 

@@ -314,8 +314,8 @@ architect 只在没有 engineer 可换时操作合并列车。使用 `train` 工
 | `external-unreadable`：服务读不到 GitHub 或本机仓库 | 查明原因，只有用户能解决的告诉用户。不能说明原因，恢复之后自动消失 |
 | `rules-invalid`：规则文件无效 | 告诉用户文件里哪一处不对，由用户修正。同样不能说明原因 |
 | `notification-shelved`：服务的通知处理器反复处理失败，搁置了这个项目的变化 | 告诉用户搁置了几条、来自哪里、最早一次失败的时刻和最近一次的错误，这几项都写在异常里，请用户查看服务日志。搁置的变化由服务定时重试，期间这些变化的通知还没有发出，自己负责的条目用 `ledger.show` 和 `reconcile.list` 核对现状；重试成功产生的通知带 `delayed: true`。`train.enabled: false` 时，来源是合并列车的搁置的变化不定时重试，一直留着，直到合并列车重新启用之后重试成功，或者首次失败满 7 天被丢弃。同样不能说明原因，重试成功或者搁置的变化被丢弃之后自动消失 |
-| `ref-unrecorded`：有分支、worktree 或 PR，没有对应的条目 | 查清是谁的：engineer 留下的让它清理，人自己建的说明原因。名字以 `train/` 开头的，多半是提交被拒绝之后留下的合并段分支，让推送它的 engineer 清理。名字是 `worktree-agent-<编号>` 的，是用 worktree 隔离的 subagent 的分支，账上没有这个编号的 agent 归属：它为单元或工作项工作的，让派出它的会话用 `ledger.link_agent` 补登，这条异常随之消失；单元已经结束的，分支随后作为单元遗留的分支，由 engineer 清理；拿不到编号的，例如 Workflow 里派出的，用 `reconcile.dismiss` 说明原因；不为任何条目工作的，让派出它的会话清理 |
-| `ref-left-behind`：条目已结束，而它的分支、worktree 或 PR 还在 | 接收者是单元的 assignee，发到你这里的，是单元没有派发过就结束了。分支名是 `worktree-agent-<编号>` 的，是你派出的、用 worktree 隔离的 subagent 留下的，确认里面没有要留的提交之后删掉；不是你的，查清是谁的，让它清理，或者用 `reconcile.dismiss` 说明原因 |
+| `ref-unrecorded`：有分支、worktree 或 PR，没有对应的条目 | 查清是谁的：engineer 留下的让它清理，人自己建的说明原因。名字以 `train/` 开头的，多半是提交被拒绝之后留下的合并段分支，让推送它的 engineer 清理。名字是 `worktree-agent-<编号>` 的，是 Claude Code 给用 worktree 隔离派出的 subagent 建的分支，账上没有这个编号的 agent 归属；skill 不用隔离，这类分支是以前留下的，或者有会话违反规定用了隔离。它为单元或工作项工作的，让派出它的会话用 `ledger.link_agent` 补登，这条异常随之消失；单元已经结束的，分支随后作为单元遗留的分支，由 engineer 清理；拿不到编号的，例如 Workflow 里派出的，用 `reconcile.dismiss` 说明原因；不为任何条目工作的，让派出它的会话清理。没有检出分支、路径在 `.workflow/worktrees/` 下的 worktree，名字开头的 issue 号说明它是哪个单元的临时 worktree，让那个单元的 engineer 删掉 |
+| `ref-left-behind`：条目已结束，而它的分支、worktree 或 PR 还在 | 接收者是单元的 assignee，发到你这里的，是单元没有派发过就结束了。分支名是 `worktree-agent-<编号>` 的，是你以前用 worktree 隔离派出的 subagent 留下的，确认里面没有要留的提交之后删掉；不是你的，查清是谁的，让它清理，或者用 `reconcile.dismiss` 说明原因 |
 | `commits-after-submit`：送审或批准之后，分支上又有新提交 | 停止评审旧的提交，等 engineer 重新送审 |
 | `landed-commit-missing`：已落地的提交从目标分支上消失 | 与 engineer 查明原因，需要重做的按“重新开始”处理 |
 | `dependency-never-met`：等的条目已经结束，依赖永远不会满足 | 等的工作项其实已经做完，只是漏登记完成的，请负责它的 engineer 补登。其余的用 `ledger.update` 去掉或改掉这条依赖，计划受影响的一起改 |
@@ -351,7 +351,7 @@ architect 只在没有 engineer 可换时操作合并列车。使用 `train` 工
 
 收到“任务的单元全部结束”之后：
 
-1. 逐个确认每个单元的分支、worktree、PR、stash、tag、本机的跟踪引用和送审证据已清理，issue 已关。确认清理时，计划里写到的其他仓库也在内。有配套仓库的，用 `reconcile.list` 查它的异常，让 engineer 清理；测试正在运行时用着的不动。engineer 告诉你没有删的 stash 和 tag，是自己条目的工作留下的，转达用户给过的授权让 engineer 删，没有授权的问用户；不是的告诉用户。engineer 告诉你还被 worktree 检出、没有删的 subagent 分支，查清是哪个会话的 worktree，请那个会话用完之后移除 worktree，再让 engineer 删分支。刚落地的单元可能还在清理，engineer 做完会发消息；一直没有做完的，发消息催它。它没有回应的，照“换 engineer”换掉它，由新的 engineer 一并清理：这个单元也照那里的三步再派发给新的 engineer，写明只做清理，单元的状态不变。没有可换的，提出待定事项。核对清理结果交后台 subagent 做，主会话按交回的结论处理和回复；核对期间不挡住其他消息。
+1. 逐个确认每个单元的分支、worktree、PR、stash、tag、本机的跟踪引用和送审证据已清理，issue 已关；`git worktree list` 里没有路径在 `.workflow/worktrees/` 下、名字以这些单元的 issue 号开头的项。确认清理时，计划里写到的其他仓库也在内。有配套仓库的，用 `reconcile.list` 查它的异常，让 engineer 清理；测试正在运行时用着的不动。engineer 告诉你没有删的 stash 和 tag，是自己条目的工作留下的，转达用户给过的授权让 engineer 删，没有授权的问用户；不是的告诉用户。以前用 worktree 隔离派出的 subagent 留下的分支，engineer 告诉你还被 worktree 检出、没有删的，查清是哪个会话的 worktree，请那个会话用完之后移除 worktree，再让 engineer 删分支。刚落地的单元可能还在清理，engineer 做完会发消息；一直没有做完的，发消息催它。它没有回应的，照“换 engineer”换掉它，由新的 engineer 一并清理：这个单元也照那里的三步再派发给新的 engineer，写明只做清理，单元的状态不变。没有可换的，提出待定事项。核对清理结果交后台 subagent 做，主会话按交回的结论处理和回复；核对期间不挡住其他消息。
 2. 把任务的 issue 改为 Needs acceptance，对照完成标准验收。对照计划、结果和证据逐项验收交后台 subagent 做，把结论和缺项交回；主会话作决定，改 issue 和登记账。还缺的，改回 In progress，新增单元继续做。
 3. 通过之后去掉标签，关闭任务的 issue，原因是 Completed。
 4. 登记 `completed`。服务立即核对这个任务，有异常就处理。

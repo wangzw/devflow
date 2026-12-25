@@ -675,7 +675,7 @@ architect 派发单元和登记计划变更时，必须按同一口径报告四�
 
 ### REQ-workflow-081
 
-会话和它派出的 subagent 存放自己产生的文件时，不得往 `/tmp` 写，`TMPDIR` 指向 `/tmp` 之下时也不得使用它；这些文件应当写在项目目录里：临时文件、试验副本和导出的旧版本必须放在所在检出根目录的 `.workflow/tmp/` 下，worktree 必须建在项目目录里。用完必须清理，不得留下东西。几个 worktree 同时工作时必须各用各的目录，互不冲突。skill 自己的脚本测试，以及 `make check-skill`、`make check-docs` 和 `make check-repo` 运行的检查必须遵守同样的规定；工具在用户目录下的缓存不在此列。
+会话和它派出的 subagent 存放自己产生的文件时，不得往 `/tmp` 写，`TMPDIR` 指向 `/tmp` 之下时也不得使用它；这些文件应当写在项目目录里：临时文件、试验副本和导出的旧版本必须放在所在检出根目录的 `.workflow/tmp/` 下，worktree 的位置照 REQ-workflow-095。用完必须清理，不得留下东西。几个 worktree 同时工作时必须各用各的目录，互不冲突。skill 自己的脚本测试，以及 `make check-skill`、`make check-docs` 和 `make check-repo` 运行的检查必须遵守同样的规定；工具在用户目录下的缓存不在此列。
 
 - **验收**：skill 的正文写明这几条规则和位置；把 `TMPDIR` 指向一个空目录，再运行 `make check-skill`、`make check-docs` 和 `make check-repo`，那个目录仍是空的，`/tmp` 下没有新增的文件；运行结束之后，不论成功还是失败，`.workflow/tmp/` 下没有它留下的东西，也没有动别的运行建的目录。
 - **状态**：已实现
@@ -715,7 +715,7 @@ architect 派发单元和登记计划变更时，必须按同一口径报告四�
 
 ### REQ-workflow-083
 
-会话派出的 Workflow 和 subagent 必须只在给它的 worktree、导出的副本和提示词指定的目录里写文件，构建、生成、测试和查看工具帮助这类命令也必须在那里运行。项目根目录的工作树对它们只读：不得改那里检出的文件、暂存区、`HEAD` 和检出的分支，也就是不得在那里写文件，不得用 `git stash` 保存、弹出或应用，不得执行 `git reset`、`git checkout`、`git clean` 或切换分支；这里说的工作树不含嵌在项目目录里的各个 worktree，也不含项目根目录的 `.workflow/`。提示词明确交给它们的、只改仓库共用的引用和 worktree 记录的命令，可以在项目根目录运行，例如清理时用相对路径运行的 `git worktree remove`，以及 `git worktree prune`、`git branch -d`、`git branch -D`、`git branch -r -d`、`git tag -d`、推送和删除远端分支；`git stash drop` 只可以删提示词逐条写明的 stash。动过项目根目录的工作树的，必须在交回的结果里写明，不得悄悄改回去。
+会话派出的 Workflow 和 subagent 必须只在给它的 worktree、导出的副本和提示词指定的目录里写文件，构建、生成、测试和查看工具帮助这类命令也必须在那里运行。项目根目录的工作树对它们只读：不得改那里检出的文件、暂存区、`HEAD` 和检出的分支，也就是不得在那里写文件，不得用 `git stash` 保存、弹出或应用，不得执行 `git reset`、`git checkout`、`git clean` 或切换分支；这里说的工作树不含嵌在项目目录里的各个 worktree，也不含项目根目录的 `.workflow/`。提示词明确交给它们的、只改仓库共用的引用和 worktree 记录的命令，可以在项目根目录运行，例如建 worktree 时用相对路径运行的 `git worktree add`、清理时用相对路径运行的 `git worktree remove`，以及 `git worktree prune`、`git branch -d`、`git branch -D`、`git branch -r -d`、`git tag -d`、推送和删除远端分支；`git stash drop` 只可以删提示词逐条写明的 stash。动过项目根目录的工作树的，必须在交回的结果里写明，不得悄悄改回去。
 
 - **验收**：engineer-1 派出的实施 subagent 在自己的 worktree 里构建、运行测试和查看一个工具的用法，送审证据写在项目根目录的 `.workflow/tmp/evidence-12/`；运行结束之后，项目根目录的 `git status` 没有改动。一个 subagent 误在项目根目录改了一个文件，它交回的结果写明了这处改动，文件没有被它改回去。单元 12 落地之后，清理的 subagent 照提示词在项目根目录用相对路径移除 worktree、删掉本地分支，项目根目录检出的分支没有变，`git status` 没有改动；`git stash list` 里一条提示词没有写明的 stash 仍在。
 - **状态**：已实现
@@ -774,6 +774,14 @@ architect 派发单元和登记计划变更时，必须按同一口径报告四�
 经 `make` 运行 Go 的测试或构建时，Go 测试建的临时文件和 `go test` 的构建文件必须放在所在检出根目录的 `.workflow/tmp/` 下、这次运行自己的目录里，不得放在 `TMPDIR` 指的位置；运行结束时必须删掉这个目录，命令成功、失败、超时或被中断（INT、TERM、HUP）都一样，不得动别的运行的目录。`Makefile` 里每个运行 Go 的目标都必须这样。Go 的构建缓存、模块缓存和 telemetry 数据，golangci-lint 的缓存，以及测试选端口用的锁，不在此列。
 
 - **验收**：把 `TMPDIR` 指向一个空目录，运行 `Makefile` 里运行 Go 的目标，那个目录仍是空的，Go 测试的临时目录和 `go test` 的构建目录出现在 `.workflow/tmp/` 下这次运行的目录里；运行结束之后 `.workflow/tmp/` 下没有它留下的东西，事先放在那里的别的目录还在；命令失败或被中断时也一样；每个运行 Go 的目标都经过同样的核对。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-workflow-095
+
+会话和它派出的 Workflow、subagent 用的 worktree 必须建在项目根目录的 `.workflow/worktrees/` 下，名字以单元的 issue 号开头，不得用 Agent 工具的 worktree 隔离、`EnterWorktree` 或 `--worktree` 建。建 worktree 的会话必须删除它，工作完成、失败或放弃时都一样，不得把删除留给用户。正常情况下删除不得带 `--force`；被拒绝时必须查明原因，没有提交的工作必须提交，或者确认不要之后撤销，拿不准的必须告诉条目的 owner，不得强行删掉。在沙箱里运行的 engineer 也必须做得到这些。
+
+- **验收**：engineer-1 照 setup 的说明在沙箱里跳过权限提示运行，实施单元 12。单元的 worktree 在 `.workflow/worktrees/12-` 开头的目录里；工作项的 worktree 在 subagent 交回之前已经删掉；合并段的临时 worktree 在推送之后已经删掉。一个工作项的 subagent 中途失败，它留下的 worktree 由下一个 subagent 照名字找到并删掉。一个 worktree 里有一处没有提交的改动时，删除被拒绝，engineer 查出这处改动，提交或撤销之后再删。单元落地清理之后，`git worktree list` 里没有 `.workflow/worktrees/12-` 开头的项，`.workflow/worktrees/` 下没有这个单元的目录，`.claude/` 下没有 worktree，整个过程没有用 `--force`。
 - **状态**：已实现
 - **端到端测试**：未实现
 

@@ -342,6 +342,56 @@ printf '%s\n' "查询通知时 after 写最后收到的编号。" >> "$case_dir/
 old_query_line=$(grep -nF '最后收到的编号' "$case_dir/SKILL.md" | head -n 1 | cut -d: -f1)
 expect_failure "old query wording in SKILL.md" "$case_dir/SKILL.md" "line $old_query_line: old query wording 最后收到的编号 is no longer allowed"
 
+locations_heading="${data[section_locations]}"
+
+insert_worktree_row() {
+  local file="$1" row="$2"
+  awk -v heading="## $locations_heading" -v row="$row" '
+    /^## / { in_section = ($0 == heading) }
+    { print }
+    in_section && !done && /^\|[-| ]+\|$/ { print row; done = 1 }
+  ' "$file" >"$file.new"
+  mv -- "$file.new" "$file"
+  if ! grep -qxF -- "$row" "$file"; then
+    echo "Could not insert the worktree row into $file" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+strip_worktree_rows() {
+  sed -i '/^|[^|]*worktree[^|]*|[^|]*\.workflow\/worktrees\//d' "$1"
+}
+
+new_case claude-worktrees-path
+printf '\n%s\n' "${data[claude_worktrees_line]}" >> "$case_dir/references/engineer.md"
+claude_worktrees_line_no=$(grep -nF '.claude/worktrees' "$case_dir/references/engineer.md" | tail -n 1 | cut -d: -f1)
+expect_failure "role file mentions .claude/worktrees" "$case_dir/references/engineer.md" "line $claude_worktrees_line_no: .claude/worktrees is no longer allowed; worktrees go under .workflow/worktrees/"
+
+new_case worktree-row-missing
+insert_worktree_row "$case_dir/SKILL.md" "${data[worktree_row]}"
+strip_worktree_rows "$case_dir/SKILL.md"
+expect_failure "no worktree row in the working file location table" "$case_dir/SKILL.md" "$locations_heading has no worktree row under .workflow/worktrees/"
+
+new_case worktree-row-other-section
+strip_worktree_rows "$case_dir/SKILL.md"
+printf '\n%s\n\n%s\n' "${data[other_section_heading]}" "${data[worktree_row]}" >> "$case_dir/SKILL.md"
+expect_failure "worktree row in another section" "$case_dir/SKILL.md" "$locations_heading has no worktree row under .workflow/worktrees/"
+
+new_case worktree-row-wrong-path
+strip_worktree_rows "$case_dir/SKILL.md"
+insert_worktree_row "$case_dir/SKILL.md" "${data[worktree_row_wrong_path]}"
+expect_failure "worktree row whose location is not under .workflow/worktrees/" "$case_dir/SKILL.md" "$locations_heading has no worktree row under .workflow/worktrees/"
+
+new_case worktree-location-ok
+find "$case_dir" -type f -name '*.md' -exec sed -i 's#\.claude/worktrees#.workflow/worktrees#g' {} +
+strip_worktree_rows "$case_dir/SKILL.md"
+insert_worktree_row "$case_dir/SKILL.md" "${data[worktree_row]}"
+if ! worktree_ok_output=$("$check" "$case_dir" 2>&1); then
+  echo "Case worktree-location-ok should pass but failed:" >&2
+  printf '%s\n' "$worktree_ok_output" >&2
+  failures=$((failures + 1))
+fi
+
 new_case symlink-target
 printf '\n%s\n' "${data[docs_text]}" >> "$case_dir/SKILL.md"
 symlink_case="$work/symlink-case"

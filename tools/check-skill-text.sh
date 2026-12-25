@@ -362,6 +362,90 @@ check_old_query_wording() {
   done <<<"$refs"
 }
 
+extract_claude_worktrees() {
+  local file="$1"
+  grep -nF '.claude/worktrees' -- "$file"
+}
+
+check_claude_worktrees() {
+  local file="$1"
+  local refs status result line_no
+
+  if refs=$(extract_claude_worktrees "$file"); then
+    :
+  else
+    status=$?
+    if [ "$status" -eq 1 ]; then
+      return 0
+    fi
+    add_error "$file: failed to read worktree paths (grep exited $status)"
+    return 0
+  fi
+
+  while IFS= read -r result; do
+    if [ -z "$result" ]; then
+      continue
+    fi
+    line_no="${result%%:*}"
+    add_error "$file: line $line_no: .claude/worktrees is no longer allowed; worktrees go under .workflow/worktrees/"
+  done <<<"$refs"
+}
+
+# Worktree row rule: in the section whose level-two heading is exactly heading, some
+# table row has "worktree" in its first column and ".workflow/worktrees/" in its
+# second column. A missing heading exits 3; a section without such a row exits 1.
+check_worktree_row_in_section() {
+  local file="$1" heading="$2" status
+
+  if [ ! -f "$file" ]; then
+    add_error "$file: file not found"
+    return 0
+  fi
+
+  if awk -v heading="$heading" '
+    BEGIN { in_section = 0; seen = 0; found = 0 }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (line ~ /^##([ \t]|$)/) {
+        h = line
+        sub(/^##/, "", h)
+        sub(/^[ \t]+/, "", h)
+        sub(/[ \t]+$/, "", h)
+        in_section = (h == heading)
+        if (in_section) {
+          seen = 1
+        }
+        next
+      }
+      if (!in_section || line !~ /^[ \t]*\|/) {
+        next
+      }
+      n = split(line, cells, "|")
+      if (n >= 3 && index(cells[2], "worktree") > 0 && index(cells[3], ".workflow/worktrees/") > 0) {
+        found = 1
+      }
+    }
+    END {
+      if (!seen) {
+        exit 3
+      }
+      if (!found) {
+        exit 1
+      }
+    }
+  ' "$file"; then
+    return 0
+  else
+    status=$?
+  fi
+  case "$status" in
+    1) add_error "$file: $heading has no worktree row under .workflow/worktrees/" ;;
+    3) add_error "$file: heading not found: $heading" ;;
+    *) add_error "$file: failed to read worktree row in section: $heading (awk exited $status)" ;;
+  esac
+}
+
 extract_links() {
   local file="$1"
   awk '
@@ -469,6 +553,7 @@ for file in "${markdown_files[@]}"; do
   check_tool_names "$file"
   check_forbidden_refs "$file"
   check_old_query_wording "$file"
+  check_claude_worktrees "$file"
   check_relative_links "$file"
 done
 
@@ -521,6 +606,8 @@ check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table"
   wait-conflict-ended wait-load-idle wait-overdue overdue \
   previous-mismatch commit-mismatch condition-unmet content-incorrect \
   approval-content-changed
+
+check_worktree_row_in_section "$skill_md" "${text_data[section_locations]}"
 
 if [ "${#errors[@]}" -gt 0 ]; then
   printf 'Skill text check found %d problem(s):\n' "${#errors[@]}" >&2

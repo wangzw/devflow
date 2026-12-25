@@ -86,7 +86,7 @@ flowchart TB
 
 ## 开工
 
-1. 建 worktree 和工作分支，分支按 develop-convention 命名。worktree 建在项目目录里，具体放在哪个目录由 engineer 定。
+1. 建 worktree 和工作分支，分支按 develop-convention 命名。worktree 照 [SKILL.md 的“工作文件的位置”](../SKILL.md#工作文件的位置)建在 `.workflow/worktrees/<issue 号>-<单元的简短描述>/`：交给 subagent 在项目根目录先用 `git branch --no-track <分支> <基点>` 建工作分支，再用相对路径运行 `git worktree add .workflow/worktrees/<名字> <分支>` 检出它。单元的 worktree 跨 subagent 留着，建它的 subagent 交回时不删，到落地之后照“清理的办法”清理、单元撤回或返工换分支时才删。
 2. 登记单元的 `started`，写明分支。开工使条目上开着的 `load`、`conflict`、`external` 等待记录结束时，服务自动结束它们，不要先调用 `ledger.end_wait`；在 `causes` 里把这些等待记录写为起因，`kind` 写 `wait`，`id` 写等待记录编号，可以有多条。已经结束的等答复记录，答复正是这次开工原因的也可以写；还开着的等答复记录不写，它也不随开工结束。派发之后没有马上开工、也没有登记等待记录的，用 `reason` 写明等了什么，例如本机负载不够、与哪个单元冲突、等什么外部条件；登记过等待记录的，缘由里不重复等待的原因；收到派发就开工的可以不写。这个缘由服务不要求也不核对。
 3. issue 改为 In progress，把自己设为处理人。
 
@@ -106,10 +106,11 @@ flowchart TB
 
 1. 每个工作项交给一个 subagent 实施。交出之前先用 `ledger.show` 看限制开工的依赖是否满足：满足的立即交出；没有满足的，等依赖满足时再交；其余工作项不等，照常进行。互不依赖的同时进行，不按书写的次序等，也不分批等齐。单元没有限制开工的依赖、但所有没有撤回、没有结束的工作项都在等限制开工的依赖时，不要开始任何工作项，也不要只登记单元 `started` 来绕过异常和计时；已登记单元 `started` 但还没有工作项开工的，不能把单元当作已开工继续送审。等待依赖满足、让工作项真正开工，或者告诉 `owner` 补上单元依赖或调整计划。
 2. 开始时登记工作项的 `started`，有自己分支的写明分支；完成并通过计划写明的定向验证之后登记 `completed`。由实施它的 subagent 登记，提示词里给出条目编号。
-3. 全部完成之后，交给 subagent 汇合到单元的工作分支，它就是集成分支，把计划写明的定向验证和送审前检查清单在最终状态运行一次，再清理各工作项的分支和 worktree；已经在这个最终状态通过的验证不重复运行。
+3. 全部完成之后，交给 subagent 汇合到单元的工作分支，它就是集成分支，把计划写明的定向验证和送审前检查清单在最终状态运行一次，再删掉各工作项的分支。工作项的 worktree 已由实施它的 subagent 删掉；还有在的，主会话把它们的名字写进汇合的提示词，汇合的 subagent 照“删除 worktree”只删这几个，不动单元的 worktree。已经在这个最终状态通过的验证不重复运行。
 4. 工作项还没有开工，却因本机负载、与进行中的条目冲突或外部条件暂不交出的，在它上面登记对应种类的等待记录；条件满足后把等待记录编号交给实施的 subagent，由它登记 `started` 并在 `causes` 里写这些等待记录（`kind` 写 `wait`），服务随工作项开工自动结束它们，不要先调用 `ledger.end_wait`。工作项要等 `owner` 或其他会话答复才能开工的，由 engineer 会话在它上面登记 `answer`，`waited_session` 写被问的会话，收到答复后结束等待，并把结束的等待记录编号交给 subagent 写进开工的起因；答复已结束的 `answer` 可以写。工作项在实施中要等答复才能继续的，同样由 engineer 会话登记和结束等待记录，受影响的部分停下，其余照常。对象是工作项的等待异常也由 engineer 处理。
 
-- 同时进行的工作项各用一个 worktree 和临时分支，用 `rebase` 汇合，不留合并提交。两个 subagent 不在同一个 worktree 里写同一个文件。依次进行的可以共用单元的 worktree。
+- 同时进行的工作项各用一个 worktree 和临时分支，用 `rebase` 汇合，不留合并提交。两个 subagent 不在同一个 worktree 里写同一个文件。依次进行的可以共用单元的 worktree。工作项的 worktree 由实施它的 subagent 建，提交之后、交回之前删掉，成功失败都一样；工作项的分支留着，供汇合用。subagent 中途失败、留下 worktree 的，主会话派下一个 subagent 时写明这个 worktree 的名字，让它找到之后先照“删除 worktree”删掉。
+- 合并段、探查和只跑不提交用的临时 worktree，由用它的 subagent 建，交回之前删掉，成功失败都一样。分离检出的 worktree 存在的时间超过服务的对账宽限时间，就作为没有对应条目的 worktree 提出，宽限时间缺省是 20 分钟，所以在那之前删掉。
 - 做试验副本用 `git archive` 导出到所在检出根目录的 `.workflow/tmp/` 下，不复制 worktree 的 `.git` 文件，否则在副本里运行 git 会改到原来的分支。副本用完删掉。
 - 工作项不自己拆分、合并或改写。一个 subagent 做不完，跨工作项的接口要变，或者计划与设计文档不一致的，附上 subagent 的输出去问 `owner`。环境、工具或命令写错这类原因，改正之后照原样重新派出。
 - 实施中发现实际体量明显超出计划，或者送审前对照计划报的四个数（`plan-declared-items`、`plan-code-lines`、`plan-review-lines` 和 `plan-files`）发现超出的，尽早把实际代码行数、评审体量和文件数发给条目的 `owner`，说明是哪些测试、金样、文档或界面工作导致，请它决定拆分或调整计划。需要等答复才能继续的部分登记 `answer` 等待记录，`waited_session` 写条目的 `owner`，其余部分照常做。收到 `replanned` 或拆分安排后按新计划实施，不继续原计划的范围；不自行拆分、合并或改写单元。
@@ -121,7 +122,15 @@ flowchart TB
 
 写明以下几样，怎样派出由会话自己定：
 
-- worktree 的绝对路径，以及只能改哪些路径。
+- worktree 的绝对路径，以及只能改哪些路径。写明工作方式：subagent 的工作目录留在项目根目录，用 Edit、Write 按绝对路径改 worktree 里的文件，命令用 `git -C`、`make -C` 这类参数指向 worktree 的相对路径，没有 `-C` 参数的工具用 `env -C <worktree> <命令>`，不把工作目录换进 worktree。
+- 要它建 worktree 的，写明名字，写明交回之前照“删除 worktree”删掉，成功失败都一样；删不掉的，把路径、报错原文和 `status` 的输出写进交回的结果，不留给用户。单元的 worktree 例外：开工时要 subagent 建它的，写明交回时留着、不删；它到落地之后照“清理的办法”清理、单元撤回或返工换分支时才删。
+- 会话在 Claude Code 的沙箱里运行的，把下面几条逐条写进提示词，依据见 [setup.md](setup.md#在沙箱里启动-engineer) 的“在沙箱里启动 engineer”。下文的“设参数”指在那一条 Bash 调用上设 `dangerouslyDisableSandbox: true`。subagent 照第 6 条设参数运行的同一种情形反复出现的，告诉用户或替自己启动的会话，把它作为项目特有的需要加进沙箱的设置。
+  1. 所有 git 写命令一开始就在那一条 Bash 调用上设 `dangerouslyDisableSandbox: true`，不分在哪里运行，不先在沙箱里试。其中有在项目根目录运行的 `git worktree add`、`git worktree remove`、`git worktree prune`、`git branch` 和推送，也有用 `git -C .workflow/worktrees/<名字>` 指向 worktree 的 `add`、`commit`、`switch`、`cherry-pick`、`rebase`、`restore` 等。指向 worktree 的只读命令 `status`、`diff`、`log` 不设也能运行，同样一律设，免得逐条分辨读写。沙箱里的 git 写不了 `.git/worktrees/<名字>/`，没设参数的写命令都报 `Read-only file system`；`switch -c` 还会半途失败：分支建出来了，检出没有切过去，设上参数重跑又报分支已存在。
+  2. git 命令单独一条，路径写相对路径，后面什么都不接：不接 `2>&1`、`| tail` 这类重定向和管道，也不接 `;`、`&&` 和别的命令。要看输出的，原样看，原样交回，不截尾。设置里 `excludedCommands` 的 `git *` 只是没设参数时的保底：它只让单独一条、不带 `-C`、`-c`、`--git-dir`、`--work-tree` 和环境变量前缀、后面什么都不接的 git 命令在沙箱之外运行，带了任何一样就留在沙箱里。所以忘了设参数的 git 写命令后面再接上 `2>&1 | tail` 这类东西，就会留在沙箱里失败。
+  3. 建分支用 `git branch --no-track <分支> <提交>`，再用 `git -C .workflow/worktrees/<名字> switch <分支>` 切过去，不用 `switch -c`。
+  4. 在沙箱里失败过的 git 写命令，不直接设上参数重跑：先用 `git worktree list --porcelain`、`git branch --list <分支>` 和 `git -C .workflow/worktrees/<名字> status` 看它留下了什么，处理之后再运行。
+  5. Claude Code 给模型的沙箱说明要它只在命令因沙箱失败之后才设这个参数，除非用户明确要求。第 1 条就是用户的明确要求，照它一开始就设，不照沙箱说明先试一次。
+  6. 计划或项目规定的检查、测试、构建入口，例如项目 `CLAUDE.md` 列的检查、`make` 的目标、计划写的定向验证，被沙箱挡住，报错明显来自沙箱的，例如写不进、`Read-only file system`、`socket()` 不允许、连不上，可以在那一条 Bash 调用上设 `dangerouslyDisableSandbox: true` 再运行，在交回的结果里写明哪条命令、被挡在哪里。不是这些入口、会写到项目目录和工具缓存目录以外的命令，不设参数，停下报告。设参数不能用来往 `/tmp` 写文件：入口会写 `TMPDIR` 的，先照 [SKILL.md 的“工作文件的位置”](../SKILL.md#工作文件的位置)把 `TMPDIR` 和工具自己认的临时目录变量指到 `.workflow/tmp/<用途>/` 下再运行；写死 `/tmp` 的入口是项目的缺陷，停下报告，不设参数绕过。
 - 工作项的原文，设计文档的路径和章节标题，条目编号。计划没有写的决定不要添加；缺的信息去设计文档里找；内部的设计自己定，在报告里列出。
 - 按项目现有的测试入口列出要跑的定向验证和范围，写明不得自行扩大到完整项目测试套件或范围外的检查，运行时照 [SKILL.md 的“工作文件的位置”](../SKILL.md#工作文件的位置)把临时文件放在项目目录里；交回结果时附上实际运行的验证命令和结果。
 - 开工要以等待记录为起因时，写明等待记录的编号，让工作项的 `started` 在 `causes` 里写 `kind: wait` 和编号；服务随开工自动结束的等待记录不要自行调用 `ledger.end_wait`。
@@ -208,7 +217,7 @@ flowchart TB
 
 图里只画了常见的路径；作废的其他原因和会话恢复之后的情况见“恢复之后的合并段”，失败的判断、五类答复的执行见“合并段失败”。修复目标分支的单元在读基点之前先照“目标分支故障”第 3 步判定提交方式。
 
-1. 构建之前，主会话先读一次 `train.status`，定下基点和提交方式：基点是其中最新的 `next_base`，以普通方式提交；修复目标分支的单元照“目标分支故障”第 3 步判定，那一步里看车上的合并段、问 architect、看依赖和等 `dependency-met`，都由主会话做，定下之后才交出去。`train.status` 返回 `not-found`，或者 400 `invalid-argument` 里带 `target` 和 `allowed_targets` 的，或者 409 带 `max_targets` 的，是目标分支不存在、没有登记或登记不了：停止上车，告诉 architect，不构建也不提交。目标分支能用的，主会话把定下的基点和提交方式交给 subagent，由它照 devflow train 模块的接口构建合并段并推送，分支的名字是 `train/<目标分支>/<UTC 时间>`，时间写成 `20261217T073822` 这种格式。subagent 以这个基点在临时 worktree 或临时分支上重放这个单元的提交并推送，不 rebase 或 amend 工作分支，也不另读 `train.status` 改换基点或提交方式。`next_base` 是车上最后一个还没落地的合并段的末端时，就叠在它上面。只放单元自己的提交：从对方分支切出来的单元，对方的提交应当已经在基点里，带进去就会带入对方已经改掉的旧提交。上车依赖等对方上车的单元，包括从对方分支切出的和对方先定下接口之后双方同时进行的，每次构建和重建之前，主会话用这次读到的 `train.status` 和 `ledger.show`，必要时再照 `SKILL.md`“查找单元的合并段”查，确认基点包含对方：对方在账上已经落地；或者对方的合并段已经落地（`train.segment` 或 `train.report` 里是 `landed`），只是账上还没登记；或者本单元以普通方式提交，`segments` 里有 `tag` 是对方 issue 号、还没有结束的合并段。紧急方式的基点是 `target_head`，只有对方已经落地才算包含。都不是的，不构建也不提交；对方已经离开列车而账上还没登记的，照“恢复之后的合并段”里上车依赖等对方上车的单元那一段先处理对方。每次重建都从批准的提交出发，对着这次的基点重新解决冲突，再从最近一次上车的合并段分支上取来此前加上的机械修正提交，放在最上面；在新基点上不再需要的修正不带，交回的结果写明各修正提交的标题和没带的修正。不重放最近一次的合并段本身，它里面的冲突解决是针对当时的基点做的。重放、解决冲突并取来修正之后，subagent 在推送之前对合并段做一次基础检查，哪几项、范围和没通过时怎样处理照 SKILL.md 的“合并列车”，不运行测试；交回的结果写明运行了哪些检查、结果和加了哪些修正。批准后上车不产生新的 `submitted` 或 `approved`，不重新送审，也不因为上车变基、解决冲突或修正机械问题重新运行本地测试。
+1. 构建之前，主会话先读一次 `train.status`，定下基点和提交方式：基点是其中最新的 `next_base`，以普通方式提交；修复目标分支的单元照“目标分支故障”第 3 步判定，那一步里看车上的合并段、问 architect、看依赖和等 `dependency-met`，都由主会话做，定下之后才交出去。`train.status` 返回 `not-found`，或者 400 `invalid-argument` 里带 `target` 和 `allowed_targets` 的，或者 409 带 `max_targets` 的，是目标分支不存在、没有登记或登记不了：停止上车，告诉 architect，不构建也不提交。目标分支能用的，主会话把定下的基点和提交方式交给 subagent，由它照 devflow train 模块的接口构建合并段并推送，分支的名字是 `train/<目标分支>/<UTC 时间>`，时间写成 `20261217T073822` 这种格式。subagent 以这个基点在临时 worktree 或临时分支上重放这个单元的提交并推送，不 rebase 或 amend 工作分支，也不另读 `train.status` 改换基点或提交方式。用临时 worktree 的，建在 `.workflow/worktrees/<issue 号>-train-<UTC 时间>`，时间与合并段分支名里的相同，推送之后、交回之前删掉，失败了也删。`next_base` 是车上最后一个还没落地的合并段的末端时，就叠在它上面。只放单元自己的提交：从对方分支切出来的单元，对方的提交应当已经在基点里，带进去就会带入对方已经改掉的旧提交。上车依赖等对方上车的单元，包括从对方分支切出的和对方先定下接口之后双方同时进行的，每次构建和重建之前，主会话用这次读到的 `train.status` 和 `ledger.show`，必要时再照 `SKILL.md`“查找单元的合并段”查，确认基点包含对方：对方在账上已经落地；或者对方的合并段已经落地（`train.segment` 或 `train.report` 里是 `landed`），只是账上还没登记；或者本单元以普通方式提交，`segments` 里有 `tag` 是对方 issue 号、还没有结束的合并段。紧急方式的基点是 `target_head`，只有对方已经落地才算包含。都不是的，不构建也不提交；对方已经离开列车而账上还没登记的，照“恢复之后的合并段”里上车依赖等对方上车的单元那一段先处理对方。每次重建都从批准的提交出发，对着这次的基点重新解决冲突，再从最近一次上车的合并段分支上取来此前加上的机械修正提交，放在最上面；在新基点上不再需要的修正不带，交回的结果写明各修正提交的标题和没带的修正。不重放最近一次的合并段本身，它里面的冲突解决是针对当时的基点做的。重放、解决冲突并取来修正之后，subagent 在推送之前对合并段做一次基础检查，哪几项、范围和没通过时怎样处理照 SKILL.md 的“合并列车”，不运行测试；交回的结果写明运行了哪些检查、结果和加了哪些修正。批准后上车不产生新的 `submitted` 或 `approved`，不重新送审，也不因为上车变基、解决冲突或修正机械问题重新运行本地测试。
 2. 重放时遇到冲突，按性质分流：
    - 机械性冲突，例如相邻行、导入或格式、重命名、测试位置调整等，按双方改动就能确定，不改变已批准的行为、公开接口、范围和验收标准，也不需要设计决定的，由 subagent 在合并段上用推理解决，把冲突和解决理由写进交回的结果，再由主会话登记 `boarded` 时写进 `note`。冲突的对象是车上还没落地的合并段时也这样处理，不等它落地。
    - 实质性冲突，例如会改变行为语义、公开接口或契约、数据结构、范围或验收标准，或者需要设计决定、超出本单元计划的，停止上车，不推送也不提交未解决或超范围的合并段；主会话发消息问 `owner`，必要时按返工登记 `started` 重新送审。已经上车之后才发现实质问题的，先用 `train.cancel` 取消或登记 `unboarded` 清理合并段，再按返工处理。
@@ -295,16 +304,37 @@ flowchart TB
 
 清理 worktree、本地和远端的分支、还开着的 PR，以及这个单元留下的 stash、tag、本机的跟踪引用和送审证据，交给 subagent 照下面的次序做。提示词逐条写明要它在项目根目录运行的命令，以及各工作项 `completed` 的 `note` 里记下的 stash 和 tag：
 
-1. 在项目根目录用相对路径 `git worktree remove <路径>`，删到一半的用 `git worktree prune` 清掉，再 `git branch -d <分支>`。`-d` 拒绝，而 `git cherry <目标分支> <分支>` 没有 `+` 开头的行的，用 `git branch -D`。用 worktree 隔离派出的 subagent，Claude Code 还建了 `worktree-agent-<编号>` 分支，也照这样删：主会话用 `ledger.show` 逐个查这个单元和它的工作项，从 `agents[]` 里取没有撤销、`kind` 是 `agent` 的编号，不论是哪个会话登记的，把对应的分支名写进提示词；分支还被某个 worktree 检出、git 拒绝删除的，不删，告诉 `owner`。做清理的 subagent 不用 worktree 隔离派出，免得又留下一个这样的分支。
+1. 这个单元的 worktree 是 `git worktree list` 里路径在 `.workflow/worktrees/` 下、名字以 `<issue 号>-` 开头的全部各项，逐个照“删除 worktree”删掉，再 `git branch -d <分支>`。`-d` 拒绝，而 `git cherry <目标分支> <分支>` 没有 `+` 开头的行的，用 `git branch -D`。skill 不用 worktree 隔离，本机还有 `worktree-agent-<编号>` 分支的，是以前用隔离派出的 subagent 留下的，或者有会话用了隔离，也照这样删：主会话用 `ledger.show` 逐个查这个单元和它的工作项，从 `agents[]` 里取没有撤销、`kind` 是 `agent` 的编号，不论是哪个会话登记的，把对应的分支名写进提示词；分支还被某个 worktree 检出、git 拒绝删除的，不删，告诉 `owner`。
 2. 用 `gh pr list --state open --head <分支>` 找出还开着的 PR 并关闭，再用 `git push origin --delete <分支>` 删除远端分支。
 3. 合并段的分支照“上车”第 3 步提交被拒后的删除、下车时删除合并段分支的规则，以及“恢复之后的合并段”和“合并段失败”里写的规则清理；存放机械修正的合并段分支照“恢复之后的合并段”最后一段的例外留着。train 模块只删除它自己记为落地的合并段的分支；合并段作废之后才随目标分支的外部改动进入目标分支的，分支由自己删除，见“目标分支故障”里 `target-changed-externally` 一条。
 4. `git cherry` 有 `+` 开头的行，说明有提交没有落地。与落地的合并段对照，内容已经包含在里面的可以删除；拿不准的先问 architect，得到答复之前不删。
 5. 这个单元留下的其他东西也清掉。stash 用 `git stash list --format='%gd %H %gs'` 列出来核对：按提交哈希找到实施时记下、清楚里面是什么的，用 `git stash drop stash@{n}` 逐条删掉，每删一条重新列一次，因为删掉一条之后排在它后面的各条的 `stash@{n}` 会变；别的不删，包括建在这个单元的分支上而实施时没有记下的，告诉 `owner`，因为丢掉的 stash 找不回来，里面可能是别人没有提交的工作。tag 只删实施时记下名字、不是发布用的：本地的用 `git tag -d` 删掉，已经推到远端的告诉 `owner`，不自己删；认不出来历的不删，也告诉 `owner`。这个单元的工作分支和合并段分支在本机留下的跟踪引用，远端已经没有的，用 `git branch -r -d` 删掉。送审证据的目录 `.workflow/tmp/evidence-<issue 号>/` 用写明的绝对路径删掉。
-6. 最后用 `git worktree list`、`git branch -vv`、`git branch -r`、`git ls-remote --heads origin`、`gh pr list --state open`、`git stash list` 和 `git tag` 确认没有留下。除外的有四样：第 3 步照例外留着的、存放机械修正的合并段分支；第 3、4 步先问了 architect、在等它答复的分支；第 5 步不删的 stash 和 tag；第 1 步还被 worktree 检出、告诉了 `owner` 的 subagent 分支。
+6. 最后用 `git worktree list`、`git branch -vv`、`git branch -r`、`git ls-remote --heads origin`、`gh pr list --state open`、`git stash list` 和 `git tag` 确认没有留下；`.workflow/worktrees/` 下也要没有以这个单元的 issue 号开头的目录，`git worktree list` 里没有这个单元的 `prunable` 项。除外的有四样：第 3 步照例外留着的、存放机械修正的合并段分支；第 3、4 步先问了 architect、在等它答复的分支；第 5 步不删的 stash 和 tag；第 1 步还被 worktree 检出、告诉了 `owner` 的 subagent 分支。
 
 单元动过其他仓库的，那里的远端分支、本地分支和 worktree 也照样清理；服务只核对登记过的项目，这部分只能自己查。清理完毕的报告写明查过哪些仓库。
 
 临时推送的分支没有登记，服务会提出异常，所以用完就删；要留得久的，先告诉 architect，由它说明原因。
+
+### 删除 worktree
+
+建 worktree 的会话负责删掉它，工作完成、失败或放弃都一样，任何一步都不把删除留给用户。删除由 subagent 照下面的次序做，删不掉的写进交回的结果，由派出它的会话处理。会话在沙箱里运行的，其中的 git 命令照“给 subagent 的提示词”里沙箱的几条写。
+
+1. 这个 worktree 里有自己这次启动、还在运行的后台命令的，先按启动时记下的任务编号停掉。在 Linux 上这样的命令不挡删除，删了之后它会在已经不存在的目录里接着运行。沙箱里的命令看不到别的进程，查不出别人有没有命令在里面运行，所以只管自己的。
+2. 运行 `git -C .workflow/worktrees/<名字> status --porcelain --untracked-files=all`。没有输出的，在项目根目录单独一条、用相对路径、不带 `--force` 运行 `git worktree remove .workflow/worktrees/<名字>`，删掉了就做第 8 步，被拒绝的做第 3 步。有输出的，做第 4、5 步。
+3. 删除被拒绝的，看报错原文：
+   - `contains modified or untracked files, use --force to delete it`：做第 4、5 步。
+   - `failed to delete '.git/worktrees/<名字>': Read-only file system`：删除命令留在了沙箱里，检出目录已经删了，做第 6 步。
+   - 说 worktree 已锁定的：skill 不锁 worktree，锁是别人加的，不解锁，告诉 `owner`。这一种没有试过。
+   - `Device or resource busy`：删除命令是在另一个 worktree 里运行的，回到项目根目录用相对路径再删，删到一半的做第 6 步。照现在的做法没有出现过。
+   - 别的报错：把原文写进交回的结果，不改用 `--force`。
+4. 看里面有什么：`git -C .workflow/worktrees/<名字> status --porcelain --untracked-files=all` 列出改动和未跟踪的文件；有没有进行到一半的变基、拣选或合并，看 `git -C .workflow/worktrees/<名字> status` 的完整输出。被忽略的文件不挡删除，随 worktree 一起删掉，不用看。
+5. 逐项处理，处理完回到第 2 步再删一次：
+   - 已跟踪的文件有改动，或者有进行到一半的变基、拣选或合并：是这次自己做的，要留的提交到它的分支上；不要的撤销，暂存的用 `git -C … restore --staged`，工作区的用 `git -C … restore`，撤销不了的用 Edit 改回原样，进行到一半的用对应的 `--abort`。不是自己做的或者拿不准的，停下，把 `status` 的输出写进交回的结果，由派出它的会话告诉 `owner`。
+   - 未跟踪的文件：先用 `stat -c '%n %s %a %F' <绝对路径>` 看大小、权限和类型。0 字节、权限 444 的普通文件，名字又在 [setup.md](setup.md#在沙箱里启动-engineer) 列的占位名单里的，是沙箱留下的占位，用 `rm <绝对路径>` 删掉。是这次自己留下的产物的，要留的提交，不要的用 `rm` 删掉。别的都当作工作产物，不删，照上一条报告。
+   - 不用 `git -c core.excludesFile=…` 让占位按忽略处理：带 `-c` 的命令留在沙箱里，删到一半就失败。也不为占位加忽略规则，不用 `--force`。
+6. 删到一半的，即检出目录没了、`git worktree list --porcelain` 里这一项标着 `prunable` 的：在项目根目录先运行 `git worktree prune -n -v` 空跑。只列出自己那一项的，再运行 `git worktree prune -v`；列出了别的项的，不 prune，把列出的内容写进交回的结果，由派出它的会话告诉 `owner`。
+7. 照上面做完仍删不掉、只有 `--force` 才删得掉的：不用 `--force`，把路径、报错原文和 `status` 的输出写进交回的结果；派出它的会话告诉 `owner`，由 `owner` 定。
+8. 不再要的分支用 `git branch -d <分支>` 删掉，什么时候改用 `-D` 照“清理的办法”第 1 步；工作项的分支留着供汇合，不在这一步删。有沙箱里的命令正在运行时，删分支会多出 `error: could not lock config file .git/config` 和 `warning: update of config-file failed` 两行，不用处理，分支已经删掉了。
 
 ## 合并段失败
 
