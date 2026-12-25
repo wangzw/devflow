@@ -426,13 +426,10 @@ func TestNotifyMigrateRunsAfterExternalMigrationsInDrive(t *testing.T) {
 	reg.Register(external.Module(external.Options{Clock: clk, PollInterval: time.Hour}))
 	reg.Register(Module(Options{Clock: clk, Retention: time.Hour}))
 
-	reader, err := config.Load(t.Context(), reg, nil)
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
+	reader := loadConfigLoggingDiagnostics(t, reg, nil)
 	reg.Supply(reader, config.ModuleName)
 
-	err = reg.Drive(t.Context(), core.Drive{
+	err := reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageMigrate,
 		Participants: []string{
 			sqlite.ModuleName, speedhttp.ModuleName, changelogdb.ModuleName, external.ModuleName, ModuleName,

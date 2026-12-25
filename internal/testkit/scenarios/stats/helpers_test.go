@@ -134,6 +134,7 @@ func startStatsHarness(t *testing.T, start time.Time, configure func(*host.Confi
 			return nil
 		},
 	}
+	var diagnostics bytes.Buffer
 	inst, err := host.Start(context.Background(), host.StartOptions{
 		DataDir: h.dataDir,
 		Load:    func() (host.Config, error) { return cfg, nil },
@@ -141,8 +142,10 @@ func startStatsHarness(t *testing.T, start time.Time, configure func(*host.Confi
 		Modules: func(c host.Config) []core.Module {
 			return append(host.DefaultModules(c, clk), capture)
 		},
-		Stderr: h.stderr,
+		Stderr:            h.stderr,
+		ConfigDiagnostics: &diagnostics,
 	})
+	logStartDiagnostics(t, &diagnostics)
 	if err != nil {
 		t.Fatalf("starting stats harness: %v", err)
 	}
@@ -934,4 +937,13 @@ func sameIDs(got, want []int64) bool {
 		}
 	}
 	return true
+}
+
+func logStartDiagnostics(t testing.TB, diagnostics *bytes.Buffer) {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSuffix(diagnostics.String(), "\n"), "\n") {
+		if line != "" {
+			t.Log(line)
+		}
+	}
 }

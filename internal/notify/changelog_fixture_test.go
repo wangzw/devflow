@@ -74,10 +74,7 @@ func openNotifyDBAt(t *testing.T, path string, o Options, extra ...core.Module) 
 	for _, module := range extra {
 		reg.Register(module)
 	}
-	reader, err := config.Load(t.Context(), reg, nil)
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
+	reader := loadConfigLoggingDiagnostics(t, reg, nil)
 	reg.Supply(reader, config.ModuleName)
 
 	opened := make(chan *notifyAssembly, 1)

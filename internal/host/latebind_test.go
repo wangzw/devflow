@@ -243,7 +243,7 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 			lateBindFakeNotifyModule("fake-notify-b", notifyB, &events),
 			lateBindFakeReconcileModule("fake-reconcile", reconcileSvc, &events),
 		}
-		inst, err := Start(context.Background(), lateBindStartOptions(dir, modules))
+		inst, err := startTestTry(t, context.Background(), lateBindStartOptions(dir, modules))
 		if err == nil {
 			t.Cleanup(func() {
 				stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

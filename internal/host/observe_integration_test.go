@@ -2394,7 +2394,7 @@ func TestObserveIntegrationObserveRequiresTrainManagerService(t *testing.T) {
 		}
 		opts := startTestOptions(f.dataDir, c, modules)
 		opts.Stderr = &f.diag
-		inst, startErr := Start(context.Background(), opts)
+		inst, startErr := startTestTry(t, context.Background(), opts)
 		if startErr == nil {
 			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

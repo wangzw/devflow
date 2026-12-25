@@ -112,6 +112,7 @@ func startRegistry(
 	c Config,
 	modules []core.Module,
 	stderr io.Writer,
+	configDiagnostics io.Writer,
 	backupPath string,
 	fingerprint string,
 ) (*Instance, error) {
@@ -150,7 +151,7 @@ func startRegistry(
 	}
 	registerLateBind(reg, modules)
 
-	reader, err := speedconfig.Load(ctx, reg, []string{"--config", configSourceLocator})
+	reader, err := speedconfig.LoadWith(ctx, reg, []string{"--config", configSourceLocator}, speedconfig.LoadOptions{Stderr: configDiagnostics})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, startContextError(ctxErr)

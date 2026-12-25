@@ -239,7 +239,9 @@ func (h *Harness) cleanup() {
 // 127.0.0.1:0 and records the address the host binds; later Starts without an
 // explicit Address reuse the most recently bound address and fail before
 // starting modules when it is occupied. An explicit WithConfig Address is
-// passed to the host unchanged. It fails the test if startup fails.
+// passed to the host unchanged. The diagnostics written while loading the
+// configuration go to the log of the t the Harness was created with. It fails
+// the test if startup fails.
 func (h *Harness) Start() {
 	h.t.Helper()
 	h.start()
@@ -290,6 +292,7 @@ func (h *Harness) start() {
 			o.peers.resetRegistration()
 		}
 	}
+	var diagnostics bytes.Buffer
 	inst, err := host.Start(context.Background(), host.StartOptions{
 		DataDir: h.dataDir,
 		Load:    func() (host.Config, error) { return cfg, nil },
@@ -297,8 +300,10 @@ func (h *Harness) start() {
 		Modules: func(c host.Config) []core.Module {
 			return h.modulesFor(c, clk, o, provider)
 		},
-		Stderr: h.stderr,
+		Stderr:            h.stderr,
+		ConfigDiagnostics: &diagnostics,
 	})
+	h.logDiagnostics(&diagnostics)
 	if err != nil {
 		h.t.Fatalf("testkit: starting the service: %v", err)
 		return
@@ -328,6 +333,15 @@ func (h *Harness) start() {
 	h.started = true
 	h.config = startedConfig
 	h.mu.Unlock()
+}
+
+func (h *Harness) logDiagnostics(diagnostics *bytes.Buffer) {
+	h.t.Helper()
+	for _, line := range strings.Split(strings.TrimSuffix(diagnostics.String(), "\n"), "\n") {
+		if line != "" {
+			h.t.Log(line)
+		}
+	}
 }
 
 func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options, provider observability.MeterProvider) []core.Module {

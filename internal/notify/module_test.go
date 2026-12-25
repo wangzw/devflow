@@ -1094,13 +1094,10 @@ func TestModuleRetentionWiring(t *testing.T) {
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
 	reg.Register(Module(Options{Clock: clk, Retention: 2 * time.Hour}))
 
-	reader, err := config.Load(t.Context(), reg, nil)
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
+	reader := loadConfigLoggingDiagnostics(t, reg, nil)
 	reg.Supply(reader, config.ModuleName)
 
-	err = reg.Drive(t.Context(), core.Drive{
+	err := reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageStart,
 		Participants: []string{
 			sqlite.ModuleName, speedhttp.ModuleName, changelogdb.ModuleName, ModuleName, "test-seed",
@@ -1261,10 +1258,7 @@ func TestModuleLifecycle(t *testing.T) {
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), led))
 	reg.Register(mod)
 
-	reader, err := config.Load(t.Context(), reg, nil)
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
+	reader := loadConfigLoggingDiagnostics(t, reg, nil)
 	reg.Supply(reader, config.ModuleName)
 
 	var (
@@ -1272,7 +1266,7 @@ func TestModuleLifecycle(t *testing.T) {
 		idler   worker.Idler
 		m       *module
 	)
-	err = reg.Drive(t.Context(), core.Drive{
+	err := reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageStart,
 		Participants: []string{
 			sqlite.ModuleName, speedhttp.ModuleName, changelogdb.ModuleName, ModuleName,

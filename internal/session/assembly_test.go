@@ -569,14 +569,11 @@ func runAssembly(t *testing.T, fn func(env *assemblyEnv)) {
 	} {
 		reg.Register(m)
 	}
-	rd, err := config.Load(t.Context(), reg, []string{"--config", "file://" + cfgPath})
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	rd := loadConfigLoggingDiagnostics(t, reg, []string{"--config", "file://" + cfgPath})
 	reg.Supply(rd, config.ModuleName)
 
 	aborted := false
-	err = reg.Drive(t.Context(), core.Drive{
+	err := reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageServe,
 		Participants: []string{
 			"test-log",

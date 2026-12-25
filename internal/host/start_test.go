@@ -173,12 +173,37 @@ func startTestStart(t *testing.T, ctx context.Context, o StartOptions) *Instance
 	if o.Stderr == nil {
 		o.Stderr = io.Discard
 	}
-	inst, err := Start(ctx, o)
+	inst, err := startTestTry(t, ctx, o)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() { startTestCleanupStop(t, inst) })
 	return inst
+}
+
+// startTestTry calls Start and sends the configuration diagnostics it wrote to
+// t's log unless the caller set o.ConfigDiagnostics.
+func startTestTry(t *testing.T, ctx context.Context, o StartOptions) (*Instance, error) {
+	t.Helper()
+	var diagnostics bytes.Buffer
+	own := o.ConfigDiagnostics == nil
+	if own {
+		o.ConfigDiagnostics = &diagnostics
+	}
+	inst, err := Start(ctx, o)
+	if own {
+		startTestLogDiagnostics(t, &diagnostics)
+	}
+	return inst, err
+}
+
+func startTestLogDiagnostics(t *testing.T, diagnostics *bytes.Buffer) {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSuffix(diagnostics.String(), "\n"), "\n") {
+		if line != "" {
+			t.Log(line)
+		}
+	}
 }
 
 func startTestCleanupStop(t *testing.T, inst *Instance) {
@@ -487,7 +512,7 @@ func TestStartModuleStartBeforeListener(t *testing.T) {
 				},
 			})}
 		}
-		inst, err := Start(context.Background(), startTestOptions(dir, cfg, modules))
+		inst, err := startTestTry(t, context.Background(), startTestOptions(dir, cfg, modules))
 		if err != nil {
 			var startErr *StartError
 			if errors.As(err, &startErr) && (startErr.Kind == StartPortInUse || strings.Contains(startErr.Detail, "start-before-listen")) {
@@ -563,7 +588,7 @@ func TestStartAddrAndLock(t *testing.T) {
 			addr = startTestFreeAddress(t)
 			cfg := startTestConfig(dir)
 			cfg.Address = addr
-			candidate, err := Start(context.Background(), startTestOptions(dir, cfg, nil))
+			candidate, err := startTestTry(t, context.Background(), startTestOptions(dir, cfg, nil))
 			if err == nil {
 				inst = candidate
 				t.Cleanup(func() { startTestCleanupStop(t, candidate) })
@@ -1207,7 +1232,7 @@ func TestStartFailureKinds(t *testing.T) {
 				return nil
 			},
 		}
-		_, err = Start(context.Background(), opts)
+		_, err = startTestTry(t, context.Background(), opts)
 		startErr := startTestExpectStartError(t, err, StartLocked)
 		if loadCalled {
 			t.Error("Load was still called when lock is held")
@@ -1248,7 +1273,7 @@ func TestStartFailureKinds(t *testing.T) {
 				return nil
 			},
 		}
-		_, err := Start(context.Background(), opts)
+		_, err := startTestTry(t, context.Background(), opts)
 		startErr := startTestExpectStartError(t, err, StartConfig)
 		if modulesCalled {
 			t.Error("Modules was still called after Load failed")
@@ -1277,7 +1302,7 @@ func TestStartFailureKinds(t *testing.T) {
 				return nil
 			},
 		}
-		_, err := Start(context.Background(), opts)
+		_, err := startTestTry(t, context.Background(), opts)
 		startErr := startTestExpectStartError(t, err, StartConfig)
 		if modulesCalled {
 			t.Error("Modules was still called when data directory differs")
@@ -1312,7 +1337,7 @@ func TestStartFailureKinds(t *testing.T) {
 				}},
 			})}
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartDataDir)
 		if newCalled {
 			t.Error("module New still ran when database was unreadable")
@@ -1337,7 +1362,7 @@ func TestStartFailureKinds(t *testing.T) {
 		if err := os.MkdirAll(paths.Database+"-journal", 0o700); err != nil {
 			t.Fatalf("create state.db-journal directory: %v", err)
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
 		startErr := startTestExpectStartError(t, err, StartDataDir)
 		lower := strings.ToLower(startErr.Detail)
 		if !strings.Contains(startErr.Detail, paths.Database) {
@@ -1359,7 +1384,7 @@ func TestStartFailureKinds(t *testing.T) {
 		if err := os.MkdirAll(paths.Log, 0o700); err != nil {
 			t.Fatalf("create logs/devflow.log directory: %v", err)
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
 		startErr := startTestExpectStartError(t, err, StartDataDir)
 		lower := strings.ToLower(startErr.Detail)
 		if !strings.Contains(startErr.Detail, paths.Log) {
@@ -1396,7 +1421,7 @@ func TestStartFailureKinds(t *testing.T) {
 				}},
 			})}
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartCorrupt)
 		if newCalled {
 			t.Error("module New still ran when database was corrupt")
@@ -1427,7 +1452,7 @@ func TestStartFailureKinds(t *testing.T) {
 				}},
 			})}
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartUnknownMigration)
 		if newCalled {
 			t.Error("module New still ran when there are unknown migrations")
@@ -1464,7 +1489,7 @@ func TestStartFailureKinds(t *testing.T) {
 				},
 			})}
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartMigration)
 		if !errors.Is(err, speeddb.ErrMigrationFailed) {
 			t.Errorf("Start error %v is not classified by errors.Is as db.ErrMigrationFailed", err)
@@ -1504,7 +1529,7 @@ func TestStartFailureKinds(t *testing.T) {
 				},
 			})}
 		}
-		_, err = Start(context.Background(), startTestOptions(dir, cfg, modules))
+		_, err = startTestTry(t, context.Background(), startTestOptions(dir, cfg, modules))
 		startErr := startTestExpectStartError(t, err, StartPortInUse)
 		if !errors.Is(err, syscall.EADDRINUSE) {
 			t.Errorf("Start error %v is not classified by errors.Is as syscall.EADDRINUSE", err)
@@ -1551,7 +1576,7 @@ func TestStartFailureKinds(t *testing.T) {
 			})
 			return []core.Module{a, b}
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartModule)
 		if !errors.Is(err, sentinel) {
 			t.Errorf("Start error %v does not carry the error returned by module", err)
@@ -1610,7 +1635,7 @@ func TestStartFailureKinds(t *testing.T) {
 						},
 					})}
 				}
-				_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+				_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 				startTestExpectStartError(t, err, StartModule)
 				if tc.sentinel != nil && !errors.Is(err, tc.sentinel) {
 					t.Errorf("Start error %v does not wrap %v", err, tc.sentinel)
@@ -1646,7 +1671,7 @@ func TestStartFailureKinds(t *testing.T) {
 				}},
 			})}
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartModule)
 		if newCalled {
 			t.Error("module New still ran after declaredMigrations failed")
@@ -1707,7 +1732,7 @@ func TestStartMigrationResume(t *testing.T) {
 		return []core.Module{a, b}
 	}
 
-	_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+	_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 	startErr := startTestExpectStartError(t, err, StartMigration)
 	for _, want := range []string{"start-mig-b", "0001_init.sql"} {
 		if !strings.Contains(startErr.Detail, want) {
@@ -1818,7 +1843,7 @@ func TestStartPartialAndEmptyModules(t *testing.T) {
 		if err := inst.Stop(stopCtx); err != nil {
 			t.Fatalf("Stop: %v", err)
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
 			return nil
 		}))
 		startErr := startTestExpectStartError(t, err, StartUnknownMigration)
@@ -1933,13 +1958,17 @@ func TestStartContextCancel(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
+		var diagnostics bytes.Buffer
 		go func() {
-			_, err := Start(ctx, startTestOptions(dir, startTestConfig(dir), modules))
+			o := startTestOptions(dir, startTestConfig(dir), modules)
+			o.ConfigDiagnostics = &diagnostics
+			_, err := Start(ctx, o)
 			result <- err
 		}()
 		startTestWait(t, blockEntered, "blocking module Start begins")
 		cancel()
 		err := startTestWait(t, result, "Start returns after cancellation during startup")
+		startTestLogDiagnostics(t, &diagnostics)
 		if err == nil {
 			t.Fatal("Start returned successfully after cancellation during startup")
 		}
@@ -1967,7 +1996,7 @@ func TestStartContextCancel(t *testing.T) {
 		dir := t.TempDir()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := Start(ctx, startTestOptions(dir, startTestConfig(dir), nil))
+		_, err := startTestTry(t, ctx, startTestOptions(dir, startTestConfig(dir), nil))
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Start error = %v, want context.Canceled", err)
 		}
@@ -2031,16 +2060,23 @@ func TestStartTwoInstancesAndRestart(t *testing.T) {
 		}
 		ch1 := make(chan result, 1)
 		ch2 := make(chan result, 1)
+		var diagnostics1, diagnostics2 bytes.Buffer
 		go func() {
-			inst, err := Start(context.Background(), startTestOptions(dir1, startTestConfig(dir1), idModule("one")))
+			o := startTestOptions(dir1, startTestConfig(dir1), idModule("one"))
+			o.ConfigDiagnostics = &diagnostics1
+			inst, err := Start(context.Background(), o)
 			ch1 <- result{inst: inst, err: err}
 		}()
 		go func() {
-			inst, err := Start(context.Background(), startTestOptions(dir2, startTestConfig(dir2), idModule("two")))
+			o := startTestOptions(dir2, startTestConfig(dir2), idModule("two"))
+			o.ConfigDiagnostics = &diagnostics2
+			inst, err := Start(context.Background(), o)
 			ch2 <- result{inst: inst, err: err}
 		}()
 		r1 := startTestWait(t, ch1, "first instance starts")
+		startTestLogDiagnostics(t, &diagnostics1)
 		r2 := startTestWait(t, ch2, "second instance starts")
+		startTestLogDiagnostics(t, &diagnostics2)
 		if r1.err != nil || r2.err != nil {
 			t.Fatalf("Start: one=%v two=%v", r1.err, r2.err)
 		}
@@ -2306,7 +2342,7 @@ func TestStartModuleStopPanicReportsPanicAndExitsNonZero(t *testing.T) {
 			})}
 		})
 		o.Stderr = stderr
-		inst, err := Start(context.Background(), o)
+		inst, err := startTestTry(t, context.Background(), o)
 		if err != nil {
 			t.Fatalf("run %d Start: %v", iteration, err)
 		}
@@ -2515,7 +2551,7 @@ func TestStartBackupAndFingerprint(t *testing.T) {
 			"sqlite/0001_bad.sql": &fstest.MapFile{Data: []byte("INSERT INTO no_such_table (id) VALUES (1);")},
 		}
 		modules := migrationModule("start-backup-migrate-fail", broken, nil)
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartMigration)
 		if !errors.Is(err, speeddb.ErrMigrationFailed) {
 			t.Errorf("Start error %v is not classified by errors.Is as db.ErrMigrationFailed", err)
@@ -2561,7 +2597,7 @@ func TestStartBackupAndFingerprint(t *testing.T) {
 				}},
 			})}
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartBackup)
 		if newCalled {
 			t.Error("module New still ran after backup failed")
@@ -2599,7 +2635,7 @@ func TestStartBackupAndFingerprint(t *testing.T) {
 				},
 			})}
 		}
-		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+		_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartDataDir)
 		if !errors.Is(err, writeErr) {
 			t.Errorf("Start error %v does not carry fingerprint write error", err)
@@ -2671,4 +2707,31 @@ func TestStartAndMigrateShareFingerprint(t *testing.T) {
 		t.Errorf("shared_items rows = %d, want 1", got)
 	}
 	startTestAssertLockFree(t, dataDir)
+}
+
+// TestConfigDiagnostics checks that Start writes the configuration diagnostics
+// of the three sensitive SQLite items to StartOptions.ConfigDiagnostics before
+// it returns.
+func TestConfigDiagnostics(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var diagnostics bytes.Buffer
+	o := startTestOptions(dir, startTestConfig(dir), nil)
+	o.ConfigDiagnostics = &diagnostics
+	startTestStart(t, context.Background(), o)
+	lines := strings.Split(strings.TrimSuffix(diagnostics.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("diagnostics have %d lines, want 3:\n%s", len(lines), diagnostics.String())
+	}
+	for _, path := range []string{"db.sqlite.dsn", "db.sqlite.encryption-key", "db.sqlite.encryption-retired-keys"} {
+		count := 0
+		for _, line := range lines {
+			if strings.HasPrefix(line, "config: sensitive item") && strings.Contains(line, `"`+path+`"`) {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("diagnostics have %d lines for %s, want 1:\n%s", count, path, diagnostics.String())
+		}
+	}
 }

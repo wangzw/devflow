@@ -142,6 +142,18 @@ func (r *reportTB) logOutput() string {
 	return strings.Join(r.logs, "\n")
 }
 
+func (r *reportTB) failureReports() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var reports []string
+	for _, entry := range r.logs {
+		if strings.HasPrefix(entry, "testkit: failure output: ") {
+			reports = append(reports, entry)
+		}
+	}
+	return reports
+}
+
 func (r *reportTB) failureMessages() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -280,8 +292,8 @@ func TestReportSuccessfulTestPrintsNothing(t *testing.T) {
 	if rec.Failed() {
 		t.Fatalf("successful test was marked failed: %v", rec.failureMessages())
 	}
-	if n := rec.logCount(); n != 0 {
-		t.Fatalf("successful test logged %d failure output messages:\n%s", n, rec.logOutput())
+	if reports := rec.failureReports(); len(reports) != 0 {
+		t.Fatalf("successful test logged %d failure reports:\n%s", len(reports), strings.Join(reports, "\n"))
 	}
 }
 
@@ -482,7 +494,7 @@ func TestReportTruncatesPartsKeepingEachTail(t *testing.T) {
 	rec.markFailed()
 	rec.runCleanups()
 
-	output := rec.logOutput()
+	output := strings.Join(rec.failureReports(), "\n")
 	if len(output) > 64<<10 {
 		t.Fatalf("failure output length = %d bytes, want at most %d", len(output), 64<<10)
 	}

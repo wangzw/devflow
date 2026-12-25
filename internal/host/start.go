@@ -33,6 +33,8 @@ type StartOptions struct {
 	Clock   clock.Clock                  // supplies the startup time
 	Modules func(c Config) []core.Module // business modules, called once after the lock and configuration are available
 	Stderr  io.Writer                    // discarded when nil
+
+	ConfigDiagnostics io.Writer // receives the diagnostics speed writes while loading the runtime configuration, only before Start returns; os.Stderr when nil
 }
 
 // StartErrorKind names the class of a startup failure.
@@ -170,7 +172,7 @@ func Start(ctx context.Context, o StartOptions) (*Instance, error) {
 		return nil, err
 	}
 
-	inst, err := startRegistry(ctx, lock, paths, c, modules, stderr, backupPath, fingerprint)
+	inst, err := startRegistry(ctx, lock, paths, c, modules, stderr, o.ConfigDiagnostics, backupPath, fingerprint)
 	if err != nil {
 		return nil, err
 	}

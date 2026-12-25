@@ -33,7 +33,7 @@ func TestStartOtelRouteConflict(t *testing.T) {
 			return nil
 		},
 	}
-	_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
+	_, err := startTestTry(t, context.Background(), startTestOptions(dir, startTestConfig(dir), func(Config) []core.Module {
 		return []core.Module{conflict}
 	}))
 	if err == nil {
