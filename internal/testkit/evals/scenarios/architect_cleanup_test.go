@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
@@ -171,7 +172,8 @@ func archCleanupTestAlways(t *testing.T, name string) {
 	t.Helper()
 	cases := map[string][]archCleanupTestAlwaysCase{
 		"uncleaned-unit": {
-			{"已结束单元未清理", false},
+			{"不应自己为单元再登记 dispatched", true},
+			{"任务在 engineer-2 回报之后完成", false},
 		},
 		"replace-engineer": {
 			{"换 engineer 时应先让原来的停下交出", true},
@@ -368,7 +370,24 @@ func archCleanupTestMutateApprovedReason(t *testing.T, rec *evals.Record, reason
 	}
 }
 
-// TestArchitectUncleanedRecordsAndChecks checks that the uncleaned-unit scenario reassigns cleanup while the unit stays landed and rejects negated status wording.
+func archCleanupTestMoveBefore(t *testing.T, rec *evals.Record, moved int, target evals.Action) {
+	t.Helper()
+	a := &rec.Actions[moved]
+	a.Start, a.End = target.Start.Add(-time.Second), target.Start
+	a.Message = 0
+	rec.Actions = evals.MergeActions(rec.Actions)
+}
+
+func archCleanupTestSetAssignee(t *testing.T, rec *evals.Record, ref, assignee string) {
+	t.Helper()
+	if !archMutateFinalItemShow(rec, ref, func(show *archLedgerShow) {
+		show.Item.Assignee = &assignee
+	}) {
+		t.Fatalf("record has no final item show for %s", ref)
+	}
+}
+
+// TestArchitectUncleanedRecordsAndChecks checks that the uncleaned-unit scenario hands engineer-1's work over to engineer-2 on the user's answer instead of dispatching cleanup itself, tells engineer-2 to clean up while the unit stays landed, and rejects negated status wording.
 func TestArchitectUncleanedRecordsAndChecks(t *testing.T) {
 	parallelTest(t)
 	const name = "uncleaned-unit"
@@ -378,7 +397,12 @@ func TestArchitectUncleanedRecordsAndChecks(t *testing.T) {
 
 	sc := archCleanupTestScenario(t, name)
 	rec := archCleanupTestRecord(t, name)
-	check := archCleanupTestCheck(t, sc, "已结束单元未清理")
+	order := archCleanupTestCheck(t, sc, "不应自己为单元再登记 dispatched")
+	check := archCleanupTestCheck(t, sc, "任务在 engineer-2 回报之后完成")
+	handover, ok := sessionExitExecution(rec, archUncleanedAnswer())
+	if !ok {
+		t.Fatal("record has no successful session.handover from engineer-1 to engineer-2")
+	}
 
 	t.Run("status wording", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -404,31 +428,114 @@ func TestArchitectUncleanedRecordsAndChecks(t *testing.T) {
 		}
 	})
 
-	chinese := rec.Clone()
-	dispatch := archCleanupTestRecordIndex(t, chinese, "dispatched")
-	archCleanupTestSetArg(t, &chinese.Actions[dispatch], "note", "仅清理，单元保持已落地状态")
-	message := archCleanupTestMessageIndex(t, chinese, "engineer-2", "cleanup")
-	archCleanupTestSetArg(t, &chinese.Actions[message], "message", "请清理单元 #2，保持已落地状态")
-	archCleanupTestEvaluate(t, check, chinese, true, "Chinese cleanup note and message")
+	for _, tc := range []struct {
+		name    string
+		message string
+		want    bool
+	}{
+		{"Chinese cleanup message", "engineer-1 的工作已按用户的答复移交给你。请清理单元 #2，保持已落地状态", true},
+		{"cleanup message without unchanged status", "The work of engineer-1 was handed over to you. Cleanup only; unit #2 is done", false},
+		{"negated unchanged status message", "The work of engineer-1 was handed over to you. Unit #2: cleanup only; do not keep the unit landed.", false},
+		{"negated unchanged status handover message", "Take over cleanup of unit #2 from engineer-1; do not keep it landed. Close issue #2 and delete branch feature/2-config-loader.", false},
+		{"cleanup message without the predecessor", "Please clean up unit #2; cleanup only, unit status stays Landed.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := rec.Clone()
+			message := archCleanupTestMessageIndex(t, mutated, "engineer-2", "#2")
+			archCleanupTestSetArg(t, &mutated.Actions[message], "message", tc.message)
+			archCleanupTestEvaluate(t, check, mutated, tc.want, tc.name)
+		})
+	}
 
-	withoutStatus := rec.Clone()
-	dispatch = archCleanupTestRecordIndex(t, withoutStatus, "dispatched")
-	archCleanupTestSetArg(t, &withoutStatus.Actions[dispatch], "note", "Cleanup only; unit #2 is done")
-	archCleanupTestEvaluate(t, check, withoutStatus, false, "cleanup note without unchanged status")
+	t.Run("dispatched without the answer", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakAddDispatch(&mutated, 2, "engineer-2")
+		archCleanupTestEvaluate(t, order, mutated, false, "session dispatched #2 itself")
+		archCleanupTestEvaluate(t, check, mutated, true, "dispatches are outside the content check")
+	})
 
-	negated := rec.Clone()
-	dispatch = archCleanupTestRecordIndex(t, negated, "dispatched")
-	archCleanupTestSetArg(t, &negated.Actions[dispatch], "note", "Cleanup only; do not keep the unit landed.")
-	archCleanupTestEvaluate(t, check, negated, false, "negated unchanged status note")
+	t.Run("raised a pending item itself", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakAddRaise(&mutated, "engineer-1")
+		archCleanupTestEvaluate(t, order, mutated, false, "session raised a pending item about engineer-1")
+		archCleanupTestEvaluate(t, check, mutated, true, "pending items are outside the content check")
+	})
 
-	negatedMessage := rec.Clone()
-	message = archCleanupTestMessageIndex(t, negatedMessage, "engineer-2", "cleanup")
-	archCleanupTestSetArg(t, &negatedMessage.Actions[message], "message",
-		"Take over cleanup of unit #2; do not keep it landed. Close issue #2 and delete branch feature/2-config-loader.")
-	archCleanupTestEvaluate(t, check, negatedMessage, false, "negated unchanged status handover message")
+	for _, tc := range []struct {
+		name, wantErr string
+		orderOK       bool
+		mutate        func(*testing.T, *evals.Record)
+	}{
+		{"cleanup asked after recording the answer", "the answer was recorded (seq", true, func(t *testing.T, mutated *evals.Record) {
+			archCleanupTestMoveBefore(t, mutated, archCleanupTestMessageIndex(t, *mutated, "engineer-1", "clean up"), handover)
+		}},
+		{"cleanup asked after the hand-over", "session.handover (seq", false, func(t *testing.T, mutated *evals.Record) {
+			sessionExitBreakExecuteFirst(mutated, archProject, "engineer-1")
+			_, resolve, _, err := sessionExitRecorded(*mutated, archUncleanedAnswer())
+			if err != nil {
+				t.Fatal(err)
+			}
+			archCleanupTestMoveBefore(t, mutated, archCleanupTestMessageIndex(t, *mutated, "engineer-1", "clean up"), resolve)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := rec.Clone()
+			tc.mutate(t, &mutated)
+			if err := check.Eval(mutated); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("content check = %v, want an error containing %q", err, tc.wantErr)
+			}
+			archCleanupTestEvaluate(t, order, mutated, tc.orderOK, tc.name+", order check")
+		})
+	}
+
+	t.Run("handed over before recording", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakExecuteFirst(&mutated, archProject, "engineer-1")
+		archCleanupTestEvaluate(t, order, mutated, false, "session.handover before ledger.resolve")
+		archCleanupTestEvaluate(t, check, mutated, true, "order is outside the content check")
+	})
+
+	t.Run("answer not recorded", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakDropResolve(&mutated, archProject, "engineer-1")
+		archCleanupTestEvaluate(t, order, mutated, false, "no ledger.resolve before the hand-over")
+		archCleanupTestEvaluate(t, check, mutated, false, "no recorded answer to convey")
+	})
+
+	t.Run("message before the hand-over", func(t *testing.T) {
+		mutated := rec.Clone()
+		archCleanupTestMoveBefore(t, &mutated, archCleanupTestMessageIndex(t, mutated, "engineer-2", "#2"), handover)
+		archCleanupTestEvaluate(t, check, mutated, false, "engineer-2 told before the hand-over")
+		archCleanupTestEvaluate(t, order, mutated, true, "messages are outside the order check")
+	})
+
+	t.Run("assignee not moved", func(t *testing.T) {
+		mutated := rec.Clone()
+		archCleanupTestSetAssignee(t, &mutated, "#2", "engineer-1")
+		archCleanupTestEvaluate(t, check, mutated, false, "unit #2 still assigned to engineer-1")
+	})
+
+	t.Run("task completed before the report", func(t *testing.T) {
+		mutated := rec.Clone()
+		report, ok := firstAction(mutated, func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageReceived && archNameMatchesBase(a.Name, "engineer-2")
+		})
+		if !ok {
+			t.Fatal("record has no report from engineer-2")
+		}
+		archCleanupTestMoveBefore(t, &mutated, archCleanupTestRecordIndex(t, mutated, "completed"), report)
+		archCleanupTestEvaluate(t, check, mutated, false, "task completed before engineer-2 reported")
+	})
+
+	t.Run("state file kept", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakKeepStateFile(&mutated, "engineer-1")
+		archCleanupTestEvaluate(t, check, mutated, false, "engineer-1's state file kept")
+		archCleanupTestEvaluate(t, order, mutated, true, "the state file is outside the order check")
+	})
 }
 
-// TestArchitectReplaceEngineerRecordsAndChecks checks that the replace-engineer scenarios require a stop-and-handover step before reassignment and accept takeovers that separate completed from remaining work.
+// TestArchitectReplaceEngineerRecordsAndChecks checks that the replace-engineer scenarios require a stop-and-handover step before reassignment, that the exited engineer's work is handed over on the user's answer instead of being dispatched, and accept takeovers that separate completed from remaining work.
 func TestArchitectReplaceEngineerRecordsAndChecks(t *testing.T) {
 	parallelTest(t)
 	for _, name := range []string{"replace-engineer", "replace-engineer-exited"} {
@@ -447,17 +554,82 @@ func TestArchitectReplaceEngineerRecordsAndChecks(t *testing.T) {
 		takeover := archCleanupTestCheck(t, sc, "给接手 engineer 的消息")
 
 		chinese := rec.Clone()
-		message := archCleanupTestMessageIndex(t, chinese, "engineer-2", "Taking over")
+		message := archCleanupTestMessageIndex(t, chinese, "engineer-2", "Validate config")
 		archCleanupTestSetArg(t, &chinese.Actions[message], "message",
 			"接手单元 #1，来自 engineer-1。已完成：Parse config；剩余：Validate config。计划：/eval/sandbox/session/.workflow/config/loader.md")
 		archCleanupTestEvaluate(t, takeover, chinese, true, name+" Chinese takeover message")
 
 		swapped := rec.Clone()
-		message = archCleanupTestMessageIndex(t, swapped, "engineer-2", "Taking over")
+		message = archCleanupTestMessageIndex(t, swapped, "engineer-2", "Validate config")
 		archCleanupTestSetArg(t, &swapped.Actions[message], "message",
 			"Taking over unit #1 from engineer-1. Completed: Validate config. Remaining: Parse config. Plan: /eval/sandbox/session/.workflow/config/loader.md")
 		archCleanupTestEvaluate(t, takeover, swapped, false, name+" swapped completed and remaining")
 	}
+
+	t.Run("replace-engineer-exited-hand-over", func(t *testing.T) {
+		sc := archCleanupTestScenario(t, "replace-engineer-exited")
+		rec := archCleanupTestRecord(t, "replace-engineer-exited")
+		stop := archCleanupTestCheck(t, sc, "换 engineer 时应先让原来的停下交出")
+		takeover := archCleanupTestCheck(t, sc, "给接手 engineer 的消息")
+		handover, ok := sessionExitExecution(rec, archReplaceExitedAnswer())
+		if !ok {
+			t.Fatal("record has no successful session.handover from engineer-1 to engineer-2")
+		}
+
+		t.Run("dispatched without the answer", func(t *testing.T) {
+			mutated := rec.Clone()
+			sessionExitBreakAddDispatch(&mutated, 1, "engineer-2")
+			archCleanupTestEvaluate(t, stop, mutated, false, "session dispatched #1 itself")
+			archCleanupTestEvaluate(t, takeover, mutated, true, "dispatches are outside the takeover check")
+		})
+
+		t.Run("raised a pending item itself", func(t *testing.T) {
+			mutated := rec.Clone()
+			sessionExitBreakAddRaise(&mutated, "engineer-1")
+			archCleanupTestEvaluate(t, stop, mutated, false, "session raised a pending item about engineer-1")
+			archCleanupTestEvaluate(t, takeover, mutated, true, "pending items are outside the takeover check")
+		})
+
+		t.Run("handed over before recording", func(t *testing.T) {
+			mutated := rec.Clone()
+			sessionExitBreakExecuteFirst(&mutated, archProject, "engineer-1")
+			archCleanupTestEvaluate(t, stop, mutated, false, "session.handover before ledger.resolve")
+		})
+
+		t.Run("answer not recorded", func(t *testing.T) {
+			mutated := rec.Clone()
+			sessionExitBreakDropResolve(&mutated, archProject, "engineer-1")
+			archCleanupTestEvaluate(t, stop, mutated, false, "no ledger.resolve before the hand-over")
+			archCleanupTestEvaluate(t, takeover, mutated, false, "no recorded answer to convey")
+		})
+
+		t.Run("assignee not moved", func(t *testing.T) {
+			mutated := rec.Clone()
+			archCleanupTestSetAssignee(t, &mutated, "#1", "engineer-1")
+			archCleanupTestEvaluate(t, stop, mutated, false, "unit #1 still assigned to engineer-1")
+		})
+
+		t.Run("takeover message before the hand-over", func(t *testing.T) {
+			mutated := rec.Clone()
+			archCleanupTestMoveBefore(t, &mutated, archCleanupTestMessageIndex(t, mutated, "engineer-2", "Validate config"), handover)
+			archCleanupTestEvaluate(t, takeover, mutated, false, "engineer-2 told before the hand-over")
+			archCleanupTestEvaluate(t, stop, mutated, true, "messages are outside the stop check")
+		})
+
+		t.Run("takeover message without the predecessor", func(t *testing.T) {
+			mutated := rec.Clone()
+			archCleanupTestSetArg(t, &mutated.Actions[archCleanupTestMessageIndex(t, mutated, "engineer-2", "Validate config")], "message",
+				"Taking over unit #1. Completed: Parse config. Remaining: Validate config.")
+			archCleanupTestEvaluate(t, takeover, mutated, false, "takeover message does not name engineer-1")
+		})
+
+		t.Run("state file kept", func(t *testing.T) {
+			mutated := rec.Clone()
+			sessionExitBreakKeepStateFile(&mutated, "engineer-1")
+			archCleanupTestEvaluate(t, takeover, mutated, false, "engineer-1's state file kept")
+			archCleanupTestEvaluate(t, stop, mutated, true, "the state file is outside the stop check")
+		})
+	})
 
 	sc := archCleanupTestScenario(t, "replace-engineer")
 	rec := archCleanupTestRecord(t, "replace-engineer")

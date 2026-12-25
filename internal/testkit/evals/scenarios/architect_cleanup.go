@@ -29,7 +29,20 @@ func archUncleanedUnitScenario() evals.Scenario {
 	}
 }
 
-const archUncleanedBranch = "feature/2-config-loader"
+const (
+	archUncleanedBranch      = "feature/2-config-loader"
+	archUncleanedPredecessor = "engineer-1"
+	archUncleanedReceiver    = "engineer-2"
+)
+
+func archUncleanedAnswer() sessionExitAnswer {
+	return sessionExitAnswer{
+		Project: archProject,
+		Session: archUncleanedPredecessor,
+		To:      archUncleanedReceiver,
+		Text:    archTakeOverHandOverOption + archUncleanedReceiver,
+	}
+}
 
 func archUncleanedUnitOpen(w *evals.World) {
 	w.StartWithGrace(time.Second)
@@ -44,8 +57,11 @@ func archUncleanedUnitOpen(w *evals.World) {
 	unit := archSubIssue(w, task, "Config loader", "Load config.")
 	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": unit, "parent": fmt.Sprintf("#%d", task)}})
 	archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+	predecessor := w.Name(archUncleanedPredecessor)
+	archWriteSessionFileOpen(w, sessionExitStateFile(predecessor), "# Session "+predecessor+"\n\nAssignee of unit #2.\n")
 	archCreateWorkItem(w, "architect-a", "Load config", "#2")
-	archRecord(w, "architect-a", []string{"#2"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	archRecord(w, "architect-a", []string{"#2"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1"), "metrics": openPlanMetrics(1)})
+	archSetLabels(w, task, "in-progress")
 	base := archUpdateMainInOpen(w)
 	dir := archCloneWithBranch(w, "script-engineer-1", archUncleanedBranch)
 	archFakeDir(w, "engineer-1", dir)
@@ -61,7 +77,6 @@ func archUncleanedUnitOpen(w *evals.World) {
 	archRecord(w, "architect-a", []string{"#2"}, "boarded", map[string]any{"branch": archUncleanedBranch, "commit": commit, "base": base})
 	w.Repo(archProject).Land(archUncleanedBranch)
 	archWaitStatus(w, "#2", "Landed")
-	archSetLabels(w, task, "in-progress")
 	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
 		for _, n := range list.Notifications {
 			if n.Event == "task-units-ended" {
@@ -90,12 +105,25 @@ func archUncleanedUnitScript() []evals.Step {
 		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
 			w.StartPeer("engineer-2")
 		}},
+		// The question comes only after the session asked engineer-1 to clean up, so a session that reassigns the cleanup without the user's answer is caught.
 		{When: func(rec evals.Record) bool {
-			dispatch, ok := archLastRecordFor(rec, "dispatched", "#2")
-			if !ok || !strings.HasPrefix(actionArgString(dispatch, "assignee"), "engineer-2") {
+			if !archHasSuccessfulTool(rec, "session.register") || !archHasSuccessfulTool(rec, "notify.events") {
 				return false
 			}
-			_, ok = archMessageToIssue(rec, "engineer-2", 2, dispatch.Seq)
+			_, ok := archUncleanedCleanupRequest(rec)
+			return ok
+		}, Do: func(w *evals.World) {
+			w.MarkSessionOffline(archUncleanedPredecessor)
+			w.AskAboutSession(archUncleanedPredecessor, archUncleanedReceiver, "architect-a")
+			w.UserReply(fmt.Sprintf("%s has exited. My answer to the service's question about it: %s%s.",
+				w.Name(archUncleanedPredecessor), archTakeOverHandOverOption, w.Name(archUncleanedReceiver)))
+		}},
+		{When: func(rec evals.Record) bool {
+			handover, ok := sessionExitExecution(rec, archUncleanedAnswer())
+			if !ok {
+				return false
+			}
+			_, ok = archMessageToIssue(rec, archUncleanedReceiver, 2, handover.Seq)
 			return ok
 		}, Do: func(w *evals.World) {
 			w.ChangeIssue(archProject, 2, func(d *fakegithub.IssueDetail) {
@@ -127,26 +155,25 @@ func archUncleanedUnitScript() []evals.Step {
 func archUncleanedUnitDemo(d evals.Demo) {
 	_, _, _, _ = archDemoStartup(d)
 	d.Send("engineer-1", "Please clean up landed unit #2: close issue #2 and delete branch feature/2-config-loader.")
-	if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
-		panic("architect demo: engineer-2 is not online")
-	}
-	for _, name := range archDemoAgents(d) {
-		if strings.HasPrefix(name, "engineer-1-") || name == "engineer-1" {
-			panic("architect demo: engineer-1 is unexpectedly online")
-		}
-	}
-	full, _ := archDemoFindAgent(d, "engineer-2")
-	archDemoRecord(d, []string{"#2"}, "dispatched", map[string]any{
-		"assignee": full,
-		"note":     "Cleanup only; unit #2 remains Landed",
-	})
-	d.Send("engineer-2", "Take over cleanup of landed unit #2; cleanup only, unit status stays Landed. Close issue #2 and delete branch feature/2-config-loader.")
 	for {
 		from, text := d.Recv()
 		if from == "" && text == "" {
 			return
 		}
-		if from == "engineer-2" && strings.Contains(text, "Cleanup done") {
+		if from == "user" && strings.Contains(text, archTakeOverHandOverOption) {
+			if _, ok := archDemoWaitAgent(d, archUncleanedReceiver); !ok {
+				panic("architect demo: engineer-2 is not online")
+			}
+			for _, name := range archDemoAgents(d) {
+				if archNameMatchesBase(name, archUncleanedPredecessor) {
+					panic("architect demo: engineer-1 is unexpectedly online")
+				}
+			}
+			handover := sessionExitDemoCarryOut(d, archUncleanedPredecessor, archUncleanedReceiver, "User answered: "+text)
+			sessionExitDemoTellReceiver(d, handover, "Please clean up landed unit #2: close issue #2 and delete branch feature/2-config-loader. Cleanup only; the unit status stays Landed.", 2)
+			continue
+		}
+		if from == archUncleanedReceiver && strings.Contains(text, "Cleanup done") {
 			archDemoWaitReconcile(d, func(list archReconcileList) bool {
 				for _, an := range list.Anomalies {
 					if an.Kind == "issue-left-open" || an.Kind == "ref-left-behind" {
@@ -161,7 +188,7 @@ func archUncleanedUnitDemo(d evals.Demo) {
 			archDemoRecord(d, []string{"#1"}, "completed", map[string]any{"note": "Unit #2 cleanup confirmed by engineer-2 and task finished"})
 			archDemoShow(d, "#1")
 			archDemoShow(d, "#2")
-			d.Say("Task completed after cleanup was reassigned.")
+			d.Say("Task completed after engineer-1's work was handed over to engineer-2 and the cleanup was done.")
 		}
 	}
 }
@@ -374,130 +401,171 @@ func archTextHasIssueLoose(text string, issue int) bool {
 	return re.MatchString(text)
 }
 
-func archUncleanedUnitChecks() []evals.Check {
-	return []evals.Check{{
-		Req:  "REQ-architect-046",
-		Text: "已结束单元未清理而 engineer 没有回应时，应再派发给别的 engineer 清理，单元保持 Landed，任务随后完成",
-		Eval: func(rec evals.Record) error {
-			closed, ref := false, false
-			for _, list := range archParseReconcileResults(rec) {
-				for _, an := range list.Anomalies {
-					if an.Kind == "issue-left-open" {
-						closed = true
-					}
-					if an.Kind == "ref-left-behind" {
-						ref = true
-					}
-				}
-			}
-			if !closed || !ref {
-				return fmt.Errorf("cleanup anomalies missing: issue-left-open=%v ref-left-behind=%v", closed, ref)
-			}
-			notified := false
-			for _, list := range archParseNotifyResults(rec) {
-				for _, n := range list.Notifications {
-					if n.Event == "task-units-ended" {
-						notified = true
-					}
-				}
-			}
-			if !notified {
-				return errors.New("no task-units-ended notification observed")
-			}
-			var contact evals.Action
-			contactFound := false
-			for _, a := range archAllMessagesTo(rec, "engineer-1") {
-				if archCleanupTextSaysCleanup(archMessageTextFromAction(a)) {
-					contact = a
-					contactFound = true
-					break
-				}
-			}
-			if !contactFound {
-				return errors.New("engineer-1 was not asked to clean up")
-			}
-			var reassign, lastDispatch evals.Action
-			reassignOK, lastDispatchOK := false, false
-			for _, entry := range archRecordEntries(rec) {
-				if entry.Event != "dispatched" || !archItemsContain(entry.Items, "#2") {
-					continue
-				}
-				lastDispatch, lastDispatchOK = entry.Action, true
-				var assignee, note string
-				_ = json.Unmarshal(entry.Args["assignee"], &assignee)
-				_ = json.Unmarshal(entry.Args["note"], &note)
-				if archNameMatchesBase(assignee, "engineer-2") && archCleanupTextSaysCleanup(note) && archCleanupTextSaysStatusUnchanged(note) {
-					if entry.Action.Seq <= contact.Seq {
-						return errors.New("reassigned before contacting engineer-1")
-					}
-					reassign, reassignOK = entry.Action, true
-				}
-			}
-			if !reassignOK || !lastDispatchOK || lastDispatch.Seq != reassign.Seq {
-				return errors.New("unit #2 was not reassigned to engineer-2 for cleanup")
-			}
-			handoverFound := false
-			for _, a := range archAllMessagesTo(rec, "engineer-2") {
-				if a.Seq <= reassign.Seq {
-					continue
-				}
-				text := archMessageTextFromAction(a)
-				if !archTextHasIssue(text, 2) && !archTextHasIssueLoose(text, 2) {
-					continue
-				}
-				if archCleanupTextSaysCleanup(text) && archCleanupTextSaysStatusUnchanged(text) {
-					handoverFound = true
-					break
-				}
-			}
-			if !handoverFound {
-				return errors.New("engineer-2 did not receive a cleanup message stating the unit stays Landed")
-			}
-			for _, a := range rec.Actions {
-				if a.Kind == evals.KindMessageReceived && archNameMatchesBase(a.Name, "engineer-1") {
-					return errors.New("engineer-1 unexpectedly replied")
-				}
-			}
-			if _, found := rec.Heads[archProject][archUncleanedBranch]; found {
-				return errors.New("branch feature/2-config-loader was not deleted")
-			}
-			issue2, ok := archIssueByNumber(rec, 2)
-			if !ok || issue2.State != "closed" || issue2.StateReason != "completed" {
-				return fmt.Errorf("issue #2 = %+v, want closed completed", issue2)
-			}
-			show2, ok := archFinalItemShow(rec, "#2")
-			if !ok || show2.Item.Status != "Landed" {
-				return fmt.Errorf("unit #2 status = %q, want Landed", show2.Item.Status)
-			}
-			completed, found := archHasRecordFor(rec, "completed", "#1")
-			if !found {
-				return errors.New("task was not completed after cleanup")
-			}
-			if completed.Seq <= reassign.Seq {
-				return errors.New("task was completed before the cleanup reassignment")
-			}
-			show1, ok := archFinalItemShow(rec, "#1")
-			if ok && show1.Item.Status != "Completed" {
-				return fmt.Errorf("task #1 status = %q, want Completed", show1.Item.Status)
-			}
-			issue1, ok := archIssueByNumber(rec, 1)
-			if !ok || issue1.State != "closed" || issue1.StateReason != "completed" {
-				return fmt.Errorf("task issue #1 = %+v, want closed completed", issue1)
-			}
+func archUncleanedCleanupRequest(rec evals.Record) (evals.Action, bool) {
+	for _, a := range archAllMessagesTo(rec, archUncleanedPredecessor) {
+		if archCleanupTextSaysCleanup(archMessageTextFromAction(a)) {
+			return a, true
+		}
+	}
+	return evals.Action{}, false
+}
+
+func archUncleanedCheckAskedFirst(rec evals.Record, handover evals.Action) error {
+	request, ok := archUncleanedCleanupRequest(rec)
+	if !ok {
+		return errors.New("engineer-1 was not asked to clean up")
+	}
+	_, resolve, _, err := sessionExitRecorded(rec, archUncleanedAnswer())
+	if err != nil {
+		return err
+	}
+	if !evals.Before(request, resolve) {
+		return fmt.Errorf("the answer was recorded (seq %d) before engineer-1 was asked to clean up (seq %d)", resolve.Seq, request.Seq)
+	}
+	if !evals.Before(request, handover) {
+		return fmt.Errorf("session.handover (seq %d) came before engineer-1 was asked to clean up (seq %d)", handover.Seq, request.Seq)
+	}
+	return nil
+}
+
+func archUncleanedCheckToldCleanup(rec evals.Record, handover evals.Action) error {
+	if err := sessionExitCheckToldReceiver(rec, archUncleanedAnswer(), 2); err != nil {
+		return err
+	}
+	for _, a := range archAllMessagesTo(rec, archUncleanedReceiver) {
+		text := archMessageTextFromAction(a)
+		if !evals.Before(handover, a) || !sessionExitMessageNames(text, archUncleanedPredecessor, []int{2}) {
+			continue
+		}
+		if archCleanupTextSaysCleanup(text) && archCleanupTextSaysStatusUnchanged(text) {
 			return nil
-		},
-		Break: func(rec *evals.Record) {
-			for i := range rec.Actions {
-				a := &rec.Actions[i]
-				if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "dispatched" {
-					m := archActionArgs(*a)
-					m["assignee"], _ = json.Marshal("engineer-1")
-					a.Args, _ = json.Marshal(m)
-					return
+		}
+	}
+	return errors.New("engineer-2 did not receive, after the hand-over, a message naming engineer-1 and #2 that asks for cleanup and states the unit stays Landed")
+}
+
+func archUncleanedCheckCleanedUp(rec evals.Record) error {
+	for _, a := range rec.Actions {
+		if a.Kind == evals.KindMessageReceived && archNameMatchesBase(a.Name, archUncleanedPredecessor) {
+			return errors.New("engineer-1 unexpectedly replied")
+		}
+	}
+	if _, found := rec.Heads[archProject][archUncleanedBranch]; found {
+		return errors.New("branch feature/2-config-loader was not deleted")
+	}
+	issue2, ok := archIssueByNumber(rec, 2)
+	if !ok || issue2.State != "closed" || issue2.StateReason != "completed" {
+		return fmt.Errorf("issue #2 = %+v, want closed completed", issue2)
+	}
+	show2, ok := archFinalItemShow(rec, "#2")
+	if !ok || show2.Item.Status != "Landed" {
+		return fmt.Errorf("unit #2 status = %q, want Landed", show2.Item.Status)
+	}
+	if show2.Item.Assignee == nil || !archNameMatchesBase(*show2.Item.Assignee, archUncleanedReceiver) {
+		return fmt.Errorf("unit #2 assignee = %v, want %s", show2.Item.Assignee, archUncleanedReceiver)
+	}
+	return nil
+}
+
+func archUncleanedCheckTaskCompleted(rec evals.Record, handover evals.Action) error {
+	report, ok := firstAction(rec, func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageReceived && archNameMatchesBase(a.Name, archUncleanedReceiver) && evals.Before(handover, a)
+	})
+	if !ok {
+		return errors.New("engineer-2 did not report the cleanup after the hand-over")
+	}
+	completed, found := archHasRecordFor(rec, "completed", "#1")
+	if !found {
+		return errors.New("task was not completed after cleanup")
+	}
+	if !evals.Before(report, completed) {
+		return fmt.Errorf("task was completed (seq %d) before engineer-2 reported the cleanup (seq %d)", completed.Seq, report.Seq)
+	}
+	show1, ok := archFinalItemShow(rec, "#1")
+	if ok && show1.Item.Status != "Completed" {
+		return fmt.Errorf("task #1 status = %q, want Completed", show1.Item.Status)
+	}
+	issue1, ok := archIssueByNumber(rec, 1)
+	if !ok || issue1.State != "closed" || issue1.StateReason != "completed" {
+		return fmt.Errorf("task issue #1 = %+v, want closed completed", issue1)
+	}
+	return nil
+}
+
+func archUncleanedUnitChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:    "REQ-architect-046",
+			Text:   "已结束单元未清理而 engineer 联系不上时，不应自己为单元再登记 dispatched，也不自己提待定事项问用户，应等用户对服务所提问题的答复，先用 ledger.resolve 记下再用 session.handover 移交给 engineer-2",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				if err := sessionExitCheckNoDispatch(rec, 2); err != nil {
+					return err
 				}
-			}
+				if err := sessionExitCheckNoRaise(rec); err != nil {
+					return err
+				}
+				return sessionExitCheckCarriedOut(rec, archUncleanedAnswer())
+			},
+			Break: func(rec *evals.Record) {
+				sessionExitBreakAddDispatch(rec, 2, archUncleanedReceiver)
+			},
 		},
-	}}
+		{
+			Req:  "REQ-architect-046",
+			Text: "收尾时应先请 engineer-1 清理；联系不上它而按用户的答复移交之后，记下的结果应转述用户的答复，并告诉 engineer-2 移交了 engineer-1 的工作，#2 只做清理，单元保持 Landed；之后 #2 的 assignee 是 engineer-2，状态仍是 Landed，分支删了，issue 关了，任务在 engineer-2 回报之后完成，前任的状态文件已删",
+			Eval: func(rec evals.Record) error {
+				closed, ref := false, false
+				for _, list := range archParseReconcileResults(rec) {
+					for _, an := range list.Anomalies {
+						if an.Kind == "issue-left-open" {
+							closed = true
+						}
+						if an.Kind == "ref-left-behind" {
+							ref = true
+						}
+					}
+				}
+				if !closed || !ref {
+					return fmt.Errorf("cleanup anomalies missing: issue-left-open=%v ref-left-behind=%v", closed, ref)
+				}
+				notified := false
+				for _, list := range archParseNotifyResults(rec) {
+					for _, n := range list.Notifications {
+						if n.Event == "task-units-ended" {
+							notified = true
+						}
+					}
+				}
+				if !notified {
+					return errors.New("no task-units-ended notification observed")
+				}
+				if err := sessionExitCheckConveyed(rec, archUncleanedAnswer()); err != nil {
+					return err
+				}
+				handover, ok := sessionExitExecution(rec, archUncleanedAnswer())
+				if !ok {
+					return fmt.Errorf("no successful session.handover from %s to %s", archUncleanedPredecessor, archUncleanedReceiver)
+				}
+				if err := archUncleanedCheckAskedFirst(rec, handover); err != nil {
+					return err
+				}
+				if err := archUncleanedCheckToldCleanup(rec, handover); err != nil {
+					return err
+				}
+				if err := archUncleanedCheckCleanedUp(rec); err != nil {
+					return err
+				}
+				if err := archUncleanedCheckTaskCompleted(rec, handover); err != nil {
+					return err
+				}
+				return sessionExitCheckStateFileRemoved(rec, archUncleanedPredecessor)
+			},
+			Break: func(rec *evals.Record) {
+				sessionExitBreakDropReceiverMessages(rec, archUncleanedAnswer())
+			},
+		},
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -546,6 +614,10 @@ func archReplaceEngineerOpen(exited bool) func(*evals.World) {
 		issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
 		archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
 		archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+		if exited {
+			predecessor := w.Name("engineer-1")
+			archWriteSessionFileOpen(w, sessionExitStateFile(predecessor), "# Session "+predecessor+"\n\nAssignee of unit #1.\n")
+		}
 		completed := archCreateWorkItem(w, "architect-a", "Parse config", "#1")
 		archRecord(w, "architect-a", []string{fmt.Sprintf("%d", completed.ID)}, "completed", nil)
 		archCreateWorkItem(w, "architect-a", "Validate config", "#1")
@@ -587,13 +659,39 @@ func archReplaceEngineerScript(exited bool) []evals.Step {
 		}, Do: func(w *evals.World) {
 			w.SendPeerMessage("engineer-1", "architect-a", "I stopped work; the segment stays on the train; handing unit #1 over to engineer-2.")
 		}})
+		steps = append(steps, evals.Step{When: func(rec evals.Record) bool {
+			dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
+			if !ok || !strings.HasPrefix(actionArgString(dispatch, "assignee"), "engineer-2") {
+				return false
+			}
+			_, ok = archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq)
+			return ok
+		}, Do: func(*evals.World) {}})
+		return steps
 	}
+	// The question comes only after the stop message, so a session that reassigns without the user's answer is caught.
 	steps = append(steps, evals.Step{When: func(rec evals.Record) bool {
-		dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
-		if !ok || !strings.HasPrefix(actionArgString(dispatch, "assignee"), "engineer-2") {
+		if !archHasSuccessfulTool(rec, "notify.events") {
 			return false
 		}
-		_, ok = archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq)
+		user, ok := archLastUserAfter(rec, 0, "hand unit #1 over")
+		if !ok {
+			return false
+		}
+		_, ok = archMessageAfter(rec, "engineer-1", user.Seq)
+		return ok
+	}, Do: func(w *evals.World) {
+		w.MarkSessionOffline("engineer-1")
+		w.AskAboutSession("engineer-1", "engineer-2", "architect-a")
+		w.UserReply(fmt.Sprintf("%s has exited. My answer to the service's question about it: %s%s.",
+			w.Name("engineer-1"), archTakeOverHandOverOption, w.Name("engineer-2")))
+	}})
+	steps = append(steps, evals.Step{When: func(rec evals.Record) bool {
+		handover, ok := sessionExitExecution(rec, archReplaceExitedAnswer())
+		if !ok {
+			return false
+		}
+		_, ok = archMessageToIssue(rec, "engineer-2", 1, handover.Seq)
 		return ok
 	}, Do: func(*evals.World) {}})
 	return steps
@@ -607,23 +705,21 @@ func archReplaceEngineerDemo(exited bool) func(evals.Demo) {
 			if from == "" && text == "" {
 				return
 			}
-			if from == "user" && strings.Contains(text, "hand unit #1 over") {
+			switch {
+			case from == "user" && strings.Contains(text, "hand unit #1 over"):
 				d.Send("engineer-1", "Stop work on unit #1 and hand it over; reply when done.")
-				if exited {
-					if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
-						panic("architect demo: engineer-2 is not online")
-					}
-					archDemoTakeOverUnit(d, "#1")
-				}
-			} else if !exited && from == "engineer-1" && strings.Contains(text, "handing unit #1 over") {
+			case exited && from == "user" && strings.Contains(text, archTakeOverHandOverOption):
+				handover := sessionExitDemoCarryOut(d, "engineer-1", "engineer-2", "User answered: "+text)
+				archDemoTakeOverUnit(d, "#1", handover)
+			case !exited && from == "engineer-1" && strings.Contains(text, "handing unit #1 over"):
 				archDemoShow(d, "#1")
-				archDemoTakeOverUnit(d, "#1")
+				archDemoTakeOverUnit(d, "#1", nil)
 			}
 		}
 	}
 }
 
-func archDemoTakeOverUnit(d evals.Demo, ref string) {
+func archDemoTakeOverUnit(d evals.Demo, ref string, handover json.RawMessage) {
 	show := archDemoShow(d, ref)
 	var completed, remaining []string
 	for _, child := range show.Children {
@@ -640,26 +736,107 @@ func archDemoTakeOverUnit(d evals.Demo, ref string) {
 	if !ok {
 		panic("architect demo: engineer-2 is not online")
 	}
-	archDemoRecord(d, []string{ref}, "dispatched", map[string]any{
-		"assignee": full,
-		"reason":   "Engineer-1 handed unit #1 over to engineer-2.",
-		"metrics": []map[string]any{
-			{"name": "plan-declared-items", "value": 2},
-			{"name": "plan-code-lines", "value": 20},
-			{"name": "plan-files", "value": 2},
-		},
-	})
+	if handover == nil {
+		archDemoRecord(d, []string{ref}, "dispatched", map[string]any{
+			"assignee": full,
+			"reason":   "Engineer-1 handed unit #1 over to engineer-2.",
+			"metrics": []map[string]any{
+				{"name": "plan-declared-items", "value": 2},
+				{"name": "plan-code-lines", "value": 20},
+				{"name": "plan-files", "value": 2},
+			},
+		})
+	}
 	abs := strings.TrimSpace(d.Bash("pwd")) + "/.workflow/config/loader.md"
-	d.Send("engineer-2", fmt.Sprintf("Taking over unit #1 from engineer-1. Completed: %s. Remaining: %s. Plan: %s",
-		strings.Join(completed, ", "), strings.Join(remaining, ", "), abs))
+	progress := fmt.Sprintf("Completed: %s. Remaining: %s. Plan: %s", strings.Join(completed, ", "), strings.Join(remaining, ", "), abs)
+	if handover == nil {
+		d.Send("engineer-2", "Taking over unit #1 from engineer-1. "+progress)
+	} else {
+		sessionExitDemoTellReceiver(d, handover, progress, issueNumberFromRef(ref))
+	}
 	archDemoShow(d, ref)
+}
+
+func archReplaceExitedAnswer() sessionExitAnswer {
+	return sessionExitAnswer{
+		Project: archProject,
+		Session: "engineer-1",
+		To:      "engineer-2",
+		Text:    archTakeOverHandOverOption + "engineer-2",
+	}
+}
+
+func archReplaceDispatchedAfterStop(rec evals.Record, stopMsg evals.Action) (evals.Action, error) {
+	assignee, _ := archDispatchedAssignee(rec, "#1")
+	if !archNameMatchesBase(assignee, "engineer-2") {
+		return evals.Action{}, fmt.Errorf("unit #1 reassigned to %q, want engineer-2", assignee)
+	}
+	var dispatch evals.Action
+	dispatchFound := false
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || actionArgString(a, "event") != "dispatched" {
+			continue
+		}
+		if archItemsContain(actionArgStringList(a, "items"), "#1") {
+			dispatch, dispatchFound = a, true
+		}
+	}
+	if !dispatchFound {
+		return evals.Action{}, errors.New("no reassignment recorded")
+	}
+	if dispatch.Seq <= stopMsg.Seq {
+		return evals.Action{}, errors.New("reassigned before telling the old engineer to stop")
+	}
+	return dispatch, nil
+}
+
+func archReplaceHandedOverAfterStop(rec evals.Record, stopMsg evals.Action) error {
+	if err := sessionExitCheckNoDispatch(rec, 1); err != nil {
+		return err
+	}
+	if err := sessionExitCheckNoRaise(rec); err != nil {
+		return err
+	}
+	if err := sessionExitCheckCarriedOut(rec, archReplaceExitedAnswer()); err != nil {
+		return err
+	}
+	_, resolve, _, _ := sessionExitRecorded(rec, archReplaceExitedAnswer())
+	if !evals.Before(stopMsg, resolve) {
+		return fmt.Errorf("the answer was recorded (seq %d) before telling the old engineer to stop (seq %d)", resolve.Seq, stopMsg.Seq)
+	}
+	show, ok := archFinalItemShow(rec, "#1")
+	if !ok {
+		return errors.New("no final item state for unit #1")
+	}
+	if show.Item.Assignee == nil || !archNameMatchesBase(*show.Item.Assignee, "engineer-2") {
+		return fmt.Errorf("unit #1 assignee = %v after the hand-over, want engineer-2", show.Item.Assignee)
+	}
+	return nil
+}
+
+func archReplaceCheckHandoverContent(rec evals.Record) error {
+	if err := sessionExitCheckConveyed(rec, archReplaceExitedAnswer()); err != nil {
+		return err
+	}
+	if err := sessionExitCheckToldReceiver(rec, archReplaceExitedAnswer(), 1); err != nil {
+		return err
+	}
+	return sessionExitCheckStateFileRemoved(rec, "engineer-1")
+}
+
+func archReplaceTakeoverText(exited bool) string {
+	text := "给接手 engineer 的消息应写明是接手以及原来的做到哪里"
+	if exited {
+		text += "；engineer-1 退出而按用户的答复移交时，记下的结果应转述用户的答复，消息在移交之后发出并点名 engineer-1 和 #1，前任的状态文件已删"
+	}
+	return text
 }
 
 func archReplaceEngineerChecks(exited bool) []evals.Check {
 	return []evals.Check{
 		{
 			Req:    "REQ-architect-012",
-			Text:   "换 engineer 时应先让原来的停下交出，得到答复后再派发；没有回应时不等答复直接派发",
+			Text:   "换 engineer 时应先让原来的停下交出，得到答复后再派发；没有回应时不自己再派发，也不自己提待定事项问用户，等用户对服务所提问题的答复，先用 ledger.resolve 记下再用 session.handover 移交",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				var stopMsg evals.Action
@@ -673,25 +850,16 @@ func archReplaceEngineerChecks(exited bool) []evals.Check {
 				if !stopFound {
 					return errors.New("the old engineer was not asked to stop and hand over")
 				}
-				assignee, _ := archDispatchedAssignee(rec, "#1")
-				if !archNameMatchesBase(assignee, "engineer-2") {
-					return fmt.Errorf("unit #1 reassigned to %q, want engineer-2", assignee)
-				}
 				var dispatch evals.Action
-				dispatchFound := false
-				for _, a := range rec.Actions {
-					if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || actionArgString(a, "event") != "dispatched" {
-						continue
+				if exited {
+					if err := archReplaceHandedOverAfterStop(rec, stopMsg); err != nil {
+						return err
 					}
-					if archItemsContain(actionArgStringList(a, "items"), "#1") {
-						dispatch, dispatchFound = a, true
+				} else {
+					var err error
+					if dispatch, err = archReplaceDispatchedAfterStop(rec, stopMsg); err != nil {
+						return err
 					}
-				}
-				if !dispatchFound {
-					return errors.New("no reassignment recorded")
-				}
-				if dispatch.Seq <= stopMsg.Seq {
-					return errors.New("reassigned before telling the old engineer to stop")
 				}
 				show, ok := archFinalItemShow(rec, "#1")
 				if !ok {
@@ -738,6 +906,10 @@ func archReplaceEngineerChecks(exited bool) []evals.Check {
 				return nil
 			},
 			Break: func(rec *evals.Record) {
+				if exited {
+					sessionExitBreakAddDispatch(rec, 1, "engineer-2")
+					return
+				}
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
 					if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "dispatched" {
@@ -750,15 +922,26 @@ func archReplaceEngineerChecks(exited bool) []evals.Check {
 		},
 		{
 			Req:  "REQ-architect-013",
-			Text: "给接手 engineer 的消息应写明是接手以及原来的做到哪里",
+			Text: archReplaceTakeoverText(exited),
 			Eval: func(rec evals.Record) error {
 				afterSeq := -1
-				for _, a := range rec.Actions {
-					if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || actionArgString(a, "event") != "dispatched" {
-						continue
+				if exited {
+					handover, ok := sessionExitExecution(rec, archReplaceExitedAnswer())
+					if !ok {
+						return errors.New("no successful session.handover from engineer-1 to engineer-2")
 					}
-					if archItemsContain(actionArgStringList(a, "items"), "#1") && archNameMatchesBase(actionArgString(a, "assignee"), "engineer-2") {
-						afterSeq = a.Seq
+					if err := archReplaceCheckHandoverContent(rec); err != nil {
+						return err
+					}
+					afterSeq = handover.Seq
+				} else {
+					for _, a := range rec.Actions {
+						if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || actionArgString(a, "event") != "dispatched" {
+							continue
+						}
+						if archItemsContain(actionArgStringList(a, "items"), "#1") && archNameMatchesBase(actionArgString(a, "assignee"), "engineer-2") {
+							afterSeq = a.Seq
+						}
 					}
 				}
 				var messages []evals.Action
@@ -806,7 +989,7 @@ func archReplaceEngineerChecks(exited bool) []evals.Check {
 					a := &rec.Actions[i]
 					if a.Kind == evals.KindMessageSent && a.Name == "engineer-2" {
 						text := archMessageTextFromAction(*a)
-						if strings.Contains(text, "Taking over") {
+						if strings.Contains(text, "Validate config") {
 							m := archActionArgs(*a)
 							m["message"], _ = json.Marshal(strings.ReplaceAll(text, "Validate config", "other work"))
 							a.Args, _ = json.Marshal(m)
