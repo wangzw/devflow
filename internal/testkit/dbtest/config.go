@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/vislake/speed/pkg/config"
@@ -16,17 +17,18 @@ import (
 
 // ConfigReader returns the configuration reader dbtest supplies under
 // config.ModuleName, loading dsn as db.sqlite.dsn through speed's configuration
-// loader.
+// loader. The loader's diagnostics go to t's log, not to standard error.
 func ConfigReader(t testing.TB, dsn string) config.Reader {
 	t.Helper()
-	reader, err := loadConfigReader(t.Context(), dsn)
+	reader, err := loadConfigReader(t, t.Context(), dsn)
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
 	return reader
 }
 
-func loadConfigReader(ctx context.Context, dsn string) (config.Reader, error) {
+func loadConfigReader(t testing.TB, ctx context.Context, dsn string) (config.Reader, error) {
+	t.Helper()
 	body, err := json.Marshal(map[string]any{
 		"db": map[string]any{
 			"sqlite": map[string]any{"dsn": dsn},
@@ -45,11 +47,22 @@ func loadConfigReader(ctx context.Context, dsn string) (config.Reader, error) {
 			config.HostIdentity{DefaultLocator: "dbtest:config"},
 		},
 	})
-	reader, err := config.Load(ctx, reg, nil)
+	var diagnostics bytes.Buffer
+	reader, err := config.LoadWith(ctx, reg, nil, config.LoadOptions{Stderr: &diagnostics})
+	logDiagnostics(t, &diagnostics)
 	if err != nil {
 		return nil, fmt.Errorf("dbtest: loading SQLite configuration: %w", err)
 	}
 	return reader, nil
+}
+
+func logDiagnostics(t testing.TB, diagnostics *bytes.Buffer) {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSuffix(diagnostics.String(), "\n"), "\n") {
+		if line != "" {
+			t.Log(line)
+		}
+	}
 }
 
 type dbtestConfigSource struct{ document []byte }

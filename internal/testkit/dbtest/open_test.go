@@ -437,7 +437,7 @@ func TestTemplateOpenCopiesMigratedDatabasePerTest(t *testing.T) {
 	files := map[string]string{
 		"0001_items.sql": "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL);",
 	}
-	template, err := dbtest.NewTemplate(t.TempDir(), dbtest.Migrations(t, files))
+	template, err := dbtest.NewTemplate(t, t.TempDir(), dbtest.Migrations(t, files))
 	if err != nil {
 		t.Fatalf("NewTemplate: %v", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -55,7 +56,8 @@ type Assembly struct {
 
 // Start starts an assembly with default configuration and the given caller
 // modules. It fails the test when the assembly cannot start and stops the
-// assembly when the test cleans up.
+// assembly when the test cleans up. The configuration loader's diagnostics go
+// to t's log.
 func Start(t testing.TB, modules ...core.Module) *Assembly {
 	t.Helper()
 	return StartWith(t, Options{}, modules...)
@@ -63,7 +65,8 @@ func Start(t testing.TB, modules ...core.Module) *Assembly {
 
 // StartWith starts an assembly with opts and the given caller modules. It fails
 // the test when the assembly cannot start and reports stop failures as test
-// errors when the test cleans up.
+// errors when the test cleans up. The configuration loader's diagnostics go to
+// t's log.
 func StartWith(t testing.TB, opts Options, modules ...core.Module) *Assembly {
 	t.Helper()
 	assembly, stop, err := start(t, opts, modules)
@@ -120,7 +123,9 @@ func start(t testing.TB, opts Options, modules []core.Module) (*Assembly, func()
 	for _, module := range modules {
 		reg.Register(module)
 	}
-	reader, err := config.Load(t.Context(), reg, []string{"--config", configSourceLocator})
+	var diagnostics bytes.Buffer
+	reader, err := config.LoadWith(t.Context(), reg, []string{"--config", configSourceLocator}, config.LoadOptions{Stderr: &diagnostics})
+	logDiagnostics(t, &diagnostics)
 	if err != nil {
 		return nil, nil, fmt.Errorf("changelogtest: loading the configuration: %w", err)
 	}
@@ -170,6 +175,15 @@ func start(t testing.TB, opts Options, modules []core.Module) (*Assembly, func()
 			return nil, nil, errors.New("changelogtest: the assembly stopped before delivering its capabilities")
 		}
 		return nil, nil, fmt.Errorf("changelogtest: driving the assembly: %w", err)
+	}
+}
+
+func logDiagnostics(t testing.TB, diagnostics *bytes.Buffer) {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSuffix(diagnostics.String(), "\n"), "\n") {
+		if line != "" {
+			t.Log(line)
+		}
 	}
 }
 

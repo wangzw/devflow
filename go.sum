@@ -210,8 +210,8 @@ github.com/ugorji/go/codec v1.3.2 h1:zkEASHHyEClGeURfgNT9PJZVfAbs9oEX9QXggwWNJbc
 github.com/ugorji/go/codec v1.3.2/go.mod h1:pRBVtBSKl77K30Bv8R2P+cLSGaTtex6fsA2Wjqmfxj4=
 github.com/wangzw/peers v0.16.1 h1:yAt9jvL9GGuvSYP9++ZD561ZkyHP0nDzEpsmDMLfeGg=
 github.com/wangzw/peers v0.16.1/go.mod h1:4EVOXocNJzVOTgG9izEqtkVVcUOr8iVvcJWLJBAbO7Y=
-github.com/wangzw/speed/pkg v0.0.0-20261224135642-0cd276aea07b h1:suWiKzKmy0azsqQb4A9jkcFl9CdjWSqnsnP5NRGR0/M=
-github.com/wangzw/speed/pkg v0.0.0-20261224135642-0cd276aea07b/go.mod h1:lxyEYp+G82yLyvker3Agz8rua+1YAUQvtQykuWFEaok=
+github.com/wangzw/speed/pkg v0.0.0-20261225094208-a28feebf6bf5 h1:EdC1ve9Rv7FWlGXL3dXcuaw+vJyqWJqDZD8V2zOjEe4=
+github.com/wangzw/speed/pkg v0.0.0-20261225094208-a28feebf6bf5/go.mod h1:lxyEYp+G82yLyvker3Agz8rua+1YAUQvtQykuWFEaok=
 github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=
 github.com/yosida95/uritemplate/v3 v3.0.2/go.mod h1:ILOh0sOhIJR3+L/8afwt/kE++YT040gmv5BQTMR2HP4=
 github.com/yudai/gojsondiff v1.0.0 h1:27cbfqXLVEJ1o8I6v3y9lg8Ydm53EKqHXAOMxEGlCOA=

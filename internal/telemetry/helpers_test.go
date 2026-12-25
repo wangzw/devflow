@@ -105,6 +105,7 @@ func telemetryTestDB(t testing.TB) *dbtest.Template {
 			return
 		}
 		telemetryTestDBTemplate, telemetryTestDBTemplateErr = dbtest.NewTemplate(
+			t,
 			telemetryTestDBTemplateDir,
 			telemetryTestMigrationsModule(files),
 		)

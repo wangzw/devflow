@@ -30,9 +30,10 @@ const MigrationsModule = "test-migrations"
 // with the connection parameters from dbtx.DSN, and applies the migrations
 // declared by modules. Modules are registered for their declarations alone:
 // their callbacks do not run, while their migrations and database plugins take
-// effect. The handle is closed when the test cleans up. Open fails the test
-// when a module declares migrations without a sqlite directory, when a
-// migration cannot be applied, or when closing the handle fails at cleanup.
+// effect. The configuration loader's diagnostics go to t's log. The handle is
+// closed when the test cleans up. Open fails the test when a module declares
+// migrations without a sqlite directory, when a migration cannot be applied, or
+// when closing the handle fails at cleanup.
 func Open(t testing.TB, modules ...core.Module) *gorm.DB {
 	t.Helper()
 	return open(t, filepath.Join(t.TempDir(), "state.db"), modules...)
@@ -51,8 +52,10 @@ type Template struct {
 // NewTemplate applies the migrations declared by modules to a SQLite database
 // under dir, closes the database, and returns it as a Template. Modules are
 // registered for their declarations alone, as in Open. The caller owns dir and
-// removes it when finished.
-func NewTemplate(dir string, modules ...core.Module) (*Template, error) {
+// removes it when finished. The configuration loader's diagnostics go to t's
+// log, and t is not used after NewTemplate returns.
+func NewTemplate(t testing.TB, dir string, modules ...core.Module) (*Template, error) {
+	t.Helper()
 	for _, module := range modules {
 		if err := checkSQLiteMigrations(module); err != nil {
 			return nil, err
@@ -76,7 +79,7 @@ func NewTemplate(dir string, modules ...core.Module) (*Template, error) {
 		reg.Register(module)
 		declarations = append(declarations, core.Declaration{Name: module.Name, AllResources: true})
 	}
-	reader, err := loadConfigReader(context.Background(), dbtx.DSN(path))
+	reader, err := loadConfigReader(t, context.Background(), dbtx.DSN(path))
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +110,8 @@ func NewTemplate(dir string, modules ...core.Module) (*Template, error) {
 // copy with the connection parameters from dbtx.DSN and the modules passed,
 // whose migrations the template already records and whose database plugins
 // take effect. The handle is closed when the test cleans up, and Open fails the
-// test on the same conditions as package function Open.
+// test on the same conditions as package function Open. The configuration
+// loader's diagnostics go to t's log.
 func (tpl *Template) Open(t testing.TB, modules ...core.Module) *gorm.DB {
 	t.Helper()
 	if tpl == nil || tpl.path == "" {
