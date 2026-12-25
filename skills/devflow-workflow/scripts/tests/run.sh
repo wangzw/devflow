@@ -108,8 +108,8 @@ telemetry_names=(
   OTEL_RESOURCE_ATTRIBUTES
 )
 mkdir -p "$work/home"
-# Tools the launched session may call without a permission prompt: the devflow tools, and the two peers tools that read its own address and join the service's topic.
-allow_json='["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]'
+# Tools the launched session may call without a permission prompt: the devflow tools, and the three peers tools that read its own address, join the service's topic and send messages to other sessions.
+allow_json='["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic", "mcp__peer__send_message"]'
 run_path=${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
 env_extra=()
 
@@ -261,13 +261,13 @@ opus
 This is a new session."*) ok ;;
   *) bad "new session arguments: $args" ;;
 esac
-# The devflow tools and the two peers tools are allowed, and the telemetry environment is set in both places.
+# The devflow tools and the three peers tools are allowed, and the telemetry environment is set in both places.
 check_telemetry_env "new session" "$session"
-# An unattended session reads its peers address and joins the topic without a prompt; no other peers tool is allowed.
+# An unattended session reads its peers address, joins the topic and messages other sessions without a prompt; no other peers tool is allowed.
 peers_allowed() {
-  python3 -I -c 'import json,sys; a = json.loads(sys.argv[1])["permissions"]["allow"]; sys.exit([t for t in a if t.startswith("mcp__peer")] != ["mcp__peer__list_agents", "mcp__peer__join_topic"])' "$(settings_of)"
+  python3 -I -c 'import json,sys; a = json.loads(sys.argv[1])["permissions"]["allow"]; sys.exit([t for t in a if t.startswith("mcp__peer")] != ["mcp__peer__list_agents", "mcp__peer__join_topic", "mcp__peer__send_message"])' "$(settings_of)"
 }
-if peers_allowed; then ok; else bad "new session does not allow exactly the peers list_agents and join_topic tools: $(settings_of)"; fi
+if peers_allowed; then ok; else bad "new session does not allow exactly the peers list_agents, join_topic and send_message tools: $(settings_of)"; fi
 expected_names=$( { telemetry_expected "$url" "$session"; printf 'DEVFLOW_SESSION\t%s\nDEVFLOW_URL\t%s\n' "$session" "$url"; } | cut -f1 | sort)
 env_names_are "new session" "$expected_names"
 role_text() {
@@ -372,7 +372,7 @@ This is a resumed session."*) ok ;;
 esac
 if [ "$(grep '^DEVFLOW_SESSION=' "$out")" != "$first" ]; then ok; else bad "session key did not change on resume"; fi
 check_telemetry_env "resume" "$(session_of)"
-if peers_allowed; then ok; else bad "resumed session does not allow exactly the peers list_agents and join_topic tools: $(settings_of)"; fi
+if peers_allowed; then ok; else bad "resumed session does not allow exactly the peers list_agents, join_topic and send_message tools: $(settings_of)"; fi
 if role_text | grep -q 'set takeover to true'; then ok; else bad "resumed role prompt does not mention takeover: $(role_text)"; fi
 run "$dir" engineer --resume
 args=$(sed -n 's/^arg://p' "$out")
@@ -502,7 +502,7 @@ settings_holds() {
   if python3 -I -c 'import json, sys; s = json.loads(sys.argv[1]); sys.exit(not eval(sys.argv[2]))' "$settings" "$2"; then ok; else bad "$1: $settings"; fi
 }
 
-script_rules_kept='all(r in s["permissions"]["allow"] for r in ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"])'
+script_rules_kept='all(r in s["permissions"]["allow"] for r in ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic", "mcp__peer__send_message"])'
 telemetry_kept='s["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "1" and s["env"]["OTEL_METRICS_EXPORTER"] == "otlp"'
 
 caller_json='{"sandbox": {"enabled": true}}'
@@ -542,7 +542,7 @@ esac
 
 # Lists are joined with the caller's items first and without duplicates, including duplicates inside the caller's own list.
 run "$dir" engineer --name engineer-1 --settings '{"permissions": {"allow": ["Bash(ls)", "mcp__devflow", "Bash(ls)"], "deny": ["Bash(rm)"]}}'
-settings_holds "caller permission lists" 's["permissions"]["allow"] == ["Bash(ls)", "mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"] and s["permissions"]["deny"] == ["Bash(rm)"]'
+settings_holds "caller permission lists" 's["permissions"]["allow"] == ["Bash(ls)", "mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic", "mcp__peer__send_message"] and s["permissions"]["deny"] == ["Bash(rm)"]'
 
 # For a key both sides set to a plain value, the script's value wins; the caller's other env variables stay.
 run "$dir" engineer --name engineer-1 --settings '{"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "0", "MY_VAR": "x"}}'
@@ -607,7 +607,7 @@ env_extra=(DEVFLOW_TELEMETRY=0)
 run "$dir" engineer --name engineer-1
 env_extra=()
 if [ "$status" -eq 0 ] && [ -e "$out" ]; then ok; else bad "no --settings without python3: exit code ${status}, $err"; fi
-if [ "$(settings_of)" = '{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]}}' ]; then ok; else bad "no --settings: $(settings_of)"; fi
+if [ "$(settings_of)" = '{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic", "mcp__peer__send_message"]}}' ]; then ok; else bad "no --settings: $(settings_of)"; fi
 run_path=$saved_run_path
 
 # A bad --settings fails with exit code 2 before claude starts.

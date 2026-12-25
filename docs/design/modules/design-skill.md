@@ -46,7 +46,7 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 
 | 文件 | 内容 | 谁在什么时候读 |
 |---|---|---|
-| `SKILL.md` | devflow 是什么、角色和分工、总流程、启动和恢复、peers 地址的上报、预授权、动作的次序、事件与 issue 状态、等待记录、查询通知的时机和办法、唤醒消息、通知和异常的总规则、待定事项和决策、agent 归属的登记、合并列车、查找单元的合并段、服务连不上时的办法、账重新建立之后的办法、工作文件的位置 | 两种会话在启动、恢复、清空和压缩上下文之后 |
+| `SKILL.md` | devflow 是什么、角色和分工、总流程、会话之间发消息、启动和恢复、peers 地址的上报、预授权、动作的次序、事件与 issue 状态、等待记录、查询通知的时机和办法、唤醒消息、通知和异常的总规则、待定事项和决策、agent 归属的登记、合并列车、查找单元的合并段、服务连不上时的办法、账重新建立之后的办法、工作文件的位置 | 两种会话在启动、恢复、清空和压缩上下文之后 |
 | `references/architect.md` | architect 的步骤，它收到每种通知和异常之后做什么 | 只有 architect，与 `SKILL.md` 同时 |
 | `references/engineer.md` | engineer 的步骤、主会话与它启动的 Workflow 和 subagent 的分工，它收到每种通知和异常之后做什么 | 只有 engineer，与 `SKILL.md` 同时 |
 | `references/setup.md` | 项目的准备 | architect，在项目第一次使用时 |
@@ -110,7 +110,7 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 
 会话名由用户取，写法不限，例如 `architect-a`、`engineer-1`。名字在本机不重复，包括不同项目的会话。会话是哪个角色由启动脚本给出，不从名字判断。architect 派发时，从账上以前的 assignee 得知哪些会话是 engineer，看不出来的问用户。
 
-名字也是 Claude Code 里的会话名，会话之间用它发消息（REQ-session-002）。启动脚本在启动时设定这个名字，会话再从 Claude Code 查到它并登记。
+名字也是 Claude Code 里的会话名（REQ-session-002），会话之间发消息时凭它找到对方：两个会话都有 peers 工具的经 peers 发，收件地址里带着对方的会话名，从对方来信的发送者或 `list_agents` 返回的 `unique_address` 原样完整复制；有一方没有的用 Claude Code 自带的会话消息，收件人写会话名（REQ-workflow-087）。有 peers 的不用自带的会话消息，是因为它在接收方可能要由用户批准才交给会话（[REF-claude-code-messaging](../../references.md)），两个会话的权限模式不同时每条都被扣下，没有人看着的会话就停住了。启动脚本在启动时设定这个名字，会话再从 Claude Code 查到它并登记。
 
 ### rules.yaml
 
@@ -325,9 +325,9 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | devflow 服务 | 登记、查询账和通知、核对 | 只通过工具使用，约定见[与服务的约定](#与服务的约定) |
-| Claude Code（[REF-claude-code-cli](../../references.md)） | 运行会话，会话之间发消息，派出实施和评审的 agent | 见[对 Claude Code 的要求](#对-claude-code-的要求) |
+| Claude Code（[REF-claude-code-cli](../../references.md)） | 运行会话，有一方没有 peers 工具的会话之间发消息，派出实施和评审的 agent | 见[对 Claude Code 的要求](#对-claude-code-的要求) |
 | train 模块（[train](design-train.md)） | 取得基点，提交、重试和取消合并段，按编号查询合并段 | 随 devflow 服务提供，缺省装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 时不可用；通过 `mcp__devflow__train_*` MCP 工具与 HTTP `/api/v1/trains` 操作，合并段的结果和目标分支的变化由 [notify](design-notify.md) 作为通知发出，GitHub 访问走共享客户端。怎样构建和提交照 train 模块的接口，skill 不复述。合并段由 engineer 提交和处理。architect 只用它确认合并列车恢复接收（REQ-architect-035），以及在原来的 engineer 没有回应又没有人可换时取消合并段（REQ-architect-022）。目标分支自身的检查失败期间，它只接收紧急的合并段，修复目标分支的单元以这种方式提交 |
-| peers（[REF-peers](../../references.md)，服务一侧见 [peers](design-peers.md)） | 会话读到自己的[唯一地址](../../glossary.md)，加入服务的专用话题，接收服务的唤醒消息 | 可选。会话没有 peers 工具时不上报地址，服务不经 peers 唤醒它；它没有[有效的订阅](../../glossary.md)时只靠轮询得知通知 |
+| peers（[REF-peers](../../references.md)，服务一侧见 [peers](design-peers.md)） | 会话读到自己的[唯一地址](../../glossary.md)，加入服务的专用话题，接收服务的唤醒消息；两个会话都有 peers 工具时，它们之间经它互发消息 | 可选。会话没有 peers 工具时不上报地址，服务不经 peers 唤醒它；它没有[有效的订阅](../../glossary.md)时只靠轮询得知通知，与别的会话之间用 Claude Code 自带的会话消息 |
 | develop-convention skill | issue 和评论怎样写，issue 的类型、标签和关闭原因，工作分支的命名 | 落地只用合并列车，不使用代码托管平台自带的合并队列 |
 | GitHub CLI（[REF-github-cli](../../references.md)） | 会话开 issue、改标签、写评论、关闭和重开 issue | 除 train 启用时的检查请求、合并段分支和引用外，服务只读 GitHub；train 缺省启用，显式关闭时只读；issue、标签和评论仍由会话操作 |
 
@@ -465,7 +465,7 @@ D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点�
 
 ```text
 claude --mcp-config <skill 目录>/assets/mcp.json
-       --settings '{<调用方的其他设置>, "permissions": {"allow": [<调用方的规则>, "mcp__devflow", <peers 的 list_agents>, <peers 的 join_topic>]}, "env": {<调用方的变量>, <遥测的变量>}}'
+       --settings '{<调用方的其他设置>, "permissions": {"allow": [<调用方的规则>, "mcp__devflow", <peers 的 list_agents>, <peers 的 join_topic>, <peers 的 send_message>]}, "env": {<调用方的变量>, <遥测的变量>}}'
        --append-system-prompt '<角色说明，后面接调用方追加的系统提示词>'
        <用户写的其余参数>
        -- '<开场的话>'
@@ -475,7 +475,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 
 隔了很久再恢复一个长会话时，Claude Code 可能先问是接着原来的对话还是开始新的（[REF-claude-code-sessions](../../references.md)）。选哪一项都可以：开始新对话的，会话没有以前的上下文，照样登记原来的名字，再从账上核对现状。
 
-`--settings` 放行 devflow 自己的工具，以及 peers 的 `list_agents` 和 `join_topic` 两个工具，使登记、查询、读唯一地址和加入专用话题都不请求授权，没有人看着的会话不停在授权提示上（REQ-session-027）。它还带上[启动脚本](#启动脚本)一节的遥测变量；同一组变量也导出在执行 `claude` 的环境里。它只对这个会话生效，不写进设置文件。会话的其他设置由用户决定，脚本不改动；调用方另写了 `--settings` 的，脚本把两份合并成一个，见[启动脚本](#启动脚本)。
+`--settings` 放行 devflow 自己的工具，以及 peers 的 `list_agents`、`join_topic` 和 `send_message` 三个工具，使登记、查询、读唯一地址、加入专用话题和给别的会话发消息都不请求授权，没有人看着的会话不停在授权提示上（REQ-session-027）。peers 的其他工具不放行，流程用不到它们。它还带上[启动脚本](#启动脚本)一节的遥测变量；同一组变量也导出在执行 `claude` 的环境里。它只对这个会话生效，不写进设置文件。会话的其他设置由用户决定，脚本不改动；调用方另写了 `--settings` 的，脚本把两份合并成一个，见[启动脚本](#启动脚本)。
 
 角色说明写明会话是哪个角色，以及每次启动、恢复、清空和压缩上下文之后，先读 devflow-workflow skill 和自己的角色文件。它不写会话名，因为名字会改。清空上下文之后，定时查询的提示仍会到来，会话靠角色说明知道自己该怎样做（REQ-workflow-009）。
 
@@ -543,6 +543,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 启动、恢复和压缩上下文之后查询时带最近一份查询应答里处理完的最后一个编号，拿不准就不带（REQ-workflow-007） | “会话启动和恢复”“查询通知” | 漏掉的事由时限和异常发现 |
 | 有 peers 工具的会话启动、恢复和改名时上报唯一地址，应答给出专用话题的加入；读不到地址或者加入失败的照常登记，之后每一轮空闲查询之前再试一次（REQ-workflow-064、REQ-workflow-065） | “会话启动和恢复”“查询通知” | 服务不经 peers 唤醒这个会话；会话没有有效的订阅时，它的 `wake` 为 `false`，会话靠 2 分钟一次的轮询得知通知 |
 | 收到重新上报地址的消息，或者应答要求重新上报时，以现在的名字调用 `session.rename` 上报，应答带专用话题的再加入；得到 `taken-over` 的停下（REQ-workflow-068） | “会话启动和恢复”“查询通知” | 应答一直带 `report_peers_address: true`，`wake` 不因 peers 为 `true` |
+| 两个会话都有 peers 工具时经 peers 发消息，收件地址从来信的发送者或 `list_agents` 的结果原样完整复制；有一方没有的用 Claude Code 自带的会话消息（REQ-workflow-087） | “会话之间发消息” | 用了自带的会话消息、两边权限模式又不同的，消息被接收方扣下等批准，对方的条目超过时限；地址拼错或过期的，发送报找不到对方 |
 | 建立条目先开 issue，登记完成之前先关 issue、做完清理（REQ-workflow-012、REQ-workflow-013） | “动作的次序” | issue 没有登记的异常；任务完成时立即核对 |
 | 按对应表改单元和任务的 issue（REQ-workflow-015、REQ-workflow-016） | “事件与 issue 状态” | issue 状态对不上的异常 |
 | 不在 issue 上设依赖；提问和答复的内容不登记（REQ-workflow-018、REQ-workflow-019） | “事件与 issue 状态”“等待记录” | 看不出 |
@@ -766,7 +767,8 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 项目的准备 | 已实现 | `skills/devflow-workflow/references/setup.md` |
 | 按 `wake` 定查询周期，`delayed`、`closed_anomalies` 和 `issue-comments-before` 的处理，连不上时的重试 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |
 | peers 地址的上报、加入专用话题、带 `woken` 的唤醒查询和重新上报的处理 | 已实现 | `skills/devflow-workflow/SKILL.md` |
-| 启动脚本放行 peers 的 `list_agents` 和 `join_topic` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
+| 启动脚本放行 peers 的 `list_agents`、`join_topic` 和 `send_message` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
+| 会话之间经 peers 发消息，收件地址原样完整复制 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/setup.md` |
 | 启动脚本合并调用方追加的系统提示词 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
 | 启动脚本合并调用方的 `--settings` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
 | 在沙箱里启动 engineer 的说明 | 已实现 | `skills/devflow-workflow/references/setup.md` |

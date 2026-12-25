@@ -211,7 +211,7 @@ if [ "$telemetry_enabled" -eq 1 ]; then
   append_telemetry OTEL_RESOURCE_ATTRIBUTES "$resource_attributes"
 fi
 
-settings='{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]}'
+settings='{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic", "mcp__peer__send_message"]}'
 if [ -n "$telemetry_settings_env" ]; then
   settings="${settings}, \"env\": {${telemetry_settings_env}}"
 fi

@@ -153,8 +153,8 @@ sed -i 's/mcp__peer__join_topic/mcp__peers__join_topic/g' "$case_dir/references/
 expect_failure "peers display name with a wrong server name" "$case_dir/references/setup.md" "display name mcp__peers__join_topic is not in the interface list"
 
 new_case peer-other-tool
-printf '\n%s\n' "${tick}mcp__peer__send_message${tick} ${tick}mcp__peer__*${tick}" >> "$case_dir/SKILL.md"
-expect_failure "peers tool a session does not call" "$case_dir/SKILL.md" "display name mcp__peer__send_message is not in the interface list"
+printf '\n%s\n' "${tick}mcp__peer__send_file${tick} ${tick}mcp__peer__*${tick}" >> "$case_dir/SKILL.md"
+expect_failure "peers tool a session does not call" "$case_dir/SKILL.md" "display name mcp__peer__send_file is not in the interface list"
 expect_failure "peers display name wildcard" "$case_dir/SKILL.md" "display name mcp__peer__* is not in the interface list"
 
 new_case peer-server-underscore

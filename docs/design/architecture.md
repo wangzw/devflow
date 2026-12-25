@@ -149,8 +149,8 @@ graph TD
         service -->|只读| rules["skill 的 rules.yaml"]
         sessions -->|提交、分支、worktree| clones
         service -->|peers SDK：登记、列出专用话题、发送唤醒| broker["peers Broker"]
-        sessions -->|peers 工具：读出地址、加入专用话题| broker
-        broker -->|唤醒消息| sessions
+        sessions -->|peers 工具：读出地址、加入专用话题、互发消息| broker
+        broker -->|唤醒消息、会话之间的消息| sessions
         service -.->|MCP 事件订阅 notify.event 的推送| sessions
     end
     service -->|读；检查请求、落地与清理写| github["GitHub"]

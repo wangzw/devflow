@@ -6,7 +6,7 @@ architect 和 engineer 是各自独立的会话，靠[账](../../glossary.md)、
 
 ## 范围
 
-- 工作的分层，会话的启动和恢复，动作的次序，issue 的状态。
+- 工作的分层，会话的启动和恢复，动作的次序，会话之间发消息的途径，issue 的状态。
 - 通知、异常、待定事项和决策的处理办法，通知的查询周期和查询时带的编号，[唤醒](../../glossary.md)消息和 peers（[REF-peers](../../references.md)）地址的上报，通知订阅的打开和推送的事件的处理，什么时候登记等待记录和 agent 归属。
 - 规则文件必须包含的内容。
 
@@ -688,13 +688,21 @@ architect 派发单元和登记计划变更时，必须按同一口径报告四�
 - **状态**：已实现
 - **端到端测试**：未实现
 
+### REQ-workflow-087
+
+两个会话都有 peers 工具、经 peers 能找到对方时，它们之间发消息必须经 peers 发送，不得用 Claude Code 自带的会话消息；收件地址必须从对方来信的发送者或者 peers 列出的会话原样完整复制，不得凭记忆或会话名拼写。有一方没有 peers 工具，或者经 peers 找不到对方时，必须用 Claude Code 自带的会话消息。
+
+- **验收**：architect-a 以自动模式运行，engineer-1 跳过权限提示运行，两者都装有 peers。architect-a 派发单元时经 peers 发消息给 engineer-1，消息没有停在等待批准上，engineer-1 照着开工；engineer-1 送审时回复 architect-a，收件地址与 architect-a 来信的发送者逐字相同。engineer-1 重启之后，architect-a 再发给它的消息照样送到，收件地址取自 engineer-1 来信的发送者，或者发送之前 peers 列出的结果。没有装 peers 的 engineer-2 与 architect-a 之间用 Claude Code 自带的会话消息。
+- **状态**：已实现
+- **端到端测试**：未实现
+
 ## 外部接口需求
 
 - GitHub：会话开 issue、改标签、写评论、关闭和重开 issue。
 - devflow 服务的 train 模块：engineer 通过 MCP 工具提交合并段，按合并段编号查询结果；合并段的结果和目标分支的变化作为通知发给相关会话。
 - devflow 服务的 notify 模块：会话查询通知，应答报告这个会话的唤醒通道是否生效，并标明带去的编号有没有被采用；会话的客户端提供订阅 MCP 事件的手段时，会话订阅 `notify.event`，接收推送的通知。
-- peers：会话读出自己的唯一地址，加入服务的专用话题，接收服务的唤醒消息。
-- Claude Code：会话之间互发消息，查出自己的会话名。
+- peers：会话读出自己的唯一地址，加入服务的专用话题，接收服务的唤醒消息；两个会话都有 peers 工具时，它们之间经它互发消息。
+- Claude Code：有一方没有 peers 工具的会话之间经它互发消息，会话查出自己的会话名。
 
 ## 假设与依赖
 

@@ -52,9 +52,9 @@ allowed_tools=(
   train.report train.sync train.pause train.resume
   train.config
 )
-# The only peers tools a session calls, from the launch script section of
+# The only peers tools a session calls, from the session start and resume section of
 # docs/design/modules/design-skill.md; no wildcard may stand for them.
-allowed_peer_tools=(list_agents join_topic)
+allowed_peer_tools=(list_agents join_topic send_message)
 declare -A allowed_tool_set=()
 declare -A allowed_display_set=()
 declare -A devflow_display_set=()

@@ -26,7 +26,7 @@
    ln -s ~/.claude/skills/devflow-workflow/scripts/cr.sh ~/.local/bin/cr.sh
    ln -s ~/.claude/skills/devflow-workflow/scripts/plan-history.sh ~/.local/bin/plan-history.sh
    ```
-8. 可选：要让服务有新通知时唤醒会话，在本机装 peers，步骤见 https://peers.zhanwei.wang 的说明，让它的 Broker 一直运行，并在 Claude Code 里装上它的 MCP 适配器，会话里就有 `list_agents` 和 `join_topic` 两个工具。服务的 `peers.enabled` 缺省为 `true`，不需要另外配置。没有装 peers，或者把 `peers.enabled` 设为 `false` 的，会话照常工作；客户端提供订阅手段且打开了 `notify.event` 订阅的会话仍可收推送，两者都没有时只靠定时查询得知通知。
+8. 可选：要让服务有新通知时唤醒会话，并让会话之间经 peers 发消息，在本机装 peers，步骤见 https://peers.zhanwei.wang 的说明，让它的 Broker 一直运行，并在 Claude Code 里装上它的 MCP 适配器，会话里就有流程用到的 `list_agents`、`join_topic` 和 `send_message` 三个工具。服务的 `peers.enabled` 缺省为 `true`，不需要另外配置。没有装 peers，或者把 `peers.enabled` 设为 `false` 的，会话照常工作；客户端提供订阅手段且打开了 `notify.event` 订阅的会话仍可收推送，两者都没有时只靠定时查询得知通知。没有装 peers 的会话与别的会话之间用 Claude Code 自带的会话消息。
 
 ### 遥测出口
 
@@ -220,7 +220,7 @@ Dashboard 的 Trains 面板通过只读 observe HTTP 接口读取数据；默认
 
 ### 对外命令
 
-流程会执行下面这些对外命令。没有人看着的会话遇到询问就停住，口头授权不能让 Claude Code 不再询问。要不要放行、怎样放行，由用户决定。devflow 自己的工具（包括默认启用的 `mcp__devflow__train_*`），以及 peers 的 `mcp__peer__list_agents` 和 `mcp__peer__join_topic`，由启动脚本放行，会话读唯一地址和加入专用话题不停在授权提示上；peers 的 MCP 适配器在 Claude Code 里用的不是 `peer` 这个名字的，这两个工具的显示名随之不同，由用户在自己的设置里放行。会话不用 peers 的其他工具。
+流程会执行下面这些对外命令。没有人看着的会话遇到询问就停住，口头授权不能让 Claude Code 不再询问。要不要放行、怎样放行，由用户决定。devflow 自己的工具（包括默认启用的 `mcp__devflow__train_*`），以及 peers 的 `mcp__peer__list_agents`、`mcp__peer__join_topic` 和 `mcp__peer__send_message`，由启动脚本放行，会话读唯一地址、加入专用话题和给别的会话发消息都不停在授权提示上；peers 的 MCP 适配器在 Claude Code 里用的不是 `peer` 这个名字的，这三个工具的显示名随之不同，由用户在自己的设置里放行。会话不用 peers 的其他工具，启动脚本也不放行它们。
 
 | 角色 | 命令，项目用不到的不算 |
 |---|---|
