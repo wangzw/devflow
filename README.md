@@ -7,7 +7,7 @@ The same service also includes a peers wake module, the merge train and a read-o
 ## Requirements
 
 - Linux or macOS, amd64 or arm64.
-- git 2.41 or newer, curl, and a logged-in GitHub CLI (`gh auth login`). Change size is read from `.gitattributes` per commit; earlier versions cannot compute it, and the rest of the service works as usual. The launcher script `cr.sh` uses curl to check whether the service responds.
+- git 2.41 or newer, curl, and a logged-in GitHub CLI (`gh auth login`). Change size is read from `.gitattributes` per commit; earlier versions cannot compute it, and the rest of the service works as usual. The launcher script `cr.sh` uses curl to check whether the service responds. When extra settings are passed to `cr.sh` with `--settings`, it also needs python3 to merge them with its own.
 - Claude Code 2.1.330 or newer; on earlier versions the scheduled task that queries notifications expires after 7 days.
 - The develop-convention skill. The devflow release package contains only the devflow-workflow skill, so develop-convention must be installed manually as described in "Installation" below.
 

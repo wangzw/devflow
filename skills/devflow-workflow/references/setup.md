@@ -54,6 +54,18 @@ cr.sh engineer --name engineer-1 --append-system-prompt-file ~/.config/devflow/e
 
 `CR_CLAUDE` 指向包装脚本，而包装脚本自己也要追加系统提示词的，用 `--append-system-prompt-file` 传，它与脚本的 `--append-system-prompt` 同时生效。包装脚本自己写的 `--append-system-prompt` 和 `--settings` 排在脚本的前面，Claude Code 对重复的这两个选项只取最后一个，所以会被脚本的顶掉。
 
+### 追加设置
+
+要给用 `cr.sh` 启动的一个会话单独加设置，例如只为这个会话打开沙箱，把 Claude Code 自己的 `--settings <文件或 JSON>` 写在 `cr.sh` 的其他参数里，只能写一个。例如：
+
+```sh
+cr.sh engineer --name engineer-1 --settings '{"sandbox": {"enabled": true}}'
+```
+
+脚本自己也用 `--settings` 放行 devflow 的工具和设遥测变量，而 Claude Code 对重复的 `--settings` 只取最后一个，所以脚本把调用方的与自己的合并成一个再交给 `claude`：两边都是对象的键逐键合并，两边都是列表的键把列表接在一起，其余同名的键以脚本的为准。脚本放行的规则和遥测变量因此都还在；调用方写的同名遥测变量不起作用，要关掉遥测仍然用 `DEVFLOW_TELEMETRY=0`。合并要用 `python3`，只在写了 `--settings` 时需要。脚本不记这份设置，恢复会话时照样再写一遍。
+
+值不是一个合法的 JSON 对象、文件读不了、写了两个 `--settings`，或者本机没有 `python3`，脚本报错退出，不启动会话。
+
 ## 每个项目
 
 | 准备 | 谁做 | 缺少时 |

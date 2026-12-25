@@ -15,6 +15,8 @@ Passing --name when resuming renames the session.
 
 Extra system prompt text goes in the other options as --append-system-prompt <text> or --append-system-prompt-file <file>, each as often as needed. cr.sh appends the texts, in the order written, after the role prompt and passes claude a single --append-system-prompt. Write them again when resuming.
 
+To give one session extra settings, pass --settings <file-or-json> among the other options, at most once. cr.sh merges it with its own settings into the single --settings it passes to claude, and keeps its own permission rules and telemetry variables. Merging needs python3. Write it again when resuming.
+
 Environment variables:
   DEVFLOW_URL        address of the devflow service, default http://127.0.0.1:40700
   DEVFLOW_TELEMETRY  set to 0 to turn off telemetry for the session, default on
@@ -49,6 +51,8 @@ resumed=0
 forked=0
 expect_name=0
 extra_prompts=()
+settings_given=0
+settings_value=
 rest=()
 
 add_prompt_file() {
@@ -57,6 +61,12 @@ add_prompt_file() {
     die "$1: cannot read file $2"
   fi
   [ -z "$content" ] || extra_prompts+=("$content")
+}
+
+take_settings() {
+  [ "$settings_given" -eq 0 ] || die "--settings was given more than once; only one is accepted, so merge them into one file or JSON object first"
+  settings_given=1
+  settings_value=$1
 }
 
 while [ "$#" -gt 0 ]; do
@@ -85,6 +95,16 @@ while [ "$#" -gt 0 ]; do
       ;;
     --append-system-prompt-file=*)
       add_prompt_file --append-system-prompt-file "${arg#--append-system-prompt-file=}"
+      continue
+      ;;
+    --settings)
+      [ "$#" -gt 0 ] || die "--settings needs a file or JSON object after it"
+      take_settings "$1"
+      shift
+      continue
+      ;;
+    --settings=*)
+      take_settings "${arg#--settings=}"
       continue
       ;;
     --) die "-- is not allowed in arguments; the opening message is provided by this script" ;;
@@ -191,6 +211,81 @@ if [ "$telemetry_enabled" -eq 1 ]; then
   append_telemetry OTEL_RESOURCE_ATTRIBUTES "$resource_attributes"
 fi
 
+settings='{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]}'
+if [ -n "$telemetry_settings_env" ]; then
+  settings="${settings}, \"env\": {${telemetry_settings_env}}"
+fi
+settings="${settings}}"
+
+if [ "$settings_given" -eq 1 ]; then
+  command -v python3 >/dev/null 2>&1 || die "--settings needs python3 to merge it with the settings of this script, and python3 was not found"
+  merge_program=$(
+    cat <<'PY'
+import json, math, sys
+
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+
+def reject_constant(name):
+    raise ValueError("the constant " + name + " is not allowed in JSON")
+
+
+def parse_float(text):
+    number = float(text)
+    if math.isinf(number):
+        raise ValueError("the number " + text + " is out of range")
+    return number
+
+
+def merge(caller, own):
+    merged = dict(caller)
+    for key, value in own.items():
+        if isinstance(merged.get(key), dict) and isinstance(value, dict):
+            merged[key] = merge(merged[key], value)
+        elif isinstance(merged.get(key), list) and isinstance(value, list):
+            seen = set()
+            items = []
+            for item in merged[key] + value:
+                token = json.dumps(item, sort_keys=True)
+                if token not in seen:
+                    seen.add(token)
+                    items.append(item)
+            merged[key] = items
+        else:
+            merged[key] = value
+    return merged
+
+
+value = sys.argv[1]
+if value.lstrip().startswith("{"):
+    text = value
+else:
+    try:
+        with open(value, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError) as error:
+        fail("cannot read the file " + value + ": " + str(error))
+try:
+    caller = json.loads(text, parse_constant=reject_constant, parse_float=parse_float)
+    if not isinstance(caller, dict):
+        fail("the value must be a JSON object")
+    result = json.dumps(merge(caller, json.loads(sys.argv[2])), allow_nan=False)
+except RecursionError:
+    fail("the value is nested too deeply")
+except ValueError as error:
+    fail("the value is not valid JSON: " + str(error))
+print(result)
+PY
+  )
+  if ! merged=$(python3 -I -c "$merge_program" "$settings_value" "$settings"); then
+    die "--settings: ${merged:-merging failed}"
+  fi
+  settings=$merged
+fi
+
 if ! curl --silent --fail --noproxy '*' --max-time 5 --output /dev/null "$DEVFLOW_URL/health"; then
   die "devflow service did not respond (${DEVFLOW_URL}). Start the service and run again" 1
 fi
@@ -206,12 +301,6 @@ fi
 for part in ${extra_prompts[@]+"${extra_prompts[@]}"}; do
   prompt="${prompt}"$'\n\n'"${part}"
 done
-
-settings='{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]}'
-if [ -n "$telemetry_settings_env" ]; then
-  settings="${settings}, \"env\": {${telemetry_settings_env}}"
-fi
-settings="${settings}}"
 
 export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
 

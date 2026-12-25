@@ -265,6 +265,8 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 
 调用方写的 `--append-system-prompt` 和 `--append-system-prompt-file` 由脚本收下。Claude Code 对重复的 `--append-system-prompt` 只取最后一个，原样转交会顶掉角色说明。脚本把它们的文本按写的次序接在角色说明后面，相邻两段隔一个空行，合成一个 `--append-system-prompt`；文件的内容由脚本读出，脚本自己不传 `--append-system-prompt-file`。两个选项都可以写多次，`--选项 值` 和 `--选项=值` 两种写法都认，值不当作选项解释。选项后面没有值，或者文件读不了，报错退出。脚本不记这些文本，恢复时要再写一遍。
 
+调用方写的 `--settings` 由脚本收下，最多一个。Claude Code 对重复的 `--settings` 只取最后一个，这一点它的文档没有写，是在 2.1.352 上试出来的；原样转交会顶掉脚本放行的工具和遥测变量。值去掉开头的空白之后以 `{` 开头的是内联 JSON，否则是文件路径，内容必须是一个标准的 JSON 对象；怎样区分这两种 Claude Code 的文档没有写，由脚本自己定。脚本把调用方的设置与自己的合并成一个：两边都是对象的键逐键递归合并，两边都是列表的键把列表接起来并去掉重复的项，调用方的在前，其余同名的键取脚本的值，这与 Claude Code 在各层设置之间合并列表、标量取高层的做法一致（[REF-claude-code-settings](../../references.md)）。合并用 `python3`，只在调用方写了 `--settings` 时需要；没有写时脚本交给 `claude` 的设置与原来相同。值不合法、文件读不了、写了第二个 `--settings` 或者没有 `python3` 的，报错退出。脚本不记这份设置，恢复时要再写一遍。
+
 脚本设定以下环境变量，每次启动和恢复都重新设定，两者得到的内容相同（REQ-session-015、REQ-session-016）：
 
 | 环境变量 | 取值 |
@@ -461,7 +463,7 @@ D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点�
 
 ```text
 claude --mcp-config <skill 目录>/assets/mcp.json
-       --settings '{"permissions": {"allow": ["mcp__devflow", <peers 的 list_agents>, <peers 的 join_topic>]}, "env": {<遥测的变量>}}'
+       --settings '{<调用方的其他设置>, "permissions": {"allow": [<调用方的规则>, "mcp__devflow", <peers 的 list_agents>, <peers 的 join_topic>]}, "env": {<调用方的变量>, <遥测的变量>}}'
        --append-system-prompt '<角色说明，后面接调用方追加的系统提示词>'
        <用户写的其余参数>
        -- '<开场的话>'
@@ -471,7 +473,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 
 隔了很久再恢复一个长会话时，Claude Code 可能先问是接着原来的对话还是开始新的（[REF-claude-code-sessions](../../references.md)）。选哪一项都可以：开始新对话的，会话没有以前的上下文，照样登记原来的名字，再从账上核对现状。
 
-`--settings` 放行 devflow 自己的工具，以及 peers 的 `list_agents` 和 `join_topic` 两个工具，使登记、查询、读唯一地址和加入专用话题都不请求授权，没有人看着的会话不停在授权提示上（REQ-session-027）。它还带上[启动脚本](#启动脚本)一节的遥测变量；同一组变量也导出在执行 `claude` 的环境里。它只对这个会话生效，不写进设置文件。会话的其他设置由用户决定，脚本不改动。
+`--settings` 放行 devflow 自己的工具，以及 peers 的 `list_agents` 和 `join_topic` 两个工具，使登记、查询、读唯一地址和加入专用话题都不请求授权，没有人看着的会话不停在授权提示上（REQ-session-027）。它还带上[启动脚本](#启动脚本)一节的遥测变量；同一组变量也导出在执行 `claude` 的环境里。它只对这个会话生效，不写进设置文件。会话的其他设置由用户决定，脚本不改动；调用方另写了 `--settings` 的，脚本把两份合并成一个，见[启动脚本](#启动脚本)。
 
 角色说明写明会话是哪个角色，以及每次启动、恢复、清空和压缩上下文之后，先读 devflow-workflow skill 和自己的角色文件。它不写会话名，因为名字会改。清空上下文之后，定时查询的提示仍会到来，会话靠角色说明知道自己该怎样做（REQ-workflow-009）。
 
@@ -761,6 +763,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | peers 地址的上报、加入专用话题、带 `woken` 的唤醒查询和重新上报的处理 | 已实现 | `skills/devflow-workflow/SKILL.md` |
 | 启动脚本放行 peers 的 `list_agents` 和 `join_topic` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
 | 启动脚本合并调用方追加的系统提示词 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
+| 启动脚本合并调用方的 `--settings` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
 | 查询只带最近一份查询应答的 `last`，`reset` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`internal/testkit/evals/session_test.go`、`tools/check-skill-text.sh` |
 | 打开通知订阅，收到推送的事件时带 `pushed` 查询，收到截断标记时查询，订阅以被接替结束时停下 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/setup.md` |
 | 从通知得知合并段的结果和目标分支的变化，按编号查询合并段 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/architect.md` |

@@ -463,6 +463,182 @@ case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
   *) bad "other arguments: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
 esac
 
+# A caller's --settings is merged with the script's own settings into the single --settings claude receives.
+# one_settings <label> <caller value>: exactly one argument starts with --settings and it is --settings itself, so neither the = spelling nor a second option reached claude; the caller's value is not an argument of its own.
+one_settings() {
+  local label=$1 caller=$2 prefixed
+  prefixed=$(python3 -I "$work/args.py" "$out.args" prefixed --settings)
+  if [ "$prefixed" = 1 ] && [ "$(prompt_count --settings)" = 1 ]; then ok; else bad "$label: expected exactly one --settings argument, got $prefixed starting with --settings and $(prompt_count --settings) equal to it"; fi
+  if arg_present "$caller"; then bad "$label: the caller's --settings value was passed on its own"; else ok; fi
+}
+
+# settings_holds <label> <python expression over the parsed --settings value s>
+settings_holds() {
+  local settings
+  settings=$(settings_of)
+  if python3 -I -c 'import json, sys; s = json.loads(sys.argv[1]); sys.exit(not eval(sys.argv[2]))' "$settings" "$2"; then ok; else bad "$1: $settings"; fi
+}
+
+script_rules_kept='all(r in s["permissions"]["allow"] for r in ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"])'
+telemetry_kept='s["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "1" and s["env"]["OTEL_METRICS_EXPORTER"] == "otlp"'
+
+caller_json='{"sandbox": {"enabled": true}}'
+run "$dir" engineer --name engineer-1 --settings "$caller_json"
+one_settings "caller --settings" "$caller_json"
+settings_holds "caller --settings merged" 's["sandbox"]["enabled"] is True'
+settings_holds "caller --settings keeps the script rules" "$script_rules_kept"
+settings_holds "caller --settings keeps telemetry" "$telemetry_kept"
+
+run "$dir" engineer --name engineer-1 --settings="$caller_json"
+one_settings "caller --settings=" "$caller_json"
+settings_holds "caller --settings= merged" 's["sandbox"]["enabled"] is True'
+
+run "$dir" engineer --name engineer-1 --model opus --settings="$caller_json" --fork-session
+one_settings "caller --settings= among other arguments" "$caller_json"
+settings_holds "caller --settings= among other arguments merged" 's["sandbox"]["enabled"] is True'
+case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
+  "--name|engineer-1|--model|opus|--fork-session|--|This is a new session."*) ok ;;
+  *) bad "arguments around --settings=: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
+esac
+
+# A value that does not start with { is a file path; the path itself is not passed to claude.
+printf '%s\n' '{"model": "opus", "sandbox": {"enabled": true}}' >"$work/caller.json"
+run "$dir" engineer --name engineer-1 --settings "$work/caller.json"
+one_settings "caller settings file" "$work/caller.json"
+settings_holds "caller settings file merged" 's["model"] == "opus" and s["sandbox"]["enabled"] is True'
+settings_holds "caller settings file keeps the script rules" "$script_rules_kept"
+settings_holds "caller settings file keeps telemetry" "$telemetry_kept"
+run "$dir" engineer --name engineer-1 --model opus --settings="$work/caller.json" --fork-session
+one_settings "caller --settings=file" "$work/caller.json"
+if grep -Fq -- "$work/caller.json" "$out"; then bad "caller --settings=file: the path was passed to claude"; else ok; fi
+settings_holds "caller --settings=file merged" 's["model"] == "opus" and s["sandbox"]["enabled"] is True'
+case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
+  "--name|engineer-1|--model|opus|--fork-session|--|This is a new session."*) ok ;;
+  *) bad "arguments around --settings=file: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
+esac
+
+# Lists are joined with the caller's items first and without duplicates, including duplicates inside the caller's own list.
+run "$dir" engineer --name engineer-1 --settings '{"permissions": {"allow": ["Bash(ls)", "mcp__devflow", "Bash(ls)"], "deny": ["Bash(rm)"]}}'
+settings_holds "caller permission lists" 's["permissions"]["allow"] == ["Bash(ls)", "mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"] and s["permissions"]["deny"] == ["Bash(rm)"]'
+
+# For a key both sides set to a plain value, the script's value wins; the caller's other env variables stay.
+run "$dir" engineer --name engineer-1 --settings '{"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "0", "MY_VAR": "x"}}'
+settings_holds "caller env" 's["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "1" and s["env"]["MY_VAR"] == "x"'
+settings_holds "caller env keeps the other telemetry variables" "$telemetry_kept"
+
+# The caller's keys come first and non-ASCII characters are written as \uXXXX escapes.
+run "$dir" engineer --name engineer-1 --settings '{"note": "caf'$'\xc3\xa9'$'", "sandbox": {}}'
+if [ "$(python3 -I -c 'import json, sys; print(list(json.loads(sys.argv[1]))[:2] == ["note", "sandbox"], sys.argv[1].isascii() and "\\u00e9" in sys.argv[1])' "$(settings_of)")" = "True True" ]; then ok; else bad "caller key order and escapes: $(settings_of)"; fi
+
+# With telemetry off the result has no telemetry variables, only the caller's env.
+env_extra=(DEVFLOW_TELEMETRY=0)
+run "$dir" engineer --name engineer-1 --settings '{"env": {"MY_VAR": "x"}}'
+env_extra=()
+one_settings "caller --settings, telemetry off" '{"env": {"MY_VAR": "x"}}'
+settings_holds "caller --settings, telemetry off" 's["env"] == {"MY_VAR": "x"}'
+settings_holds "caller --settings, telemetry off, keeps the script rules" "$script_rules_kept"
+
+# Resuming merges the same way, and the other arguments keep their order.
+run "$dir" engineer --resume engineer-1 --model opus --settings "$caller_json" --fork-session
+one_settings "resume with --settings" "$caller_json"
+settings_holds "resume with --settings merged" 's["sandbox"]["enabled"] is True'
+settings_holds "resume with --settings keeps the script rules" "$script_rules_kept"
+settings_holds "resume with --settings keeps telemetry" "$telemetry_kept"
+case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
+  "--resume|engineer-1|--model|opus|--fork-session|--|This is a new session."*) ok ;;
+  *) bad "arguments around --settings on resume: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
+esac
+
+# Both options on one command line, in either order: each reaches claude exactly once with its own content.
+run "$dir" engineer --name engineer-1 --append-system-prompt "caller text" --settings "$caller_json" --model opus
+one_settings "prompt then settings" "$caller_json"
+settings_holds "prompt then settings merged" 's["sandbox"]["enabled"] is True and "mcp__devflow" in s["permissions"]["allow"]'
+if single_prompt_option && [ "$(prompt_value --append-system-prompt)" = "$base_prompt"$'\n\n'"caller text" ]; then ok; else bad "prompt then settings: $(prompt_value --append-system-prompt)"; fi
+case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
+  *"--name|engineer-1|--model|opus|--|This is a new session."*) ok ;;
+  *) bad "prompt then settings: arguments: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
+esac
+run "$dir" engineer --name engineer-1 --settings "$caller_json" --append-system-prompt "caller text" --model opus
+one_settings "settings then prompt" "$caller_json"
+settings_holds "settings then prompt merged" 's["sandbox"]["enabled"] is True and "mcp__devflow" in s["permissions"]["allow"]'
+if single_prompt_option && [ "$(prompt_value --append-system-prompt)" = "$base_prompt"$'\n\n'"caller text" ]; then ok; else bad "settings then prompt: $(prompt_value --append-system-prompt)"; fi
+case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
+  *"--name|engineer-1|--model|opus|--|This is a new session."*) ok ;;
+  *) bad "settings then prompt: arguments: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
+esac
+
+# The value of --append-system-prompt is text even when it is --settings, and the script's own --settings is unchanged.
+run "$dir" engineer --name engineer-1 --append-system-prompt --settings
+if [ "$status" -eq 0 ] && single_prompt_option && [ "$(prompt_value --append-system-prompt)" = "$base_prompt"$'\n\n'"--settings" ]; then ok; else bad "prompt text --settings: exit code ${status}, $err"; fi
+if [ "$(python3 -I "$work/args.py" "$out.args" prefixed --settings)" = 1 ] && [ "$(prompt_count --settings)" = 1 ]; then ok; else bad "prompt text --settings: expected exactly one --settings argument"; fi
+check_telemetry_env "prompt text --settings" "$(session_of)"
+
+# Without a caller --settings the script's own value is passed unchanged, and python3 is not needed.
+mkdir -p "$work/nopython"
+for tool in bash env od tr dirname basename readlink curl cat; do
+  ln -sf "$(command -v "$tool")" "$work/nopython/$tool"
+done
+saved_run_path=$run_path
+run_path=$work/nopython
+env_extra=(DEVFLOW_TELEMETRY=0)
+run "$dir" engineer --name engineer-1
+env_extra=()
+if [ "$status" -eq 0 ] && [ -e "$out" ]; then ok; else bad "no --settings without python3: exit code ${status}, $err"; fi
+if [ "$(settings_of)" = '{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]}}' ]; then ok; else bad "no --settings: $(settings_of)"; fi
+run_path=$saved_run_path
+
+# A bad --settings fails with exit code 2 before claude starts.
+run "$dir" engineer --name engineer-1 --settings "$caller_json" --settings "$caller_json"
+rejected "two --settings" 2 "cr.sh: --settings was given more than once"
+run "$dir" engineer --name engineer-1 --settings "$caller_json" --settings="$caller_json"
+rejected "--settings and --settings=" 2 "cr.sh: --settings was given more than once"
+run "$dir" engineer --name engineer-1 --settings
+rejected "--settings without a value" 2 "cr.sh: --settings needs a file or JSON object"
+run "$dir" engineer --name engineer-1 --settings "$work/no-such-file.json"
+rejected "--settings file that does not exist" 2 "cr.sh: --settings: cannot read the file"
+printf '%s\n' '{"sandbox": ' >"$work/broken.json"
+run "$dir" engineer --name engineer-1 --settings "$work/broken.json"
+rejected "--settings file with invalid JSON" 2 "cr.sh: --settings: the value is not valid JSON"
+run "$dir" engineer --name engineer-1 --settings '{"sandbox": '
+rejected "--settings inline invalid JSON" 2 "cr.sh: --settings: the value is not valid JSON"
+printf '%s\n' '["a"]' >"$work/array.json"
+run "$dir" engineer --name engineer-1 --settings "$work/array.json"
+rejected "--settings file that is not an object" 2 "cr.sh: --settings: the value must be a JSON object"
+run "$dir" engineer --name engineer-1 --settings -c
+rejected "--settings value that looks like an option" 2 "cr.sh: --settings: cannot read the file -c"
+run "$dir" engineer --name engineer-1 --settings '{"a": NaN}'
+rejected "--settings with NaN" 2 "cr.sh: --settings: the value is not valid JSON"
+run "$dir" engineer --name engineer-1 --settings '{"a": [Infinity]}'
+rejected "--settings with Infinity" 2 "cr.sh: --settings: the value is not valid JSON"
+run "$dir" engineer --name engineer-1 --settings '{"a": -Infinity}'
+rejected "--settings with -Infinity" 2 "cr.sh: --settings: the value is not valid JSON"
+run "$dir" engineer --name engineer-1 --settings '{"a": 1e400}'
+rejected "--settings with a number out of range" 2 "cr.sh: --settings: the value is not valid JSON"
+python3 -I -c 'print("{\"a\": " + "[" * 1000000 + "]" * 1000000 + "}")' >"$work/deep.json"
+run "$dir" engineer --name engineer-1 --settings "$work/deep.json"
+rejected "--settings nested too deeply" 2 "cr.sh: --settings: the value is nested too deeply"
+if [ -n "$err" ] && [[ $err != *$'\n'* ]]; then ok; else bad "--settings nested too deeply: standard error is not one line: $(printf '%s' "$err" | head -c 300)"; fi
+run_path=$work/nopython
+run "$dir" engineer --name engineer-1 --settings "$caller_json"
+run_path=$saved_run_path
+rejected "--settings without python3" 2 "cr.sh: --settings needs python3"
+
+# The same errors happen before the service is contacted: with nothing listening they still exit with code 2, not 1.
+use_url=http://127.0.0.1:9
+run "$dir" engineer --name engineer-1 --settings "$caller_json" --settings "$caller_json"
+rejected "two --settings, service not running" 2 "cr.sh: --settings was given more than once"
+run "$dir" engineer --name engineer-1 --settings
+rejected "--settings without a value, service not running" 2 "cr.sh: --settings needs a file or JSON object"
+run_path=$work/nopython
+run "$dir" engineer --name engineer-1 --settings "$caller_json"
+run_path=$saved_run_path
+rejected "--settings without python3, service not running" 2 "cr.sh: --settings needs python3"
+run "$dir" engineer --name engineer-1 --settings "$work/broken.json"
+rejected "--settings file with invalid JSON, service not running" 2 "cr.sh: --settings: the value is not valid JSON"
+run "$dir" engineer --name engineer-1 --settings '{"a": NaN}'
+rejected "--settings with NaN, service not running" 2 "cr.sh: --settings: the value is not valid JSON"
+unset use_url
+
 # Run through a symlink.
 ln -s "$here/../cr.sh" "$work/link.sh"
 direct=$cr
