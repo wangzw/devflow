@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Tests for plan-history.sh: a fake date sets the UTC time; temporary directories stay in /tmp.
+# Tests for plan-history.sh: a fake date sets the UTC time; temporary directories are created under TMPDIR (default /tmp) and kept.
 set -uo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 scripts_dir=$(CDPATH='' cd -- "$here/.." && pwd -P)
 script=$scripts_dir/plan-history.sh
-work=$(mktemp -d /tmp/devflow-plan-history-test.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-plan-history-test.XXXXXX") || {
+  echo "cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2
+  exit 1
+}
 work=$(CDPATH='' cd -- "$work" && pwd -P)
 
 passed=0

@@ -23,7 +23,7 @@ read_tsv "$root/tools/testdata/check-skill-text/config.tsv"
 read_tsv "$root/tools/testdata/check-skill-text/samples.tsv"
 colon="${data[colon]}"
 
-work=$(mktemp -d /tmp/devflow-skill-text.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-skill-text.XXXXXX")
 echo "Temporary directory: $work"
 
 if ! baseline_output=$("$check" "$source_dir" 2>&1); then

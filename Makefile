@@ -28,6 +28,7 @@ check-skill:
 	tools/check-skill-text-test.sh
 	tools/check-skill-notify-subscription.sh
 	tools/check-skill-notify-subscription-test.sh
+	tools/check-skill-tmpdir-test.sh
 
 check-docs:
 	tools/check-mermaid.sh docs skills

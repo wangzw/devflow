@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Tests for cr.sh: a stand-in replaces claude and records the environment variables and arguments it receives.
-# Usage: bash this-file. Needs curl and python3. Temporary directories stay in /tmp.
+# Usage: bash this-file. Needs curl and python3. Temporary directories are created under TMPDIR (default /tmp) and kept.
 set -uo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 cr=$here/../cr.sh
-work=$(mktemp -d /tmp/devflow-cr-test.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-cr-test.XXXXXX") || {
+  echo "cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2
+  exit 1
+}
 work=$(CDPATH='' cd -- "$work" && pwd -P)
 passed=0
 failed=0

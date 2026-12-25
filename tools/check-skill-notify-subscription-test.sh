@@ -10,7 +10,7 @@ check="$root/tools/check-skill-notify-subscription.sh"
 source_dir="$root/skills/devflow-workflow"
 
 failures=0
-work=$(mktemp -d /tmp/devflow-skill-notify-subscription.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-skill-notify-subscription.XXXXXX")
 echo "Temporary directory: $work"
 
 cleanup() {
