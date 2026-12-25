@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,7 +23,6 @@ const (
 	defaultServicePort      = 40700
 	fallbackPortMin         = 20000
 	fallbackPortMax         = 32000
-	portLockRoot            = "/tmp"
 	ephemeralRangePath      = "/proc/sys/net/ipv4/ip_local_port_range"
 	competingPortHookEnv    = "DEVFLOW_TESTKIT_COMPETING_PORT_HOOK"
 	competingPortHookSpares = 5
@@ -40,13 +38,15 @@ type portSpan struct {
 func (s portSpan) count() int { return s.max - s.min + 1 }
 
 // Port returns a free local TCP port outside the OS automatic ephemeral port
-// range that no other call to Port in this or another process can receive until
-// t finishes. It prefers 10000..19999; when that range overlaps the OS range it
-// takes ports from outside the OS range within 10000..65535, widening to
-// 1024..65535 when fewer than 4096 ports remain. When the OS range cannot be
-// read it chooses from 20000..32000. It always excludes the default service port
-// 40700. It takes a file lock in a fixed directory under /tmp, independent of
-// TMPDIR, and probes the port by listening on 127.0.0.1 once.
+// range that no other call to Port in this or another process in the same
+// network namespace can receive until t finishes. It prefers 10000..19999; when
+// that range overlaps the OS range it takes ports from outside the OS range
+// within 10000..65535, widening to 1024..65535 when fewer than 4096 ports
+// remain. When the OS range cannot be read it chooses from 20000..32000. It
+// always excludes the default service port 40700. It holds the port by binding
+// the UDP port with the same number on 127.0.0.1 until t finishes, writing no
+// file, and probes the TCP port by listening on 127.0.0.1 once. It fails t when
+// binding the UDP port fails for a reason other than the port being in use.
 func Port(t testing.TB) int {
 	t.Helper()
 	spans := currentPortSpans(t)
@@ -213,15 +213,10 @@ func formatPortSpans(spans []portSpan) string {
 
 func portFrom(t testing.TB, spans []portSpan, start int) int {
 	t.Helper()
-	dir, err := portLockDir()
-	if err != nil {
-		t.Fatalf("testkit: preparing port lock directory: %v", err)
-		return 0
-	}
 	total := totalSpanPorts(spans)
 	for offset := range total {
 		port := portAt(spans, (start+offset)%total)
-		if reserved, ok := reservePort(t, dir, port, defaultPortListener); ok {
+		if reserved, ok := reservePort(t, port, defaultPortListener); ok {
 			return reserved
 		}
 	}
@@ -243,60 +238,29 @@ func randomPortStart(total int) (int, error) {
 	return int(n.Int64()), nil
 }
 
-func portLockDir() (string, error) {
-	dir := filepath.Join(portLockRoot, fmt.Sprintf("devflow-testkit-ports-%d", os.Getuid()))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	return dir, nil
-}
-
-func reservePort(t testing.TB, dir string, port int, listen portListener) (int, bool) {
+func reservePort(t testing.TB, port int, listen portListener) (int, bool) {
 	t.Helper()
-	path := filepath.Join(dir, strconv.Itoa(port))
-	//nolint:gosec // G304: the lock file path is built from the fixed port lock directory and a port number.
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	// Hold the UDP port before probing TCP, so a port another process holds is
+	// never probed.
+	address := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+	hold, err := net.ListenUDP("udp4", address)
 	if err != nil {
-		t.Fatalf("testkit: opening port lock %s: %v", path, err)
-		return 0, false
-	}
-	locked, err := lockPortFile(f)
-	if err != nil {
-		_ = f.Close()
-		t.Fatalf("testkit: locking port %d: %v", port, err)
-		return 0, false
-	}
-	if !locked {
-		_ = f.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("testkit: holding port %d by binding UDP %s: %v", port, address, err)
+		}
 		return 0, false
 	}
 	ln, err := listen(port)
 	if err != nil {
-		_ = f.Close()
+		_ = hold.Close()
 		return 0, false
 	}
 	if err := ln.Close(); err != nil {
-		_ = f.Close()
+		_ = hold.Close()
 		return 0, false
 	}
 	t.Cleanup(func() {
-		_ = f.Close()
+		_ = hold.Close()
 	})
 	return port, true
-}
-
-func lockPortFile(f *os.File) (bool, error) {
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		switch {
-		case err == nil:
-			return true, nil
-		case errors.Is(err, syscall.EINTR):
-			continue
-		case errors.Is(err, syscall.EWOULDBLOCK), errors.Is(err, syscall.EAGAIN):
-			return false, nil
-		default:
-			return false, err
-		}
-	}
 }

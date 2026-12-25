@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -152,18 +153,30 @@ func listeningSocketAddrs() ([]string, error) {
 	return addrs, nil
 }
 
-func openPortLockFDs() ([]string, error) {
-	dir := filepath.Join(portLockRoot, fmt.Sprintf("devflow-testkit-ports-%d", os.Getuid()))
-	var paths []string
-	if err := eachTestFD(func(_ int, target string) {
-		if target == dir || strings.HasPrefix(target, dir+string(os.PathSeparator)) {
-			paths = append(paths, target)
+func portHoldSockets() ([]string, error) {
+	var holds []string
+	if err := eachTestFD(func(fd int, _ string) {
+		socketType, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE)
+		if err != nil || socketType != syscall.SOCK_DGRAM {
+			return
 		}
+		sa, err := syscall.Getsockname(fd)
+		if err != nil {
+			return
+		}
+		inet, ok := sa.(*syscall.SockaddrInet4)
+		if !ok || inet.Addr != [4]byte{127, 0, 0, 1} {
+			return
+		}
+		if _, peerErr := syscall.Getpeername(fd); !errors.Is(peerErr, syscall.ENOTCONN) {
+			return
+		}
+		holds = append(holds, net.JoinHostPort("127.0.0.1", strconv.Itoa(inet.Port)))
 	}); err != nil {
 		return nil, err
 	}
-	slices.Sort(paths)
-	return paths, nil
+	slices.Sort(holds)
+	return holds, nil
 }
 
 func addedEntries(before, after []string) []string {
@@ -213,7 +226,7 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	var firstStarted bool
 	var firstURL string
 	var firstListeners []string
-	var firstLockFDs []string
+	var firstPortHolds []string
 	var moduleCalls int
 	var h *Harness
 	modules := func(c host.Config, clk clock.Clock) []core.Module {
@@ -233,18 +246,18 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 					url := h.url
 					h.mu.Unlock()
 					listeners, listenersErr := listeningSocketAddrs()
-					lockFDs, lockErr := openPortLockFDs()
+					holds, holdsErr := portHoldSockets()
 					mu.Lock()
 					firstPort = port
 					firstStarted = started
 					firstURL = url
 					firstListeners = listeners
-					firstLockFDs = lockFDs
+					firstPortHolds = holds
 					mu.Unlock()
 					if listenersErr != nil {
 						return listenersErr
 					}
-					return lockErr
+					return holdsErr
 				}
 				port, err := parseListenPort(address)
 				if err != nil {
@@ -275,9 +288,9 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listing baseline listeners: %v", err)
 	}
-	baselineLockFDs, err := openPortLockFDs()
+	baselinePortHolds, err := portHoldSockets()
 	if err != nil {
-		t.Fatalf("listing baseline port lock fds: %v", err)
+		t.Fatalf("listing baseline port hold sockets: %v", err)
 	}
 	h.mu.Lock()
 	initialPort := h.port
@@ -288,12 +301,12 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	h.Start()
 	firstURLActual := h.URL()
 	boundAddress := strings.TrimPrefix(firstURLActual, "http://")
-	lockFDsAfterFirstStart, err := openPortLockFDs()
+	portHoldsAfterFirstStart, err := portHoldSockets()
 	if err != nil {
-		t.Fatalf("listing port lock fds after first Start: %v", err)
+		t.Fatalf("listing port hold sockets after first Start: %v", err)
 	}
-	if added := addedEntries(baselineLockFDs, lockFDsAfterFirstStart); len(added) > 0 {
-		t.Fatalf("port lock fds opened by first Start = %v", added)
+	if added := addedEntries(baselinePortHolds, portHoldsAfterFirstStart); len(added) > 0 {
+		t.Fatalf("port hold sockets opened by first Start = %v", added)
 	}
 	h.Restart()
 	if h.URL() != firstURLActual {
@@ -308,7 +321,7 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	firstObservedStarted := firstStarted
 	firstObservedURL := firstURL
 	firstObservedListeners := append([]string(nil), firstListeners...)
-	firstObservedLockFDs := append([]string(nil), firstLockFDs...)
+	firstObservedPortHolds := append([]string(nil), firstPortHolds...)
 	mu.Unlock()
 	if calls != 2 {
 		t.Fatalf("module config callback count = %d, want 2", calls)
@@ -323,8 +336,8 @@ func TestHarnessStartupDoesNotHoldPort(t *testing.T) {
 	if added := addedEntries(baselineListeners, firstObservedListeners); len(added) > 0 {
 		t.Fatalf("first module Init listening sockets added during first Start = %v", added)
 	}
-	if added := addedEntries(baselineLockFDs, firstObservedLockFDs); len(added) > 0 {
-		t.Fatalf("first module Init port lock fds added during first Start = %v", added)
+	if added := addedEntries(baselinePortHolds, firstObservedPortHolds); len(added) > 0 {
+		t.Fatalf("first module Init port hold sockets added during first Start = %v", added)
 	}
 	if len(bindable) != 1 || !bindable[0] {
 		t.Fatalf("restart module Init port bindable observations = %v, want [true]", bindable)
