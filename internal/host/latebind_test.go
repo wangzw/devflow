@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -290,8 +291,11 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 			lateBindFakeReconcileModule("fake-reconcile", reconcileSvc, &events),
 		}
 		fingerprint := migrateTestFingerprint(t, modules)
-		if err := driveMigrations(context.Background(), paths, cfg, modules, fingerprint); err != nil {
-			t.Fatalf("driveMigrations: %v", err)
+		var diagnostics bytes.Buffer
+		driveErr := driveMigrations(context.Background(), paths, cfg, modules, fingerprint, &diagnostics)
+		startTestLogDiagnostics(t, &diagnostics)
+		if driveErr != nil {
+			t.Fatalf("driveMigrations: %v", driveErr)
 		}
 		if len(events) != 0 {
 			t.Errorf("offline migrate ran module lifecycle: %v", events)

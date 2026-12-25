@@ -109,7 +109,7 @@ func addMigrateCommand(root *config.Command, state *cliState, stderr io.Writer) 
 		if opts.Config == "" {
 			return &cliError{code: cliExitUsage, message: "--config must not be empty"}
 		}
-		return runMigrate(ctx, opts.Config, stderr)
+		return runMigrate(ctx, opts.Config, stderr, nil)
 	})
 }
 

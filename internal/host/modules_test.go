@@ -1453,7 +1453,7 @@ func TestDefaultModulesTrainMigrationsFollowGate(t *testing.T) {
 	}
 	runMigrate := func(configPath string) {
 		t.Helper()
-		if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+		if err := migrateTestRunModules(t, configPath, DefaultModules); err != nil {
 			t.Fatalf("migrate %s: %v", configPath, err)
 		}
 	}

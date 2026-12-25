@@ -1,7 +1,6 @@
 package host
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -66,7 +65,7 @@ func TestPeersTopicOfflineMigrate(t *testing.T) {
 	t.Run("missing file stays missing", func(t *testing.T) {
 		dir := t.TempDir()
 		configPath, dataDir := migrateTestWriteConfig(t, dir, "peers:\n  enabled: true\n")
-		if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+		if err := migrateTestRunModules(t, configPath, DefaultModules); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		topic := pathsOf(dataDir).PeersTopic
@@ -84,7 +83,7 @@ func TestPeersTopicOfflineMigrate(t *testing.T) {
 		}
 		const content = "not-a-valid-topic\n"
 		dataDirTestWriteFile(t, topic, 0o644, content)
-		if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+		if err := migrateTestRunModules(t, configPath, DefaultModules); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		dataDirTestCheckFile(t, topic, 0o644, content)
@@ -99,7 +98,7 @@ func TestPeersTopicOfflineMigrate(t *testing.T) {
 		}
 		const content = "not-a-valid-topic\n"
 		dataDirTestWriteFile(t, topic, 0o400, content)
-		if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+		if err := migrateTestRunModules(t, configPath, DefaultModules); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		dataDirTestCheckFile(t, topic, 0o400, content)
@@ -121,7 +120,7 @@ func TestPeersTopicOfflineMigrate(t *testing.T) {
 		const sentinel = "keep\n"
 		sentinelPath := filepath.Join(topic, "sentinel")
 		dataDirTestWriteFile(t, sentinelPath, 0o600, sentinel)
-		if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+		if err := migrateTestRunModules(t, configPath, DefaultModules); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		dataDirTestCheckDir(t, topic, 0o755)
@@ -147,7 +146,7 @@ func TestPeersTopicNotBackedUp(t *testing.T) {
 			"CREATE TABLE peers_migrate (id INTEGER PRIMARY KEY); INSERT INTO peers_migrate (id) VALUES (1);",
 		)},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-peers-migrate", files, nil)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-peers-migrate", files, nil)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	backups := migrateTestBackupNames(t, paths.Backups)

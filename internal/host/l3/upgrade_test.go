@@ -397,6 +397,7 @@ func startUpgradeInstance(t *testing.T, f *processFixture, files map[string]stri
 	ctx, cancel := context.WithTimeout(context.Background(), upgradeStartTimeout)
 	defer cancel()
 	clk := clock.Real()
+	var diagnostics bytes.Buffer
 	inst, err := host.Start(ctx, host.StartOptions{
 		DataDir: f.dataDir,
 		Load: func() (host.Config, error) {
@@ -407,7 +408,8 @@ func startUpgradeInstance(t *testing.T, f *processFixture, files map[string]stri
 			cfg.Address = "127.0.0.1:0"
 			return cfg, nil
 		},
-		Clock: clk,
+		Clock:             clk,
+		ConfigDiagnostics: &diagnostics,
 		Modules: func(c host.Config) []core.Module {
 			modules := host.DefaultModules(c, clk)
 			return append(modules, dbtest.Migrations(t, files), core.Module{
@@ -416,6 +418,11 @@ func startUpgradeInstance(t *testing.T, f *processFixture, files map[string]stri
 			})
 		},
 	})
+	for _, line := range strings.Split(diagnostics.String(), "\n") {
+		if line != "" {
+			t.Log(line)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

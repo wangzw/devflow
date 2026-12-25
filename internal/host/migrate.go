@@ -35,8 +35,8 @@ var migrateModuleList migrateModulesFunc = DefaultModules
 // a fixed clock to cover backup timestamp selection.
 var migrateClock = clock.Real
 
-func runMigrate(ctx context.Context, configPath string, stderr io.Writer) error {
-	if err := runMigrateWithModules(ctx, configPath, migrateModuleList); err != nil {
+func runMigrate(ctx context.Context, configPath string, stderr io.Writer, configDiagnostics io.Writer) error {
+	if err := runMigrateWithModules(ctx, configPath, migrateModuleList, configDiagnostics); err != nil {
 		writeFailure(stderr, err.Error())
 		return &cliError{code: migrateFailureExitCode(err)}
 	}
@@ -56,7 +56,9 @@ func migrateFailureExitCode(err error) int {
 // module services: migration-declaring modules are registered for their
 // declarations only. The schema fingerprint is written only after migrations
 // succeed, and a migration failure names the safety backup when one was made.
-func runMigrateWithModules(ctx context.Context, configPath string, modules migrateModulesFunc) (err error) {
+// The diagnostics written while loading the migration configuration go to
+// configDiagnostics, only before the function returns; os.Stderr when nil.
+func runMigrateWithModules(ctx context.Context, configPath string, modules migrateModulesFunc, configDiagnostics io.Writer) (err error) {
 	if modules == nil {
 		return &StartError{Kind: StartConfig, Detail: "no module list was provided for migration", Err: errors.New("host: migrate module list is nil")}
 	}
@@ -95,10 +97,10 @@ func runMigrateWithModules(ctx context.Context, configPath string, modules migra
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return startContextError(ctxErr)
 	}
-	return runMigrateLocked(ctx, paths, c, clk, moduleList)
+	return runMigrateLocked(ctx, paths, c, clk, moduleList, configDiagnostics)
 }
 
-func runMigrateLocked(ctx context.Context, paths dataPaths, c Config, clk clock.Clock, modules []core.Module) error {
+func runMigrateLocked(ctx context.Context, paths dataPaths, c Config, clk clock.Clock, modules []core.Module, configDiagnostics io.Writer) error {
 	modules, err := withDormantTrainMigrations(ctx, paths, modules)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -110,7 +112,7 @@ func runMigrateLocked(ctx context.Context, paths dataPaths, c Config, clk clock.
 	if err != nil {
 		return err
 	}
-	driveErr := driveMigrations(ctx, paths, c, modules, fingerprint)
+	driveErr := driveMigrations(ctx, paths, c, modules, fingerprint, configDiagnostics)
 	if driveErr == nil {
 		return nil
 	}
@@ -124,7 +126,7 @@ func runMigrateLocked(ctx context.Context, paths dataPaths, c Config, clk clock.
 	return classifyDriveError(driveErr, c.Address, paths, backupPath)
 }
 
-func driveMigrations(ctx context.Context, paths dataPaths, c Config, modules []core.Module, fingerprint string) error {
+func driveMigrations(ctx context.Context, paths dataPaths, c Config, modules []core.Module, fingerprint string, configDiagnostics io.Writer) error {
 	document, err := json.Marshal(runtimeDataSections(c, paths))
 	if err != nil {
 		return &StartError{Kind: StartModule, Detail: "failed to build migration configuration: " + err.Error(), Err: err}
@@ -146,7 +148,7 @@ func driveMigrations(ctx context.Context, paths dataPaths, c Config, modules []c
 		reg.Register(module)
 		declarations = append(declarations, core.Declaration{Name: module.Name, AllResources: true})
 	}
-	reader, err := speedconfig.Load(ctx, reg, []string{"--config", configSourceLocator})
+	reader, err := speedconfig.LoadWith(ctx, reg, []string{"--config", configSourceLocator}, speedconfig.LoadOptions{Stderr: configDiagnostics})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return startContextError(ctxErr)

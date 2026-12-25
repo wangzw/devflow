@@ -65,10 +65,20 @@ func migrateTestModulesFunc(name string, files fstest.MapFS, recorder *startTest
 	}
 }
 
+func migrateTestRunModules(t *testing.T, configPath string, modules migrateModulesFunc) error {
+	t.Helper()
+	var diagnostics bytes.Buffer
+	err := runMigrateWithModules(context.Background(), configPath, modules, &diagnostics)
+	startTestLogDiagnostics(t, &diagnostics)
+	return err
+}
+
 func migrateTestRun(t *testing.T, configPath string) (int, string) {
 	t.Helper()
 	var stderr strings.Builder
-	err := runMigrate(context.Background(), configPath, &stderr)
+	var diagnostics bytes.Buffer
+	err := runMigrate(context.Background(), configPath, &stderr, &diagnostics)
+	startTestLogDiagnostics(t, &diagnostics)
 	if err == nil {
 		return cliExitSuccess, stderr.String()
 	}
@@ -251,7 +261,7 @@ func TestMigrateChangelogDBOnExistingBaselineDatabase(t *testing.T) {
 			return module.Name == changelogdb.ModuleName
 		})
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, withoutChangelog); err != nil {
+	if err := migrateTestRunModules(t, configPath, withoutChangelog); err != nil {
 		t.Fatalf("baseline migrate: %v", err)
 	}
 	oldFingerprint := dbCheckTestRead(t, paths.Fingerprint)
@@ -259,7 +269,7 @@ func TestMigrateChangelogDBOnExistingBaselineDatabase(t *testing.T) {
 		t.Errorf("fresh baseline migrate backups = %v, want none", backups)
 	}
 
-	if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+	if err := migrateTestRunModules(t, configPath, DefaultModules); err != nil {
 		t.Fatalf("migrate with changelog.db: %v", err)
 	}
 
@@ -291,7 +301,7 @@ func TestMigrateChangelogDBOnExistingBaselineDatabase(t *testing.T) {
 	}
 
 	firstFingerprint := dbCheckTestRead(t, paths.Fingerprint)
-	if err := runMigrateWithModules(context.Background(), configPath, DefaultModules); err != nil {
+	if err := migrateTestRunModules(t, configPath, DefaultModules); err != nil {
 		t.Fatalf("second migrate with changelog.db: %v", err)
 	}
 	if got := dbCheckTestRead(t, paths.Fingerprint); !bytes.Equal(got, firstFingerprint) {
@@ -320,7 +330,7 @@ func TestMigrateNoopWithMatchingFingerprint(t *testing.T) {
 		)},
 	}
 	modules := migrateTestModulesFunc("fake-migrate", files, nil)
-	if err := runMigrateWithModules(context.Background(), configPath, modules); err != nil {
+	if err := migrateTestRunModules(t, configPath, modules); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
 	firstFingerprint := dbCheckTestRead(t, paths.Fingerprint)
@@ -330,7 +340,7 @@ func TestMigrateNoopWithMatchingFingerprint(t *testing.T) {
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
 		t.Errorf("fresh migrate backups = %v, want none", backups)
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, modules); err != nil {
+	if err := migrateTestRunModules(t, configPath, modules); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
 	if got := dbCheckTestRead(t, paths.Fingerprint); !bytes.Equal(got, firstFingerprint) {
@@ -355,7 +365,7 @@ func TestMigrateExistingDBChangedMigrationBacksUp(t *testing.T) {
 	v1 := fstest.MapFS{
 		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-migrate", v1, nil)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-migrate", v1, nil)); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
 	oldFingerprint := dbCheckTestRead(t, paths.Fingerprint)
@@ -366,7 +376,7 @@ func TestMigrateExistingDBChangedMigrationBacksUp(t *testing.T) {
 			"CREATE TABLE migrate_more (id INTEGER PRIMARY KEY); INSERT INTO migrate_more (id) VALUES (7);",
 		)},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-migrate", v2, nil)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-migrate", v2, nil)); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
 
@@ -410,7 +420,7 @@ func TestMigrateFailureIncludesBackupAndRecovers(t *testing.T) {
 	v1 := fstest.MapFS{
 		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-migrate", v1, nil)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-migrate", v1, nil)); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
 	oldFingerprint := dbCheckTestRead(t, paths.Fingerprint)
@@ -423,7 +433,9 @@ func TestMigrateFailureIncludesBackupAndRecovers(t *testing.T) {
 	}
 	migrateTestOverrideModules(t, migrateTestModulesFunc("fake-migrate", broken, nil))
 	var stderr strings.Builder
-	err := runMigrate(context.Background(), configPath, &stderr)
+	var diagnostics bytes.Buffer
+	err := runMigrate(context.Background(), configPath, &stderr, &diagnostics)
+	startTestLogDiagnostics(t, &diagnostics)
 	if err == nil {
 		t.Fatal("migrate succeeded with a broken migration")
 	}
@@ -459,7 +471,7 @@ func TestMigrateFailureIncludesBackupAndRecovers(t *testing.T) {
 		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
 		"sqlite/0002_good.sql": &fstest.MapFile{Data: []byte("CREATE TABLE migrate_more (id INTEGER PRIMARY KEY); INSERT INTO migrate_more (id) VALUES (7);")},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-migrate", good, nil)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-migrate", good, nil)); err != nil {
 		t.Fatalf("migrate after removing failure: %v", err)
 	}
 	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM migrate_items"); got != 1 {
@@ -495,7 +507,7 @@ func TestMigrateDeclaringOnlyNoLifecycle(t *testing.T) {
 	files := fstest.MapFS{
 		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE declare_only (id INTEGER PRIMARY KEY);")},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-declaring", files, recorder)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-declaring", files, recorder)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if got := recorder.snapshot(); len(got) != 0 {
@@ -532,7 +544,7 @@ func TestMigrateZeroByteDatabaseSkipsBackup(t *testing.T) {
 	files := fstest.MapFS{
 		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE zero_items (id INTEGER PRIMARY KEY);")},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-zero", files, nil)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-zero", files, nil)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
@@ -566,7 +578,7 @@ func TestMigrateRejectsCorruptAndUnknownDatabase(t *testing.T) {
 			t.Fatalf("corrupt database: %v", err)
 		}
 		before := dbCheckTestRead(t, paths.Database)
-		err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-keep", good, nil))
+		err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-keep", good, nil))
 		startErr := startTestExpectStartError(t, err, StartCorrupt)
 		if !strings.Contains(startErr.Detail, paths.Database) {
 			t.Errorf("corrupt detail %q does not contain database path %q", startErr.Detail, paths.Database)
@@ -593,7 +605,7 @@ func TestMigrateRejectsCorruptAndUnknownDatabase(t *testing.T) {
 		records := []migrationID{{Module: "future-module", File: "0002_later.sql"}}
 		dbCheckTestCreateDB(t, paths.Database, true, records, 2)
 		before := dbCheckTestRead(t, paths.Database)
-		err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-keep", good, nil))
+		err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-keep", good, nil))
 		startErr := startTestExpectStartError(t, err, StartUnknownMigration)
 		for _, want := range []string{paths.Database, "future-module", "0002_later.sql", "newer version"} {
 			if !strings.Contains(startErr.Detail, want) {
@@ -708,7 +720,7 @@ func TestMigrateExistingSameSecondSnapshotUsesNextSecond(t *testing.T) {
 	v1 := fstest.MapFS{
 		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-same-second", v1, nil)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-same-second", v1, nil)); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
 	oldFingerprint := dbCheckTestRead(t, paths.Fingerprint)
@@ -729,7 +741,7 @@ func TestMigrateExistingSameSecondSnapshotUsesNextSecond(t *testing.T) {
 			"CREATE TABLE migrate_more (id INTEGER PRIMARY KEY); INSERT INTO migrate_more (id) VALUES (7);",
 		)},
 	}
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-same-second", v2, nil)); err != nil {
+	if err := migrateTestRunModules(t, configPath, migrateTestModulesFunc("fake-same-second", v2, nil)); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
 
@@ -851,7 +863,7 @@ func TestDormantTrainMigrationSelectionAndFingerprint(t *testing.T) {
 	configPath, dataDir := migrateTestWriteConfig(t, dir, "train:\n  enabled: false\nobserve:\n  enabled: false\n")
 	paths := pathsOf(dataDir)
 	run := func(modules []core.Module) error {
-		return runMigrateWithModules(context.Background(), configPath, migrateTestFixedModules(modules...))
+		return migrateTestRunModules(t, configPath, migrateTestFixedModules(modules...))
 	}
 
 	if err := run(baseModules); err != nil {
@@ -981,7 +993,7 @@ func TestDormantTrainMigrationKeepsUnknownFailure(t *testing.T) {
 	dir := t.TempDir()
 	configPath, dataDir := migrateTestWriteConfig(t, dir, "train:\n  enabled: false\nobserve:\n  enabled: false\n")
 	paths := pathsOf(dataDir)
-	if err := runMigrateWithModules(context.Background(), configPath, migrateTestFixedModules(core.Module{
+	if err := migrateTestRunModules(t, configPath, migrateTestFixedModules(core.Module{
 		Name:      train.ModuleName,
 		Resources: []any{speeddb.Migrations{FS: future}},
 	})); err != nil {
@@ -1000,7 +1012,7 @@ func TestDormantTrainMigrationKeepsUnknownFailure(t *testing.T) {
 	if !hasModuleNamed(expanded, train.ModuleName) {
 		t.Fatal("shipped train migration record did not select dormant train migrations")
 	}
-	err = runMigrateWithModules(context.Background(), configPath, migrateTestFixedModules(baseModules...))
+	err = migrateTestRunModules(t, configPath, migrateTestFixedModules(baseModules...))
 	var startErr *StartError
 	if !errors.As(err, &startErr) || startErr.Kind != StartUnknownMigration {
 		t.Fatalf("disabled migrate with unknown future train migration = %v, want StartUnknownMigration", err)
@@ -1046,7 +1058,7 @@ func TestDormantTrainMigrationAppliesPending(t *testing.T) {
 	configPath, dataDir := migrateTestWriteConfig(t, dir, "train:\n  enabled: false\nobserve:\n  enabled: false\n")
 	paths := pathsOf(dataDir)
 	run := func(modules ...core.Module) error {
-		return runMigrateWithModules(context.Background(), configPath, migrateTestFixedModules(modules...))
+		return migrateTestRunModules(t, configPath, migrateTestFixedModules(modules...))
 	}
 
 	if err := run(baseModule, trainV1Module); err != nil {

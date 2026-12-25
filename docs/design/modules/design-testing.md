@@ -21,6 +21,8 @@
 | `internal/testkit/l2`、`scenarios` | HTTP/MCP/页面集成和固定场景 | 复用 testkit 替身，不另造第二套基础设施 |
 | `internal/testkit/evals`、`evals/scenarios` | 真实会话评测：真实 devflow + 真实 train + 单一 `devflow` MCP + 沙箱仓库 + FakeGitHub + 记录调用 `gh` | 评测内不设独立的 train 服务或工具替身；默认场景显式保持 observe 与 train 关闭的隔离基线（不是生产缺省），需要 train 的场景显式启用 train |
 
+`internal/host` 自己的测试经 `host.Start` 起服务或执行离线迁移时，以及 L3 在测试进程里经 `host.Start` 起实例时，加载运行配置写出的诊断同样交给用例的日志，不写进程的标准错误；`LoadConfig` 读配置文件时写出的诊断不在此列，配置里有 `observability.otlp` 时它会多写一行，照旧写到标准错误。生产的 `devflow migrate` 与 `devflow serve` 一样照旧把诊断写到标准错误，经 `host.Main` 运行 `migrate` 或经 `serve` 的启动路径起服务的测试与生产相同。
+
 测试分层统一为 L0 至 L3：
 
 - **L0**：不访问外部 I/O 的规则函数和状态表驱动测试，包括 ledger 推导、notify 接收者、reconcile 判定、train 状态转换/提交校验/资源计算；随机组合与固定用例都从同一组纯数据开始。
