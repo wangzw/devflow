@@ -136,6 +136,7 @@ type pendingWire struct {
 	Resolution     *string    `json:"resolution"`
 	ResolvedBy     *string    `json:"resolved_by"`
 	ResolvedAt     *time.Time `json:"resolved_at"`
+	Session        *string    `json:"session"`
 }
 
 type decisionWire struct {

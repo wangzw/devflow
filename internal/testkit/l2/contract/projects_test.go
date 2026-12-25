@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
@@ -299,9 +300,22 @@ func TestLedgerShowPendingItem(t *testing.T) {
 		pending.Item.Status != "Created" || pending.Item.Issue != nil {
 		t.Fatalf("ledger.show pending = %+v, want pending %d attached to item %d", pending, raised.ID, itemID)
 	}
+	var rawShow struct {
+		Pendings []map[string]json.RawMessage `json:"pendings"`
+	}
+	if err := json.Unmarshal(r.Body, &rawShow); err != nil {
+		t.Fatalf("decoding ledger.show pendings: %v", err)
+	}
+	if len(rawShow.Pendings) != 1 {
+		t.Fatalf("ledger.show raw pendings = %s, want 1", r.Body)
+	}
+	if session, present := rawShow.Pendings[0]["session"]; present {
+		t.Fatalf("ledger.show pending raised by a session has session %s, want it omitted", session)
+	}
 
 	itemShow := showItem(t, architect, itemID)
-	if len(itemShow.Pendings) != 1 || itemShow.Pendings[0].Item == nil || itemShow.Pendings[0].Item.ID != itemID {
-		t.Fatalf("ledger.show item pendings = %+v, want pending attached to item %d", itemShow.Pendings, itemID)
+	if len(itemShow.Pendings) != 1 || itemShow.Pendings[0].Item == nil || itemShow.Pendings[0].Item.ID != itemID ||
+		itemShow.Pendings[0].Session != nil {
+		t.Fatalf("ledger.show item pendings = %+v, want pending attached to item %d without session", itemShow.Pendings, itemID)
 	}
 }
