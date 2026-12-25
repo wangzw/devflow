@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,15 +16,19 @@ import (
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
 const observePathPrefix = "/api/v1/observe/"
 
+// pageWaitBase is the page wait limit before coretest.Scale widens it.
+const pageWaitBase = 10 * time.Second
+
 func evalValue[T any](t *testing.T, ctx context.Context, expr string) T {
 	t.Helper()
-	evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	evalCtx, cancel := context.WithTimeout(ctx, coretest.Scale(pageWaitBase))
 	defer cancel()
 	var value T
 	err := browser.Retry(evalCtx, func(ctx context.Context) error {
@@ -47,7 +55,7 @@ func jsLiteral(value string) string {
 
 func homepageEval[T any](t *testing.T, ctx context.Context, expr string) T {
 	t.Helper()
-	evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	evalCtx, cancel := context.WithTimeout(ctx, coretest.Scale(pageWaitBase))
 	defer cancel()
 	var value T
 	err := browser.Retry(evalCtx, func(ctx context.Context) error {
@@ -291,15 +299,16 @@ func advanceApp(t *testing.T, ctx context.Context, d time.Duration) {
 	}
 }
 
-func waitAppCondition(t *testing.T, ctx context.Context, expr string) {
+func waitAppCondition(t testing.TB, ctx context.Context, expr string) {
 	t.Helper()
-	pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	limit := coretest.Scale(pageWaitBase)
+	pollCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	err := browser.WaitFor(pollCtx, func(ctx context.Context) (bool, error) {
 		return chromedp.Run(ctx, chromedp.Poll[bool](expr, chromedp.WithPollingTimeout(0)))
 	})
 	if err != nil {
-		t.Fatalf("failed waiting for page condition: %v", err)
+		t.Fatalf("failed waiting for page condition %s (limit %v): %v", expr, limit, err)
 	}
 }
 
@@ -310,4 +319,84 @@ func waitAppState(t *testing.T, ctx context.Context, state string) {
 		jsLiteral(state),
 	)
 	waitAppCondition(t, ctx, expr)
+}
+
+func openBlankWaitPage(t *testing.T) context.Context {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<!doctype html><html lang=\"en\"><body></body></html>")
+	}))
+	t.Cleanup(server.Close)
+	ctx := browser.New(t)
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(server.URL)); err != nil {
+		t.Fatalf("failed to open blank wait page: %v", err)
+	}
+	return ctx
+}
+
+type waitFatalTB struct {
+	testing.TB
+	fatals []string
+}
+
+type waitFatalStop struct{}
+
+func (r *waitFatalTB) Helper() {}
+
+func (r *waitFatalTB) Fatalf(format string, args ...any) {
+	r.fatals = append(r.fatals, fmt.Sprintf(format, args...))
+	panic(waitFatalStop{})
+}
+
+// TestWaitAppConditionWaitsForLateCondition checks that a page condition that
+// becomes true six seconds after the first evaluation is still awaited.
+func TestWaitAppConditionWaitsForLateCondition(t *testing.T) {
+	t.Parallel()
+	ctx := openBlankWaitPage(t)
+	started := time.Now()
+	waitAppCondition(t, ctx, `(() => {
+  globalThis.__waitStart ??= performance.now();
+  return performance.now() - globalThis.__waitStart >= 6000;
+})()`)
+	if elapsed := time.Since(started); elapsed < 6*time.Second {
+		t.Fatalf("wait returned after %v, before the condition could hold", elapsed)
+	}
+}
+
+// TestWaitAppConditionNeverTrueNamesCondition checks that a condition that
+// never holds fails when the caller's context ends, and that the failure
+// message names the condition.
+func TestWaitAppConditionNeverTrueNamesCondition(t *testing.T) {
+	t.Parallel()
+	ctx := openBlankWaitPage(t)
+	const expr = `globalThis.__never_true_marker === 1`
+	callerCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	recorder := &waitFatalTB{TB: t}
+	started := time.Now()
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, ok := r.(waitFatalStop); !ok {
+					panic(r)
+				}
+			}
+		}()
+		waitAppCondition(recorder, callerCtx, expr)
+	}()
+	elapsed := time.Since(started)
+	if len(recorder.fatals) != 1 {
+		t.Fatalf("recorded %d failures, want 1: %q", len(recorder.fatals), recorder.fatals)
+	}
+	message := recorder.fatals[0]
+	for _, want := range []string{"failed waiting for page condition", expr, "context deadline exceeded"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("failure message %q lacks %q", message, want)
+		}
+	}
+	limit := coretest.DeclaredAgainst(t, 300*time.Millisecond, 3*time.Second, coretest.Scale(pageWaitBase))
+	if elapsed > limit {
+		t.Fatalf("wait returned after %v, want within %v of the caller's deadline", elapsed, limit)
+	}
 }

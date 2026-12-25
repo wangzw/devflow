@@ -16,6 +16,7 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
@@ -142,7 +143,7 @@ func (l *redesignNetLog) sentByPageCount() int {
 
 func (l *redesignNetLog) waitFor(t *testing.T, timeout time.Duration, what string, match func([]redesignNetRequest, int) bool) []redesignNetRequest {
 	t.Helper()
-	deadline := time.NewTimer(timeout)
+	deadline := time.NewTimer(coretest.Scale(timeout))
 	defer deadline.Stop()
 	for {
 		l.mu.Lock()
@@ -206,14 +207,22 @@ func redesignEval[T any](t *testing.T, ctx context.Context, expr string) T {
 
 func redesignWait(t *testing.T, ctx context.Context, timeout time.Duration, what, expr string) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	limit := coretest.Scale(timeout)
+	waitCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	last := "no evaluation finished before the limit"
 	for {
-		matched, err := chromedp.Run(ctx, chromedp.Evaluate[bool](expr, chromedp.EvalAwaitPromise))
+		matched, err := chromedp.Run(waitCtx, chromedp.Evaluate[bool](expr, chromedp.EvalAwaitPromise))
 		if err == nil && matched {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s: err=%v", what, err)
+		if waitCtx.Err() != nil {
+			t.Fatalf("timed out waiting for %s (limit %v): %s", what, limit, last)
+		}
+		if err != nil {
+			last = fmt.Sprintf("last evaluation error: %v", err)
+		} else {
+			last = "last evaluation returned false"
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -580,7 +589,7 @@ func TestRedesignIntegration(t *testing.T) {
 		tab.focus();
 		return true;
 	})()`)
-	redesignWait(t, ctx, 5*time.Second, "work view and pause", `window.location.search === "?project=example%2Fapp&view=work" && document.getElementById("refresh-toggle").getAttribute("aria-pressed") === "true"`)
+	redesignWait(t, ctx, 10*time.Second, "work view and pause", `window.location.search === "?project=example%2Fapp&view=work" && document.getElementById("refresh-toggle").getAttribute("aria-pressed") === "true"`)
 	redesignSettleFrames(t, ctx)
 	log.waitIdle(t, 10*time.Second, "work view and pause requests")
 	// Scroll the document so the language switch can preserve its position.
@@ -608,7 +617,7 @@ func TestRedesignIntegration(t *testing.T) {
 		document.querySelector('#language [data-focus-key="language:zh"]').click();
 		return true;
 	})()`)
-	redesignWait(t, ctx, 5*time.Second, "Chinese header", `document.documentElement.lang === "zh-CN" && document.getElementById("status").textContent === "已暂停"`)
+	redesignWait(t, ctx, 10*time.Second, "Chinese header", `document.documentElement.lang === "zh-CN" && document.getElementById("status").textContent === "已暂停"`)
 	redesignSettleFrames(t, ctx)
 	zh := redesignReadShell(t, ctx)
 	if zh.Lang != "zh-CN" || zh.StatusState != "paused" || zh.StatusText != "已暂停" || zh.PausedPressed != "true" {

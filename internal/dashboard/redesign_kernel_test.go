@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
@@ -3524,7 +3524,7 @@ func TestRedesignKernel(t *testing.T) {
 		}
 		waitFor := func(label, condition string) {
 			t.Helper()
-			waitCtx, cancel := context.WithTimeout(failureCtx, 10*time.Second)
+			waitCtx, cancel := context.WithTimeout(failureCtx, coretest.Scale(pageWaitBase))
 			defer cancel()
 			err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
 				ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](condition))

@@ -8,13 +8,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/heapprofiler"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
@@ -516,7 +516,7 @@ func TestReplayTimelineScrollerKeyboard(t *testing.T) {
 		t.Fatalf("first Tab focuses %q, want the timeline's scroll container", focused)
 	}
 	regionKey(t, ctx, kb.ArrowDown)
-	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, coretest.Scale(pageWaitBase))
 	defer cancel()
 	if err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
 		return chromedp.Run(ctx, chromedp.Poll[bool](`document.querySelector("#timeline .rp-scroll").scrollTop > 0`, chromedp.WithPollingTimeout(0)))

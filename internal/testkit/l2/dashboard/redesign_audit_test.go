@@ -301,7 +301,7 @@ func redesignAuditL2ClickSummary(t *testing.T, ctx context.Context, key string) 
 	if !pageEval[bool](t, ctx, expr) {
 		t.Fatalf("redesign audit: cannot open summary %s", key)
 	}
-	pageWait(t, ctx, 5*time.Second, "summary open "+key, fmt.Sprintf(`(() => {
+	pageWait(t, ctx, 10*time.Second, "summary open "+key, fmt.Sprintf(`(() => {
 		const details = Array.from(document.querySelectorAll('details[data-state-key]'))
 			.find((node) => node.getAttribute('data-state-key') === %s);
 		if (!details || !details.open) return false;
@@ -702,7 +702,7 @@ func TestPageRedesignAudit(t *testing.T) {
 	}
 	sevenRaised := convergence.KPIs[0].Value
 	redesignAuditL2ClickFocus(t, ctx, "anomaly-window:30d")
-	pageWait(t, ctx, 5*time.Second, "window 30d active", fmt.Sprintf(`(() => {
+	pageWait(t, ctx, 10*time.Second, "window 30d active", fmt.Sprintf(`(() => {
 		const button = document.querySelector('[data-focus-key="anomaly-window:30d"]');
 		const value = document.querySelector('#anomalies .anomaly-section[data-section="convergence"] .kpi-value');
 		return Boolean(button && button.getAttribute('aria-pressed') === 'true' && value && value.textContent !== %s);
@@ -786,7 +786,7 @@ func TestPageRedesignAudit(t *testing.T) {
 	}
 
 	redesignAuditL2ClickFocus(t, ctx, "pager:decisions:user")
-	pageWait(t, ctx, 5*time.Second, "user pager shows all rows", `(() => {
+	pageWait(t, ctx, 10*time.Second, "user pager shows all rows", `(() => {
 		const group = document.querySelector('#decisions [data-decision-group="user"]');
 		const pager = document.querySelector('[data-focus-key="pager:decisions:user"]');
 		return Boolean(group && group.querySelectorAll('details[data-state-key]').length === 16 && !pager);

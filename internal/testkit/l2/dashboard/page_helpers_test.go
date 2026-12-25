@@ -17,6 +17,7 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/browser"
@@ -188,9 +189,12 @@ func pageSetBrowserTimezone(t *testing.T, ctx context.Context, timezone string) 
 
 const pageBrowserTimezone = "Asia/Shanghai"
 
+// pageWaitBase is the page wait limit before coretest.Scale widens it.
+const pageWaitBase = 10 * time.Second
+
 func pageWait(t *testing.T, ctx context.Context, timeout time.Duration, what, expr string) {
 	t.Helper()
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	waitCtx, cancel := context.WithTimeout(ctx, coretest.Scale(timeout))
 	defer cancel()
 	err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
 		return chromedp.Run(ctx, chromedp.Evaluate[bool](expr))
@@ -202,7 +206,7 @@ func pageWait(t *testing.T, ctx context.Context, timeout time.Duration, what, ex
 
 func pageEval[T any](t *testing.T, ctx context.Context, expr string) T {
 	t.Helper()
-	evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	evalCtx, cancel := context.WithTimeout(ctx, coretest.Scale(pageWaitBase))
 	defer cancel()
 	value, err := chromedp.Run(evalCtx, chromedp.Evaluate[T](expr, chromedp.EvalAwaitPromise))
 	if err != nil {

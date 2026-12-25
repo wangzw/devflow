@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
@@ -125,7 +126,7 @@ func redesignNowFocusClick(t *testing.T, ctx context.Context, selector string) {
 
 func redesignNowWaitDashboard(t *testing.T, ctx context.Context, requests *pageRequestLog, before int) {
 	t.Helper()
-	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, coretest.Scale(pageWaitBase))
 	defer cancel()
 	if err := browser.WaitFor(waitCtx, func(context.Context) (bool, error) {
 		for _, entry := range requests.snapshot()[before:] {

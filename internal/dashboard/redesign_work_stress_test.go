@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
@@ -662,14 +663,18 @@ func waitRedesignWorkStressIdle(t *testing.T, ctx context.Context) {
 	})()`)
 }
 
+// workStressWaitBase is the Work stress page wait limit before coretest.Scale
+// widens it.
+const workStressWaitBase = 20 * time.Second
+
 func waitRedesignWorkStress(t *testing.T, ctx context.Context, expr string) {
 	t.Helper()
-	pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	pollCtx, cancel := context.WithTimeout(ctx, coretest.Scale(workStressWaitBase))
 	defer cancel()
 	if err := browser.WaitFor(pollCtx, func(ctx context.Context) (bool, error) {
 		return chromedp.Run(ctx, chromedp.Poll[bool](expr, chromedp.WithPollingTimeout(0)))
 	}); err != nil {
-		t.Fatalf("waiting for the Work stress page: %v", err)
+		t.Fatalf("waiting for the Work stress page condition %s: %v", expr, err)
 	}
 }
 

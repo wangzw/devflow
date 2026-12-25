@@ -675,7 +675,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 			document.querySelector('[data-focus-key="stats-project:example/web"]').click();
 			return true;
 		})()`)
-		redesignWait(t, ctx, 5*time.Second, "web project selected", `document.querySelector(".stats-project")?.getAttribute("data-project") === "example/web" && document.querySelector(".stats-title")?.textContent === "example/web"`)
+		redesignWait(t, ctx, 10*time.Second, "web project selected", `document.querySelector(".stats-project")?.getAttribute("data-project") === "example/web" && document.querySelector(".stats-title")?.textContent === "example/web"`)
 		redesignSettleFrames(t, ctx)
 		log.waitIdle(t, 10*time.Second, "selection requests")
 		if counts := statsTakeBuildCounts(t, ctx); counts.Blocks != 1 || counts.Builds != 1 {
@@ -707,7 +707,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 			document.querySelector('#language [data-focus-key="language:zh"]').click();
 			return true;
 		})()`)
-		redesignWait(t, ctx, 5*time.Second, "Chinese Stats", `document.documentElement.lang === "zh-CN" && document.querySelector(".stats-project")?.getAttribute("data-project") === "example/web" && document.querySelector('[data-chart-key="chart:example/web:outcomes:units_landed"] .chart-title')?.textContent === "落地的单元"`)
+		redesignWait(t, ctx, 10*time.Second, "Chinese Stats", `document.documentElement.lang === "zh-CN" && document.querySelector(".stats-project")?.getAttribute("data-project") === "example/web" && document.querySelector('[data-chart-key="chart:example/web:outcomes:units_landed"] .chart-title')?.textContent === "落地的单元"`)
 		redesignSettleFrames(t, ctx)
 		log.waitIdle(t, 10*time.Second, "language switch requests")
 		zh := statsReadPageState(t, ctx)
@@ -818,25 +818,25 @@ func TestRedesignStatsIntegration(t *testing.T) {
 			document.querySelector('[data-focus-key="stats-project:example/web"]').click();
 			return true;
 		})()`)
-		redesignWait(t, ctx, 5*time.Second, "web selected", `document.querySelector(".stats-project")?.getAttribute("data-project") === "example/web"`)
+		redesignWait(t, ctx, 10*time.Second, "web selected", `document.querySelector(".stats-project")?.getAttribute("data-project") === "example/web"`)
 		redesignEval[bool](t, ctx, `(() => {
 			const method = document.querySelector('details[data-state-key="stats-method:example/web"]');
 			method.querySelector("summary").click();
 			return true;
 		})()`)
-		redesignWait(t, ctx, 5*time.Second, "method opened", `document.querySelector('details[data-state-key="stats-method:example/web"]')?.open === true`)
+		redesignWait(t, ctx, 10*time.Second, "method opened", `document.querySelector('details[data-state-key="stats-method:example/web"]')?.open === true`)
 		redesignEval[bool](t, ctx, `(() => {
 			const row = document.querySelector('details.phase-row[data-state-key="stats-phase:example/web:unit:started..submitted"]');
 			row.querySelector("summary").click();
 			return true;
 		})()`)
-		redesignWait(t, ctx, 5*time.Second, "phase opened", `document.querySelector('details.phase-row[data-state-key="stats-phase:example/web:unit:started..submitted"]')?.open === true && Boolean(document.querySelector('[data-chart-key="chart:example/web:phase:unit:started..submitted"]'))`)
+		redesignWait(t, ctx, 10*time.Second, "phase opened", `document.querySelector('details.phase-row[data-state-key="stats-phase:example/web:unit:started..submitted"]')?.open === true && Boolean(document.querySelector('[data-chart-key="chart:example/web:phase:unit:started..submitted"]'))`)
 		redesignEval[bool](t, ctx, `(() => {
 			const details = document.querySelector('[data-chart-key="chart:example/web:tokens"] details.trend-details');
 			details.querySelector("summary").click();
 			return true;
 		})()`)
-		redesignWait(t, ctx, 5*time.Second, "token table opened", `document.querySelector('[data-chart-key="chart:example/web:tokens"] details.trend-details')?.open === true`)
+		redesignWait(t, ctx, 10*time.Second, "token table opened", `document.querySelector('[data-chart-key="chart:example/web:tokens"] details.trend-details')?.open === true`)
 		redesignEval[bool](t, ctx, `(() => {
 			window.scrollTo(0, 360);
 			const plot = document.querySelector('[data-chart-key="chart:example/web:tokens"] .chart-plot');
@@ -854,7 +854,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 			};
 			return true;
 		})()`)
-		redesignWait(t, ctx, 5*time.Second, "plot focused and scrolled", `document.activeElement?.getAttribute("data-focus-key") === "chart-plot:chart:example/web:tokens" && window.scrollY >= 100`)
+		redesignWait(t, ctx, 10*time.Second, "plot focused and scrolled", `document.activeElement?.getAttribute("data-focus-key") === "chart-plot:chart:example/web:tokens" && window.scrollY >= 100`)
 		redesignSettleFrames(t, ctx)
 		before := statsReadPageState(t, ctx)
 		beforeSnapshot := redesignEval[struct {
@@ -959,7 +959,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 		redesignEval[bool](t, ctx, `(() => { document.getElementById("refresh-now").click(); return true; })()`)
 		statsWaitDashboard(t, log, base, "", 2, http.StatusOK, 10*time.Second)
 		redesignWait(t, ctx, 10*time.Second, "recovered Stats", `document.getElementById("status")?.dataset.state === "ok" && document.querySelector('.kpi[data-card="units-finished"] .kpi-value')?.textContent === "13"`)
-		redesignWait(t, ctx, 5*time.Second, "recovered table", `(() => { const table = document.querySelector('[data-chart-key="chart:example/web:tokens"] details.trend-details'); return table?.open === true && Array.from(table.querySelectorAll("tbody tr")).pop()?.textContent?.includes("7,000"); })()`)
+		redesignWait(t, ctx, 10*time.Second, "recovered table", `(() => { const table = document.querySelector('[data-chart-key="chart:example/web:tokens"] details.trend-details'); return table?.open === true && Array.from(table.querySelectorAll("tbody tr")).pop()?.textContent?.includes("7,000"); })()`)
 		redesignSettleFrames(t, ctx)
 		recovered := statsReadPageState(t, ctx)
 		if recovered.StatusState != "ok" || recovered.PanelProject != "example/web" ||

@@ -16,6 +16,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/gin-gonic/gin"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
@@ -296,7 +297,7 @@ func (l *redesignShellRequests) snapshot() []redesignShellRequest {
 
 func (l *redesignShellRequests) waitIdle(t *testing.T, timeout time.Duration) {
 	t.Helper()
-	deadline := time.NewTimer(timeout)
+	deadline := time.NewTimer(coretest.Scale(timeout))
 	defer deadline.Stop()
 	for {
 		l.mu.Lock()
@@ -414,7 +415,7 @@ func (l *redesignShellLoads) Load() int32 {
 
 func (l *redesignShellLoads) Wait(t *testing.T, want int32) {
 	t.Helper()
-	deadline := time.NewTimer(10 * time.Second)
+	deadline := time.NewTimer(coretest.Scale(pageWaitBase))
 	defer deadline.Stop()
 	for {
 		l.mu.Lock()

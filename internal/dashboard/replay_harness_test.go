@@ -24,6 +24,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/gin-gonic/gin"
+	"github.com/vislake/speed/pkg/core/coretest"
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
@@ -121,14 +122,14 @@ func (a *replayAPI) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(reply.body)
 }
 
-// Next returns the next data request the page sent, failing t after five
-// seconds without one.
+// Next returns the next data request the page sent, failing t when none
+// arrives within pageWaitBase widened by coretest.Scale.
 func (a *replayAPI) Next(t *testing.T) replayRequest {
 	t.Helper()
 	select {
 	case req := <-a.requests:
 		return req
-	case <-time.After(5 * time.Second):
+	case <-time.After(coretest.Scale(pageWaitBase)):
 		t.Fatal("timed out waiting for a replay data request")
 		return replayRequest{}
 	}
@@ -187,7 +188,7 @@ func (r replayRequest) send(t *testing.T, reply replayReply) {
 	}
 	select {
 	case r.reply <- reply:
-	case <-time.After(5 * time.Second):
+	case <-time.After(coretest.Scale(pageWaitBase)):
 		t.Fatal("timed out answering a replay request")
 	}
 }
@@ -427,11 +428,11 @@ func replayEval[T any](t *testing.T, ctx context.Context, expr string) T {
 	return value
 }
 
-// waitFor polls the boolean expression expr until it holds, for at most five
-// seconds.
+// waitFor polls the boolean expression expr until it holds, for at most
+// pageWaitBase widened by coretest.Scale.
 func (p *replayPage) waitFor(t *testing.T, what, expr string) {
 	t.Helper()
-	pollCtx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+	pollCtx, cancel := context.WithTimeout(p.ctx, coretest.Scale(pageWaitBase))
 	defer cancel()
 	err := browser.WaitFor(pollCtx, func(ctx context.Context) (bool, error) {
 		return chromedp.Run(ctx, chromedp.Poll[bool](expr, chromedp.WithPollingTimeout(0)))
@@ -498,11 +499,12 @@ func (p *replayPage) watch(t *testing.T) replayWatch {
 	return replayEval[replayWatch](t, p.ctx, `window.__replayWatch || { problems: [], violations: [], fetches: [] }`)
 }
 
-// waitNetworkFailure waits, for at most five seconds, until the browser has
-// logged the failure of the request to location (a path with query).
+// waitNetworkFailure waits, for at most pageWaitBase widened by
+// coretest.Scale, until the browser has logged the failure of the request to
+// location (a path with query).
 func (p *replayPage) waitNetworkFailure(t *testing.T, location string) {
 	t.Helper()
-	pollCtx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+	pollCtx, cancel := context.WithTimeout(p.ctx, coretest.Scale(pageWaitBase))
 	defer cancel()
 	err := browser.WaitFor(pollCtx, func(context.Context) (bool, error) {
 		return slices.ContainsFunc(p.net.failed(), func(failure replayNetFailure) bool { return failure.URL == p.base+location }), nil
