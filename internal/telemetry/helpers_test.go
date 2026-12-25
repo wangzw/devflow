@@ -33,6 +33,7 @@ import (
 var telemetryTestDBTemplateDir string
 
 func TestMain(m *testing.M) {
+	gin.SetMode(gin.TestMode)
 	dir, err := os.MkdirTemp("", "devflow-telemetry-test-db-")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "telemetry tests: creating database template directory: %v\n", err)
@@ -236,7 +237,6 @@ func supplyLedgerTest(reg *core.Registry, name string, token, instance any) {
 
 func newLedgerTestRoutes(t *testing.T, handle *gorm.DB) map[string]gin.HandlerFunc {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	router := &ledgerTestRouter{}
 	reg := core.New()
 	supplyLedgerTest(reg, "ledger-test-db", (*speeddb.Database)(nil), ledgerTestDB{handle: handle})

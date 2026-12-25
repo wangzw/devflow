@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -21,9 +22,11 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
-// TestMain sets a fixed non-UTC local zone so response timezone conversion is observable on any host.
+// TestMain sets a fixed non-UTC local zone so response timezone conversion is observable on any host,
+// and puts gin in test mode before any test builds an engine.
 func TestMain(m *testing.M) {
 	time.Local = time.FixedZone("UTC+8", 8*60*60)
+	gin.SetMode(gin.TestMode)
 	os.Exit(m.Run())
 }
 

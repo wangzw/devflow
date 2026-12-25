@@ -52,7 +52,6 @@ func (moduleTestSession) Displaced(context.Context) (<-chan struct{}, func()) {
 // TestModuleInitRegistersRoutesThroughRegistry checks that Module.New and
 // Module.Init resolve the router and register both OTLP POST routes.
 func TestModuleInitRegistersRoutesThroughRegistry(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	handle := openTelemetryTestDB(t)
 	lookup := newFakeLookup()
 	lookup.set("key-route", 9)

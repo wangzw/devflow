@@ -9,8 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	speedhttp "github.com/vislake/speed/pkg/http"
@@ -18,6 +22,12 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 )
+
+// TestMain puts gin in test mode before any test builds an engine.
+func TestMain(m *testing.M) {
+	gin.SetMode(gin.TestMode)
+	os.Exit(m.Run())
+}
 
 type testInput struct{}
 
@@ -115,6 +125,42 @@ func serveHandler(t *testing.T, fn func(context.Context, testInput) (testOutput,
 		t.Fatalf("dispatching the request: %v", err)
 	}
 	return rec, failureRecords(t, capture)
+}
+
+const ginModeChildEnv = "DEVFLOW_GIN_MODE_CHILD"
+
+// TestGinMode checks that a test running alone, with GIN_MODE unset, builds a gin engine without gin's debug-mode warning.
+func TestGinMode(t *testing.T) {
+	if os.Getenv(ginModeChildEnv) == "1" {
+		serveFail(t, apperr.New(apperr.NotFound, "item does not exist"), false)
+		return
+	}
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "GIN_MODE=") || strings.HasPrefix(entry, ginModeChildEnv+"=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, ginModeChildEnv+"=1")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1", "-test.v")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("child test timed out:\n%s", out)
+	}
+	if err != nil {
+		t.Fatalf("child test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: "+t.Name()) {
+		t.Fatalf("child test did not run %s:\n%s", t.Name(), out)
+	}
+	if strings.Contains(string(out), "[GIN-debug]") {
+		t.Fatalf("gin printed a debug-mode warning:\n%s", out)
+	}
 }
 
 func serveFail(t *testing.T, returned error, canceled bool) (*httptest.ResponseRecorder, []logEntry, bool) {

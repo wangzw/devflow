@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"reflect"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -679,6 +682,43 @@ func (f *fixture) lookupTool(name string) (tool, bool) {
 		}
 	}
 	return tool{}, false
+}
+
+const ginModeChildEnv = "DEVFLOW_GIN_MODE_CHILD"
+
+// TestGinMode checks that a test running alone, with GIN_MODE unset, builds a gin engine without gin's debug-mode warning.
+func TestGinMode(t *testing.T) {
+	if os.Getenv(ginModeChildEnv) == "1" {
+		f := newFixture(t)
+		f.call(t, "engineer-1", "ledger.link_agent", map[string]any{})
+		return
+	}
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "GIN_MODE=") || strings.HasPrefix(entry, ginModeChildEnv+"=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, ginModeChildEnv+"=1")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1", "-test.v")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("child test timed out:\n%s", out)
+	}
+	if err != nil {
+		t.Fatalf("child test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: "+t.Name()) {
+		t.Fatalf("child test did not run %s:\n%s", t.Name(), out)
+	}
+	if strings.Contains(string(out), "[GIN-debug]") {
+		t.Fatalf("gin printed a debug-mode warning:\n%s", out)
+	}
 }
 
 func (f *fixture) call(t testing.TB, as, name string, args any) toolResult {

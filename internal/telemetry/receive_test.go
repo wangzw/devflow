@@ -745,7 +745,6 @@ func (r fakeRouteRouter) Endpoint(name string) (speedhttp.Endpoint, error) {
 func (fakeRouteRouter) Endpoints() []string { return []string{otelEndpointName} }
 
 func TestRegisterRoutes(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
 	lookup := newFakeLookup()
 	lookup.set("key", 1)
