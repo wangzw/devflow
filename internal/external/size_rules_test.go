@@ -54,10 +54,10 @@ func categoryText(c category) string {
 	}
 }
 
-// TestSizeRulesVersion checks the built-in rules start at version 1.
+// TestSizeRulesVersion checks the built-in rules are at version 2.
 func TestSizeRulesVersion(t *testing.T) {
-	if sizeRulesVersion != 1 {
-		t.Errorf("sizeRulesVersion = %d, want 1", sizeRulesVersion)
+	if sizeRulesVersion != 2 {
+		t.Errorf("sizeRulesVersion = %d, want 2", sizeRulesVersion)
 	}
 }
 
@@ -166,6 +166,19 @@ func TestSizeRulesTestRules(t *testing.T) {
 		sizeRuleCase{name: "test pattern below docs directory", path: "docs/app.spec.ts", want: categoryTest},
 		sizeRuleCase{name: "docs file below tests directory", path: "tests/README.md", want: categoryTest},
 		sizeRuleCase{name: "license below tests directory", path: "tests/LICENSE", want: categoryTest},
+		sizeRuleCase{name: "shell -test.sh", path: "tools/release-test.sh", want: categoryTest},
+		sizeRuleCase{name: "shell -test.bash", path: "a/b-test.bash", want: categoryTest},
+		sizeRuleCase{name: "shell test- prefix", path: "test-env.sh", want: categoryTest},
+		sizeRuleCase{name: "shell test_ prefix", path: "test_helper.sh", want: categoryTest},
+		sizeRuleCase{name: "bash test- prefix", path: "test-x.bash", want: categoryTest},
+		sizeRuleCase{name: "bash test_ prefix", path: "test_x.bash", want: categoryTest},
+		sizeRuleCase{name: "bats file", path: "check.bats", want: categoryTest},
+		sizeRuleCase{name: "plain shell script", path: "tools/release.sh", want: categoryCode},
+		sizeRuleCase{name: "latest shell script", path: "latest.sh", want: categoryCode},
+		sizeRuleCase{name: "test.sh without separator", path: "test.sh", want: categoryCode},
+		sizeRuleCase{name: "contest shell script", path: "contest.sh", want: categoryCode},
+		sizeRuleCase{name: "shell test case-sensitive", path: "Foo-Test.sh", want: categoryCode},
+		sizeRuleCase{name: "shell test wrong extension", path: "release-test.shx", want: categoryCode},
 		sizeRuleCase{name: "test pattern below space path", path: "pkg with space/foo_test.go", want: categoryTest},
 	)
 	runSizeRuleCases(t, cases)
@@ -246,6 +259,7 @@ func TestSizeRulesPriorityAndCancel(t *testing.T) {
 		{name: "generated cancel leaves docs mark", path: "go.sum", attrs: ruleAttrs(genAttr, "unset", docAttr, "set"), want: categoryDocs},
 		{name: "generated false leaves test mark", path: "go.sum", attrs: ruleAttrs(genAttr, "false", testAttr, "set"), want: categoryTest},
 
+		{name: "test cancel skips shell test", path: "tools/release-test.sh", attrs: ruleAttrs(testAttr, "unset"), want: categoryCode},
 		{name: "test cancel skips _test pattern", path: "a_test.go", attrs: ruleAttrs(testAttr, "unset"), want: categoryCode},
 		{name: "test false skips test_ pattern", path: "test_tool.py", attrs: ruleAttrs(testAttr, "false"), want: categoryCode},
 		{name: "test cancel skips spec pattern", path: "app.spec.ts", attrs: ruleAttrs(testAttr, "unset"), want: categoryCode},

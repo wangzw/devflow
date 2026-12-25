@@ -2,7 +2,7 @@ package external
 
 import "strings"
 
-const sizeRulesVersion = 1
+const sizeRulesVersion = 2
 
 type category int
 
@@ -92,7 +92,20 @@ func isTestFileName(name string) bool {
 	return strings.Contains(name, "_test.") ||
 		strings.Contains(name, ".test.") ||
 		strings.Contains(name, ".spec.") ||
-		(strings.HasPrefix(name, "test_") && strings.HasSuffix(name, ".py"))
+		(strings.HasPrefix(name, "test_") && strings.HasSuffix(name, ".py")) ||
+		isShellTestName(name)
+}
+
+func isShellTestName(name string) bool {
+	if strings.HasSuffix(name, ".bats") {
+		return true
+	}
+	shell := strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".bash")
+	if !shell {
+		return false
+	}
+	return strings.HasSuffix(name, "-test.sh") || strings.HasSuffix(name, "-test.bash") ||
+		strings.HasPrefix(name, "test-") || strings.HasPrefix(name, "test_")
 }
 
 func isTestDir(name string) bool {

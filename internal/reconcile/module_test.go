@@ -923,7 +923,7 @@ func TestModuleSizeDriftRecipients(t *testing.T) {
 		ID: 13, Item: 10, Event: ledger.EventSubmitted, ChangesStatus: true, At: now.Add(10 * time.Minute),
 	})
 	f.led.putEvents(10, events...)
-	f.led.putSize(13, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 700, Files: 1}})
+	f.led.putSize(13, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 700, Files: 12}})
 	runCheck(now.Add(15*time.Minute), "changed basis")
 	rows = loadCheckAnomalies(t, f.db)
 	if len(rows) != 2 || rows[0].ID != firstID || rows[0].ClearedAt == nil ||

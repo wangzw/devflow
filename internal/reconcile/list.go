@@ -149,7 +149,7 @@ func compareList(in listInput) ([]listAction, error) {
 func dismissedClearsWhenGone(kind Kind) bool {
 	switch kind {
 	case KindBranchMissing, KindContentIncorrect, KindOriginConflict, KindOriginUnrecorded, KindOriginUnknown,
-		KindLongDependencyChain, KindParallelismImbalance, KindSharedIdlePrerequisite, KindTaskCloseoutGate, KindSizeDrift:
+		KindLongDependencyChain, KindParallelismImbalance, KindSharedIdlePrerequisite, KindTaskCloseoutGate:
 		return true
 	default:
 		return false
@@ -198,6 +198,9 @@ func basisChanged(cand candidate, stored *string) (bool, error) {
 	}
 	if cand.Kind == KindContentIncorrect {
 		return contentBasisAdded(cand.Basis, old.Basis), nil
+	}
+	if cand.Kind == KindSizeDrift {
+		return sizeDriftBasisChanged(cand.Basis, old.Basis), nil
 	}
 	if cand.Basis != old.Basis {
 		return true, nil

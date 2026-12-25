@@ -209,8 +209,8 @@ func sizeDriftBasis(t *testing.T, row sizeDriftAnomalyRow) string {
 	return stored.Basis
 }
 
-func sizeDriftExpectedBasis(planEvent, submittedEvent int64, dimensions string) string {
-	return fmt.Sprintf("plan:%d;submitted:%d;%s", planEvent, submittedEvent, dimensions)
+func sizeDriftExpectedBasis(dimensions string) string {
+	return "life:0;" + dimensions
 }
 
 func sizeDriftExpectedText(project string, issue int, unit, title string, facts []string, planEvent, submittedEvent int64) string {
@@ -421,8 +421,8 @@ func TestSizeDriftScenario(t *testing.T) {
 
 	keyA := "item/" + uA.ID + "/size-drift"
 	keyB := "item/" + uB.ID + "/size-drift"
-	wantBasisA1 := sizeDriftExpectedBasis(planA, submittedA, "code:200:727;review:200:30500;files:10:4")
-	wantBasisB1 := sizeDriftExpectedBasis(planB, submittedB, "code:500:604;review:1000:29;files:5:34")
+	wantBasisA1 := sizeDriftExpectedBasis("code:200;review:200")
+	wantBasisB1 := sizeDriftExpectedBasis("files:5")
 	rows := sizeDriftRows(t, h)
 	if len(rows) != 2 {
 		t.Fatalf("size-drift rows = %+v, want two", rows)
@@ -481,7 +481,7 @@ func TestSizeDriftScenario(t *testing.T) {
 	}
 	requireNoAnomalyNotices(t, h, mailA, mailB, mailC, engA, engB, engC)
 
-	// A new submission changes the basis and raises a new anomaly and notice.
+	// A new submission that only grows the exceeded values keeps the dismissal.
 	commitA2 := sizeDriftCommit(t, h, p, branchA, map[string]string{
 		"pkg/more.go": strings.Repeat("more := 1\n", 800),
 	})
@@ -493,46 +493,23 @@ func TestSizeDriftScenario(t *testing.T) {
 	h.Elapse(10 * time.Second)
 	sizeDriftRequireUnchanged(t, h, p, ro, "new submission check")
 	list = listAnomalies(t, ownerA, p)
-	a2, ok := findAnomaly(list, "size-drift", uA.ID)
-	if !ok {
-		t.Fatalf("anomalies = %+v, want unit A size-drift after new submission", list)
-	}
-	if a2.ID == a1.ID {
-		t.Fatalf("new submission reused dismissed anomaly ID %d", a1.ID)
-	}
-	requireRecipients(t, a2.Recipients, ownerAName)
-	wantTextA2 := sizeDriftExpectedText(p, uA.Issue, uA.ID, titleA, []string{
-		"plan estimated 200 code lines, submitted changed 1527",
-		"plan estimated 200 review lines, submitted changed 30500",
-	}, planA, submittedA2)
-	if a2.Text != wantTextA2 {
-		t.Fatalf("resubmitted unit A size-drift text = %q, want %q", a2.Text, wantTextA2)
+	if _, raisedA := findAnomaly(list, "size-drift", uA.ID); raisedA {
+		t.Fatalf("unit A size-drift raised again after a submission with the same exceeded dimensions: %+v", list)
 	}
 	if b, foundB := findAnomaly(list, "size-drift", uB.ID); !foundB || b.ID != b1.ID {
 		t.Fatalf("unit B size-drift after unit A resubmission = %+v (found=%v), want unchanged %d", b, foundB, b1.ID)
 	}
-	wantBasisA2 := sizeDriftExpectedBasis(planA, submittedA2, "code:200:1527;review:200:30500;files:10:5")
 	rows = sizeDriftRows(t, h)
-	if len(rows) != 3 {
-		t.Fatalf("size-drift rows after resubmission = %+v, want three", rows)
+	if len(rows) != 2 {
+		t.Fatalf("size-drift rows after resubmission = %+v, want still two", rows)
 	}
-	allA := sizeDriftRowsByKey(rows, keyA)
-	if len(allA) != 2 {
-		t.Fatalf("unit A rows after resubmission = %+v, want old cleared and new active", allA)
+	rowA1 = sizeDriftRowByKey(t, rows, keyA)
+	if rowA1.ID != a1.ID || rowA1.DismissedAt == nil || rowA1.ClearedAt != nil {
+		t.Fatalf("unit A row after resubmission = %+v, want dismissed row %d kept", rowA1, a1.ID)
 	}
-	oldA1 := sizeDriftRowByID(t, allA, a1.ID)
-	if oldA1.DismissedAt == nil || oldA1.ClearedAt == nil || oldA1.Key != keyA {
-		t.Fatalf("old unit A row after resubmission = %+v, want cleared dismissed row", oldA1)
-	}
-	rowA2 := sizeDriftRowByID(t, allA, a2.ID)
-	if rowA2.DismissedAt != nil || rowA2.ClearedAt != nil || rowA2.Key != keyA ||
-		sizeDriftBasis(t, rowA2) != wantBasisA2 || rowA2.Text != wantTextA2 {
-		t.Fatalf("new unit A row = %+v basis %q, want active basis %q", rowA2, sizeDriftBasis(t, rowA2), wantBasisA2)
-	}
-	sizeDriftRequireSingleNotice(t, mailA.anomalies(t, h), a2.ID, ownerAName)
-	requireNoAnomalyNotices(t, h, mailB, mailC, engA, engB, engC)
+	requireNoAnomalyNotices(t, h, mailA, mailB, mailC, engA, engB, engC)
 
-	// A new plan clears the active row until another submission exists.
+	// A new plan leaves the dismissed row in place until another submission exists.
 	replanOut := recordLedgerEvent(t, h, ownerA, uA.ID, map[string]any{
 		"event":   "replanned",
 		"note":    "plan adjusted after review",
@@ -553,12 +530,9 @@ func TestSizeDriftScenario(t *testing.T) {
 		t.Fatalf("unit B size-drift after unit A replan = %+v (found=%v), want unchanged %d", b, foundB, b1.ID)
 	}
 	rows = sizeDriftRows(t, h)
-	allA = sizeDriftRowsByKey(rows, keyA)
-	if len(allA) != 2 {
-		t.Fatalf("unit A rows after replan = %+v, want cleared old rows only", allA)
-	}
-	if row := sizeDriftRowByID(t, allA, a2.ID); row.ClearedAt == nil {
-		t.Fatalf("unit A row after replan = %+v, want cleared", row)
+	allA := sizeDriftRowsByKey(rows, keyA)
+	if len(allA) != 1 || allA[0].ID != a1.ID || allA[0].DismissedAt == nil || allA[0].ClearedAt != nil {
+		t.Fatalf("unit A rows after replan = %+v, want the dismissed row %d kept", allA, a1.ID)
 	}
 	requireNoAnomalyNotices(t, h, mailA, mailB, mailC, engA, engB, engC)
 
@@ -578,12 +552,12 @@ func TestSizeDriftScenario(t *testing.T) {
 		t.Fatalf("unit A size-drift raised for a within-plan submission: %+v", list)
 	}
 	rows = sizeDriftRows(t, h)
-	if got := sizeDriftRowsByKey(rows, keyA); len(got) != 2 {
-		t.Fatalf("unit A rows after within-plan submission = %+v, want still two", got)
+	if got := sizeDriftRowsByKey(rows, keyA); len(got) != 1 || got[0].ID != a1.ID || got[0].ClearedAt != nil {
+		t.Fatalf("unit A rows after within-plan submission = %+v, want only the dismissed row %d", got, a1.ID)
 	}
 	requireNoAnomalyNotices(t, h, mailA, mailB, mailC, engA, engB, engC)
 
-	// Another submission satisfies the replanned thresholds and notifies anew.
+	// Another submission exceeds the replanned values, so the plan value of an exceeded dimension changed and the anomaly is raised anew.
 	commitA4 := sizeDriftCommit(t, h, p, branchA, map[string]string{
 		"pkg/drift.go":      strings.Repeat("drift := 1\n", 700),
 		"pkg/drift_test.go": strings.Repeat("driftTest := 1\n", 800),
@@ -602,8 +576,8 @@ func TestSizeDriftScenario(t *testing.T) {
 	if !ok {
 		t.Fatalf("anomalies = %+v, want unit A size-drift after re-satisfying thresholds", list)
 	}
-	if a4.ID == a1.ID || a4.ID == a2.ID {
-		t.Fatalf("re-satisfied unit A anomaly reused earlier ID %d (previous %d, %d)", a4.ID, a1.ID, a2.ID)
+	if a4.ID == a1.ID {
+		t.Fatalf("re-satisfied unit A anomaly reused earlier ID %d", a4.ID)
 	}
 	requireRecipients(t, a4.Recipients, ownerAName)
 	wantTextA4 := sizeDriftExpectedText(p, uA.Issue, uA.ID, titleA, []string{
@@ -616,14 +590,14 @@ func TestSizeDriftScenario(t *testing.T) {
 	if b, foundB := findAnomaly(list, "size-drift", uB.ID); !foundB || b.ID != b1.ID {
 		t.Fatalf("unit B size-drift after unit A re-satisfied = %+v (found=%v), want unchanged %d", b, foundB, b1.ID)
 	}
-	wantBasisA4 := sizeDriftExpectedBasis(planA2, submittedA4, "code:300:700;review:300:1500;files:10:4")
+	wantBasisA4 := sizeDriftExpectedBasis("code:300;review:300")
 	rows = sizeDriftRows(t, h)
-	if len(rows) != 4 {
-		t.Fatalf("size-drift rows after re-satisfied = %+v, want four", rows)
+	if len(rows) != 3 {
+		t.Fatalf("size-drift rows after re-satisfied = %+v, want three", rows)
 	}
 	allA = sizeDriftRowsByKey(rows, keyA)
-	if len(allA) != 3 {
-		t.Fatalf("unit A rows after re-satisfied = %+v, want two cleared and one active", allA)
+	if len(allA) != 2 {
+		t.Fatalf("unit A rows after re-satisfied = %+v, want one cleared and one active", allA)
 	}
 	rowA4 := sizeDriftRowByID(t, allA, a4.ID)
 	if rowA4.DismissedAt != nil || rowA4.ClearedAt != nil || rowA4.Key != keyA ||
@@ -663,8 +637,8 @@ func TestSizeDriftScenario(t *testing.T) {
 		t.Fatalf("unit A size-drift after unit B withdrawal = %+v (found=%v), want unchanged %d", a, foundA, a4.ID)
 	}
 	rows = sizeDriftRows(t, h)
-	if len(rows) != 4 {
-		t.Fatalf("size-drift rows after unit B withdrawal = %+v, want four", rows)
+	if len(rows) != 3 {
+		t.Fatalf("size-drift rows after unit B withdrawal = %+v, want three", rows)
 	}
 	if row := sizeDriftRowByID(t, rows, b1.ID); row.ClearedAt == nil {
 		t.Fatalf("unit B row after withdrawal = %+v, want cleared", row)

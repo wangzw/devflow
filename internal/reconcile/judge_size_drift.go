@@ -62,7 +62,7 @@ func judgeSizeDrift(in judgeInput, x *judgeIndex, advisory rules.Advisory) judge
 			Project:      in.Project.ID,
 			Item:         unit.ID,
 			Tell:         []rules.Role{rules.RoleOwner},
-			Basis:        sizeDriftBasis(anchor, submitted, plans),
+			Basis:        sizeDriftBasis(sizeDriftLife(events), exceeded),
 			Text:         sizeDriftText(in, x, unit.ID, advisory, anchor, submitted, exceeded),
 		})
 	}
@@ -140,15 +140,86 @@ func sizeDriftFormatPlan(value float64) string {
 	return strconv.FormatFloat(value, 'f', -1, 64)
 }
 
-func sizeDriftBasis(anchor, submitted ledger.EventRecord, plans []sizeDriftPlan) string {
-	parts := []string{
-		fmt.Sprintf("plan:%d", anchor.ID),
-		fmt.Sprintf("submitted:%d", submitted.ID),
+func sizeDriftLife(events []ledger.EventRecord) ledger.EventID {
+	var life ledger.EventID
+	for _, event := range events {
+		if event.Event == ledger.EventReopened {
+			life = event.ID
+		}
 	}
-	for _, plan := range plans {
-		parts = append(parts, fmt.Sprintf("%s:%s:%d", plan.name, sizeDriftFormatPlan(plan.plan), plan.actual))
+	return life
+}
+
+func sizeDriftBasis(life ledger.EventID, exceeded []sizeDriftPlan) string {
+	parts := []string{fmt.Sprintf("life:%d", life)}
+	for _, plan := range exceeded {
+		parts = append(parts, fmt.Sprintf("%s:%s", plan.name, sizeDriftFormatPlan(plan.plan)))
 	}
 	return strings.Join(parts, ";")
+}
+
+// sizeDriftBasisChanged also reads the earlier "plan:<event>;submitted:<event>;<dimension>:<plan>:<actual>" basis, which lists every planned dimension.
+func sizeDriftBasisChanged(cand, old string) bool {
+	candLife, candPlans, ok := sizeDriftParseBasis(cand)
+	if !ok {
+		return true
+	}
+	var oldPlans map[string]string
+	if rest, legacy := strings.CutPrefix(old, "plan:"); legacy {
+		planEvent, _, found := strings.Cut(rest, ";")
+		event, err := strconv.ParseInt(planEvent, 10, 64)
+		if !found || err != nil {
+			return true
+		}
+		if candLife != 0 && event < candLife {
+			return true
+		}
+		oldPlans = sizeDriftLegacyPlans(rest)
+	} else {
+		oldLife, plans, ok := sizeDriftParseBasis(old)
+		if !ok || oldLife != candLife {
+			return true
+		}
+		oldPlans = plans
+	}
+	for name, plan := range candPlans {
+		if oldPlan, seen := oldPlans[name]; !seen || oldPlan != plan {
+			return true
+		}
+	}
+	return false
+}
+
+func sizeDriftParseBasis(basis string) (int64, map[string]string, bool) {
+	parts := strings.Split(basis, ";")
+	start, found := strings.CutPrefix(parts[0], "life:")
+	if !found {
+		return 0, nil, false
+	}
+	life, err := strconv.ParseInt(start, 10, 64)
+	if err != nil {
+		return 0, nil, false
+	}
+	plans := make(map[string]string, len(parts)-1)
+	for _, part := range parts[1:] {
+		name, plan, found := strings.Cut(part, ":")
+		if !found {
+			return 0, nil, false
+		}
+		plans[name] = plan
+	}
+	return life, plans, true
+}
+
+func sizeDriftLegacyPlans(rest string) map[string]string {
+	plans := make(map[string]string)
+	for _, part := range strings.Split(rest, ";")[1:] {
+		fields := strings.Split(part, ":")
+		if len(fields) == 3 && fields[0] != "submitted" {
+			plans[fields[0]] = fields[1]
+		}
+	}
+	return plans
 }
 
 func sizeDriftText(in judgeInput, x *judgeIndex, unit ledger.ItemID, advisory rules.Advisory, anchor, submitted ledger.EventRecord, exceeded []sizeDriftPlan) string {

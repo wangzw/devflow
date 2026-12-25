@@ -301,7 +301,7 @@ func TestJudgeSizeDriftThresholds(t *testing.T) {
 			len(cand.Sources) != 0 || len(cand.Tips) != 0 || cand.Grace || !cand.GraceFrom.IsZero() {
 			t.Errorf("candidate = %+v, want unit-scoped size-drift owner advisory without sources or grace", cand)
 		}
-		wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + ";code:200:727;review:500:1500;files:12:34"
+		wantBasis := "life:0;code:200;review:500;files:12"
 		if cand.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", cand.Basis, wantBasis)
 		}
@@ -326,11 +326,11 @@ func TestJudgeSizeDriftThresholds(t *testing.T) {
 
 	t.Run("fractional plan formatting", func(t *testing.T) {
 		t.Parallel()
-		f, unit, dispatch, submitted := sdThresholdFixture(t, advSizeDriftDefault,
+		f, unit, _, _ := sdThresholdFixture(t, advSizeDriftDefault,
 			map[string]float64{"plan-code-lines": 250.5},
 			ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 550}})
 		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
-		wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + ";code:250.5:550"
+		wantBasis := "life:0;code:250.5"
 		if cand.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", cand.Basis, wantBasis)
 		}
@@ -341,7 +341,7 @@ func TestJudgeSizeDriftThresholds(t *testing.T) {
 
 	t.Run("threshold changes do not change basis", func(t *testing.T) {
 		t.Parallel()
-		f, unit, dispatch, submitted := sdThresholdFixture(t, advSizeDriftDefault,
+		f, unit, _, _ := sdThresholdFixture(t, advSizeDriftDefault,
 			map[string]float64{"plan-code-lines": 100},
 			ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600}})
 		first := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
@@ -350,7 +350,7 @@ func TestJudgeSizeDriftThresholds(t *testing.T) {
 		f.in.Rules.Advisories[0].MinReviewLines = 50
 		f.in.Rules.Advisories[0].MinFiles = 1
 		second := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
-		wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + ";code:100:600"
+		wantBasis := "life:0;code:100"
 		if first.Basis != wantBasis || second.Basis != wantBasis {
 			t.Errorf("Basis changed with thresholds: before %q after %q, want %q", first.Basis, second.Basis, wantBasis)
 		}
@@ -385,8 +385,8 @@ func TestJudgeSizeDriftPlanAnchor(t *testing.T) {
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(9000, 9000, 90)})
 		oldSubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		sdSetSize(f, oldSubmit, ready(9999, 9999, 99))
-		f.record(unit, ledger.EventRecord{Event: ledger.EventReopened})
-		anchor := f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(200, 500, 12)})
+		reopened := f.record(unit, ledger.EventRecord{Event: ledger.EventReopened})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(200, 500, 12)})
 		earlier := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		sdSetSize(f, earlier, ready(2000, 0, 0))
 		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
@@ -399,7 +399,7 @@ func TestJudgeSizeDriftPlanAnchor(t *testing.T) {
 		})
 
 		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
-		wantBasis := "plan:" + fmt.Sprint(anchor) + ";submitted:" + fmt.Sprint(submitted) + ";code:200:500;review:500:1500;files:12:34"
+		wantBasis := "life:" + fmt.Sprint(reopened) + ";code:200;review:500;files:12"
 		if cand.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", cand.Basis, wantBasis)
 		}
@@ -427,14 +427,14 @@ func TestJudgeSizeDriftPlanAnchor(t *testing.T) {
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(100, 0, 0)})
 		oldSubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		sdSetSize(f, oldSubmit, ready(600, 0, 0))
-		replan := f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Metrics: map[string]float64{"plan-code-lines": 200}})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Metrics: map[string]float64{"plan-code-lines": 200}})
 		if got := advCountKind(advJudge(f), KindSizeDrift); got != 0 {
 			t.Fatalf("replanned without new submission produced %d candidates, want 0", got)
 		}
 		newSubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		sdSetSize(f, newSubmit, ready(900, 0, 0))
 		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
-		wantBasis := "plan:" + fmt.Sprint(replan) + ";submitted:" + fmt.Sprint(newSubmit) + ";code:200:900"
+		wantBasis := "life:0;code:200"
 		if cand.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", cand.Basis, wantBasis)
 		}
@@ -455,8 +455,8 @@ func TestJudgeSizeDriftPlanAnchor(t *testing.T) {
 		}
 		sdSetSize(f, second, ready(800, 0, 0))
 		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
-		if !strings.Contains(cand.Basis, "submitted:"+fmt.Sprint(second)) || strings.Contains(cand.Basis, "submitted:"+fmt.Sprint(first)) {
-			t.Errorf("Basis = %q, want latest submission %d", cand.Basis, second)
+		if !strings.Contains(cand.Text, "submitted event "+fmt.Sprint(second)+")") || strings.Contains(cand.Text, "submitted event "+fmt.Sprint(first)+")") {
+			t.Errorf("Text = %q, want latest submission %d", cand.Text, second)
 		}
 	})
 
@@ -478,8 +478,8 @@ func TestJudgeSizeDriftPlanAnchor(t *testing.T) {
 		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		sdSetSize(f, submitted, ready(900, 0, 0))
 		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
-		if !strings.Contains(cand.Basis, "submitted:"+fmt.Sprint(submitted)) || strings.Contains(cand.Basis, "submitted:"+fmt.Sprint(landed)) {
-			t.Errorf("Basis = %q, want submitted event %d, not landed event %d", cand.Basis, submitted, landed)
+		if !strings.Contains(cand.Text, "submitted event "+fmt.Sprint(submitted)+")") || strings.Contains(cand.Text, "submitted event "+fmt.Sprint(landed)+")") {
+			t.Errorf("Text = %q, want submitted event %d, not landed event %d", cand.Text, submitted, landed)
 		}
 
 		ended := f.item(ledger.KindUnit, 0, 0, "Ended unit")
@@ -515,14 +515,14 @@ func TestJudgeSizeDriftPlanAnchor(t *testing.T) {
 		f := newJudgeFixture(judgeSharedNow())
 		f.in.Rules = advisoryRules(advSizeDriftDefault)
 		unit := f.item(ledger.KindUnit, 0, 0, "Old plan")
-		dispatch := f.record(unit, ledger.EventRecord{
+		f.record(unit, ledger.EventRecord{
 			Event:   ledger.EventDispatched,
 			Metrics: map[string]float64{"plan-code-lines": 200, "plan-files": 12},
 		})
 		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		sdSetSize(f, submitted, ready(727, 5000, 34))
 		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
-		wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + ";code:200:727;files:12:34"
+		wantBasis := "life:0;code:200;files:12"
 		if cand.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", cand.Basis, wantBasis)
 		}
@@ -533,14 +533,14 @@ func TestJudgeSizeDriftPlanAnchor(t *testing.T) {
 		reviewOnly := newJudgeFixture(judgeSharedNow())
 		reviewOnly.in.Rules = advisoryRules(advSizeDriftDefault)
 		reviewUnit := reviewOnly.item(ledger.KindUnit, 0, 0, "Review plan")
-		reviewDispatch := reviewOnly.record(reviewUnit, ledger.EventRecord{
+		reviewOnly.record(reviewUnit, ledger.EventRecord{
 			Event:   ledger.EventDispatched,
 			Metrics: map[string]float64{"plan-review-lines": 200},
 		})
 		reviewSubmit := reviewOnly.record(reviewUnit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		sdSetSize(reviewOnly, reviewSubmit, ready(5000, 1500, 100))
 		reviewCand := advCandidateByKey(t, advJudge(reviewOnly), KindSizeDrift, "item/"+fmt.Sprint(reviewUnit)+"/size-drift")
-		wantReviewBasis := "plan:" + fmt.Sprint(reviewDispatch) + ";submitted:" + fmt.Sprint(reviewSubmit) + ";review:200:1500"
+		wantReviewBasis := "life:0;review:200"
 		if reviewCand.Basis != wantReviewBasis {
 			t.Errorf("Basis = %q, want %q", reviewCand.Basis, wantReviewBasis)
 		}
@@ -617,38 +617,178 @@ func TestJudgeSizeDriftLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("new submission changes basis and re-raises", func(t *testing.T) {
-		t.Parallel()
-		f, unit, cand := newCandidate(t)
-		row := advDismissedRow(t, KindSizeDrift, cand.Key, cand.Basis, now)
-		submit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
-		sdSetSize(f, submit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 700}})
-		changed := advCandidateByKey(t, advJudge(f), KindSizeDrift, cand.Key)
-		if changed.Basis == cand.Basis {
-			t.Fatalf("Basis did not change for new submission: %q", changed.Basis)
-		}
+	// compareDismissed compares a dismissed row holding basis with the found candidates.
+	compareDismissed := func(t *testing.T, cand candidate, basis string, found ...candidate) []listAction {
+		t.Helper()
 		actions, err := compareList(listInput{
-			Now: now, Project: 1, Rows: []anomalyRow{row},
-			Result: judgement{Found: []candidate{changed}},
+			Now: now, Project: 1, Rows: []anomalyRow{advDismissedRow(t, KindSizeDrift, cand.Key, basis, now)},
+			Result: judgement{Found: found},
 		})
 		if err != nil {
 			t.Fatalf("compareList: %v", err)
 		}
-		if len(actions) != 2 || actions[0].Action != listClear || actions[1].Action != listCreateRaise ||
-			actions[1].Candidate.Basis != changed.Basis {
-			t.Fatalf("actions = %+v, want clear then create raise", actions)
+		return actions
+	}
+	wantKeep := func(t *testing.T, actions []listAction) {
+		t.Helper()
+		if len(actions) != 1 || actions[0].Action != listKeep {
+			t.Fatalf("actions = %+v, want keep", actions)
 		}
+	}
+	wantRaiseAnew := func(t *testing.T, actions []listAction, cand candidate) {
+		t.Helper()
+		if len(actions) != 2 || actions[0].Action != listClear || actions[1].Action != listCreateRaise ||
+			actions[1].Candidate.Basis != cand.Basis {
+			t.Fatalf("actions = %+v, want clear then create raise with basis %q", actions, cand.Basis)
+		}
+	}
+	// resubmit records a submission of the given size and returns the candidate it yields.
+	resubmit := func(t *testing.T, f *judgeFixture, unit ledger.ItemID, size ledger.Size) (candidate, ledger.EventID) {
+		t.Helper()
+		submit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
+		sdSetSize(f, submit, size)
+		return advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift"), submit
+	}
+
+	t.Run("new submission with same exceeded dimensions keeps dismissal", func(t *testing.T) {
+		t.Parallel()
+		f, unit, cand := newCandidate(t)
+		changed, _ := resubmit(t, f, unit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 700}})
+		if changed.Basis != cand.Basis {
+			t.Fatalf("Basis = %q, want unchanged %q", changed.Basis, cand.Basis)
+		}
+		wantKeep(t, compareDismissed(t, cand, cand.Basis, changed))
+	})
+
+	t.Run("fewer exceeded dimensions keeps dismissal", func(t *testing.T) {
+		t.Parallel()
+		f, unit, _, _ := sdThresholdFixture(t, advSizeDriftDefault,
+			map[string]float64{"plan-code-lines": 100, "plan-files": 2},
+			ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 12}})
+		both := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
+		fewer, _ := resubmit(t, f, unit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 5}})
+		if !strings.HasSuffix(both.Basis, ";code:100;files:2") || !strings.HasSuffix(fewer.Basis, ";code:100") {
+			t.Fatalf("bases = %q and %q, want code and files, then code only", both.Basis, fewer.Basis)
+		}
+		wantKeep(t, compareDismissed(t, both, both.Basis, fewer))
+	})
+
+	t.Run("new exceeded dimension raises anew", func(t *testing.T) {
+		t.Parallel()
+		f, unit, _, _ := sdThresholdFixture(t, advSizeDriftDefault,
+			map[string]float64{"plan-code-lines": 100, "plan-files": 2},
+			ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 5}})
+		codeOnly := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
+		both, _ := resubmit(t, f, unit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 12}})
+		wantRaiseAnew(t, compareDismissed(t, codeOnly, codeOnly.Basis, both), both)
+	})
+
+	t.Run("threshold change that exceeds a new dimension raises anew", func(t *testing.T) {
+		t.Parallel()
+		f, unit, _, _ := sdThresholdFixture(t, advSizeDriftDefault,
+			map[string]float64{"plan-code-lines": 100, "plan-files": 4},
+			ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 9}})
+		codeOnly := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
+		f.in.Rules.Advisories[0].MinFiles = 9
+		both := advCandidateByKey(t, advJudge(f), KindSizeDrift, codeOnly.Key)
+		wantRaiseAnew(t, compareDismissed(t, codeOnly, codeOnly.Basis, both), both)
+	})
+
+	t.Run("reopened unit raises anew", func(t *testing.T) {
+		t.Parallel()
+		f, unit, cand := newCandidate(t)
+		reopened := f.record(unit, ledger.EventRecord{Event: ledger.EventReopened})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-code-lines": 100}})
+		again, _ := resubmit(t, f, unit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600}})
+		if want := "life:" + fmt.Sprint(reopened) + ";code:100"; again.Basis != want {
+			t.Fatalf("Basis = %q, want %q", again.Basis, want)
+		}
+		wantRaiseAnew(t, compareDismissed(t, cand, cand.Basis, again), again)
+	})
+
+	t.Run("legacy basis from before the format change", func(t *testing.T) {
+		t.Parallel()
+		legacyPlan := func(t *testing.T, plan map[string]float64) (*judgeFixture, ledger.ItemID, ledger.EventID, ledger.EventID) {
+			t.Helper()
+			return sdThresholdFixture(t, advSizeDriftDefault, plan,
+				ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 12}})
+		}
+		legacy := func(dispatch, submit ledger.EventID, dimensions string) string {
+			return fmt.Sprintf("plan:%d;submitted:%d;%s", dispatch, submit, dimensions)
+		}
+		again := ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 700, Files: 12}}
+
+		t.Run("same exceeded dimensions and plan values keep dismissal", func(t *testing.T) {
+			t.Parallel()
+			f, unit, dispatch, submit := legacyPlan(t, map[string]float64{"plan-code-lines": 100})
+			basis := legacy(dispatch, submit, "code:100:600")
+			cand, _ := resubmit(t, f, unit, again)
+			wantKeep(t, compareDismissed(t, cand, basis, cand))
+		})
+
+		t.Run("legacy basis listing more dimensions than exceeded keeps dismissal", func(t *testing.T) {
+			t.Parallel()
+			f, unit, dispatch, submit := legacyPlan(t, map[string]float64{"plan-code-lines": 100, "plan-files": 12})
+			basis := legacy(dispatch, submit, "code:100:600;files:12:12")
+			cand, _ := resubmit(t, f, unit, again)
+			wantKeep(t, compareDismissed(t, cand, basis, cand))
+		})
+
+		t.Run("exceeded dimension missing from legacy basis raises anew", func(t *testing.T) {
+			t.Parallel()
+			f, unit, dispatch, submit := legacyPlan(t, map[string]float64{"plan-code-lines": 100, "plan-files": 2})
+			basis := legacy(dispatch, submit, "code:100:600")
+			cand, _ := resubmit(t, f, unit, again)
+			wantRaiseAnew(t, compareDismissed(t, cand, basis, cand), cand)
+		})
+
+		t.Run("different plan value raises anew", func(t *testing.T) {
+			t.Parallel()
+			f, unit, dispatch, submit := legacyPlan(t, map[string]float64{"plan-code-lines": 100})
+			basis := legacy(dispatch, submit, "code:150:600")
+			cand, _ := resubmit(t, f, unit, again)
+			wantRaiseAnew(t, compareDismissed(t, cand, basis, cand), cand)
+		})
+
+		t.Run("unit reopened after the dismissal raises anew", func(t *testing.T) {
+			t.Parallel()
+			f, unit, dispatch, submit := legacyPlan(t, map[string]float64{"plan-code-lines": 100})
+			basis := legacy(dispatch, submit, "code:100:600")
+			f.record(unit, ledger.EventRecord{Event: ledger.EventReopened})
+			f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-code-lines": 100}})
+			cand, _ := resubmit(t, f, unit, again)
+			wantRaiseAnew(t, compareDismissed(t, cand, basis, cand), cand)
+		})
+
+		t.Run("dismissal in the same life after a reopening keeps dismissal", func(t *testing.T) {
+			t.Parallel()
+			f, unit, _, _ := legacyPlan(t, map[string]float64{"plan-code-lines": 100})
+			f.record(unit, ledger.EventRecord{Event: ledger.EventReopened})
+			dispatch := f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-code-lines": 100}})
+			_, submit := resubmit(t, f, unit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 600, Files: 12}})
+			basis := legacy(dispatch, submit, "code:100:600")
+			cand, _ := resubmit(t, f, unit, again)
+			wantKeep(t, compareDismissed(t, cand, basis, cand))
+		})
+
+		t.Run("unrecognised basis raises anew", func(t *testing.T) {
+			t.Parallel()
+			f, unit, _, _ := legacyPlan(t, map[string]float64{"plan-code-lines": 100})
+			cand, _ := resubmit(t, f, unit, again)
+			wantRaiseAnew(t, compareDismissed(t, cand, "plan:x;submitted:y;code:100:600", cand), cand)
+			wantRaiseAnew(t, compareDismissed(t, cand, "", cand), cand)
+		})
 	})
 
 	t.Run("new plan and new submission change basis", func(t *testing.T) {
 		t.Parallel()
 		f, unit, cand := newCandidate(t)
 		row := advDismissedRow(t, KindSizeDrift, cand.Key, cand.Basis, now)
-		replan := f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Metrics: map[string]float64{"plan-code-lines": 150}})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Metrics: map[string]float64{"plan-code-lines": 150}})
 		submit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		sdSetSize(f, submit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 800}})
 		changed := advCandidateByKey(t, advJudge(f), KindSizeDrift, cand.Key)
-		wantBasis := "plan:" + fmt.Sprint(replan) + ";submitted:" + fmt.Sprint(submit) + ";code:150:800"
+		wantBasis := "life:0;code:150"
 		if changed.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", changed.Basis, wantBasis)
 		}
@@ -716,7 +856,7 @@ func TestJudgeSizeDriftLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("unavailable no-commits and missing sizes clear", func(t *testing.T) {
+	t.Run("unavailable no-commits and missing sizes clear undismissed and keep dismissed", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name string
@@ -762,19 +902,19 @@ func TestJudgeSizeDriftLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatalf("compareList dismissed: %v", err)
 				}
-				if len(actions) != 1 || actions[0].Action != listClear {
-					t.Fatalf("dismissed actions = %+v, want clear", actions)
+				if len(actions) != 1 || actions[0].Action != listKeep {
+					t.Fatalf("dismissed actions = %+v, want keep", actions)
 				}
 			})
 		}
 	})
 
-	t.Run("condition gone clears and reappearance raises anew", func(t *testing.T) {
+	t.Run("replan with same plan value clears undismissed and keeps dismissed", func(t *testing.T) {
 		t.Parallel()
 		f, unit, cand := newCandidate(t)
 		active := raisedRow(t, unit, cand, now.Add(-time.Hour))
 		dismissed := advDismissedRow(t, KindSizeDrift, cand.Key, cand.Basis, now)
-		replan := f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Metrics: map[string]float64{"plan-code-lines": 100}})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Metrics: map[string]float64{"plan-code-lines": 100}})
 		j := advJudge(f)
 		if len(j.Found) != 0 || len(j.Frozen) != 0 {
 			t.Fatalf("judgement after replan = %+v, want none", j)
@@ -785,18 +925,15 @@ func TestJudgeSizeDriftLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("compareList gone: %v", err)
 		}
-		for _, action := range actions {
-			if action.Action != listClear {
-				t.Fatalf("actions = %+v, want clear", actions)
-			}
+		if len(actions) != 2 || actions[0].Action != listClear || actions[0].Row.DismissedAt != nil ||
+			actions[1].Action != listKeep || actions[1].Row.DismissedAt == nil {
+			t.Fatalf("actions = %+v, want clear for the undismissed row and keep for the dismissed row", actions)
 		}
-		submit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
-		sdSetSize(f, submit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 700}})
-		reappeared := advCandidateByKey(t, advJudge(f), KindSizeDrift, cand.Key)
-		wantBasis := "plan:" + fmt.Sprint(replan) + ";submitted:" + fmt.Sprint(submit) + ";code:100:700"
-		if reappeared.Basis != wantBasis {
-			t.Errorf("Basis = %q, want %q", reappeared.Basis, wantBasis)
+		reappeared, _ := resubmit(t, f, unit, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 700}})
+		if want := "life:0;code:100"; reappeared.Basis != want {
+			t.Errorf("Basis = %q, want %q", reappeared.Basis, want)
 		}
+		wantKeep(t, compareDismissed(t, cand, cand.Basis, reappeared))
 		actions, err = compareList(listInput{
 			Now: now, Project: 1, Result: judgement{Found: []candidate{reappeared}},
 		})
@@ -808,7 +945,27 @@ func TestJudgeSizeDriftLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid rules freeze kind and valid rules without size-drift clear", func(t *testing.T) {
+	t.Run("ended unit clears undismissed and keeps dismissed", func(t *testing.T) {
+		t.Parallel()
+		f, unit, cand := newCandidate(t)
+		f.record(unit, ledger.EventRecord{Event: ledger.EventLanded})
+		j := advJudge(f)
+		if len(j.Found) != 0 || len(j.Frozen) != 0 {
+			t.Fatalf("judgement for ended unit = %+v, want none", j)
+		}
+		actions, err := compareList(listInput{
+			Now: now, Project: 1, Result: j,
+			Rows: []anomalyRow{raisedRow(t, unit, cand, now.Add(-time.Hour)), advDismissedRow(t, KindSizeDrift, cand.Key, cand.Basis, now)},
+		})
+		if err != nil {
+			t.Fatalf("compareList: %v", err)
+		}
+		if len(actions) != 2 || actions[0].Action != listClear || actions[1].Action != listKeep {
+			t.Fatalf("actions = %+v, want clear then keep", actions)
+		}
+	})
+
+	t.Run("invalid rules freeze kind and valid rules without size-drift clear undismissed only", func(t *testing.T) {
 		t.Parallel()
 		f, unit, cand := newCandidate(t)
 		active := raisedRow(t, unit, cand, now.Add(-time.Hour))
@@ -851,6 +1008,7 @@ func TestJudgeSizeDriftLifecycle(t *testing.T) {
 		if len(actions) != 1 || actions[0].Action != listClear {
 			t.Fatalf("without rule actions = %+v, want clear", actions)
 		}
+		wantKeep(t, compareDismissed(t, cand, cand.Basis))
 	})
 }
 
@@ -1054,13 +1212,13 @@ func TestJudgeSizeDriftReadOnly(t *testing.T) {
 	clearEvents := slices.Clone(f.led.events[10])
 	clearEvents = append(clearEvents, ledger.EventRecord{
 		ID: 13, Item: 10, Event: ledger.EventReplanned, At: now.Add(3 * time.Minute),
-		Metrics: sdPlanMetrics(200, 500, 12),
+		Metrics: sdPlanMetrics(250, 500, 12),
 	})
 	f.led.putEvents(10, clearEvents...)
-	check(now.Add(3*time.Minute), "cleared")
+	check(now.Add(3*time.Minute), "replanned")
 	rows = loadCheckAnomalies(t, f.db)
-	if len(rows) != 1 || rows[0].ID != first.ID || rows[0].ClearedAt == nil {
-		t.Fatalf("rows after replan = %+v, want dismissed row cleared", rows)
+	if len(rows) != 1 || rows[0].ID != first.ID || rows[0].ClearedAt != nil || rows[0].DismissedAt == nil {
+		t.Fatalf("rows after replan = %+v, want dismissed row kept", rows)
 	}
 	if anomalies, currentErr := f.svc.Current(f.db, []external.ProjectID{1}, nil); currentErr != nil {
 		t.Fatalf("Current: %v", currentErr)

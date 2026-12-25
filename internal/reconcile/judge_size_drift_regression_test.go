@@ -109,7 +109,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				issue:  737,
 				plan:   sdPlanMetrics(200, 200, 20),
 				size:   sdSize737(),
-				suffix: ";code:200:727;review:200:30500;files:20:4",
+				suffix: ";code:200;review:200",
 				want: []string{
 					"Unit 1 (example/app#737 Export to CSV)",
 					"plan estimated 200 code lines, submitted changed 727",
@@ -123,7 +123,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				issue:  754,
 				plan:   sdPlanMetrics(1670, 1000, 12),
 				size:   sdSize754(),
-				suffix: ";code:1670:7359;review:1000:1000;files:12:34",
+				suffix: ";code:1670;files:12",
 				want: []string{
 					"Unit 1 (example/app#754 Now view)",
 					"plan estimated 1670 code lines, submitted changed 7359",
@@ -137,7 +137,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				issue:  755,
 				plan:   sdPlanMetrics(900, 1000, 20),
 				size:   sdSize755(),
-				suffix: ";code:900:2636;review:1000:1000;files:20:20",
+				suffix: ";code:900",
 				want: []string{
 					"Unit 1 (example/app#755 Work view)",
 					"plan estimated 900 code lines, submitted changed 2636",
@@ -150,7 +150,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				f, unit, dispatch, submitted := sdRegressionFixture(t, tc.title, tc.issue, tc.plan, tc.size)
-				wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + tc.suffix
+				wantBasis := "life:0" + tc.suffix
 				sdRequireCandidate(t, f, unit, wantBasis, tc.want, tc.notFacts, dispatch, submitted)
 			})
 		}
@@ -170,7 +170,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				name:     "code only",
 				plan:     sdPlanMetrics(200, 1000, 50),
 				size:     sdCategorySize(727, 1000, 0, 0, 1, 5, 7, 7),
-				suffix:   ";code:200:727;review:1000:1000;files:50:20",
+				suffix:   ";code:200",
 				want:     "plan estimated 200 code lines, submitted changed 727",
 				notFacts: []string{"review lines, submitted changed", "files, submitted changed"},
 			},
@@ -178,7 +178,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				name:     "review only",
 				plan:     sdPlanMetrics(1000, 200, 50),
 				size:     sdCategorySize(727, 10000, 10000, 10500, 1, 1, 1, 1),
-				suffix:   ";code:1000:727;review:200:30500;files:50:4",
+				suffix:   ";review:200",
 				want:     "plan estimated 200 review lines, submitted changed 30500",
 				notFacts: []string{"code lines, submitted changed", "files, submitted changed"},
 			},
@@ -186,7 +186,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				name:     "files only",
 				plan:     sdPlanMetrics(3000, 2000, 12),
 				size:     sdCategorySize(2636, 500, 500, 0, 1, 12, 10, 11),
-				suffix:   ";code:3000:2636;review:2000:1000;files:12:34",
+				suffix:   ";files:12",
 				want:     "plan estimated 12 files, submitted changed 34",
 				notFacts: []string{"code lines, submitted changed", "review lines, submitted changed"},
 			},
@@ -196,7 +196,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				f, unit, dispatch, submitted := sdRegressionFixture(t, "Dimension unit", 44, tc.plan, tc.size)
-				wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + tc.suffix
+				wantBasis := "life:0" + tc.suffix
 				sdRequireCandidate(t, f, unit, wantBasis, []string{tc.want}, tc.notFacts, dispatch, submitted)
 			})
 		}
@@ -231,14 +231,14 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				plan:       map[string]float64{"plan-code-lines": 250},
 				size:       sdCategorySize(501, 0, 0, 0, 1, 0, 0, 0),
 				want:       true,
-				wantSuffix: ";code:250:501",
+				wantSuffix: ";code:250",
 			},
 			{
 				name:       "zero plan at floor triggers",
 				plan:       map[string]float64{"plan-code-lines": 0},
 				size:       sdCategorySize(500, 0, 0, 0, 1, 0, 0, 0),
 				want:       true,
-				wantSuffix: ";code:0:500",
+				wantSuffix: ";code:0",
 			},
 			{
 				name: "zero plan below floor does not trigger",
@@ -260,7 +260,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				plan:       map[string]float64{"plan-files": 4},
 				size:       sdCategorySize(0, 0, 0, 0, 2, 2, 3, 3),
 				want:       true,
-				wantSuffix: ";files:4:10",
+				wantSuffix: ";files:4",
 			},
 			{
 				name: "missing all plan dimensions does not trigger",
@@ -280,7 +280,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 					}
 					return
 				}
-				wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + tc.wantSuffix
+				wantBasis := "life:0" + tc.wantSuffix
 				sdRequireCandidate(t, f, unit, wantBasis, nil, nil, dispatch, submitted)
 			})
 		}
@@ -290,7 +290,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 		t.Parallel()
 		f, unit, dispatch, submitted := sdRegressionFixture(t, "Old plan", 44,
 			map[string]float64{"plan-code-lines": 200}, sdSize737())
-		wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + ";code:200:727"
+		wantBasis := "life:0;code:200"
 		sdRequireCandidate(t, f, unit, wantBasis,
 			[]string{"plan estimated 200 code lines, submitted changed 727"},
 			[]string{"review lines, submitted changed", "files, submitted changed"},
@@ -301,7 +301,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 		t.Parallel()
 		f, unit, dispatch, submitted := sdRegressionFixture(t, "All dimensions", 44,
 			sdPlanMetrics(200, 200, 12), sdCategorySize(727, 10000, 10000, 10500, 1, 12, 10, 11))
-		wantBasis := "plan:" + fmt.Sprint(dispatch) + ";submitted:" + fmt.Sprint(submitted) + ";code:200:727;review:200:30500;files:12:34"
+		wantBasis := "life:0;code:200;review:200;files:12"
 		sdRequireCandidate(t, f, unit, wantBasis,
 			[]string{
 				"plan estimated 200 code lines, submitted changed 727",

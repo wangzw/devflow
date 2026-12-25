@@ -335,13 +335,14 @@ func TestChangeSizeCategories(t *testing.T) {
 	}
 	feature := repo.Worktree(clone, "feature/size")
 	c1 := repo.Commit(feature, map[string]string{
-		"modify.go":       "1\n2b\n3\n4\n",
-		"src/app.go":      "package app\n\nfunc Run() {}\n",
-		"src/app_test.go": "package app\n\nfunc TestRun() {}\n",
-		"docs/guide.md":   "# Guide\n",
-		"empty.txt":       "",
-		"temp.txt":        "temporary\n",
-		"revert.go":       "changed\n",
+		"modify.go":           "1\n2b\n3\n4\n",
+		"src/app.go":          "package app\n\nfunc Run() {}\n",
+		"src/app_test.go":     "package app\n\nfunc TestRun() {}\n",
+		"tools/check-test.sh": "#!/bin/sh\nexit 0\n",
+		"docs/guide.md":       "# Guide\n",
+		"empty.txt":           "",
+		"temp.txt":            "temporary\n",
+		"revert.go":           "changed\n",
 	})
 	if _, err := repo.Git(feature, "rm", "-q", "--", "delete.txt", "temp.txt"); err != nil {
 		t.Fatalf("stage deletions: %v", err)
@@ -356,9 +357,9 @@ func TestChangeSizeCategories(t *testing.T) {
 		Base:    base,
 		Commits: []string{c2, c1},
 		Code:    Lines{Files: 4, Added: 5, Deleted: 2},
-		Test:    Lines{Files: 1, Added: 3},
+		Test:    Lines{Files: 2, Added: 5},
 		Docs:    Lines{Files: 1, Added: 1},
-		Rules:   1,
+		Rules:   2,
 	}
 	got, err := f.M.ChangeSize(ctx, project.ID, c2, base)
 	if err != nil {
@@ -382,7 +383,7 @@ func TestChangeSizeCategories(t *testing.T) {
 	changeSizeRequireSize(t, got, Size{
 		Base:    c2,
 		Commits: []string{c3},
-		Rules:   1,
+		Rules:   2,
 	})
 	c4 := repo.Commit(feature, map[string]string{"rev1.go": "1\n"})
 	repo.Commit(feature, map[string]string{"rev2.go": "2\n"})
@@ -460,7 +461,7 @@ func TestChangeSizeCategories(t *testing.T) {
 				Code:    Lines{Files: 2, Added: 2, Deleted: 3},
 				Docs:    Lines{Files: 1, Added: 2, Deleted: 1},
 				Test:    Lines{Files: 1, Added: 1},
-				Rules:   1,
+				Rules:   2,
 			}
 		}
 		sha1Want := wantLines(sha1Base, sha1Tip)
@@ -563,7 +564,7 @@ func TestChangeSizeDeletedCategories(t *testing.T) {
 		Test:      Lines{Files: 1, Deleted: 3},
 		Docs:      Lines{Files: 1, Deleted: 2},
 		Generated: Lines{Files: 1, Deleted: 2},
-		Rules:     1,
+		Rules:     2,
 	})
 }
 
@@ -596,7 +597,7 @@ func TestChangeSizeBaseDerivationAndErrors(t *testing.T) {
 		Base:    c1,
 		Commits: []string{f2, f1},
 		Code:    Lines{Files: 2, Added: 2},
-		Rules:   1,
+		Rules:   2,
 	}
 
 	t.Run("derived base", func(t *testing.T) {
@@ -760,7 +761,7 @@ func TestChangeSizeAttributes(t *testing.T) {
 		Docs:      Lines{Files: 5, Added: 5},
 		Test:      Lines{Files: 4, Added: 5},
 		Code:      Lines{Files: 7, Added: 22},
-		Rules:     1,
+		Rules:     2,
 	})
 
 	t.Run("tip attributes beat old and worktree", func(t *testing.T) {
@@ -782,7 +783,7 @@ func TestChangeSizeAttributes(t *testing.T) {
 			Base:    base2,
 			Commits: []string{tip2},
 			Code:    Lines{Files: 2, Added: 2, Deleted: 1},
-			Rules:   1,
+			Rules:   2,
 		}
 		got, err := f.M.ChangeSize(ctx, project2.ID, tip2, base2)
 		if err != nil {
@@ -860,7 +861,7 @@ func TestChangeSizeDiffFeatures(t *testing.T) {
 			Commits: []string{tip},
 			Docs:    Lines{Files: 2},
 			Code:    Lines{Files: 5, Added: 1, Deleted: 2},
-			Rules:   1,
+			Rules:   2,
 		})
 	})
 
@@ -907,7 +908,7 @@ func TestChangeSizeDiffFeatures(t *testing.T) {
 			Test:      Lines{Files: 12, Added: 12},
 			Docs:      Lines{Files: 7, Added: 7},
 			Code:      Lines{Files: 6, Added: 6},
-			Rules:     1,
+			Rules:     2,
 		})
 	})
 }
@@ -940,7 +941,7 @@ func TestChangeSizeClonesAndAlternates(t *testing.T) {
 			Base:    base,
 			Commits: []string{otherTip},
 			Code:    Lines{Files: 1, Added: 1},
-			Rules:   1,
+			Rules:   2,
 		})
 		args, alt := changeSizeDiffCall(t, changeSizeReadLog(t, logPath))
 		if !strings.Contains(args, "-C "+other) {
@@ -973,7 +974,7 @@ func TestChangeSizeClonesAndAlternates(t *testing.T) {
 			Base:    base,
 			Commits: []string{tip},
 			Code:    Lines{Files: 1, Added: 1},
-			Rules:   1,
+			Rules:   2,
 		})
 		args, alt := changeSizeDiffCall(t, changeSizeReadLog(t, logPath))
 		if !strings.Contains(args, "-C "+clone) {
@@ -1007,7 +1008,7 @@ func TestChangeSizeClonesAndAlternates(t *testing.T) {
 			Base:    base,
 			Commits: []string{tip},
 			Code:    Lines{Files: 1, Deleted: 1},
-			Rules:   1,
+			Rules:   2,
 		})
 	})
 
@@ -1112,7 +1113,7 @@ func TestChangeSizeClonesAndAlternates(t *testing.T) {
 			Base:    base,
 			Commits: []string{tip},
 			Code:    Lines{Files: 1, Deleted: 1},
-			Rules:   1,
+			Rules:   2,
 		}
 		got, err := f.M.ChangeSize(ctx, project.ID, tip, base)
 		if err != nil {
@@ -1364,7 +1365,7 @@ func TestChangeSizeGitVersionAndFailures(t *testing.T) {
 			Base:    base,
 			Commits: []string{tip},
 			Code:    Lines{Files: 1, Added: 1},
-			Rules:   1,
+			Rules:   2,
 		})
 		diffCalls, attrCalls := 0, 0
 		for _, line := range changeSizeReadLog(t, logPath) {
@@ -1602,7 +1603,7 @@ exec %s "$@"
 			Base:    otherBase,
 			Commits: []string{otherTip},
 			Code:    Lines{Files: 1, Added: 1},
-			Rules:   1,
+			Rules:   2,
 		})
 
 		f.Clock.Advance(29 * time.Second)
@@ -1701,7 +1702,7 @@ func TestChangeSizeFixedConfigReadOnly(t *testing.T) {
 		Base:    base,
 		Commits: []string{tip},
 		Code:    Lines{Files: 5, Added: 3, Deleted: 2},
-		Rules:   1,
+		Rules:   2,
 	}
 	clean, cleanErr := f.M.ChangeSize(ctx, project.ID, tip, base)
 	if cleanErr != nil {
@@ -1735,7 +1736,7 @@ func TestChangeSizeFixedConfigReadOnly(t *testing.T) {
 			Base:    oldOrigin,
 			Commits: []string{successTip},
 			Code:    Lines{Files: 1, Added: 1},
-			Rules:   1,
+			Rules:   2,
 		}
 		got, err := f.M.ChangeSize(ctx, successProjectInfo.ID, successTip, oldOrigin)
 		if err != nil {

@@ -31,7 +31,7 @@
 - 按历史增量读取目标分支 CI 的每次结果，按结束的次序判断 CI 的开始、结束、失败和恢复（REQ-ledger-031、REQ-notice-010、REQ-notice-053）。
 - 按 `notify` 给出的处理位置上下界，统计一个 issue 上已经处理过的评论，供 `notify` 产生汇总通知；列出有升级之前评论的 issue，供 `notify` 在升级时为它们建评论位置。
 - 回答关于提交的问题：是否存在，是否在目标分支上，一个合并段含哪些提交（REQ-ledger-013、REQ-ledger-033、REQ-reconcile-015）。
-- 计算一段改动有多大，分代码、测试、文档和生成的文件（REQ-ledger-055、REQ-ledger-059）。
+- 计算一段改动有多大，分代码、测试、文档和生成的文件（REQ-ledger-055、REQ-ledger-059、REQ-ledger-100）。
 - 计算两个提交之间完整的严格树变化，得到与克隆无关的改动身份，供可选的 `same-change` 核对和审计（REQ-ledger-098）。
 - 找出一个提交改掉和删掉的行由哪些提交写入，供代码追溯使用（REQ-ledger-092）。
 - 记录每个来源读不到的时段和原因（REQ-operations-018、REQ-operations-020）。
@@ -723,11 +723,11 @@ git -C <clone> \
 | 2 | 标记了 `linguist-documentation` | 文档 |
 | 3 | 标记了 `devflow-test` | 测试 |
 | 4 | 文件名是 `go.sum`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`Cargo.lock`、`poetry.lock` 或 `uv.lock` | 生成的文件 |
-| 5 | 文件名符合 `*_test.*`、`test_*.py`、`*.test.*` 或 `*.spec.*`，或者在名为 `test`、`tests`、`testdata`、`e2e`、`fixtures`、`__tests__`、`__fixtures__` 或 `__mocks__` 的目录之下 | 测试 |
+| 5 | 文件名符合 `*_test.*`、`test_*.py`、`*.test.*` 或 `*.spec.*`，或者是 shell 的测试脚本 `*-test.sh`、`*-test.bash`、`test-*.sh`、`test_*.sh`、`test-*.bash`、`test_*.bash` 或 `*.bats`（REQ-ledger-100），或者在名为 `test`、`tests`、`testdata`、`e2e`、`fixtures`、`__tests__`、`__fixtures__` 或 `__mocks__` 的目录之下 | 测试 |
 | 6 | 文件名符合 `*.md`、`*.rst`、`*.adoc` 或 `LICENSE*`，或者在名为 `docs` 的目录之下 | 文档 |
 | 7 | 其余 | 代码 |
 
-仓库标记按 git 的布尔属性取值：真值为标记，假值或写成 `-属性` 为取消，未指定按未标记处理。标记写成取消的，例如 `-linguist-generated`，跳过内置规则里同一种分类。内置分类规则的版本初值为 1。第 4 行到第 6 行的内容改变时，`Rules` 加一，使用方由此知道两次结果按不同的规则得出。
+仓库标记按 git 的布尔属性取值：真值为标记，假值或写成 `-属性` 为取消，未指定按未标记处理。标记写成取消的，例如 `-linguist-generated`，跳过内置规则里同一种分类。内置分类规则的版本初值为 1，第 5 行加上 shell 测试脚本的命名之后为 2；已经记录的改动规模不重新计算，保留记录时的版本。第 4 行到第 6 行的内容改变时，`Rules` 加一，使用方由此知道两次结果按不同的规则得出。
 
 ### 代码追溯
 
