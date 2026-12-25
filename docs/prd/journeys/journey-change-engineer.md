@@ -24,10 +24,10 @@ architect [会话](../../glossary.md)，决定换人；两个 engineer 会话，
 
 ## 备选路径
 
-- engineer-1 没有回应：architect-a 不再等，直接派发给 engineer-2，它从本机留下的分支和 worktree 接着做。engineer-1 恢复之后发现 assignee 已经换了，只停下自己的实施。
+- engineer-1 没有回应：architect-a 重发一次消息之后不再催，不派发给 engineer-2，等服务把 engineer-1 标为离线并问用户。用户答复 engineer-1 不回来、交给 engineer-2，听到答复的会话记下原话并移交，engineer-2 从本机留下的分支和 worktree 接着做。engineer-1 恢复之后调用工具得到已被接替的错误，停下并告诉用户，不再改动合并段和工作分支。
 - 单元 12 已经上车：engineer-1 不下车，交出时把合并段的分支名告诉 architect-a，engineer-2 接手之后继续等合并段的结果；engineer-1 没有回应时，由 engineer-2 查看 devflow 合并列车上的实际情况。
 - 单元 12 已经上车，原来的 engineer-1 在合并段上留了机械修正：engineer-1 不下车，提交都放到工作分支上，但机械修正不放工作分支，留着最近一次上车的合并段分支，把分支名和各修正提交的标题告诉 architect-a；architect-a 派发时一并告诉 engineer-2。engineer-2 接手之后按“恢复之后的合并段”核对，继续等合并段结果，或者用同一批准重建时从那个分支取来仍需要的机械修正，旧分支等新合并段被接收之后再删。
-- 单元 12 已经落地而 engineer-1 没有清理，也没有回应：architect-a 派发给 engineer-2，由它查询已有的异常，清理并关闭 issue。
+- 单元 12 已经落地而 engineer-1 没有清理，也没有回应：architect-a 不派发给 engineer-2，等服务提问和用户答复。用户答复交给 engineer-2，移交之后由 engineer-2 查询已有的异常，清理并关闭 issue。
 
 ## 覆盖的需求
 

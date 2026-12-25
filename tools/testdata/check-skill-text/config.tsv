@@ -1,7 +1,10 @@
-# Headings and punctuation from the Chinese skill documents that check-skill-text.sh checks.
+# Headings and punctuation from the Chinese skill documents that check-skill-text.sh and its tests use.
 section_start	会话启动和恢复
 section_waits	等待记录
 section_notice	收到通知
 section_anomaly	收到异常
 colon	：
 section_locations	工作文件的位置
+section_exit	会话退出之后
+section_swap_architect	换 architect
+section_withdraw	撤回和重新开始

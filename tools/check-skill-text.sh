@@ -44,7 +44,7 @@ add_error() {
 # the config items reconcile.rules and peers.enabled come from the configuration
 # section of docs/design/modules/design-host.md.
 allowed_tools=(
-  session.register session.rename
+  session.register session.rename session.handover session.retire
   ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.correct ledger.raise ledger.resolve ledger.start_wait ledger.end_wait ledger.link_agent ledger.unlink_agent ledger.show
   notify.events
   reconcile.list reconcile.dismiss
@@ -557,6 +557,95 @@ for file in "${markdown_files[@]}"; do
   check_relative_links "$file"
 done
 
+# Section rule: take the section whose level-two heading is exactly heading, up to the
+# next level-two heading or the end of the file, and print every line as number, tab,
+# text. A missing heading exits 3.
+extract_section_lines() {
+  local file="$1" heading="$2"
+  awk -v heading="$heading" '
+    BEGIN { seen = 0; found = 0 }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (line ~ /^##([ \t]|$)/) {
+        if (seen) {
+          exit 0
+        }
+        h = line
+        sub(/^##/, "", h)
+        sub(/^[ \t]+/, "", h)
+        sub(/[ \t]+$/, "", h)
+        if (h == heading) {
+          seen = 1
+          found = 1
+        }
+        next
+      }
+      if (seen) {
+        print NR "\t" line
+      }
+    }
+    END {
+      if (!found) {
+        exit 3
+      }
+    }
+  ' "$file"
+}
+
+# The session-exit section of SKILL.md must name the tools that record and carry out the
+# user's answer.
+check_section_literals() {
+  local file="$1" heading="$2"
+  shift 2
+  local lines status literal
+  if [ ! -f "$file" ]; then
+    add_error "$file: file not found"
+    return 0
+  fi
+  if lines=$(extract_section_lines "$file" "$heading"); then
+    :
+  else
+    status=$?
+    case "$status" in
+      3) add_error "$file: heading not found: $heading" ;;
+      *) add_error "$file: failed to read section: $heading" ;;
+    esac
+    return 0
+  fi
+  for literal in "$@"; do
+    if ! grep -qF -- "\`$literal\`" <<<"$lines"; then
+      add_error "$file: section $heading is missing $literal"
+    fi
+  done
+}
+
+# The swap-architect section must hand the records over as a whole, so it must not edit
+# owners one by one with ledger.update.
+check_section_forbids() {
+  local file="$1" heading="$2" literal="$3"
+  local lines status line_no text
+  if [ ! -f "$file" ]; then
+    add_error "$file: file not found"
+    return 0
+  fi
+  if lines=$(extract_section_lines "$file" "$heading"); then
+    :
+  else
+    status=$?
+    case "$status" in
+      3) add_error "$file: heading not found: $heading" ;;
+      *) add_error "$file: failed to read section: $heading" ;;
+    esac
+    return 0
+  fi
+  while IFS=$'\t' read -r line_no text; do
+    if [ -n "$line_no" ] && [[ "$text" == *"$literal"* ]]; then
+      add_error "$file: line $line_no: $literal is not allowed in section $heading"
+    fi
+  done <<<"$lines"
+}
+
 skill_md="$root_real/SKILL.md"
 architect_md="$root_real/references/architect.md"
 engineer_md="$root_real/references/engineer.md"
@@ -608,6 +697,8 @@ check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table"
   approval-content-changed
 
 check_worktree_row_in_section "$skill_md" "${text_data[section_locations]}"
+check_section_literals "$skill_md" "${text_data[section_exit]}" ledger.resolve session.handover session.retire
+check_section_forbids "$architect_md" "${text_data[section_swap_architect]}" ledger.update
 
 if [ "${#errors[@]}" -gt 0 ]; then
   printf 'Skill text check found %d problem(s):\n' "${#errors[@]}" >&2

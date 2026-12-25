@@ -106,9 +106,9 @@ architect 派发单元之前，必须写好计划并登记其中的工作项。
 
 ### REQ-architect-012
 
-换 engineer 时，architect 必须先让原来的 engineer 停下并交出，得到答复之后再派发给新的；原来的没有回应时直接派发。
+换 engineer 时，architect 必须先让原来的 engineer 停下并交出，得到答复之后再派发给新的；原来的没有回应时，architect 不得直接再派发，必须等服务提问和用户答复。
 
-- **验收**：换一个已上车单元的 engineer，engineer-1 停下并答复之后再派发给 engineer-2，单元没有下车；engineer-1 没有回应时，不等答复就派发。
+- **验收**：换一个已上车单元的 engineer，engineer-1 停下并答复之后再派发给 engineer-2，单元没有下车；engineer-1 没有回应时，architect 没有再派发，等服务提问和用户答复。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -186,9 +186,9 @@ architect 评审时，必须只对送审的提交下结论，登记结论时写�
 
 ### REQ-architect-022
 
-只有原来的 engineer 没有回应、又没有别的 engineer 可换时，architect 才可以取消单元的合并段，并必须登记下车。
+只有用户答复原来的 engineer 不回来、又没有别的 engineer 可以接收时，architect 才可以取消单元的合并段，并必须登记下车。
 
-- **验收**：仅有的 engineer 已退出，architect 取消合并段、登记下车，再退回单元；有别的 engineer 时，由它操作。
+- **验收**：仅有的 engineer 已退出，用户答复它不回来，architect 取消合并段、登记下车，再退回单元；有别的 engineer 可以接收时，用户答复移交给它，由它操作。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -202,9 +202,9 @@ architect 评审时，必须只对送审的提交下结论，登记结论时写�
 
 ### REQ-architect-024
 
-单元停在 engineer 手上太久而联系它没有回应时，architect 必须换一个 engineer。
+单元停在 engineer 手上太久而联系它没有回应时，architect 必须等服务提问和用户答复，不得自己换 engineer；用户答复移交的，单元由移交转走。
 
-- **验收**：engineer-1 已退出，它的单元开工之后满两倍时限仍没有送审，architect-a 收到异常，联系不上 engineer-1，把单元改派给 engineer-2。
+- **验收**：engineer-1 已退出，它的单元开工之后满两倍时限仍没有送审，architect-a 收到异常，联系不上 engineer-1，没有改派；用户答复交给 engineer-2 之后，单元由移交转给 engineer-2。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -362,9 +362,9 @@ issue 的新评论要求改变工作内容时，architect 必须先与用户确�
 
 ### REQ-architect-044
 
-从另一个 architect 接手条目的会话，必须把这些条目的 owner 改为自己，并告诉各条目的 engineer。
+从另一个 architect 接手条目的会话，必须按用户的答复由移交整体接下这些条目，不得逐个改条目的 owner，并告诉各条目的 engineer。
 
-- **验收**：architect-b 接手之后，owner 是 architect-b，各 engineer 收到消息，之后的送审发给 architect-b。
+- **验收**：architect-b 接收移交之后，已结束和没有结束的条目的 owner 都是 architect-b，各 engineer 收到消息，之后的送审发给 architect-b。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -378,9 +378,9 @@ issue 的新评论要求改变工作内容时，architect 必须先与用户确�
 
 ### REQ-architect-046
 
-已结束的单元没有清理完，而 engineer 没有回应时，architect 必须把单元再派发给别的 engineer 清理，没有别的可换的提出待定事项。
+已结束的单元没有清理完，而 engineer 没有回应时，architect 必须等服务提问和用户答复；用户答复移交之后，由接收的 engineer 清理。
 
-- **验收**：单元落地之后 engineer-1 退出，收尾时 architect-a 联系不上它，再次派发给 engineer-2，单元仍是“Landed”，分支和 issue 由 engineer-2 处理，任务随后完成。
+- **验收**：单元落地之后 engineer-1 退出，收尾时 architect-a 联系不上它，没有自己再派发；用户答复交给 engineer-2 之后，单元仍是“Landed”，分支和 issue 由 engineer-2 处理，任务随后完成。
 - **状态**：已实现
 - **端到端测试**：未实现
 

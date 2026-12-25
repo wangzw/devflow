@@ -89,7 +89,8 @@ worktree 建在项目根目录的 `.workflow/worktrees/<名字>/`，名字以单
 | 统计信息的名字 | [ledger](design-ledger.md#ledgerrecord) | architect 派发时报计划的工作项数、预计的代码行数和文件数，退回时报问题数；engineer 再次送审时报处理数。token 不用会话报，由遥测按 agent 归属得出 |
 | 缘由、起因和发生时间的写法 | [ledger](design-ledger.md#ledgerrecord) | 正文规定哪些事要写，缘由写成没有参与的人看得懂的一句话，起因写已知的那件事的编号 |
 | 自报内容怎样核对和更正 | [reconcile](design-reconcile.md#自报内容)、[ledger](design-ledger.md#ledgercorrect) | 正文规定收到 `content-incorrect` 之后更正，不删除重新登记 |
-| 会话的身份、登记和改名 | [session](design-session.md) | 正文规定什么时候登记、什么时候改名、什么时候接替，登记时写明目录和项目，对不上时怎么办 |
+| 会话的身份、登记和改名 | [session](design-session.md) | 正文规定什么时候登记、什么时候改名、什么时候接替，登记时写明目录和项目，对不上时怎么办；`session.handover` 和 `session.retire` 只在用户答复之后调用，调用前确认原来的进程已经退出 |
+| 服务提出的关于会话的问题 | [ledger](design-ledger.md) 和 [notify](design-notify.md) 的设计 | 正文规定会话自己不判断别的会话回不回得来；听到用户答复的会话用 `ledger.resolve` 记下用户的原话再执行，章节“会话退出之后” |
 | 查询通知的参数和应答 | [notify](design-notify.md) 的 `notify.events` | 正文规定 `after` 只写最近一份查询应答的 `last`，拿不准就不带；因服务的唤醒消息来查询时照常带 `after`、另带 `woken`；因收到推送的事件来查询时照常带 `after`、另带 `pushed`，写事件的通知编号；按 `wake` 定空闲查询的周期，见到 `reset`、`delayed`、`closed_anomalies` 和 `report_peers_address` 时怎么办 |
 | 通知订阅 | [notify](design-notify.md) 的 `notify.event` 和守卫 `notify.state` | 正文规定客户端提供了订阅 MCP 事件的手段时打开订阅，要用户批准的只在用户能当场批准时打开，打开之后立即查询一次；收到推送的事件或截断标记时查询一次；订阅打开被拒或结束、原因是 `urn:devflow:taken-over` 时与得到 `taken-over` 一样停下 |
 | peers 地址和专用话题 | [session](design-session.md) 的 `session.register`、`session.rename`，[peers](design-peers.md) | 正文规定启动和恢复时在 `session.register` 里上报 `peers_address`，改名和重新上报时在 `session.rename` 里上报，应答带 `peers_topic` 的用 `join_topic` 加入；读不到地址或者加入失败的照常登记，之后每一轮空闲查询之前再试 |
@@ -335,7 +336,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 |---|---|---|
 | devflow 服务 | 登记、查询账和通知、核对 | 只通过工具使用，约定见[与服务的约定](#与服务的约定) |
 | Claude Code（[REF-claude-code-cli](../../references.md)） | 运行会话，有一方没有 peers 工具的会话之间发消息，派出实施和评审的 agent | 见[对 Claude Code 的要求](#对-claude-code-的要求) |
-| train 模块（[train](design-train.md)） | 取得基点，提交、重试和取消合并段，按编号查询合并段 | 随 devflow 服务提供，缺省装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 时不可用；通过 `mcp__devflow__train_*` MCP 工具与 HTTP `/api/v1/trains` 操作，合并段的结果和目标分支的变化由 [notify](design-notify.md) 作为通知发出，GitHub 访问走共享客户端。怎样构建和提交照 train 模块的接口，skill 不复述。合并段由 engineer 提交和处理。architect 只用它确认合并列车恢复接收（REQ-architect-035），以及在原来的 engineer 没有回应又没有人可换时取消合并段（REQ-architect-022）。目标分支自身的检查失败期间，它只接收紧急的合并段，修复目标分支的单元以这种方式提交 |
+| train 模块（[train](design-train.md)） | 取得基点，提交、重试和取消合并段，按编号查询合并段 | 随 devflow 服务提供，缺省装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 时不可用；通过 `mcp__devflow__train_*` MCP 工具与 HTTP `/api/v1/trains` 操作，合并段的结果和目标分支的变化由 [notify](design-notify.md) 作为通知发出，GitHub 访问走共享客户端。怎样构建和提交照 train 模块的接口，skill 不复述。合并段由 engineer 提交和处理。architect 只用它确认合并列车恢复接收（REQ-architect-035），以及在用户答复原来的 engineer 不回来、又没有别的 engineer 可以接收时取消合并段（REQ-architect-022）。目标分支自身的检查失败期间，它只接收紧急的合并段，修复目标分支的单元以这种方式提交 |
 | peers（[REF-peers](../../references.md)，服务一侧见 [peers](design-peers.md)） | 会话读到自己的[唯一地址](../../glossary.md)，加入服务的专用话题，接收服务的唤醒消息；两个会话都有 peers 工具时，它们之间经它互发消息 | 可选。会话没有 peers 工具时不上报地址，服务不经 peers 唤醒它；它没有[有效的订阅](../../glossary.md)时只靠轮询得知通知，与别的会话之间用 Claude Code 自带的会话消息 |
 | develop-convention skill | issue 和评论怎样写，issue 的类型、标签和关闭原因，工作分支的命名 | 落地只用合并列车，不使用代码托管平台自带的合并队列 |
 | GitHub CLI（[REF-github-cli](../../references.md)） | 会话开 issue、改标签、写评论、关闭和重开 issue | 除 train 启用时的检查请求、合并段分支和引用外，服务只读 GitHub；train 缺省启用，显式关闭时只读；issue、标签和评论仍由会话操作 |
@@ -531,14 +532,15 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 情况 | 由谁接着做 | 没有做时 |
 |---|---|---|
 | 登记了 `replanned` | engineer 安排 Workflow 或 subagent 按新计划修改，或确认不在合并列车上并答复 | 消息没有送到的，engineer 在送审和上车之前查看账时发现（REQ-engineer-012） |
-| 换了 engineer | 接手的 engineer 按账上的状态接着做 | 当前这一步重新计时 |
+| 负责的一方联系不上 | 另一方重发一次消息之后等服务提问；服务问用户，听到用户答复的会话记下原话并执行 | 满 30 分钟没有调用服务的，服务把它标为离线，问题显示在 Dashboard 的 Now 视图 Needs you 面板里 |
+| 换了 engineer，或者用户答复移交 | 接手的会话照接手的步骤核对前任留下的状态，再按账上的状态接着做 | 当前这一步重新计时 |
 | 提问没有答复 | 条目的 owner | 当前这一步超过时限之后，提问的一方重发（REQ-workflow-026） |
 | 待定事项没有结果 | 用户 | 显示在 Dashboard 的 Now 视图 Needs you 面板里，不计时 |
 | 依赖没有满足 | 被等的条目的负责一方 | 等得太久的异常，发给等待方的 owner 和 assignee |
 | 依赖永远不会满足 | 等待方的 owner | 下一次核对时提出的异常，不等宽限时间 |
 | 目标分支的 CI 失败 | 出问题的单元的 owner | 时限，本项目所有条目的 owner |
 
-负责的一方不在时，另一方先得知：architect 不在，engineer 重发消息之后提出待定事项（REQ-engineer-040）；engineer 不在，architect 换人（REQ-architect-024），单元已经落地而没有清理的也换人，由接手的清理（REQ-architect-046）。已经提出的异常不会重新通知接手的 engineer，由它自己查询（REQ-engineer-041）。两方都不在时，异常留在清单里，由用户在 Dashboard 的 Audit 视图 Agent anomalies 面板上看到。
+负责的一方联系不上时，另一方重发一次消息之后不再催，等服务把它标为离线并问用户（REQ-engineer-040、REQ-architect-024、REQ-architect-046、REQ-workflow-097）；用户答复之后，听到的会话记下原话并执行，答复移交的，由移交把条目整体转给接收的会话，接收的会话照接手的步骤核对前任留下的状态并清理（REQ-workflow-096、REQ-workflow-099）。已经提出的异常不会重新通知接手的 engineer，由它自己查询（REQ-engineer-041）。两方都不在时，异常留在清单里，由用户在 Dashboard 的 Audit 视图 Agent anomalies 面板上看到。
 
 ### 要求写在哪里
 
@@ -553,6 +555,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 启动、恢复和压缩上下文之后查询时带最近一份查询应答里处理完的最后一个编号，拿不准就不带（REQ-workflow-007） | “会话启动和恢复”“查询通知” | 漏掉的事由时限和异常发现 |
 | 有 peers 工具的会话启动、恢复和改名时上报唯一地址，应答给出专用话题的加入；读不到地址或者加入失败的照常登记，之后每一轮空闲查询之前再试一次（REQ-workflow-064、REQ-workflow-065） | “会话启动和恢复”“查询通知” | 服务不经 peers 唤醒这个会话；会话没有有效的订阅时，它的 `wake` 为 `false`，会话靠 2 分钟一次的轮询得知通知 |
 | 收到重新上报地址的消息，或者应答要求重新上报时，以现在的名字调用 `session.rename` 上报，应答带专用话题的再加入；得到 `taken-over` 的停下（REQ-workflow-068） | “会话启动和恢复”“查询通知” | 应答一直带 `report_peers_address: true`，`wake` 不因 peers 为 `true` |
+| 会话不自己判断别的会话回不回得来，联系不上的重发一次后等服务提问；用户的答复用原话记下并执行；移交或注销之前确认原来的进程已经退出；接收的会话核对并清理前任留下的状态，执行的会话删掉前任的状态文件（REQ-workflow-096、REQ-workflow-097、REQ-workflow-098、REQ-workflow-099） | “会话退出之后” | 看不出；原来的进程回来之后调用工具得到 `taken-over` |
 | 两个会话都有 peers 工具时经 peers 发消息，收件地址从来信的发送者或 `list_agents` 的结果原样完整复制；有一方没有的用 Claude Code 自带的会话消息（REQ-workflow-087） | “会话之间发消息” | 用了自带的会话消息、两边权限模式又不同的，消息被接收方扣下等批准，对方的条目超过时限；地址拼错或过期的，发送报找不到对方 |
 | 建立条目先开 issue，登记完成之前先关 issue、做完清理（REQ-workflow-012、REQ-workflow-013） | “动作的次序” | issue 没有登记的异常；任务完成时立即核对 |
 | 按对应表改单元和任务的 issue（REQ-workflow-015、REQ-workflow-016） | “事件与 issue 状态” | issue 状态对不上的异常 |
@@ -613,7 +616,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 派发和计划变更时报计划的工作项数、预计的行数和文件数（REQ-architect-047） | “计划和派发” | 漏写的异常；工作项数对不上的异常 |
 | 留存每一版计划（REQ-architect-049） | “计划和派发” | 看不出 |
 | 退回时报问题数（REQ-architect-048） | “评审” | 漏写的异常 |
-| 换 engineer 时先停下再派发，写明进度（REQ-architect-012、REQ-architect-013） | “计划和派发” | 原来的 engineer 恢复之后从账上看到已经换人 |
+| 换 engineer 时先停下再派发，写明进度；原来的没有回应时不自己再派发，等服务提问和用户答复（REQ-architect-012、REQ-architect-013） | “计划和派发” | 原来的 engineer 恢复之后从账上看到已经换人 |
 | 先改计划再答复；要用户决定的先停下（REQ-architect-014、REQ-architect-015） | “答复提问” | 看不出 |
 | 只对送审的提交下结论（REQ-architect-016、REQ-architect-019） | “评审”“收到异常” | 批准与送审不是同一个提交，或者有一件没有写提交的异常；送审之后又有新提交的异常 |
 | 小问题也退回，再次送审只看改动（REQ-architect-017、REQ-architect-018） | “评审” | 批准之后又有新提交的异常 |
@@ -624,10 +627,10 @@ architect 的要求，章节名指 `references/architect.md`：
 | 落地的提交消失之后重做（REQ-architect-031） | “收到异常” | 异常留在清单里 |
 | 目标分支 CI 失败的分工、修复和恢复；一次坏了派发一个修复单元，再有失败的并进它或让新的修复单元等它落地，车上只有一个修复的紧急合并段（REQ-architect-032、REQ-architect-033、REQ-architect-034、REQ-architect-035） | “收到通知”“收到异常” | CI 很久没有恢复的异常 |
 | 确认清理，验收，不足时补单元，报告（REQ-architect-036、REQ-architect-037、REQ-architect-038） | “收尾” | 任务完成时立即核对；单元全部结束之后的时限 |
-| 已结束的单元没有清理、engineer 又没有回应的，换人清理（REQ-architect-046） | “收尾”“收到通知” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上；任务超过收尾的时限 |
+| 已结束的单元没有清理、engineer 又没有回应的，等服务提问和用户答复，移交之后由接收的 engineer 清理（REQ-architect-046） | “收尾”“收到通知” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上；任务超过收尾的时限 |
 | 撤回时一起撤回下面没有结束的条目，告诉 engineer 怎样处理提交（REQ-architect-040、REQ-architect-041） | “撤回和重新开始” | 单元继续计时，工作项一直列在未结束的条目里；分支还在的异常 |
 | 重新开始之后重新派发，任务先重新开始（REQ-architect-042、REQ-architect-043） | “撤回和重新开始” | 次序的异常 |
-| 接手时改 owner 并告诉 engineer（REQ-architect-044） | “换 architect” | 通知仍发给原来的会话 |
+| 按用户的答复由移交整体接手，不逐个改 owner，并告诉 engineer（REQ-architect-044） | “换 architect” | 通知仍发给原来的会话 |
 | 待定事项的结果转告在等的 engineer（REQ-architect-045） | “收到通知” | 受影响的单元超过时限 |
 | 每个单元最多 7 个工作项，预计代码行数不超过 3,000 行，超过时再拆或写明不能拆的理由（REQ-architect-054） | “讨论和拆解” | 评审时发现 |
 | 要等未落地单元的工作项单独成单元，其余部分先评审、先落地（REQ-architect-055） | “讨论和拆解” | 看不出 |
@@ -686,7 +689,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 撤回之后清理，先问没有落地的提交（REQ-engineer-034、REQ-engineer-035） | “收到撤回”“收到异常” | 分支还在的异常 |
 | 工作分支丢失时找回（REQ-engineer-036） | “收到异常” | 登记的分支不在的异常 |
 | 换下时交出提交，合并段上的机械修正例外：不放上工作分支，留着最近一次上车的合并段分支，把分支名和各修正提交的标题告诉 architect；已上车的不因换人下车，把合并段的分支名告诉 architect；已经换人的不再改动；接手的按账上的状态做（REQ-engineer-037、REQ-engineer-038、REQ-engineer-039） | “换 engineer” | 接手的 engineer 发现提交缺失 |
-| 接手时查询单元已有的异常并处理（REQ-engineer-041） | “换 engineer” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上 |
+| 接手或移交过来之后查询单元已有的异常并处理（REQ-engineer-041） | “换 engineer” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上 |
 | 计划有 8 个或更多工作项，或者预计超过 3,000 行且没写不拆理由时先问 owner，计划变更后同样核对（REQ-engineer-049） | “收到派发” | 评审时发现 |
 | 实施中或送审前发现实际体量明显超出计划，尽早向 owner 报告实际体量并请它决定；需要等答复的部分登记 `answer` 等待记录，`waited_session` 写 owner，其余照做；不自行拆分，收到 `replanned` 或拆分安排后按新计划实施（REQ-engineer-060） | “工作项”“送审”“退回和返工” | 超出的体量继续送审或返工，评审时发现；`answer` 等待记录超时 |
 | 送审附的证据放在项目根目录的 `.workflow/tmp/evidence-<issue 号>/`，在 worktree 里产生的也放这里，单元结束之后删掉（REQ-engineer-063） | `SKILL.md` 的“工作文件的位置”；“送审”“清理的办法” | 评审时读不到证据；单元结束之后目录还在的，architect 收尾时发现 |
@@ -776,6 +779,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
+| 会话退出之后：记下并执行用户的答复、不自己判断、确认原来的进程已经退出、接手核对 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`tools/check-skill-text.sh` |
 | 共用流程和角色流程 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 规则文件 | 已实现 | `skills/devflow-workflow/rules.yaml` |
 | 规则接收者解析和 owner fallback | 已实现 | `skills/devflow-workflow/rules.yaml`、`internal/reconcile/service.go`、`skills/devflow-workflow/references/architect.md` |

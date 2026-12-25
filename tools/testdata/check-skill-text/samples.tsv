@@ -14,3 +14,10 @@ claude_worktrees_line	隔离会把 worktree 建在 .claude/worktrees/ 下。
 worktree_row	| worktree | `.workflow/worktrees/<名字>/`，建它的会话删除 |
 worktree_row_wrong_path	| worktree | `.claude/tmp/<名字>/`，建它的会话删除 |
 other_section_heading	## 另一节
+exit_section_all	用户答复之后用 `ledger.resolve` 记下原话，移交的调用 `session.handover`，注销的调用 `session.retire`。
+exit_section_no_retire	用户答复之后用 `ledger.resolve` 记下原话，移交的调用 `session.handover`。
+exit_section_no_resolve	移交的调用 `session.handover`，注销的调用 `session.retire`。
+exit_section_no_handover	用户答复之后用 `ledger.resolve` 记下原话，注销的调用 `session.retire`。
+handover_tools	移交用 `session.handover`，注销用 `session.retire`。
+handover_tool_misspelled	移交用 `session.hand_over`。
+swap_owner_line	用 `ledger.update` 把条目的 `owner` 改为自己。

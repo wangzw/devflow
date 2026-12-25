@@ -45,16 +45,54 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-if ! baseline_output=$("$check" "$source_dir" 2>&1); then
-  echo "The original directory should pass, but failed:" >&2
+# The copies below start from a base that satisfies the two session-exit anchors whatever
+# the state of the checked-out skill: the exit section is replaced with one that names all
+# three literals, and the swap-architect section loses its ledger.update lines.
+drop_section() {
+  local file="$1" heading="$2"
+  awk -v heading="$heading" '
+    /^##([ \t]|$)/ {
+      h = $0
+      sub(/^##[ \t]*/, "", h)
+      sub(/[ \t]+$/, "", h)
+      skip = (h == heading)
+    }
+    !skip { print }
+  ' "$file" >"$file.new"
+  mv -- "$file.new" "$file"
+}
+
+replace_exit_section() {
+  local dir="$1" body="$2"
+  drop_section "$dir/SKILL.md" "${data[section_exit]}"
+  printf '\n## %s\n\n%s\n' "${data[section_exit]}" "$body" >>"$dir/SKILL.md"
+}
+
+base_dir="$work/base"
+cp -a -- "$source_dir" "$base_dir"
+replace_exit_section "$base_dir" "${data[exit_section_all]}"
+awk -v heading="${data[section_swap_architect]}" '
+  /^##([ \t]|$)/ {
+    h = $0
+    sub(/^##[ \t]*/, "", h)
+    sub(/[ \t]+$/, "", h)
+    in_section = (h == heading)
+  }
+  in_section { gsub(/`ledger\.update`/, "`ledger.show`") }
+  { print }
+' "$base_dir/references/architect.md" >"$base_dir/references/architect.md.new"
+mv -- "$base_dir/references/architect.md.new" "$base_dir/references/architect.md"
+
+if ! baseline_output=$("$check" "$base_dir" 2>&1); then
+  echo "The base directory should pass, but failed:" >&2
   printf '%s\n' "$baseline_output" >&2
   exit 1
 fi
 
 source_link="$work/source-link"
-ln -s -- "$source_dir" "$source_link"
+ln -s -- "$base_dir" "$source_link"
 if ! link_output=$("$check" "$source_link" 2>&1); then
-  echo "The source directory through a symlink should pass, but failed:" >&2
+  echo "The base directory through a symlink should pass, but failed:" >&2
   printf '%s\n' "$link_output" >&2
   exit 1
 fi
@@ -64,7 +102,7 @@ tick="\`"
 
 new_case() {
   case_dir="$work/$1"
-  cp -a -- "$source_dir" "$case_dir"
+  cp -a -- "$base_dir" "$case_dir"
 }
 
 expect_failure() {
@@ -397,6 +435,62 @@ printf '\n%s\n' "${data[docs_text]}" >> "$case_dir/SKILL.md"
 symlink_case="$work/symlink-case"
 ln -s -- "$case_dir" "$symlink_case"
 expect_failure "directory passed through a symlink" "$case_dir/SKILL.md" "forbidden reference docs/" "$symlink_case"
+
+new_case exit-tools-allowed
+printf '\n%s\n' "${data[handover_tools]}" >> "$case_dir/references/architect.md"
+if ! exit_tools_output=$("$check" "$case_dir" 2>&1); then
+  echo "Case exit-tools-allowed should pass but failed:" >&2
+  printf '%s\n' "$exit_tools_output" >&2
+  failures=$((failures + 1))
+fi
+
+new_case exit-tool-misspelled
+printf '\n%s\n' "${data[handover_tool_misspelled]}" >> "$case_dir/references/architect.md"
+expect_failure "misspelled session.handover" "$case_dir/references/architect.md" "tool name session.hand_over is not in the interface list"
+
+new_case exit-section-missing
+drop_section "$case_dir/SKILL.md" "${data[section_exit]}"
+expect_failure "SKILL.md without the session-exit section" "$case_dir/SKILL.md" "heading not found: ${data[section_exit]}"
+
+new_case exit-section-no-retire
+replace_exit_section "$case_dir" "${data[exit_section_no_retire]}"
+expect_failure "session-exit section without session.retire" "$case_dir/SKILL.md" "section ${data[section_exit]} is missing session.retire"
+
+new_case exit-section-no-resolve
+replace_exit_section "$case_dir" "${data[exit_section_no_resolve]}"
+expect_failure "session-exit section without ledger.resolve" "$case_dir/SKILL.md" "section ${data[section_exit]} is missing ledger.resolve"
+
+new_case exit-section-no-handover
+replace_exit_section "$case_dir" "${data[exit_section_no_handover]}"
+expect_failure "session-exit section without session.handover" "$case_dir/SKILL.md" "section ${data[section_exit]} is missing session.handover"
+
+new_case exit-section-complete
+replace_exit_section "$case_dir" "${data[exit_section_all]}"
+if ! exit_complete_output=$("$check" "$case_dir" 2>&1); then
+  echo "Case exit-section-complete should pass but failed:" >&2
+  printf '%s\n' "$exit_complete_output" >&2
+  failures=$((failures + 1))
+fi
+
+new_case swap-architect-update
+swap_line=$(grep -n "^## ${data[section_swap_architect]}$" "$case_dir/references/architect.md" | cut -d: -f1)
+sed -i "${swap_line}a\\
+${data[swap_owner_line]}" "$case_dir/references/architect.md"
+expect_failure "ledger.update in the swap-architect section" "$case_dir/references/architect.md" "line $((swap_line + 1)): ledger.update is not allowed in section ${data[section_swap_architect]}"
+
+new_case swap-architect-update-elsewhere
+other_line=$(grep -n "^## ${data[section_withdraw]}$" "$case_dir/references/architect.md" | cut -d: -f1)
+sed -i "${other_line}a\\
+${data[swap_owner_line]}" "$case_dir/references/architect.md"
+if ! elsewhere_output=$("$check" "$case_dir" 2>&1); then
+  echo "Case swap-architect-update-elsewhere should pass but failed:" >&2
+  printf '%s\n' "$elsewhere_output" >&2
+  failures=$((failures + 1))
+fi
+
+new_case swap-architect-section-missing
+drop_section "$case_dir/references/architect.md" "${data[section_swap_architect]}"
+expect_failure "architect file without the swap-architect section" "$case_dir/references/architect.md" "heading not found: ${data[section_swap_architect]}"
 
 if [ "$(id -u)" -ne 0 ]; then
   new_case unreadable

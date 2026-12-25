@@ -322,15 +322,15 @@ Workflow 或 subagent 构建合并段时，必须在临时 worktree 或临时分
 
 ### REQ-engineer-040
 
-送审之后收到很久没有结论的异常时，engineer 必须再发一次消息给 architect，仍没有回应的提出待定事项。
+送审之后收到很久没有结论的异常时，engineer 必须再发一次消息给 architect，仍没有回应的，等服务提问和用户答复，不得另提待定事项。
 
-- **验收**：architect 已退出，engineer 重发之后没有回应，待定事项里写明哪个单元在等评审。
+- **验收**：architect 已退出，engineer 重发之后没有回应，没有提出待定事项，等服务提问和用户答复，继续做不受影响的工作。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-engineer-041
 
-接手单元之后，engineer 必须查询这个单元已有的异常并处理，包括安排 Workflow 或 subagent 清理已落地和已撤回的单元。
+接手单元之后（包括移交过来之后），engineer 必须查询这个单元已有的异常并处理，包括安排 Workflow 或 subagent 清理已落地和已撤回的单元。
 
 - **验收**：单元落地之后分支还在，异常已经发给 engineer-1；engineer-2 接手，没有再收到通知，查询之后安排 subagent 清理分支，自己关闭 issue，异常消失。
 - **状态**：已实现
