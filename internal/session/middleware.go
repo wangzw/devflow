@@ -113,6 +113,8 @@ func (s *service) logToolCall(logger *slog.Logger, c *gin.Context, call *call, c
 	logger.Info("tool call", attrs...)
 
 	if key != "" && notedName != "" && status >= 200 && status < 300 {
-		s.noteCall(key)
+		if err := s.noteSuccess(context.WithoutCancel(c.Request.Context()), key); err != nil {
+			logger.Error("clear offline mark", "session", sessionName, "error", err)
+		}
 	}
 }

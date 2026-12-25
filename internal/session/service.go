@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -12,9 +13,8 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/worker"
 )
-
-const onlineWindow = 30 * time.Minute
 
 type keyState int
 
@@ -38,13 +38,20 @@ type topicSource interface {
 }
 
 type service struct {
-	ext         external.Service
-	clock       clock.Clock
-	db          *gorm.DB
-	topicSource topicSource
+	ext          external.Service
+	clock        clock.Clock
+	db           *gorm.DB
+	topicSource  topicSource
+	logger       *slog.Logger
+	offlineAfter time.Duration
+	presenceOn   bool
+	presence     *worker.Loop
 
-	mu     sync.Mutex
-	online map[string]time.Time
+	mu        sync.Mutex
+	online    map[string]time.Time
+	unsaved   map[string]time.Time
+	offline   map[string]offlineMark
+	startedAt time.Time
 
 	displacedMu sync.Mutex
 	displaced   map[string]*displacedEntry
@@ -59,17 +66,24 @@ type service struct {
 
 var _ Service = (*service)(nil)
 
+const defaultNameWindow = 30 * time.Minute
+
 func newService(db *gorm.DB, ext external.Service, c clock.Clock) *service {
 	if c == nil {
 		c = clock.Real()
 	}
-	return &service{
-		ext:       ext,
-		clock:     c,
-		db:        db,
-		online:    make(map[string]time.Time),
-		displaced: make(map[string]*displacedEntry),
+	s := &service{
+		ext:          ext,
+		clock:        c,
+		db:           db,
+		offlineAfter: defaultNameWindow,
+		online:       make(map[string]time.Time),
+		unsaved:      make(map[string]time.Time),
+		offline:      make(map[string]offlineMark),
+		displaced:    make(map[string]*displacedEntry),
 	}
+	s.presence = newPresenceLoop(s)
+	return s
 }
 
 type sessionRow struct {
@@ -215,13 +229,7 @@ func (s *service) noteCall(key string) {
 	if key == "" {
 		return
 	}
-	at := s.clock.Now()
-	s.mu.Lock()
-	if s.online == nil {
-		s.online = make(map[string]time.Time)
-	}
-	s.online[key] = at
-	s.mu.Unlock()
+	s.recordCall(key)
 }
 
 func (s *service) lastCall(key string) (time.Time, bool) {
@@ -234,7 +242,7 @@ func (s *service) lastCall(key string) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	return at, s.clock.Now().Sub(at) < onlineWindow
+	return at, s.clock.Now().Sub(at) < s.offlineAfter
 }
 
 func (s *service) forgetCall(key string) {
@@ -243,6 +251,8 @@ func (s *service) forgetCall(key string) {
 	}
 	s.mu.Lock()
 	delete(s.online, key)
+	delete(s.unsaved, key)
+	delete(s.offline, key)
 	s.mu.Unlock()
 }
 

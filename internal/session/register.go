@@ -257,10 +257,13 @@ func (s *service) reconnectSessionRow(tx *gorm.DB, old sessionRow, name string, 
 	if err := s.insertDisplacedKey(tx, old.Key, old.ID, now); err != nil {
 		return err
 	}
-	if err := tx.Exec(
-		`UPDATE sessions SET name = ?, "key" = ?, project_id = ?, directory = ?, registered_at = ?, peers_address = ? WHERE id = ?`,
-		name, c.Key, nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(), nullablePeersAddress(c.PeersAddress), int64(old.ID),
-	).Error; err != nil {
+	query := `UPDATE sessions SET name = ?, "key" = ?, project_id = ?, directory = ?, registered_at = ?, peers_address = ?, offline_since = NULL WHERE id = ?`
+	args := []any{name, c.Key, nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(), nullablePeersAddress(c.PeersAddress), int64(old.ID)}
+	if s.presenceOn {
+		query = `UPDATE sessions SET name = ?, "key" = ?, project_id = ?, directory = ?, registered_at = ?, peers_address = ?, offline_since = NULL, last_call_at = ? WHERE id = ?`
+		args = []any{name, c.Key, nullableProject(project.ID), nullableDirectory(c.Directory), now.UTC(), nullablePeersAddress(c.PeersAddress), now.UTC(), int64(old.ID)}
+	}
+	if err := tx.Exec(query, args...).Error; err != nil {
 		return apperr.Wrap(apperr.Internal, err, "")
 	}
 	if clearDisplaced {

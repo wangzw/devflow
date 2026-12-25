@@ -4,7 +4,9 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
+	"time"
 
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
@@ -15,6 +17,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/peers"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
 // ModuleName is the name of the session module in the speed registry.
@@ -24,7 +27,13 @@ const ModuleName = "session"
 type Options struct {
 	// Clock is the time source for registration and call times; nil uses the real clock.
 	Clock clock.Clock
+	// OfflineAfter is how long a session may go without a successful call before it is marked
+	// offline, and the window in which a name counts as in use. Zero or negative starts no
+	// presence work and marks nothing offline; the name window then stays 30 minutes.
+	OfflineAfter time.Duration
 }
+
+var _ worker.Idler = (*service)(nil)
 
 //go:embed migrations
 var migrationFiles embed.FS
@@ -69,7 +78,10 @@ var (
 )
 
 // Module returns the session module descriptor. It requires the database,
-// router and external service, with optional peers and logger, and provides Service.
+// router and external service, with optional peers and logger, and provides
+// Service and worker.Idler. Start begins the background work that saves last
+// call times and marks offline sessions once a minute; Stop ends it and saves
+// the call times not yet written.
 func Module(o Options) core.Module {
 	return core.Module{
 		Name: ModuleName,
@@ -82,6 +94,7 @@ func Module(o Options) core.Module {
 		},
 		Provides: []core.Provision{
 			{Token: (*Service)(nil)},
+			{Token: (*worker.Idler)(nil)},
 		},
 		Resources: []any{
 			db.Migrations{FS: sessionMigrations()},
@@ -101,6 +114,10 @@ func Module(o Options) core.Module {
 				return nil, err
 			}
 			svc := newService(database.DB(), ext, o.Clock)
+			if o.OfflineAfter > 0 {
+				svc.offlineAfter = o.OfflineAfter
+				svc.presenceOn = true
+			}
 			if peerService, err := core.Resolve[peers.Service](reg); err == nil {
 				svc.topicSource = peerService
 			} else if !errors.Is(err, core.ErrMissingProvider) {
@@ -128,6 +145,7 @@ func Module(o Options) core.Module {
 				}
 				logger = log.Default()
 			}
+			svc.logger = logger
 			endpoint.Use(svc.middleware(logger))
 			endpoint.Route(
 				sessionRegisterOperation.Method,
@@ -149,6 +167,20 @@ func Module(o Options) core.Module {
 				sessionRetireSpec.ResolvePath(sessionRetireOperation.Path),
 				sessionRetireOperation.Handle(apperr.Handler(svc.handleRetire)),
 			)
+			return nil
+		},
+		Start: func(ctx context.Context, _ *core.Registry, instance any) error {
+			svc, ok := instance.(*service)
+			if !ok || svc == nil {
+				return fmt.Errorf("session: Start received %T, want a session service", instance)
+			}
+			svc.startPresence(ctx)
+			return nil
+		},
+		Stop: func(ctx context.Context, _ *core.Registry, instance any) error {
+			if svc, ok := instance.(*service); ok && svc != nil {
+				svc.stopPresence(ctx)
+			}
 			return nil
 		},
 	}

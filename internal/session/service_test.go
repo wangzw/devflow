@@ -31,6 +31,7 @@ import (
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
 type serviceFixture struct {
@@ -172,8 +173,9 @@ func TestModuleDescriptor(t *testing.T) {
 			t.Fatalf("requirement %v optional = %v, want %v", typ, req.Optional, wantOptional)
 		}
 	}
-	if len(mod.Provides) != 1 || mod.Provides[0].Token != any((*Service)(nil)) || mod.Provides[0].Exclusive {
-		t.Fatalf("provides = %#v, want only Service", mod.Provides)
+	if len(mod.Provides) != 2 || mod.Provides[0].Token != any((*Service)(nil)) || mod.Provides[0].Exclusive ||
+		mod.Provides[1].Token != any((*worker.Idler)(nil)) || mod.Provides[1].Exclusive {
+		t.Fatalf("provides = %#v, want Service and worker.Idler", mod.Provides)
 	}
 	var migrations *db.Migrations
 	for _, resource := range mod.Resources {
@@ -204,7 +206,10 @@ func TestModuleDescriptor(t *testing.T) {
 	if mod.Init == nil {
 		t.Fatal("module has no Init to register the middleware")
 	}
-	if mod.Migrate != nil || mod.Start != nil || mod.Serve != nil || mod.Stop != nil || mod.Close != nil {
+	if mod.Start == nil || mod.Stop == nil {
+		t.Fatal("module has no Start and Stop for the presence work")
+	}
+	if mod.Migrate != nil || mod.Serve != nil || mod.Close != nil {
 		t.Fatal("module declares lifecycle callbacks it must not have")
 	}
 }

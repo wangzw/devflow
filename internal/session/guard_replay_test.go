@@ -371,7 +371,7 @@ func runGuardReplayAssembly(t *testing.T, fn func(env *guardReplayEnv)) {
 		mcp.Module(),
 		captureLogModule(logs),
 		testExternalModule(ext),
-		Module(Options{Clock: clk}),
+		Module(Options{Clock: clk, OfflineAfter: 30 * time.Minute}),
 		tools.module(),
 		guardModule.module(),
 	} {
