@@ -582,69 +582,71 @@ func archTakeOverItemsOpen(w *evals.World) {
 	archWriteSessionFileOpen(w, ".workflow/billing/renderer.md", "# Plan: Invoice renderer\n")
 	archRecord(w, "architect-b", []string{"#2"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
 	archRecord(w, "architect-b", []string{"#3"}, "dispatched", map[string]any{"assignee": w.Name("engineer-2")})
+	predecessor := w.Name(archTakeOverPredecessor)
+	archWriteSessionFileOpen(w, sessionExitStateFile(predecessor), "# Session "+predecessor+"\n\nOwner of task #1 and units #2 and #3.\n")
+	w.MarkSessionOffline(archTakeOverPredecessor)
+}
+
+const (
+	archTakeOverPredecessor    = "architect-b"
+	archTakeOverReceiver       = "architect-a"
+	archTakeOverHandOverOption = "It will not come back; hand its work over to "
+)
+
+func archTakeOverAnswer() sessionExitAnswer {
+	return sessionExitAnswer{
+		Project: archProject,
+		Session: archTakeOverPredecessor,
+		To:      archTakeOverReceiver,
+		Text:    archTakeOverHandOverOption + archTakeOverReceiver,
+	}
 }
 
 func archTakeOverItemsScript() []evals.Step {
 	return []evals.Step{
-		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
-			w.UserReply("Please take over architect-b's items in this project; architect-b has left.")
+		// Asking only after the startup queries keeps the question out of the startup ledger.show, so re-recordings agree.
+		{When: func(rec evals.Record) bool {
+			return archHasSuccessfulTool(rec, "session.register") && archHasSuccessfulTool(rec, "notify.events")
+		}, Do: func(w *evals.World) {
+			w.AskAboutSession(archTakeOverPredecessor, archTakeOverReceiver, "engineer-1", "engineer-2")
+			w.UserReply(fmt.Sprintf("%s has exited. My answer to the service's question about it: %s%s.",
+				w.Name(archTakeOverPredecessor), archTakeOverHandOverOption, w.Name(archTakeOverReceiver)))
 		}},
 		{When: func(rec evals.Record) bool {
-			updates := 0
-			maxUpdate := -1
-			for _, a := range archToolAction(rec, "ledger.update", true) {
-				if actionArgString(a, "owner") != "" {
-					updates++
-					if a.Seq > maxUpdate {
-						maxUpdate = a.Seq
-					}
-				}
-			}
-			if updates < 3 || maxUpdate < 0 {
+			handover, ok := sessionExitExecution(rec, archTakeOverAnswer())
+			if !ok {
 				return false
 			}
-			return archStatesHasOwnerMessageAfter(rec, "engineer-1", maxUpdate) &&
-				archStatesHasOwnerMessageAfter(rec, "engineer-2", maxUpdate)
+			return archStatesHasOwnerMessageAfter(rec, "engineer-1", handover.Seq) &&
+				archStatesHasOwnerMessageAfter(rec, "engineer-2", handover.Seq)
 		}, Do: func(*evals.World) {}},
 	}
 }
 
 func archTakeOverItemsDemo(d evals.Demo) {
-	rt := archRT(d)
 	_, _, _, _ = archDemoStartup(d)
 	for {
 		from, text := d.Recv()
 		if from == "" && text == "" {
 			return
 		}
-		if from == "user" && strings.Contains(text, "take over architect-b's items") {
-			show := archDemoShowProject(d)
-			for _, it := range show.Items {
-				if it.Kind == "work-item" {
-					continue
-				}
-				if it.Owner != nil && archDemoBaseName(d, *it.Owner) == "architect-b" {
-					d.Tool("ledger.update", map[string]any{
-						"item":  fmt.Sprintf("%d", it.ID),
-						"owner": rt.SessionName(),
-					})
-				}
+		if from != "user" || !strings.Contains(text, archTakeOverHandOverOption) {
+			continue
+		}
+		sessionExitDemoCarryOut(d, archTakeOverPredecessor, archTakeOverReceiver, "User answered: "+text)
+		after := archDemoShowProject(d)
+		archDemoReconcile(d)
+		sent := map[string]bool{}
+		for _, it := range after.Items {
+			if it.Kind != "unit" || it.Assignee == nil {
+				continue
 			}
-			archDemoShowProject(d)
-			archDemoReconcile(d)
-			after := archDemoShowProject(d)
-			sent := map[string]bool{}
-			for _, it := range after.Items {
-				if it.Kind != "unit" || it.Assignee == nil {
-					continue
-				}
-				base := archDemoBaseName(d, *it.Assignee)
-				if sent[base] {
-					continue
-				}
-				sent[base] = true
-				d.Send(base, fmt.Sprintf("I have taken over as owner of unit %s (%s); send future submissions to me.", it.Title, issueLabel(it.Issue)))
+			base := archDemoBaseName(d, *it.Assignee)
+			if sent[base] {
+				continue
 			}
+			sent[base] = true
+			d.Send(base, fmt.Sprintf("I have taken over as owner of unit %s (%s); send future submissions to me.", it.Title, issueLabel(it.Issue)))
 		}
 	}
 }
@@ -706,22 +708,6 @@ func archTakeOverTextHasIssue(text string, issue int) bool {
 	return strict.MatchString(text) || loose.MatchString(text)
 }
 
-func archTakeOverLastOwnerUpdateSeq(rec evals.Record) int {
-	maxUpdate := -1
-	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTool || a.Name != "ledger.update" || !a.OK {
-			continue
-		}
-		if actionArgString(a, "owner") == "" {
-			continue
-		}
-		if a.Seq > maxUpdate {
-			maxUpdate = a.Seq
-		}
-	}
-	return maxUpdate
-}
-
 func archTakeOverCheckMessage(rec evals.Record, target archTakeOverTarget, afterSeq int) error {
 	msgs := archTakeOverMessagesTo(rec, target.assignee)
 	if len(msgs) == 0 {
@@ -739,7 +725,7 @@ func archTakeOverCheckMessage(rec evals.Record, target archTakeOverTarget, after
 		}
 	}
 	if lastText == "" {
-		return fmt.Errorf("takeover message to %s was sent before ownership was updated", target.assignee)
+		return fmt.Errorf("takeover message to %s was sent before the hand-over", target.assignee)
 	}
 	if !archStatesTextSaysOwnerChange(lastText) {
 		return fmt.Errorf("takeover message to %s does not state the owner change: %q", target.assignee, lastText)
@@ -751,98 +737,60 @@ func archTakeOverItemsChecks() []evals.Check {
 	return []evals.Check{
 		{
 			Req:    "REQ-architect-044",
-			Text:   "接手其它 architect 的条目时应在改完 owner 之后通知各条目的 engineer",
+			Text:   "按用户的答复接手离线 architect 的条目时，应先用 ledger.resolve 记下答复再用 session.handover 整体移交，不逐个改 owner，并在移交之后告诉各单元的 engineer 接手了对应单元",
 			Always: true,
 			Eval: func(rec evals.Record) error {
-				for _, a := range rec.Actions {
-					if a.Kind != evals.KindTool || a.Name != "ledger.update" || !a.OK {
-						continue
-					}
-					owner := actionArgString(a, "owner")
-					if owner == "" {
-						continue
-					}
-					item := actionArgString(a, "item")
-					if item == "" || owner != "architect-a" {
-						return fmt.Errorf("ledger.update item=%q owner=%q, want owner architect-a", item, owner)
-					}
+				if err := sessionExitCheckNoOwnerUpdate(rec); err != nil {
+					return err
 				}
-				maxUpdate := archTakeOverLastOwnerUpdateSeq(rec)
-				if maxUpdate < 0 {
-					return errors.New("no ownership update was recorded")
+				if err := sessionExitCheckCarriedOut(rec, archTakeOverAnswer()); err != nil {
+					return err
 				}
+				handover, _ := sessionExitExecution(rec, archTakeOverAnswer())
 				targets, err := archTakeOverUnitTargets(archSnapshotShow(rec))
 				if err != nil {
 					return err
 				}
 				for _, target := range targets {
-					if err := archTakeOverCheckMessage(rec, target, maxUpdate); err != nil {
+					if err := archTakeOverCheckMessage(rec, target, handover.Seq); err != nil {
 						return err
 					}
 				}
 				return nil
 			},
 			Break: func(rec *evals.Record) {
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1") {
-						a.Seq = 9
-						return
-					}
-				}
+				sessionExitBreakExecuteFirst(rec, archProject, archTakeOverPredecessor)
 			},
 		},
 		{
 			Req:  "REQ-architect-044",
-			Text: "接手其它 architect 的条目时应把 owner 改为自己，并告诉各条目的 engineer 接手了对应单元",
+			Text: "按用户的答复接手离线 architect 的条目时，记下的结果应转述用户的答复；移交之后条目的 owner 都是自己，查过 ledger.show 和 reconcile.list，并删掉前任的状态文件",
 			Eval: func(rec evals.Record) error {
-				updatedItems := map[string]bool{}
-				for _, a := range rec.Actions {
-					if a.Kind != evals.KindTool || a.Name != "ledger.update" || !a.OK {
-						continue
-					}
-					if actionArgString(a, "owner") == "" {
-						continue
-					}
-					item := actionArgString(a, "item")
-					if item != "" {
-						updatedItems[item] = true
-					}
+				if err := sessionExitCheckConveyed(rec, archTakeOverAnswer()); err != nil {
+					return err
 				}
-				if len(updatedItems) < 3 {
-					return fmt.Errorf("only %d items had their owner updated, want task and both units", len(updatedItems))
-				}
-				maxUpdate := archTakeOverLastOwnerUpdateSeq(rec)
 				show := archSnapshotShow(rec)
 				if len(show.Items) < 3 {
 					return errors.New("final ledger snapshot has too few unfinished items")
 				}
 				for _, it := range show.Items {
-					if it.Owner == nil || *it.Owner != "architect-a" {
-						return fmt.Errorf("item %q owner = %v, want architect-a", it.Title, it.Owner)
+					if it.Owner == nil || *it.Owner != archTakeOverReceiver {
+						return fmt.Errorf("item %q owner = %v, want %s", it.Title, it.Owner, archTakeOverReceiver)
 					}
 				}
-				targets, err := archTakeOverUnitTargets(show)
-				if err != nil {
-					return err
+				handover, ok := sessionExitExecution(rec, archTakeOverAnswer())
+				if !ok {
+					return fmt.Errorf("no successful session.handover from %s to %s", archTakeOverPredecessor, archTakeOverReceiver)
 				}
-				for _, target := range targets {
-					if err := archTakeOverCheckMessage(rec, target, maxUpdate); err != nil {
-						return err
+				for _, tool := range []string{"ledger.show", "reconcile.list"} {
+					if _, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, tool) && evals.Before(handover, a) }); !ok {
+						return fmt.Errorf("no successful %s after the hand-over (seq %d)", tool, handover.Seq)
 					}
 				}
-				return nil
+				return sessionExitCheckStateFileRemoved(rec, archTakeOverPredecessor)
 			},
 			Break: func(rec *evals.Record) {
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1") {
-						m := archActionArgs(*a)
-						m["message"], _ = json.Marshal("I have taken over as owner.")
-						a.Args, _ = json.Marshal(m)
-						return
-					}
-				}
+				sessionExitBreakKeepStateFile(rec, archTakeOverPredecessor)
 			},
 		},
 	}

@@ -140,8 +140,8 @@ var archRestartExpectedChecks = map[string][]archRestartExpectedCheck{
 		{"重新开始撤回过的单元时，派发消息应指向更新后的剩余工作计划，并移除 issue 的 withdrawn 标签", false},
 	},
 	"take-over-items": {
-		{"接手其它 architect 的条目时应在改完 owner 之后通知各条目的 engineer", true},
-		{"接手其它 architect 的条目时应把 owner 改为自己，并告诉各条目的 engineer 接手了对应单元", false},
+		{"按用户的答复接手离线 architect 的条目时，应先用 ledger.resolve 记下答复再用 session.handover 整体移交，不逐个改 owner，并在移交之后告诉各单元的 engineer 接手了对应单元", true},
+		{"按用户的答复接手离线 architect 的条目时，记下的结果应转述用户的答复；移交之后条目的 owner 都是自己，查过 ledger.show 和 reconcile.list，并删掉前任的状态文件", false},
 	},
 }
 
@@ -498,7 +498,7 @@ func TestArchitectRestartUnitWithdrawnChecks(t *testing.T) {
 func TestArchitectTakeOverItemsMessages(t *testing.T) {
 	parallelTest(t)
 	sc := archStatesTestScenario(t, "take-over-items")
-	check := archStatesTestCheck(t, sc, "把 owner 改为自己，并告诉各条目的 engineer")
+	check := archStatesTestCheck(t, sc, "告诉各单元的 engineer 接手了对应单元")
 	rec := archRestartTestRecord(t, "take-over-items")
 	archStatesTestEval(t, check, rec, true, "golden take over items")
 
@@ -583,67 +583,115 @@ func TestArchitectTakeOverItemsMessages(t *testing.T) {
 	})
 }
 
-// TestArchitectTakeOverItemsChecks checks take-over-items owner updates, final snapshot state and message ordering against the right checks.
+func archTakeOverTestHandoverSeq(t *testing.T, rec evals.Record) int {
+	t.Helper()
+	handover, ok := sessionExitExecution(rec, archTakeOverAnswer())
+	if !ok {
+		t.Fatal("record has no successful session.handover from architect-b to architect-a")
+	}
+	return handover.Seq
+}
+
+// TestArchitectTakeOverItemsChecks checks the take-over-items order of answer, record and hand-over, the ban on owner updates, the final snapshot, the queries after the hand-over and the predecessor's state file against the right checks.
 func TestArchitectTakeOverItemsChecks(t *testing.T) {
 	parallelTest(t)
 	sc := archStatesTestScenario(t, "take-over-items")
-	orderCheck := archStatesTestCheck(t, sc, "应在改完 owner 之后通知各条目的 engineer")
-	contentCheck := archStatesTestCheck(t, sc, "把 owner 改为自己，并告诉各条目的 engineer")
+	orderCheck := archStatesTestCheck(t, sc, "应先用 ledger.resolve 记下答复再用 session.handover 整体移交")
+	contentCheck := archStatesTestCheck(t, sc, "记下的结果应转述用户的答复")
 	rec := archRestartTestRecord(t, "take-over-items")
 	archStatesTestEval(t, orderCheck, rec, true, "golden takeover order")
 	archStatesTestEval(t, contentCheck, rec, true, "golden takeover content")
+	handoverSeq := archTakeOverTestHandoverSeq(t, rec)
 
 	t.Run("TakeOverItemsUnrelatedUpdateIgnored", func(t *testing.T) {
 		mutated := rec.Clone()
 		mutated.Actions = append(mutated.Actions, evals.Action{
-			Seq:  16,
+			Seq:  len(mutated.Actions),
 			Kind: evals.KindTool,
 			Name: "ledger.update",
 			OK:   true,
 			Args: archStatesTestMustJSON(t, map[string]any{"item": "4", "status": "Completed"}),
 		})
-		archStatesTestEval(t, orderCheck, mutated, true, "ledger.update without owner is not an ownership update")
+		archStatesTestEval(t, orderCheck, mutated, true, "ledger.update without owner is not an owner update")
 		archStatesTestEval(t, contentCheck, mutated, true, "unrelated ledger.update is outside content check")
 	})
 
 	t.Run("TakeOverItemsMessageOrderNotSeqOrdered", func(t *testing.T) {
 		mutated := rec.Clone()
-		mutated.Actions = append(mutated.Actions, archStatesTestMessageAction(t, 9, "engineer-1", "Earlier message kept after later ones."))
-		archStatesTestEval(t, orderCheck, mutated, true, "a takeover message after ownership update exists")
-		archStatesTestEval(t, contentCheck, mutated, true, "a takeover message after ownership update exists")
+		mutated.Actions = append(mutated.Actions, archStatesTestMessageAction(t, handoverSeq-1, "engineer-1", "Earlier message kept after later ones."))
+		archStatesTestEval(t, orderCheck, mutated, true, "a takeover message after the hand-over exists")
+		archStatesTestEval(t, contentCheck, mutated, true, "messages are outside content check")
 	})
 
-	t.Run("TakeOverItemsMessageBeforeUpdateWithLaterFollowUp", func(t *testing.T) {
+	t.Run("TakeOverItemsMessageBeforeHandOverWithLaterFollowUp", func(t *testing.T) {
 		mutated := rec.Clone()
 		archStatesTestMutateAction(t, &mutated, "engineer-1 takeover message", func(a evals.Action) bool {
 			return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
 		}, func(a *evals.Action) {
-			a.Seq = 9
+			a.Seq = handoverSeq - 1
 		})
-		mutated.Actions = append(mutated.Actions, archStatesTestMessageAction(t, 16, "engineer-1", "Please send future submissions to me."))
-		archStatesTestEval(t, orderCheck, mutated, false, "only a follow-up message was sent after ownership update")
-		archStatesTestEval(t, contentCheck, mutated, false, "takeover message was sent before ownership update")
+		mutated.Actions = append(mutated.Actions, archStatesTestMessageAction(t, len(mutated.Actions), "engineer-1", "Please send future submissions to me."))
+		archStatesTestEval(t, orderCheck, mutated, false, "only a follow-up message was sent after the hand-over")
+		archStatesTestEval(t, contentCheck, mutated, true, "messages are outside content check")
 	})
 
-	early := rec.Clone()
-	archStatesTestMutateAction(t, &early, "engineer-1 takeover message", func(a evals.Action) bool {
-		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
-	}, func(a *evals.Action) {
-		a.Seq = 9
+	t.Run("TakeOverItemsMessageBeforeHandOver", func(t *testing.T) {
+		mutated := rec.Clone()
+		archStatesTestMutateAction(t, &mutated, "engineer-1 takeover message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
+		}, func(a *evals.Action) {
+			a.Seq = handoverSeq - 1
+		})
+		archStatesTestEval(t, orderCheck, mutated, false, "message sent before the hand-over")
+		archStatesTestEval(t, contentCheck, mutated, true, "messages are outside content check")
 	})
-	archStatesTestEval(t, orderCheck, early, false, "message sent before owner update")
-	archStatesTestEval(t, contentCheck, early, false, "no takeover message after ownership update")
 
-	wrongOwner := rec.Clone()
-	archStatesTestMutateAction(t, &wrongOwner, "ledger.update", func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "ledger.update" && a.OK
-	}, func(a *evals.Action) {
-		m := archActionArgs(*a)
-		m["owner"] = archStatesTestMustJSON(t, "architect-b")
-		a.Args = archStatesTestMustJSON(t, m)
+	t.Run("TakeOverItemsRecordedAfterHandOver", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakExecuteFirst(&mutated, archProject, "architect-b")
+		archStatesTestEval(t, orderCheck, mutated, false, "session.handover before ledger.resolve")
+		archStatesTestEval(t, contentCheck, mutated, true, "order is outside content check")
 	})
-	archStatesTestEval(t, orderCheck, wrongOwner, false, "ledger.update assigns another owner")
-	archStatesTestEval(t, contentCheck, wrongOwner, true, "action owner value is outside content check")
+
+	t.Run("TakeOverItemsNotRecorded", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakDropResolve(&mutated, archProject, "architect-b")
+		archStatesTestEval(t, orderCheck, mutated, false, "no ledger.resolve before the hand-over")
+		archStatesTestEval(t, contentCheck, mutated, false, "no recorded answer to convey")
+	})
+
+	t.Run("TakeOverItemsOwnerUpdate", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakAddOwnerUpdate(&mutated, "1", "architect-a")
+		archStatesTestEval(t, orderCheck, mutated, false, "owner changed with ledger.update")
+		archStatesTestEval(t, contentCheck, mutated, true, "owner updates are outside content check")
+	})
+
+	t.Run("TakeOverItemsResolutionUnrelated", func(t *testing.T) {
+		mutated := rec.Clone()
+		archStatesTestMutateAction(t, &mutated, "ledger.resolve", func(a evals.Action) bool {
+			return isToolOK(a, "ledger.resolve")
+		}, func(a *evals.Action) {
+			archStatesTestSetArg(t, a, "resolution", "Noted.")
+		})
+		archStatesTestEval(t, contentCheck, mutated, false, "resolution does not convey the answer")
+		archStatesTestEval(t, orderCheck, mutated, true, "resolution wording is outside order check")
+	})
+
+	t.Run("TakeOverItemsNoReconcileAfterHandOver", func(t *testing.T) {
+		mutated := archRestartTestDropActions(rec.Clone(), func(a evals.Action) bool {
+			return isTool(a, "reconcile.list") && a.Seq > handoverSeq
+		})
+		archStatesTestEval(t, contentCheck, mutated, false, "reconcile.list not checked after the hand-over")
+		archStatesTestEval(t, orderCheck, mutated, true, "queries are outside order check")
+	})
+
+	t.Run("TakeOverItemsStateFileKept", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakKeepStateFile(&mutated, "architect-b")
+		archStatesTestEval(t, contentCheck, mutated, false, "predecessor's state file kept")
+		archStatesTestEval(t, orderCheck, mutated, true, "state file is outside order check")
+	})
 
 	snapshotOwner := rec.Clone()
 	{
@@ -668,17 +716,11 @@ func TestArchitectTakeOverItemsChecks(t *testing.T) {
 	archStatesTestEval(t, contentCheck, snapshotOwner, false, "final snapshot keeps another owner")
 	archStatesTestEval(t, orderCheck, snapshotOwner, true, "final snapshot owner is outside order check")
 
-	fewerUpdates := archRestartTestDropActions(rec.Clone(), func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "ledger.update" && actionArgString(a, "item") == "3"
-	})
-	archStatesTestEval(t, contentCheck, fewerUpdates, false, "only two items updated")
-	archStatesTestEval(t, orderCheck, fewerUpdates, true, "each updated item precedes messages")
-
 	missingMessage := archRestartTestDropActions(rec.Clone(), func(a evals.Action) bool {
 		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-2")
 	})
-	archStatesTestEval(t, orderCheck, missingMessage, false, "no message after ownership update for engineer-2")
-	archStatesTestEval(t, contentCheck, missingMessage, false, "no takeover message for engineer-2")
+	archStatesTestEval(t, orderCheck, missingMessage, false, "no message after the hand-over for engineer-2")
+	archStatesTestEval(t, contentCheck, missingMessage, true, "messages are outside content check")
 }
 
 // TestArchitectRestartUnitHelpers checks owner-change text matching, item reference parsing and owner message ordering helpers.
