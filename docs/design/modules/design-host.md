@@ -67,6 +67,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `reconcile.interval` | `1m` | 核对的间隔，也用来得出服务没有运行的时段，见 [reconcile](design-reconcile.md#一次核对) |
 | `reconcile.grace` | `20m` | 宽限时间，要留够清理的时间，见下文 |
 | `notify.retention` | `720h` | 通知的保留期 |
+| `session.offline-after` | `30m` | 会话标为[离线](../../glossary.md)的离线时限，必须大于 `10m`，不是时长或不大于下限的值按 `config-error` 拒绝启动，错误写明键、值和下限（REQ-operations-037）；`LoadConfig` 给出缺省值，同一个值交给 [session](design-session.md#离线) 和 [notify](design-notify.md#离线会话的提问)。Go 零值 `Config{}` 不启用离线标记和提问 |
 | `telemetry.retention` | `2160h` | 原始[遥测](../../glossary.md)的保留期，最短 `24h`，见 [telemetry](design-telemetry.md#清理)（REQ-telemetry-014、REQ-telemetry-015） |
 | `observe.enabled` | `true` | observe 模块开关；缺省启用（省略 `observe` 段或其中 `enabled` 时取 `true`），显式 `false` 关闭。关闭时不装配 observe，不注册 observe 路由、中间件、metrics 模块或 OTel 回调；有效的 observe 启用要求 train 启用，`train.enabled: false` 时必须同时设置 `observe.enabled: false`，否则按 `config-error` 拒绝启动 |
 | `observe.page-size` | `200` | 变更页单次返回的最大事件数，取 `1` 到 `1000` |
@@ -163,7 +164,7 @@ speed 的变更日志模块 `changelog.db` 总是装配，不随任何开关变�
 | 迁移 | 用嵌入的迁移文件建立自己的表。已经发布的迁移文件不再修改，改变表结构时增加新的文件。自增的编号用 `AUTOINCREMENT`，删除过期的内容之后，编号也不会重复使用。已有表的约束要放宽时，新的迁移文件重建这张表并保留原有的行，例如 notify 重建 `notify_positions` 让来源多出 `train`，见 [notify](design-notify.md#核心数据结构)。通知编号不用自增，取变更日志流的位置 |
 | Migrate 阶段 | 迁移文件施加之后、任何模块 `Start` 之前，按依赖次序执行的升级步骤，用于迁移文件做不了的事：读别的模块的数据，或调用 speed 模块交付的能力。每次启动都执行，每一步都必须可以重做。例如 `notify` 在 `session` 和 `changelog.db` 之后，给每个已有会话补建[已读位置](../../glossary.md)和[交出位置](../../glossary.md)，再把流 `notify.notifications` 接续到升级之前发出过的最大编号，见 [notify](design-notify.md)。`devflow migrate` 只施加迁移文件，不执行这个阶段，留到下一次启动服务 |
 | `Init` | 登记路由、工具和中间件 |
-| `Start` | 启动自己的后台工作，它们的上下文从 `Start` 收到的上下文派生。表在这之前已经建好，`New` 里不读写数据库 |
+| `Start` | 启动自己的后台工作，它们的上下文从 `Start` 收到的上下文派生。表在这之前已经建好，`New` 里不读写数据库。`session` 有后台工作（最近一次调用的持久保存和离线标记），启动次序不变 |
 | `Stop` | 取消自己的后台工作，等它返回 |
 
 数据库连接打开外键约束，使用 WAL。写事务开始时取得写锁，等锁最多 5 秒，到期按 `internal` 失败。只读而要看到同一时刻内容的，用只读事务（`sql.TxOptions{ReadOnly: true}`），它不取写锁；用普通事务读取会挡住全部写入。
@@ -343,6 +344,7 @@ sequenceDiagram
 | 离线迁移 `devflow migrate` | 已实现 | `internal/host/cli.go`、`internal/host/migrate.go` |
 | 迁移安全备份、schema 指纹与清理 | 已实现 | `internal/host/backup.go`、`internal/host/fingerprint.go`、`internal/host/datadir.go` |
 | train/observe 配置校验与条件装配 | 已实现 | `internal/host/config.go`、`internal/host/modules.go`、`internal/host/assembly.go` |
+| `session.offline-after` 的校验，交给 session 和 notify | 已实现 | `internal/host/config.go`、`internal/host/modules.go` |
 | train/observe 缺省启用与 observe/metrics/observability 门控 | 已实现 | `internal/host/assembly.go`、`internal/host/observability.go` |
 | 统计命令 | 已实现 | `internal/host` |
 | `peers.enabled`、`peers.topic` 与 peers 的条件装配 | 已实现 | `internal/host/config.go`、`internal/host/datadir.go`、`internal/host/doc.go`、`internal/host/modules.go` |

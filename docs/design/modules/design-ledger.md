@@ -21,6 +21,7 @@
 - 保存每件事的自报内容，更正时保留更正之前的。
 - 推导条目的当前状态、是否已结束、依赖是否满足、正被哪一步的依赖挡住。
 - 登记决策、待定事项和待定事项的结果。
+- 记下服务提出的关于会话的问题：在调用方的事务里以服务的身份提出和结掉，同一个会话同时最多一条没有结果的（REQ-ledger-103、REQ-ledger-104）。
 - 登记和结束会话的[等待记录](../../glossary.md)；条目开工、上车或结束时，在同一个事务里结束其中不再成立的。
 - 登记和撤销 [agent 归属](../../glossary.md)，供 [telemetry](design-telemetry.md) 把 token 算到单元上，供 [reconcile](design-reconcile.md) 把 subagent 的 worktree 分支算到单元上。
 - 登记和修改 [Bug 修复单元](../../glossary.md)的引入于；Bug 修复单元落地之后做一次代码追溯，把结果连同证据保存下来（REQ-ledger-088 至 REQ-ledger-097）。
@@ -391,7 +392,7 @@
 不写 `item` 时返回 `{project, items, pendings, decisions, waits, other_projects}`，前五项只含这一个项目的：
 
 - `items` 是项目里全部未结束的条目（REQ-ledger-035）。
-- `pendings` 是项目里全部没有结果的待定事项，包括属于条目的，以及最近 30 天有了结果的、不属于任何条目的（REQ-ledger-043）。每一项是 `{id, item, kind, question, context, options, recommendation, by, at, resolution, resolved_by, resolved_at}`，没有条目时 `item` 为空，没有结果时最后三个字段为空。
+- `pendings` 是项目里全部没有结果的待定事项，包括属于条目的，以及最近 30 天有了结果的、不属于任何条目的（REQ-ledger-043）。每一项是 `{id, item, kind, question, context, options, recommendation, by, at, resolution, resolved_by, resolved_at}`，没有条目时 `item` 为空，没有结果时最后三个字段为空。服务提出的关于会话的问题另带可选字段 `session`，是问的会话的名字，其余待定事项省略它；这类问题的 `by` 和结掉的 `resolved_by` 显示为服务。
 - `decisions` 是最近 30 天的、不属于任何条目的决策，每一项是 `{id, source, question, options, choice, reason, undo, by, at, corrections}`。
 - `waits` 是项目里全部开着的等待记录，包括属于条目的和不属于任何条目的（REQ-ledger-080）。被问的会话靠它找到等自己答复的记录的编号。
 - `other_projects` 是调用者作为 owner 或 assignee 有条目的其他项目，每一项是 `{project, open}`，`open` 是其中由它负责、没有结束的条目个数，没有这样的项目时是空列表。会话恢复或清空上下文之后，靠它知道还要查哪些项目。条目都已结束的项目也列出，因为仍可能有发给它的异常，例如 issue 没有关。
@@ -742,6 +743,8 @@ type Blocking struct {
 | `DecisionCorrections(tx *gorm.DB, project external.ProjectID, ids []DecisionID) (map[DecisionID][]DecisionCorrection, error)` | 项目里这些编号中存在的决策各给出一份按更正时刻和编号排列的更正列表，按决策编号索引；没有更正的决策给空列表；不属于这个项目或不存在的编号不在结果里；`before` 内容不合法或更正的会话名找不到时返回错误 |
 | `AddDecision(tx, Decision) (DecisionID, error)` | 登记决策，供 `reconcile` 在自己的事务里记入说明的原因，不判断重复 |
 | `HandOver(tx *gorm.DB, from, to, by session.Session, at time.Time) (session.HandoverResult, error)` | 实现 `session` 的 `HandoverStep`：在 `session` 的写事务里，按用户的答复把 `from` 的条目、派发和开着的等待记录转给 `to`；`to` 的编号为零时只检查名下有没有没结束的东西，什么都不写。规则见[移交](#移交)。不自行提交，提交之后的唤醒放在返回的 `AfterCommit` 里 |
+| `RaiseSessionQuestion(tx, SessionQuestion)` | 供 [notify](design-notify.md#离线会话的提问) 在自己的事务里提出关于一个会话的问题，返回待定事项的编号。`SessionQuestion` 是 `{Session, Project, Question, Context, Options}`。以服务的身份提出：`raised_by` 为空，种类 `decision`，不挂条目；同一个会话已有没有结果的这类问题的，返回那一条，不另建；追加 `pending-raised` 变化 |
+| `ResolveSessionQuestion(tx, PendingID, resolution)` | 供 notify 在自己的事务里结掉这类问题，`resolved_by` 为空；已经有结果的不改，追加 `pending-resolved` 变化。两个写入方法另返回一个函数，调用方提交之后调用它，唤醒下游；不调用时下游靠定时读取得知，只慢一点 |
 | `Waits(tx, WaitFilter) []Wait` | 等待记录，按编号排列。时间段按显示时刻筛选，供回放使用；[reconcile](design-reconcile.md#等待记录) 计时仍用登记的时刻 |
 | `InProgress(tx) bool` | 本机全部项目里，有没有当前状态是“In progress”、没有结束的单元或工作项。所属单元已结束的工作项不算 |
 | `Owners(tx, ProjectID) []SessionID` | 项目全部条目的 owner，去掉重复的，包括已结束的条目 |
@@ -908,7 +911,7 @@ sequenceDiagram
 | `event_changes` | `event_id`、`state`、`base`、`tip`、`version`、`rules`、`object_format`、`digest`、`files`、`updated_at` | 每件新登记的 `submitted`、`approved` 或 `boarded` 事件一行；`event_id` 是主键并随事件级联删除；索引 `idx_event_changes_state (state, updated_at)`；`updated_at` 是最近状态变化时间，用于 `unavailable` 重试退避；不回溯既有事件 |
 | `corrections` | `id`、`project_id`、`event_id`、`decision_id`、`at`、`by`、`why`、`before` | `event_id` 和 `decision_id` 恰好有一个 |
 | `decisions` | `id`、`project_id`、`item_id`、`at`、`by`、`source`、`question`、`options`、`choice`、`reason`、`undo` | — |
-| `pending` | `id`、`project_id`、`item_id`、`kind`、`question`、`context`、`options`、`recommendation`、`raised_at`、`raised_by`、`resolution`、`resolved_at`、`resolved_by` | — |
+| `pending` | `id`、`project_id`、`item_id`、`session_id`、`kind`、`question`、`context`、`options`、`recommendation`、`raised_at`、`raised_by`、`resolution`、`resolved_at`、`resolved_by` | `session_id` 可空，是服务问的会话的编号；`session_id` 不为空、`resolved_at` 为空的行，每个会话最多一行（部分唯一索引） |
 | `waits` | `id`、`project_id`、`item_id`、`kind`、`waited_session_id`、`waited_item_id`、`reason`、`started_at`、`started_by`、`start_occurred_at`、`ended_at`、`ended_by`、`ended_how`、`end_occurred_at` | 开着的行里，登记人、项目、条目、种类和等待对象都相同的最多一行，登记时在写事务里检查 |
 | `agent_links` | `id`、`project_id`、`item_id`、`kind`、`ref`、`at`、`by`、`removed_at`、`removed_by`、`remove_reason` | 没有撤销的行里，`kind` 和 `ref` 相同的最多一行，登记时在写事务里检查 |
 | `defect_origins` | `item_id`、`unknown`、`at`、`by` | 每个单元最多一行；`unknown` 为空时至少有一行 `defect_origin_units` |
@@ -1343,6 +1346,7 @@ sequenceDiagram
 - 代码追溯由自己的执行者逐件落地处理，不与自己并发。`Blame` 在事务之外调用，写入之前在写事务里重新检查落地和修复提交，所以与删除、更正同时发生时，以写事务里看到的为准。
 - `AddDecision` 和全部读取方法加入调用方的事务，不自行提交。`AddDecision` 不追加变化。
 - `HandOver` 在 `session` 的写事务里执行，不自行提交；事务回滚时账上什么都不留下。写入追加的变化在事务提交之后由 `AfterCommit` 唤醒读账的变化的一方。
+- `RaiseSessionQuestion` 和 `ResolveSessionQuestion` 也加入调用方的写事务，不自行提交；服务提出的问题不挂条目，不使任何条目的计时暂停。
 
 ## 实现状态
 
@@ -1352,6 +1356,7 @@ sequenceDiagram
 | 事件的登记、补登、删除和重复识别 | 已实现 | `internal/ledger/record.go`、`internal/ledger/delete.go`、`internal/ledger/write.go` |
 | 当前状态、依赖和变化的推导 | 已实现 | `internal/ledger/derive_status.go`、`internal/ledger/derive_deps.go`、`internal/ledger/derive_diff.go`、`internal/ledger/queries.go` |
 | 决策和待定事项 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/pendings.go` |
+| 服务提出的关于会话的问题 | 已实现 | `internal/ledger/session_question.go`、`internal/ledger/migrations/sqlite/0011_pending_session.sql`、`internal/ledger/show.go` |
 | 落地登记和合并段的提交 | 已实现 | `internal/ledger/landing.go`、`internal/ledger/landing_changes.go`、`internal/ledger/landing_check.go`、`internal/ledger/segments.go` |
 | 按合并段找单元（`UnitsOfSegment`） | 已实现 | `internal/ledger/types.go`、`internal/ledger/segment_recipients.go` |
 | 项目里未结束单元的 assignee（`OpenUnitAssignees`） | 已实现 | `internal/ledger/types.go`、`internal/ledger/open_unit_assignees.go` |

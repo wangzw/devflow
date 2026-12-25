@@ -132,6 +132,8 @@ Stats 视图按 `stats[]` 决定显示方式：没有 `stats[]` 时显示 `No st
 | `sessions[].wake` | 可选；这个会话的[唤醒](../../glossary.md)状态，只能是 `subscription`、`peers`、`ineffective`、`none` 之一，按这个次序取第一个成立的：会话有[有效的订阅](../../glossary.md)的是 `subscription`；`peers` 和 `ineffective` 都以服务启用 peers（[REF-peers](../../references.md)）为前提，会话保存的 peers 地址有效、服务已经登记到 Broker、peers 唤醒没有判为失效的是 `peers`；地址有效，而服务没有登记到 Broker 或者 peers 唤醒判为失效的是 `ineffective`；其余是 `none`：没有有效订阅且没有地址的会话、没有有效订阅且地址失效的会话，以及没有有效订阅且没有装配 peers 的会话（有有效订阅的仍为 `subscription`），不论有没有保存地址，这些会话没有[唤醒通道](../../glossary.md)。订阅判为失效、全部关闭或标识被接替之后，会话按 peers 的情况取 `peers`、`ineffective` 或 `none`（REQ-dashboard-053） |
 | `sessions[].unread` | 这个会话的[未读](../../glossary.md)条数，已按保留期删除的通知不算；只有名字没有会话记录的卡片为 0；不按 `project` 参数过滤（REQ-dashboard-061） |
 | `sessions[].oldest_unread_at` | 未读通知里最早的保存时刻（通知的 `created_at`，不是事情发生的 `at`），RFC 3339；没有未读时为 `null`；不按 `project` 参数过滤（REQ-dashboard-061） |
+| `sessions[].offline_since` | 服务把这个会话标为[离线](../../glossary.md)的时刻，RFC 3339，按 `clock.Local` 格式化；运行中的会话为 `null`；不按 `project` 参数过滤（REQ-dashboard-064） |
+| `sessions[].last_call_at` | 这个会话最近一次成功调用 devflow 工具的时刻，RFC 3339，按 `clock.Local` 格式化；升级前登记、时刻不知道的记录为 `null`；不按 `project` 参数过滤（REQ-dashboard-064） |
 | `sessions[].oldest_unoffered_at` | [未交出](../../glossary.md)通知里最早的保存时刻，RFC 3339；没有未交出时为 `null`；不按 `project` 参数过滤，用于需要关注的会话的条件（REQ-dashboard-062） |
 | `shelved_changes[]` | 可选；notify 搁置表里认不出项目的变化，每项 `{source, sequence, failures, last_error, first_failed_at, last_failed_at}`，即来源、序号、失败次数、最近一次的错误、首次和最近一次失败的时间，按 `source`、`sequence` 升序；它们不属于任何项目，不受 `project` 参数影响；没有时是 `[]`（REQ-dashboard-055） |
 
@@ -196,6 +198,7 @@ Needs you 与 Agent anomalies 的分开在前端完成，决策分类、异常�
 这份数据只供网页使用，字段随网页一起改变，不对其他程序保证稳定。同一仓库里的 devflow-sessions 也读其中几个字段：[sessions-skill](design-sessions-skill.md) 的 `ds.py` 读 `projects[]` 和 `sessions[].name`，[看护会话](../../glossary.md)读 `sessions[].no_telemetry_received`；改这几个字段的名字、类型或含义时，同时修改 devflow-sessions。
 
 Merge train 面板不从 `/api/v1/dashboard` 读取合并列车数据，不为 `GET /api/v1/dashboard` 新增 train 字段，也不改变它的参数、计算和路由；`GET /api/v1/replay` 也不因 Merge train 面板改变。浏览器在 Now 的 Merge train 面板里直接调用 observe 的同源只读 HTTP API，dashboard 服务端不新增聚合接口或路由（REQ-dashboard-051、REQ-dashboard-052）。
+
 
 #### Merge train 面板使用的 observe 接口
 
@@ -361,7 +364,7 @@ sequenceDiagram
 | 5 | `returned`：未结束单元中 `status === "Returned"` | `1 unit returned` / `N units returned` | warn | Now `#flight` |
 | 6 | `unboarded`：未结束单元中 `status === "Unboarded"` | `1 unit unboarded` / `N units unboarded` | warn | Now `#flight` |
 | 7 | `long`：未结束、未 blocked、`usual_seconds > 0` 且从 `status_at` 到 `now` 已用时间达到 `5 * usual_seconds` 的单元 | `1 unit running long` / `N units running long` | warn | Now `#flight` |
-| 8 | `telemetry`：会话中 `no_telemetry_received === true` | `1 session without telemetry` / `N sessions without telemetry` | warn | Now `#sessions` |
+| 8 | `telemetry`：会话中 `no_telemetry_received === true` 且 `offline_since` 为 `null`，离线的会话不计 | `1 session without telemetry` / `N sessions without telemetry` | warn | Now `#sessions` |
 | 9 | `unassigned`：当前异常中没有接收者的异常 | `1 anomaly unassigned` / `N anomalies unassigned` | warn | Audit `#anomalies` |
 | 10 | `stalled`：当前异常中有接收者且年龄分级为 `stalled`（`now - since >= 24h`）的异常 | `1 anomaly open over a day` / `N anomalies open over a day` | warn | Audit `#anomalies` |
 | 11 | `shelved`：`shelved_changes[]` 的条数 | `1 shelved notification change` / `N shelved notification changes` | warn | Audit `#anomalies` |
@@ -423,16 +426,22 @@ In flight 为空时显示 `No unit is in progress, in review or ready to land.`�
 
 #### Sessions
 
-Now 右栏的 Sessions 面板（`#sessions`）列出已经[注销](../../glossary.md)的记录以外的全部会话，注销的记录不进列表，也不读它的遥测和查询记录，不使 `N flagged` 增加；接手的会话照常列出，历史里显示名字的地方仍按编号查到注销的记录的名字（REQ-dashboard-063），需要关注的会话排在前面，不提供健康会话折叠；先显示 6 个会话，其余按每页 12 个分页（分页键 `sessions`，展开页码跨刷新、失败回滚和语言切换保持）。面板标题 `Sessions` 带全部会话数；有需要关注的会话时 aside 显示 `N flagged` 警告标签。排序规则：先按 `flagged` 降序，需要关注的在前，其余保持接口顺序；没有需要关注的会话时全部会话仍照接口顺序列出。需要关注的会话（页面的 `sessionNeedsAttention`）满足任一条件：`no_telemetry_received === true`；登记了开着的等待记录（`waits.length > 0`）；过滤后的 `owner_units` 或 `assignee_units` 中存在 `Returned` 或 `Unboarded` 的单元；`oldest_unoffered_at` 非空，且早于 `now` 超过 10 分钟（REQ-dashboard-016、REQ-dashboard-062）。“超过”是严格大于：恰好早 10 分钟的不标记，早 10 分钟零 1 秒的标记。`oldest_unoffered_at` 这一条陈述的事实是一条通知保存了 10 分钟以上，还没有哪份查询应答把它交给会话；没在运行的会话、没在查询的会话和一轮工作里长时间不查询的会话都满足它，条件不断言会话出了故障。已经交给会话而会话还没有确认的通知不是未交出的，不使会话被标记：会话取到通知之后的一轮工作里，这些通知一直是未读，`unread` 只显示，不进条件。条件只决定已经列出的会话放在哪一组，不因为有未读或未交出的通知而多列会话；`N flagged` 按同一个条件计数。没有会话时显示 `None`。
+Now 右栏的 Sessions 面板（`#sessions`）列出满足任一收录条件的会话：是没结束的任务或单元的 owner 或 assignee，登记了不挂条目的开着的等待记录，或者最近 7 天登记过名字或记过账。按项目查看时，条目和等待只算这个项目的，登记名字只算默认项目是这个项目的会话，不看记账。已经[注销](../../glossary.md)的记录不进列表，也不读它的遥测和查询记录，不使 `N flagged` 增加；接手的会话照常列出，历史里显示名字的地方仍按编号查到注销的记录的名字（REQ-dashboard-063），需要关注的会话排在前面，不提供健康会话折叠；先显示 6 个运行中的会话，其余按每页 12 个分页（分页键 `sessions`，展开页码跨刷新、失败回滚和语言切换保持）；`offline_since` 不为 `null` 的会话不在这一页里，单列在后面的 `Offline` 组。面板标题 `Sessions` 带全部会话数；有需要关注的会话时 aside 显示 `N flagged` 警告标签。排序规则：先按 `flagged` 降序，需要关注的在前，其余保持接口顺序；没有需要关注的会话时全部会话仍照接口顺序列出。需要关注的会话（页面的 `sessionNeedsAttention`）满足任一条件：`no_telemetry_received === true`；登记了开着的等待记录（`waits.length > 0`）；过滤后的 `owner_units` 或 `assignee_units` 中存在 `Returned` 或 `Unboarded` 的单元；`oldest_unoffered_at` 非空，且早于 `now` 超过 10 分钟（REQ-dashboard-016、REQ-dashboard-062）。“超过”是严格大于：恰好早 10 分钟的不标记，早 10 分钟零 1 秒的标记。`oldest_unoffered_at` 这一条陈述的事实是一条通知保存了 10 分钟以上，还没有哪份查询应答把它交给会话；没在运行的会话、没在查询的会话和一轮工作里长时间不查询的会话都满足它，条件不断言会话出了故障。已经交给会话而会话还没有确认的通知不是未交出的，不使会话被标记：会话取到通知之后的一轮工作里，这些通知一直是未读，`unread` 只显示，不进条件。条件只决定已经列出的会话放在哪一组，不因为有未读或未交出的通知而多列会话；`N flagged` 按同一个条件计数。没有会话时显示 `None`；只有离线的会话时不显示 `None`。
 
 每个会话是一张可展开的紧凑卡片 `article.session[data-tone="warn"|""]`，带稳定键 `session:<name>`；卡片摘要显示：
 
-- `.session-head`：需要关注时 alert 图标（`aria-label="Needs attention"`），否则 `aria-hidden="true"` 的状态圆点；会话名；`active <相对时间>`（会话的最近活动：`registered_at`、`last_recorded`、`last_received` 和可选字段 `last_queried_at` 四个时刻中最晚的一个，由页面模型的派生字段 `lastActivity`（时刻和来源）给出，`null`、缺失和解析不出的不参与；四个都没有时写 `Never`；完整本地时刻和它来自哪一项写在 `title`）。
+- `.session-head`：需要关注时 alert 图标（`aria-label="Needs attention"`），否则 `aria-hidden="true"` 的状态圆点：运行中的卡片是绿色的 `dot live`，离线的卡片是中性色的 `dot offline`，不画 `dot live`；会话名；`active <相对时间>`（会话的最近活动：`registered_at`、`last_recorded`、`last_received` 和可选字段 `last_queried_at` 四个时刻中最晚的一个，由页面模型的派生字段 `lastActivity`（时刻和来源）给出，`null`、缺失和解析不出的不参与；四个都没有时写 `Never`；完整本地时刻和它来自哪一项写在 `title`）。
 - `.session-load`：`assignee of N · owner of M`（没有负责的单元写 `no open units`），以及各状态单元数量（按阶段顺序的紧凑胶囊，胶囊旁写数量，不逐条列出单元标题）。
 - `.session-meta`：有遥测时显示 `telemetry <相对时间>`；可选字段 `last_queried_at` 存在时显示 `Last queried: <相对时间>`，为 `null` 时写 `Never`，完整本地时刻在 `title`；可选字段 `wake` 存在时显示 `Wake: <subscription|peers|ineffective|none>`；之后总是显示 `Unread: <N>`，N 取必有字段 `unread`，N 大于 0 时接着写 `, oldest <相对时间>`，相对时间取 `oldest_unread_at`，写法与 `Last queried: <相对时间>` 相同：从接口的 `now` 算起、按界面语言格式化，放在 `time` 元素里，`datetime` 是 RFC 3339 值，完整本地时刻在 `title`，文字由显式消息键生成，中英文资源各有一条；可选字段缺失时省略对应文本元素，不报错、不显示空标签、不影响其他字段。
 - `.session-flags`：按条件显示标签 `No telemetry received`、`N open wait(s)`、`N returned or unboarded` 和 `Notifications not offered for over 10m`（中文 `超过 10 分钟未交出通知`，条件是 `oldest_unoffered_at` 距 `now` 严格大于 10 分钟；警告样式，带文字）；状态横幅的关注项种类不变。
 - 登记了不属于任何条目的开着的等待记录时，每条用 `waitLine` 显示种类、等什么、原因和已等时长；有等待的会话排在需要关注的前面。
 - 展开明细（button/summary 带 `aria-expanded`、`aria-controls`，稳定键 `session:<name>`）：依次显示 `Name registered` 的完整本地时间（从 `registered_at` 解析，空时写 `—`）和 `Last recorded` 的完整本地时间（从 `last_recorded` 解析，空时写 `Never`），保留类别 B 的会话登记名字时间；明细展开状态刷新后保持，新出现的卡片默认收起。
+
+`Offline` 组：`offline_since` 不为 `null` 的会话在面板里单列一组，位置在运行中的会话和它们的分页控件之后；组标题 `h3.group-title`（`data-render-key="group:sessions-offline"`）写 `Offline` 和离线会话个数 `.count`。组内的会话同样先显示 6 个、每页 12 个分页，分页键 `sessions-offline`，展开页码跨刷新、失败回滚和语言切换保持，不与 `sessions` 共用页码；组内保持接口顺序。没有离线的会话时没有 `Offline` 组，面板与只有运行中的会话时相同。离线的卡片用同样的 `article.session` 结构，差别如下：
+
+- `data-tone` 为 `""`，不带 warn；`.session-flags` 不显示，不显示 `No telemetry received` 等关注标签；离线的会话不计入 `N flagged`，不使状态横幅的 `telemetry` 关注项增加。
+- `.session-meta` 的次序是 `offline since <相对时间>`、`last call <相对时间>`，之后是其他条目，最后是 `Unread: <N>`；两个相对时间的写法与 `Last queried: <相对时间>` 相同，完整本地时刻在 `title`。`last_call_at` 为 `null` 时第二项写 `last call unknown`（中文 `最近调用时间未知`），不写 `Never`，因为 `null` 表示时刻不知道，不是没有调用过。中文的 `offline since <相对时间>` 写 `<相对时间>离线`。
+- 名下的单元、等待和 `Unread:` 照其他卡片的写法。
 
 只登记名字、没有登记过账的会话也列出，标题行的最近活动取其余三个时刻中最晚的一个；`last_recorded` 和 `registered_at` 都按浏览器本地时间格式化；中文界面把 `Last recorded` 写作“最近记账”，Audit 异常卡片明细里的同一标签相同；满 10 分钟未收到遥测的会话标 `No telemetry received`，只陈述事实，不是异常。没有健康会话折叠，也没有“No sessions need attention.”替代列表（REQ-dashboard-016、REQ-dashboard-021、REQ-dashboard-022、REQ-dashboard-053、REQ-dashboard-061、REQ-dashboard-062）。
 

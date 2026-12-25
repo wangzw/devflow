@@ -27,6 +27,7 @@
 - 记下每条通知第一次交给每个接收会话的时刻，记录交付时延（REQ-observability-011）。
 - 向 `dashboard` 提供每个会话的已读位置、交出位置、[未读](../../glossary.md)条数、最早未读时间、最早[未交出](../../glossary.md)时间、最近一次查询的时间和唤醒状态（`ReadStates`，REQ-dashboard-061、REQ-dashboard-062），以及认不出项目的搁置的变化（`Shelved`）。
 - 删除超过保留期的通知，并给变更日志流声明同样的保留期。
+- 会话标为[离线](../../glossary.md)时，经 `ledger` 向用户提出它会不会回来、工作要不要移交的问题；会话回来或注销时，把没有答复的问题结掉（REQ-ledger-103、REQ-ledger-104）。
 
 ### 非职责
 
@@ -250,11 +251,11 @@ speed 对守卫答复的换算：
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| [ledger](design-ledger.md) | 账的变化（`Changes`、`Subscribe`），条目和它的 owner、assignee，待定事项，提交属于哪个单元（`UnitOf`），项目全部条目的 owner（`Owners`），合并段属于哪些单元（`UnitsOfSegment`），项目里未结束单元的 assignee（`OpenUnitAssignees`） | 只读，不从事件重新推导 |
-| [session](design-session.md) | 识别调用者（`Require`，查询、守卫和订阅的打开都用），把会话编号换成名字，列出全部会话记录（`All`，`ReadStates` 和 Migrate 阶段用），读一个会话的 peers 地址（`PeersAddress`），列出全部会话的地址（`PeersAddresses`），取得请求上下文里的标识的接替通道（`Displaced`，订阅用） | 通知里只存编号；除 `Displaced` 之外只读，在调用方的事务里调用；`Displaced` 在内存里，不在事务里调用 |
+| [ledger](design-ledger.md) | 账的变化（`Changes`、`Subscribe`），条目和它的 owner、assignee，待定事项，提交属于哪个单元（`UnitOf`），项目全部条目的 owner（`Owners`），合并段属于哪些单元（`UnitsOfSegment`），项目里未结束单元的 assignee（`OpenUnitAssignees`）；离线会话的提问另读没结束的条目（`List`）、开着的等待记录（`Waits`）和会话最近一次记账的时刻（`LastRecorded`），提问和结掉用 `RaiseSessionQuestion`、`ResolveSessionQuestion` | 除这两个写入方法外只读，不从事件重新推导；两个写入方法在 notify 自己的写事务里调用 |
+| [session](design-session.md) | 识别调用者（`Require`，查询、守卫和订阅的打开都用），把会话编号换成名字，列出全部会话记录（`All`，`ReadStates`、Migrate 阶段和离线会话的提问用，提问读其中的离线标记、最近一次调用、注销和移交），读一个会话的 peers 地址（`PeersAddress`），列出全部会话的地址（`PeersAddresses`），取得请求上下文里的标识的接替通道（`Displaced`，订阅用） | 通知里只存编号；除 `Displaced` 之外只读，在调用方的事务里调用；`Displaced` 在内存里，不在事务里调用 |
 | [external](design-external.md) | 外部变化（`Changes`、`Subscribe`），项目和它的当前全名（交付时延样本的 `project` 标签），一个 issue 上处理位置在上下界之间、不在搁置表里的评论的条数和最近一条的时间（`IssueComments`），评论变化的序号不大于给定位置的评论所在的全部 issue（`CommentedIssues`，只在 Migrate 阶段补建每个 issue 的评论位置时用） | 只在事务里读，不触发观察 |
 | [train](design-train.md) | 合并列车的事件（按 `train_events` 的编号顺序，带所属项目和引起事件的会话；合并段的事件另带这个合并段的分支、末端提交和提交它的会话）、仍保留的最早编号和最新编号，以及事件写入之后的信号，即 `ManagerService` 的 `SourceEvents`、`SourceBounds` 和 `Subscribe`，约定见 [train](design-train.md#notify-的事件来源) | 只读；train 关闭时没有这个依赖，也没有这个来源 |
-| [peers](design-peers.md) | `Service` 的 `Registered()`、`OnRegistered(f func())`、`Members(ctx)` 和 `Send(ctx, address, text)`，错误 `ErrNotRegistered`、`ErrNotFound`、`ErrNotVisible`、`ErrInboxUnwritable`。登记成功指服务的 agent 已经登记到 Broker 并且已经加入专用话题，两步都完成才算；`OnRegistered` 登记的回调在每次登记成功时调用，包括断开之后重新登记，回调都返回之后 `Registered()` 才读得到真 | `peers.enabled` 为 `false` 时不装配，peers 通道不生效；`Members` 和 `Send` 不在数据库事务里调用 |
+| [peers](design-peers.md) | `Service` 的 `Registered()`、`OnRegistered(f func())`、`Members(ctx)` 和 `Send(ctx, address, text)`，错误 `ErrNotRegistered`、`ErrNotFound`、`ErrNotVisible`、`ErrInboxUnwritable`。登记成功指服务的 agent 已经登记到 Broker 并且已经加入专用话题，两步都完成才算；`OnRegistered` 登记的回调在每次登记成功时调用，包括断开之后重新登记，回调都返回之后 `Registered()` 才读得到真 | `peers.enabled` 为 `false` 时不装配，peers 通道不生效；`Members` 和 `Send` 不在数据库事务里调用；离线会话的提问在事务之外列出专用话题 |
 | speed 的 `changelog.db` 模块 | `changelog.Log`：`Append` 追加日志项、`Latest` 读流的最高位置、`Read` 按位置读、`Changed` 得知提交；speed `pkg/changelog/changelog.go` 的 `changelog.Starter`：`StartAfter` 让流从给定位置接续，只在流的 `Latest` 为 0 时设定起点，`Latest` 已等于给定位置的不改变任何东西、返回 nil，其余的流，包括被保留清理删空的流，返回包装 `changelog.ErrStarted` 的错误。两者由 `changelog.db` 排他交付，是同一个实例 | 必需；`Append` 和 `StartAfter` 在 `internal/dbtx` 的写事务里调用，见[数据一致性与事务边界](../architecture.md#数据一致性与事务边界)；notify 不读写 `changelog.db` 的表 |
 | speed 的 MCP 事件订阅 | `events.Registry` 登记 `notify.event` 的来源；来源由事件来源适配器 `eventsource.New` 建在流 `notify.notifications` 上，`Options.Open` 为每个订阅返回 speed `pkg/changelog/eventsource/eventsource.go` 的 `eventsource.Subscription`，带 `Match`、`Recheck`、`Written` 和 `Close` | `events.Registry` 可选，取不到时不登记来源，没有订阅推送 |
 | `metrics` | `metrics.Recorder`，记交付时延样本 | 可选，取法与 [train](design-train.md) 相同；取不到时用空实现，`delivered_at` 照写 |
@@ -913,6 +914,32 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 
 两边的清理时刻错开，各自处理：日志项已清理而行还在的，`notify.events` 只读表，照常返回；行已删除而日志项还在的，订阅的筛选读不到行，跳过这个日志项。
 
+### 离线会话的提问
+
+模块选项 `OfflineAfter` 为零时不装配这项后台工作，不提问；缺省 30 分钟只在 host 的配置 `session.offline-after` 里，与 session 的离线标记用同一个值。
+
+后台工作每分钟一轮，只读和写分开：
+
+1. 在只读事务里读出全部会话；有离线的会话时，再读出没结束的条目（owner 的和 assignee 的）、开着的等待记录和未读通知数，按下面的提问条件筛出离线会话；然后用一次读取取得关于会话的问题，即全部没有结果的问题，以及结果时刻不早于筛出的会话里最早的 `OfflineSince`（一个都没有筛出的取当前时刻）的问题；由此定下要问的会话和要结掉的问题。
+2. 有要问的、而且 peers 已经装配并登记到 Broker 的，在事务之外调用一次 `Members`。
+3. 在写事务里重新核对第 1 步的条件，再提出和结掉。
+
+提问条件：会话标为离线、没有注销，名下有没结束的条目、它登记的开着的等待记录或未读通知，有开着的等待记录在等它答复（`waited_session` 是它），或者最近 7 天登记过名字或记过账；记账要经调用，所以最近一次成功调用在 7 天之前的会话不再读记账的时刻，`LastCallAt` 为空的照常读；这段离线里还没有问过，即没有一条提出时刻不早于它的 `OfflineSince` 的问题。所以每段离线最多问一次：服务重启不改变这一点，用户答复了会回来之后，会话回来又再离线之前也不再问。这个条件不同于 [dashboard](design-dashboard.md) 收录会话的条件：例如离线会话名下只有未读通知，它登记的等待记录都挂在条目上，或者只有别的会话在等它答复，Dashboard 不因此收录它，这里照样问。问题挂在会话的默认项目；没有默认项目的，挂在它名下第一个没结束的条目的项目；都没有的不问。
+
+要结掉的问题：有一条没有结果的问题，而会话已经不再离线，`resolution` 写它最近一次成功调用的时刻；或者会话已经注销，`resolution` 写注销的时刻、执行的会话和移交给了谁。会话回来之后又离线，没有结果的问题的提出时刻早于这段离线的 `OfflineSince` 的，同样按回来结掉；它符合提问条件的，同一轮再为这段离线提出新的问题。每个会话同时只有一条没有结果的问题，所以写事务里先结掉旧的，再提新的。
+
+问题由服务用英文生成，不写会话标识和 peers 地址的原文。`question` 写会话从什么时刻起没有调用 devflow、标为离线，它会不会回来，不会的话工作要不要移交、交给哪个会话。`context` 写最近一次成功调用的时刻（升级之前的写不知道），名下没结束的条目（owner 的和 assignee 的各多少，列出前几个的 issue 号和标题），开着的等待记录分两项写：它登记的条数，以及在等它答复的条数（`waited_session` 是它）；再写未读通知数，以及 peers 地址的状态：
+
+| 状态 | 条件 | 写法 |
+|---|---|---|
+| 够得着 | 保存的地址在专用话题的成员里 | 它的 peers 适配器还连着，进程可能只是卡住，不一定已经退出 |
+| 够不着 | 服务已经登记到 Broker，而保存的地址不在成员里，或者没有保存地址 | 够不着 |
+| 不知道 | 没有装配 peers、服务没有登记到 Broker，或者列话题失败 | 不知道 |
+
+`options` 有 `It will come back`；候选的接收会话每个一项，`It will not come back; hand its work over to <名字>`；名下没有没结束的东西的，再加 `It will not come back; retire it without a hand-over`。候选的接收会话是默认项目与它相同、没有注销、没有标为离线的会话，各附名下没结束的条目里是 owner 的和是 assignee 的各多少。`recommendation` 留空，服务分不出会话会不会回来。
+
+问题不通知任何会话：提出人为空，结果的通知名单为空；记下答复的会话就是执行答复的会话。
+
 ## 错误与失败语义
 
 | 情况 | 结果 |
@@ -946,6 +973,8 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 写出回报的写事务失败 | 记一条 Warn，`delivered_at` 留空，之后由查询写入；写出记录已经先记下，不撤回 |
 | 写出回报中单个事件的 ID 或游标解析失败 | 记一条 Warn，写明事件 ID 和游标，跳过这个事件，其余有效事件照常处理；不写这个事件的 `delivered_at`，不记样本 |
 | `Close` 之后到达的写出回报 | 记一条 Warn，忽略；不记写出记录，不写 `delivered_at`，不记样本 |
+| 离线会话的提问列专用话题失败 | 记一条 Warn，问题照常提出，peers 地址的状态写不知道 |
+| 离线会话的提问一轮里读取或写入出错 | 这一轮不提出也不结掉任何问题，写事务已经开始的整个撤销；后台工作记一条错误日志，不立即重试，下一分钟的一轮从头再做 |
 
 `notify.events` 只改变本会话的已读位置、交出位置和查询时间，返回的通知的 `delivered_at`，以及内存里的唤醒和订阅的确认，可以随意重复调用：带同一个采用的 `after` 再来，得到同样的通知；带同一个不采用的 `after` 再来，结果见[查询](#查询)第 4 步。
 
@@ -975,6 +1004,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 保存通知和名单 | 已实现 | `internal/notify/publish.go` |
 | 通知编号取流 `notify.notifications` 的位置，升级时接续 | 已实现 | `internal/notify/module.go`、`internal/notify/publish.go`、`internal/notify/stored.go`、`internal/notify/migrate.go`、`internal/notify/processor.go`、`internal/notify/shelve.go`、`internal/notify/wake.go` |
 | 通知表的保留期 | 已实现 | `internal/notify/retention.go` |
+| 离线会话的提问 | 已实现 | `internal/notify/session_question.go`、`internal/notify/module.go`、`internal/notify/service.go` |
 | 流 `notify.notifications` 的保留期 | 已实现 | `internal/notify/module.go` |
 | 升级的迁移：重建 `notify_positions`，`notify_reads`、`notify_shelved` 和 `notify_issue_marks`，Migrate 阶段补建每个 issue 的评论位置 | 已实现 | `internal/notify/migrate.go`、`internal/notify/module.go`、`internal/notify/migrations/sqlite/0002_notify_positions_shelved.sql`、`0003_notify_issue_marks.sql`、`0004_notify_reads.sql` |
 | 建立 `notify_reads` 的迁移之后新增的迁移：`notify_reads` 加列 `acked`、`offered` 并写入升级的记号，`notification_recipients` 加列 `delivered_at`，Migrate 阶段补建每个会话的 `notify_reads` 行 | 已实现 | `internal/notify/migrations/sqlite/0005_notify_read_positions.sql`、`internal/notify/migrate_reads.go`、`internal/notify/module.go`、`internal/notify/migrate_test.go`、`internal/notify/module_test.go` |

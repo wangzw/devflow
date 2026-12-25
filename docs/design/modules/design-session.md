@@ -21,7 +21,7 @@
 - 改名，包括退出之后换了名字再启动的情况。
 - 保存会话在登记和改名时上报的 peers 地址，按[写入规则](#peers-地址)覆盖、保持或清空，经 `PeersAddress` 和 `PeersAddresses` 交给 [notify](design-notify.md) [唤醒](../../glossary.md)会话（[ADR-peers-wake](../../adr/adr-peers-wake.md)，REQ-session-022、REQ-session-023、REQ-session-024、REQ-session-025）。
 - 服务有[专用话题](../../glossary.md)时，即装配了 `peers` 而且话题名可用，在登记和改名的应答里返回它的名字（REQ-session-026）。
-- 记下每个标识最近一次成功调用的时刻，由此判断会话是否[在线](../../glossary.md)。
+- 记下每个标识最近一次成功调用的时刻，由此判断会话是否[在线](../../glossary.md)。另按会话记录持久保存最近一次成功调用的时刻，满离线时限没有成功调用的标为[离线](../../glossary.md)，再次成功调用时清掉标记（REQ-session-033）。
 - 判断重名：先登记的会话在线，而后来的没有写明接替，就拒绝后来的；否则由后来的接替。
 - 给出一次调用默认指哪个项目，并把会话所在的克隆交给 `external` 记入项目（REQ-operations-012）。
 - 在编号和名字之间转换，供其他模块保存和显示。
@@ -228,6 +228,7 @@ type HandoverResult struct {
 | [external](design-external.md) | 由目录得出克隆和项目，查找项目，加入克隆 | 只依赖下层，符合[架构不变量](../architecture.md#架构不变量) |
 | [peers](design-peers.md) | `Service` 的 `Topic()`，取得专用话题的名字，放进应答的 `peers_topic` | 可选。没有装配或 `Topic()` 为空串时应答省略 `peers_topic`，`peers_address` 照常保存 |
 | `internal/clock` | 登记名字、被接替和最近一次成功调用的时刻 | 测试时换成可控的时钟 |
+| `internal/worker` | 离线的后台工作 | 只依赖下层，符合[架构不变量](../architecture.md#架构不变量) |
 | speed（[REF-speed](../../references.md)） | 声明两个工具，挂载中间件，访问数据库，写日志；中间件用 `mcp.GuardCheckOf` 认出订阅的守卫重放 | MCP 工具调用转成进程内的 HTTP 请求时，请求头原样保留；不以 `mcp-` 开头的 `Devflow-Session` 也复制进守卫重放 |
 | MCP（[REF-mcp](../../references.md)） | 会话调用工具的协议 | 不依赖协议层的会话编号 |
 
@@ -269,7 +270,7 @@ stateDiagram-v2
 
 `displaced_keys` 用来区分 `taken-over` 和 `not-registered`：前者说明名字已由别的会话使用，会话应当停下；后者说明还没有登记，登记就行。两张表都不清理。
 
-每个标识最近一次成功调用的时刻只在内存里，标识被接替时去掉。服务启动时它是空的，所以每个会话到第一次成功调用为止都不在线。
+每个标识最近一次成功调用的时刻在内存里，标识被接替时去掉。服务启动时它是空的，所以每个会话到第一次成功调用为止都不在线；它只用于判断重名。按会话记录的最近一次成功调用的时刻和离线标记存在 `sessions` 的 `last_call_at`、`offline_since` 两列，都可空，写法见[离线](#离线)。
 
 接替通道的表也只在内存里，按标识记着一个通道和它的持有者数，重启清空；重启之后没有存活的订阅，不需要恢复它。表里的通道都有持有者，条数不超过打开着和正在打开的订阅数。
 
@@ -288,6 +289,21 @@ stateDiagram-v2
 | 会话退出，以 engineer-5 启动，标识 `e519` 改名，`from` 写 engineer-9，`takeover` 为 `true` | 接回会话 2 并改名 | 2：engineer-5、`e519` | `7f3a`、`c210` |
 
 条目的 assignee 始终是编号 2，查询时依次显示 engineer-1、engineer-9 和 engineer-5。
+
+### 离线
+
+离线用于问用户会话会不会回来和移交它的工作，在线只用于判断重名，两者各自判断，互不替代。离线时限由服务配置的 `session.offline-after` 给出，缺省 30 分钟，缺省值只在 host 的配置里（REQ-operations-037）。模块选项 `OfflineAfter` 为零时不装配下面的后台工作，不标离线，也不保存最近一次调用的时刻；重名判断的窗口这时仍是 30 分钟，大于零时与离线时限取同一个值。
+
+后台工作每分钟一轮。每一轮先在只读事务里读出没有注销的会话记录，按下面两条定下要写什么；有要写的，再开一个写事务，在里面重读一遍，按重读的结果写入，没有要写的就不开写事务：
+
+1. 内存里有新的成功调用的会话，把最近一次调用的时刻写进 `last_call_at`，只往后改。
+2. 没有注销、没有标为离线的会话，从 `last_call_at`、内存里的最近一次调用的时刻和这次模块启动的时刻三者中最晚的算起，满离线时限的，把 `offline_since` 写成那个时刻加离线时限。
+
+服务没有运行的时段不算没有调用：升级之前的记录 `last_call_at` 为空，停机之前的调用早于这次启动，起算点都是这次启动。这与[计时规则](../architecture.md)一致，服务停机、电脑休眠时会话无法登记，不能算作停住。
+
+已经标为离线的会话一有成功调用，中间件在一个小的写事务里写 `last_call_at` 并清掉 `offline_since`，不等下一轮。哪些会话正标为离线，后台工作在内存里留一份，中间件按它判断要不要写，平时的调用不多一次写入；这一份在模块启动时先从库里同步读出，之后每轮更新，启动之后、第一轮之前回来的会话因此也立即清掉标记。模块停止时先把内存里没有写进库的最近调用时刻写一次。登记和带 `from` 的改名成功算一次调用，守卫重放和遥测不算。登记或带 `from` 的改名用新的标识接回离线的会话记录时，在它自己的写事务里清掉 `offline_since`，并把 `last_call_at` 写成这一刻，同样不等下一轮；`OfflineAfter` 为零时只清标记，不写 `last_call_at`。
+
+标记存在库里，服务重启之后仍在，直到会话再次成功调用。注销的记录不标、不清，也不再写最近调用：中间件和后台工作都跳过注销的记录，注销之后 `offline_since` 和 `last_call_at` 保持注销时的值；一次调用在注销之前成功、到注销之后才记下的，同样不改这两列。
 
 ### 登记和改名的全部情况
 
@@ -390,6 +406,7 @@ stateDiagram-v2
 
 - 登记和改名各在一个写事务里完成，先检查后写入之间不会插入别的登记。登记和带 `from` 的改名在写事务里就把新标识记为刚刚调用过，事务没有提交的去掉。所以两个标识同时登记一个新名字时，后执行的看到前一个建立的会话在线，没有写 `takeover` 的得到 `name-in-use`。
 - 最近一次成功调用的时刻由一把锁保护，持有时不访问数据库，所以可以在写事务里读取。
+- 离线的后台工作每一轮只在有要写的时候开写事务，写入之前在这个写事务里重读，只读事务和写事务之间别的写入因此不会被盖掉；中间件清离线标记的写入在调用返回之前的一个写事务里，只发生在会话从离线回来的那一次调用；用新的标识接回离线记录时，清标记与登记或改名在同一个写事务里。
 - 原来的会话在判断与提交之间又有调用成功的，照样被接替，它的下一次调用得到 `taken-over`。
 - `Require` 每次都查数据库，不缓存，接替和改名对下一次调用立即生效。
 - 移交和注销在一个写事务里完成：核对、注销原记录、各步骤依次执行，任何一步出错整体撤销，原样返回错误，被拒绝的调用什么都不改。事务持有与登记和改名相同的提交锁，认定调用者必须仍是当前标识。提交之后，session 去掉原标识在内存里的最近调用时刻，关闭它的接替通道，再调用各步骤交回的 `AfterCommit`。
@@ -403,6 +420,7 @@ stateDiagram-v2
 | 请求头的读取和调用者的识别 | 已实现 | `internal/session/middleware.go`、`internal/session/service.go` |
 | 工具调用的日志 | 已实现 | `internal/session/middleware.go` |
 | 最近一次成功调用和在线的判断 | 已实现 | `internal/session/service.go`、`internal/session/middleware.go` |
+| 最近一次调用的持久保存和离线标记 | 已实现 | `internal/session/presence.go`、`internal/session/module.go`、`internal/session/middleware.go` |
 | 登记、接替和改名 | 已实现 | `internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go` |
 | 目录和项目的核对，默认项目，加入克隆 | 已实现 | `internal/session/tools.go`、`internal/session/register.go`、`internal/session/service.go` |
 | 加上 `sessions.peers_address` 的迁移，peers 地址的保存和 `peers_topic` 的返回 | 已实现 | `internal/session/migrations/sqlite/0002_sessions_peers_address.sql`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go`、`internal/session/module.go` |
