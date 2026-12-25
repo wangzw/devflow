@@ -108,7 +108,7 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 
 ### 会话名
 
-会话名由用户取，写法不限，例如 `architect-a`、`engineer-1`。名字在本机不重复，包括不同项目的会话。会话是哪个角色由启动脚本给出，不从名字判断。architect 派发时，从账上以前的 assignee 得知哪些会话是 engineer，看不出来的问用户。
+会话名由用户取，写法不限，例如 `architect-a`、`engineer-1`。名字在本机不重复，包括不同项目的会话。会话是哪个角色由启动脚本给出，不从名字判断。architect 派发时，从账上这个项目最近一次派发的 assignee 得知这个项目的 engineer 是哪个会话，看不出来的问用户。
 
 名字也是 Claude Code 里的会话名（REQ-session-002），会话之间发消息时凭它找到对方：两个会话都有 peers 工具的经 peers 发，收件地址里带着对方的会话名，从对方来信的发送者或 `list_agents` 返回的 `unique_address` 原样完整复制；有一方没有的用 Claude Code 自带的会话消息，收件人写会话名（REQ-workflow-087）。有 peers 的不用自带的会话消息，是因为它在接收方可能要由用户批准才交给会话（[REF-claude-code-messaging](../../references.md)），两个会话的权限模式不同时每条都被扣下，没有人看着的会话就停住了。启动脚本在启动时设定这个名字，会话再从 Claude Code 查到它并登记。
 
@@ -670,7 +670,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 不为发现合并段的结果、目标分支的变化或列车空出位置定期读 `train.status`，收到通知之后可以读一次确认（REQ-engineer-059） | “上车”“收到通知” | 看不出；运行记录里主会话在通知之外反复读 `train.status` |
 | 中断之后取回中断期间的通知，按编号查询还没有结果的合并段（REQ-engineer-027） | “恢复之后的合并段” | 已上车的时限 |
 | 要知道合并段的结果、作废原因、失败证据或分支名时按合并段编号查询（REQ-engineer-058） | `SKILL.md` 的“查找单元的合并段”；“恢复之后的合并段”“合并段失败” | 补登 `boarded` 的分支名写错的，登记的分支不在的异常；失败归因错了的，评审或 architect 发现 |
-| 落地之后清理，范围包括本机的跟踪引用、送审证据，以及实施时记下的 stash 和本地 tag，别的 stash 和 tag 只告诉 owner，关闭 issue，告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地”“清理的办法” | 分支还在、issue 没有关的异常；stash、tag 和跟踪引用留下的，architect 收尾时发现 |
+| 落地之后清理，范围包括本机的跟踪引用、送审证据，以及工作项 `completed` 的 `note` 里按提交哈希和名字记下的 stash 和本地 tag，别的 stash 和 tag 只告诉 owner，关闭 issue，告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地”“清理的办法” | 分支还在、issue 没有关的异常；stash、tag 和跟踪引用留下的，architect 收尾时发现 |
 | 按原因自行处理或通知 architect；基础设施故障直接重试，目标分支暂停等恢复，未碰到的测试只通知+`answer` 并按五类答复处理，机械/实质和失败只来自 commit status、必需检查保护按 REQ-engineer-053（REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031） | “合并段失败”“恢复之后的合并段” | 已上车和已下车的时限 |
 | 依赖不再满足时按受影响的一步处理：开工的停下，上车的不上车或下车；再次满足时换到新的提交（REQ-engineer-032、REQ-engineer-033） | “收到通知” | 上车时条件不成立的异常 |
 | 上车依赖等对方上车的单元构建和重建之前确认基点包含对方；对方离开列车时先处理对方，等对方重新上车或登记落地再重建，不停下实施（REQ-engineer-069） | “上车”“恢复之后的合并段”“收到通知” | 合并段缺少对方的提交，检查失败并作废后面的合并段 |

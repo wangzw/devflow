@@ -127,7 +127,7 @@ flowchart TB
 - 开工要以等待记录为起因时，写明等待记录的编号，让工作项的 `started` 在 `causes` 里写 `kind: wait` 和编号；服务随开工自动结束的等待记录不要自行调用 `ledger.end_wait`。
 - devflow 的工具只用 `ledger.record` 登记自己的工作项，不登记会话名，不调用 `notify.events`；派出更下一级的 subagent 时，把 Claude Code 返回的编号和服务的条目随结果交回主会话登记。
 - 工作项登记 `started` 时写明分支；登记 `completed` 时只写允许的字段，不能写 `commit` 或 `branch`，提交写在报告或 `note` 里。
-- [SKILL.md 的“主会话和后台工作”](../SKILL.md#主会话和后台工作)要求写明的边界：在哪里写文件和运行命令，项目根目录的工作树只读，要它在项目根目录运行的命令逐条写明，只停自己启动的进程和容器，不用浅抓取。实施中建了 stash 或 tag 的，交回时写明名字和里面是什么。
+- [SKILL.md 的“主会话和后台工作”](../SKILL.md#主会话和后台工作)要求写明的边界：在哪里写文件和运行命令，项目根目录的工作树只读，要它在项目根目录运行的命令逐条写明，只停自己启动的进程和容器，不用浅抓取。实施中建了 stash 或 tag 的，登记工作项 `completed` 时在 `note` 里写明 stash 的提交哈希和说明、tag 的名字，以及里面是什么，交回时也写明。建 stash 时用 `-m` 写一句认得出的说明，建好之后用 `git stash list -1 --format='%H %gs'` 取哈希，并核对这一行的说明是自己写的：几个 worktree 共用一份 stash 列表，工作区没有改动时 `git stash push` 也不建新的，最新的一条不一定是自己的；`git stash list` 默认不显示 stash 自己的提交哈希。
 - 交回的每项验证结果写明是在哪个提交上运行的，并写输出结尾的汇总行；要附文件的证据写到送审证据的目录，位置见 [SKILL.md 的“工作文件的位置”](../SKILL.md#工作文件的位置)。
 
 ## 送审
@@ -293,14 +293,14 @@ flowchart TB
 
 ### 清理的办法
 
-清理 worktree、本地和远端的分支、还开着的 PR，以及这个单元留下的 stash、tag、本机的跟踪引用和送审证据，交给 subagent 照下面的次序做。提示词逐条写明要它在项目根目录运行的命令，以及实施时记下的 stash 和 tag：
+清理 worktree、本地和远端的分支、还开着的 PR，以及这个单元留下的 stash、tag、本机的跟踪引用和送审证据，交给 subagent 照下面的次序做。提示词逐条写明要它在项目根目录运行的命令，以及各工作项 `completed` 的 `note` 里记下的 stash 和 tag：
 
 1. 在项目根目录用相对路径 `git worktree remove <路径>`，删到一半的用 `git worktree prune` 清掉，再 `git branch -d <分支>`。`-d` 拒绝，而 `git cherry <目标分支> <分支>` 没有 `+` 开头的行的，用 `git branch -D`。
 2. 用 `gh pr list --state open --head <分支>` 找出还开着的 PR 并关闭，再用 `git push origin --delete <分支>` 删除远端分支。
 3. 合并段的分支照“上车”第 3 步提交被拒后的删除、下车时删除合并段分支的规则，以及“恢复之后的合并段”和“合并段失败”里写的规则清理；存放机械修正的合并段分支照“恢复之后的合并段”最后一段的例外留着。train 模块只删除它自己记为落地的合并段的分支；合并段作废之后才随目标分支的外部改动进入目标分支的，分支由自己删除，见“目标分支故障”里 `target-changed-externally` 一条。
 4. `git cherry` 有 `+` 开头的行，说明有提交没有落地。与落地的合并段对照，内容已经包含在里面的可以删除；拿不准的先问 architect，得到答复之前不删。
-5. 这个单元留下的其他东西也清掉。stash 用 `git stash list` 列出来核对：实施时记下、清楚里面是什么的，用 `git stash drop` 删掉；别的不删，包括建在这个单元的分支上而实施时没有记下的，告诉 `owner`，因为丢掉的 stash 找不回来，里面可能是别人没有提交的工作。tag 只删实施时记下名字、不是发布用的：本地的用 `git tag -d` 删掉，已经推到远端的告诉 `owner`，不自己删；认不出来历的不删，也告诉 `owner`。这个单元的工作分支和合并段分支在本机留下的跟踪引用，远端已经没有的，用 `git branch -r -d` 删掉。送审证据的目录 `.workflow/tmp/evidence-<issue 号>/` 用写明的绝对路径删掉。
-6. 最后用 `git worktree list`、`git branch -vv`、`git branch -r`、`git ls-remote --heads origin`、`gh pr list --state open`、`git stash list` 和 `git tag` 确认没有留下。
+5. 这个单元留下的其他东西也清掉。stash 用 `git stash list --format='%gd %H %gs'` 列出来核对：按提交哈希找到实施时记下、清楚里面是什么的，用 `git stash drop stash@{n}` 逐条删掉，每删一条重新列一次，因为删掉一条之后排在它后面的各条的 `stash@{n}` 会变；别的不删，包括建在这个单元的分支上而实施时没有记下的，告诉 `owner`，因为丢掉的 stash 找不回来，里面可能是别人没有提交的工作。tag 只删实施时记下名字、不是发布用的：本地的用 `git tag -d` 删掉，已经推到远端的告诉 `owner`，不自己删；认不出来历的不删，也告诉 `owner`。这个单元的工作分支和合并段分支在本机留下的跟踪引用，远端已经没有的，用 `git branch -r -d` 删掉。送审证据的目录 `.workflow/tmp/evidence-<issue 号>/` 用写明的绝对路径删掉。
+6. 最后用 `git worktree list`、`git branch -vv`、`git branch -r`、`git ls-remote --heads origin`、`gh pr list --state open`、`git stash list` 和 `git tag` 确认没有留下。除外的有三样：第 3 步照例外留着的、存放机械修正的合并段分支；第 3、4 步先问了 architect、在等它答复的分支；第 5 步不删的 stash 和 tag。
 
 单元动过其他仓库的，那里的远端分支、本地分支和 worktree 也照样清理；服务只核对登记过的项目，这部分只能自己查。清理完毕的报告写明查过哪些仓库。
 

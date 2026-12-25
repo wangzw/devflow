@@ -714,7 +714,7 @@ architect 派发单元和登记计划变更时，必须按同一口径报告四�
 
 ### REQ-workflow-083
 
-会话派出的 Workflow 和 subagent 必须只在给它的 worktree、导出的副本和提示词指定的目录里写文件，构建、生成、测试和查看工具帮助这类命令也必须在那里运行。项目根目录的工作树对它们只读：不得改那里检出的文件、暂存区、`HEAD` 和检出的分支，也就是不得在那里写文件，不得用 `git stash` 保存、弹出或应用，不得执行 `git reset`、`git checkout`、`git clean` 或切换分支；这里说的工作树不含嵌在项目目录里的各个 worktree，也不含项目根目录的 `.workflow/`。提示词明确交给它们的、只改仓库共用的引用和 worktree 记录的命令，可以在项目根目录运行，例如清理时用相对路径的 `git worktree remove`，`git worktree prune`，`git branch -d` 和 `git branch -D`，`git branch -r -d`，`git tag -d`，推送和删除远端分支；`git stash drop` 只可以删提示词逐条写明的 stash。动过项目根目录的工作树的，必须在交回的结果里写明，不得悄悄改回去。
+会话派出的 Workflow 和 subagent 必须只在给它的 worktree、导出的副本和提示词指定的目录里写文件，构建、生成、测试和查看工具帮助这类命令也必须在那里运行。项目根目录的工作树对它们只读：不得改那里检出的文件、暂存区、`HEAD` 和检出的分支，也就是不得在那里写文件，不得用 `git stash` 保存、弹出或应用，不得执行 `git reset`、`git checkout`、`git clean` 或切换分支；这里说的工作树不含嵌在项目目录里的各个 worktree，也不含项目根目录的 `.workflow/`。提示词明确交给它们的、只改仓库共用的引用和 worktree 记录的命令，可以在项目根目录运行，例如清理时用相对路径运行的 `git worktree remove`，以及 `git worktree prune`、`git branch -d`、`git branch -D`、`git branch -r -d`、`git tag -d`、推送和删除远端分支；`git stash drop` 只可以删提示词逐条写明的 stash。动过项目根目录的工作树的，必须在交回的结果里写明，不得悄悄改回去。
 
 - **验收**：engineer-1 派出的实施 subagent 在自己的 worktree 里构建、运行测试和查看一个工具的用法，送审证据写在项目根目录的 `.workflow/tmp/evidence-12/`；运行结束之后，项目根目录的 `git status` 没有改动。一个 subagent 误在项目根目录改了一个文件，它交回的结果写明了这处改动，文件没有被它改回去。单元 12 落地之后，清理的 subagent 照提示词在项目根目录用相对路径移除 worktree、删掉本地分支，项目根目录检出的分支没有变，`git status` 没有改动；`git stash list` 里一条提示词没有写明的 stash 仍在。
 - **状态**：已实现

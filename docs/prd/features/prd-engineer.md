@@ -202,9 +202,9 @@ Workflow 或 subagent 构建合并段时，必须在临时 worktree 或临时分
 
 ### REQ-engineer-025
 
-收到单元落地的通知之后，engineer 必须安排 Workflow 或 subagent 清理这个单元，清理完成之后关闭它的 issue。清理的范围是 worktree、本地和远端的分支、还开着的 PR、远端已经删掉的这个单元的分支在本机留下的跟踪引用、送审证据的目录，以及实施时记下的 stash 和本地 tag，发布用的 tag 除外。别的 stash 和 tag，包括建在这个单元的分支上而实施时没有记下的 stash、已经推到远端的 tag 和认不出来历的 tag，engineer 不得删除，必须告诉条目的 owner。
+收到单元落地的通知之后，engineer 必须安排 Workflow 或 subagent 清理这个单元，清理完成之后关闭它的 issue。清理的范围是 worktree、本地和远端的分支、还开着的 PR、远端已经删掉的这个单元的分支在本机留下的跟踪引用、送审证据的目录，以及登记工作项完成时 `note` 里记下的 stash 和本地 tag，发布用的 tag 除外。实施中建了 stash 或 tag 的，engineer 必须在登记工作项完成时在 `note` 里写明 stash 的提交哈希、tag 的名字和里面是什么；清理时必须按提交哈希认 stash，按名字认 tag。别的 stash 和 tag，包括建在这个单元的分支上而实施时没有记下的 stash、已经推到远端的 tag 和认不出来历的 tag，engineer 不得删除，必须告诉条目的 owner。
 
-- **验收**：单元落地之后，worktree、本地和远端的分支、PR 都已清理，实施时记下的一条 stash 和一个本地 tag 已删掉，`git branch -r` 里没有这个单元的工作分支和合并段分支，送审证据的目录已不存在，issue 已经关闭；`git stash list` 里另一条建在这个单元的分支上而实施时没有记下的 stash 仍在，owner 收到了说明这条 stash 的消息。
+- **验收**：单元落地之后，worktree、本地和远端的分支、PR 都已清理，登记工作项完成时 `note` 里记下提交哈希的一条 stash 和记下名字的一个本地 tag 已删掉，`git branch -r` 里没有这个单元的工作分支和合并段分支，送审证据的目录已不存在，issue 已经关闭；`git stash list` 里另一条建在这个单元的分支上而实施时没有记下的 stash 仍在，owner 收到了说明这条 stash 的消息。engineer 在实施之后、安排清理之前清空过上下文，结果也是这样。
 - **状态**：已实现
 - **端到端测试**：未实现
 
