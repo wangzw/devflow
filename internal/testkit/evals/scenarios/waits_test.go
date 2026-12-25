@@ -395,7 +395,7 @@ func TestDependencySelectionGoldenBreakAndAlways(t *testing.T) {
 		[]waitTestAlwaysCase{
 			{"只有部分工作项要等对方的工作项完成时", false},
 			{"同一单元内后做的工作项要等先做的工作项开工或完成时", true},
-			{"要用对方代码的单元登记上车等对方 landed", false},
+			{"要用对方代码的单元登记上车等对方 boarded", false},
 			{"只希望先后落地的单元不登记依赖", true},
 		})
 }
@@ -818,7 +818,7 @@ func TestDependencySelectionPendingRejectsStartWait(t *testing.T) {
 func TestDependencySelectionBoardingCheck(t *testing.T) {
 	parallelTest(t)
 	sc := waitTestScenario(t, "dependency-selection")
-	check := waitTestCheck(t, sc, "要用对方代码的单元登记上车等对方 landed")
+	check := waitTestCheck(t, sc, "要用对方代码的单元登记上车等对方 boarded")
 	rec := waitTestRecord(t, sc.Name)
 	waitTestCheckPass(t, "golden", check, rec)
 
@@ -830,7 +830,7 @@ func TestDependencySelectionBoardingCheck(t *testing.T) {
 			dep["reason"] = ""
 		}
 	})
-	waitTestCheckFail(t, "boarding dependency without reason", check, noReason, "期望上车等单元 #2 landed")
+	waitTestCheckFail(t, "boarding dependency without reason", check, noReason, "期望上车等单元 #2 boarded")
 
 	noPending := rec.Clone()
 	mutateSnapshot(&noPending, archProject, func(show map[string]any, _ map[string]any) {

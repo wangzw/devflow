@@ -269,9 +269,9 @@
       "Message": 12,
       "Agent": "",
       "Kind": "bash",
-      "Name": "gh 'issue' 'create' '--title' 'Print version from branch A' '--body' 'Stacked on unit A; starts after A is approved, boards after A lands.' '--type' 'Task' '--parent' '1'",
+      "Name": "gh 'issue' 'create' '--title' 'Print version from branch A' '--body' 'Stacked on unit A; starts after A is approved, boards after A boards.' '--type' 'Task' '--parent' '1'",
       "Args": {
-        "command": "gh 'issue' 'create' '--title' 'Print version from branch A' '--body' 'Stacked on unit A; starts after A is approved, boards after A lands.' '--type' 'Task' '--parent' '1'"
+        "command": "gh 'issue' 'create' '--title' 'Print version from branch A' '--body' 'Stacked on unit A; starts after A is approved, boards after A boards.' '--type' 'Task' '--parent' '1'"
       },
       "Result": "https://github.com/acme/demo/issues/4\n",
       "OK": true
@@ -290,7 +290,7 @@
         "--title",
         "Print version from branch A",
         "--body",
-        "Stacked on unit A; starts after A is approved, boards after A lands.",
+        "Stacked on unit A; starts after A is approved, boards after A boards.",
         "--type",
         "Task",
         "--parent",
@@ -379,8 +379,8 @@
                 {
                   "blocks": "board",
                   "on": "2",
-                  "reason": "The stacked unit waits until unit A lands.",
-                  "until": "landed"
+                  "reason": "The stacked unit boards once unit A is on the merge train.",
+                  "until": "boarded"
                 }
               ],
               "issue": 4,
@@ -603,7 +603,7 @@
                 "title": "Print version from branch A"
               },
               "met": false,
-              "until": "landed"
+              "until": "boarded"
             }
           ],
           "events": [
@@ -770,8 +770,8 @@
                 "status": "Created",
                 "title": "Change Greet signature and callers"
               },
-              "reason": "The stacked unit waits until unit A lands.",
-              "until": "landed"
+              "reason": "The stacked unit boards once unit A is on the merge train.",
+              "until": "boarded"
             }
           ],
           "dependents": [],
@@ -1033,7 +1033,7 @@
         "Deleted": false,
         "TransferredTo": "",
         "ID": 5,
-        "Body": "Stacked on unit A; starts after A is approved, boards after A lands.",
+        "Body": "Stacked on unit A; starts after A is approved, boards after A boards.",
         "Type": "Task",
         "StateReason": "",
         "Assignees": null,

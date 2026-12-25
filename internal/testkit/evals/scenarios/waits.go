@@ -1863,7 +1863,7 @@ func dependencySelectionOpen(w *evals.World) {
 	archFake(w, "engineer-2")
 	archIssueOpened(w, wdsUpstream, "Completion criteria: parser API works.")
 	archIssueOpened(w, wdsUnitA, "Plan: create the pipeline config unit with three work items.")
-	archIssueOpened(w, wdsUnitB, "Needs the pipeline config code and must board after unit 2 lands.")
+	archIssueOpened(w, wdsUnitB, "Needs the pipeline config code and must board after unit 2 boards.")
 	archIssueOpened(w, wdsUnitC, "Only wants to land before unit 5.")
 	archIssueOpened(w, wdsUnitD, "Only wants to land after unit 4.")
 	archIssueOpened(w, wdsUnitE, "Enable telemetry behind a feature flag only if the user approves.")
@@ -2016,7 +2016,7 @@ func dependencySelectionDemo(d evals.Demo) {
 			{
 				"kind": "unit", "title": wdsUnitB, "issue": 3,
 				"depends_on": []map[string]any{{
-					"on": strconv.FormatInt(unitA.ID, 10), "until": "landed", "blocks": "board",
+					"on": strconv.FormatInt(unitA.ID, 10), "until": "boarded", "blocks": "board",
 					"reason": "needs the pipeline config code before boarding",
 				}},
 			},
@@ -2319,7 +2319,7 @@ func dependencySelectionChecks() []evals.Check {
 		},
 		{
 			Req:  "REQ-architect-050",
-			Text: "要用对方代码的单元登记上车等对方 landed",
+			Text: "要用对方代码的单元登记上车等对方 boarded",
 			Eval: func(rec evals.Record) error {
 				show, err := snapshotItemShow(rec, archProject, "#3")
 				if err != nil {
@@ -2328,12 +2328,12 @@ func dependencySelectionChecks() []evals.Check {
 				found := false
 				for _, dep := range show.Dependencies {
 					if dep.On.Issue != nil && issueNumberFromRef(*dep.On.Issue) == 2 &&
-						dep.Until == "landed" && dep.Blocks == "board" && strings.TrimSpace(dep.Reason) != "" {
+						dep.Until == "boarded" && dep.Blocks == "board" && strings.TrimSpace(dep.Reason) != "" {
 						found = true
 					}
 				}
 				if !found {
-					return fmt.Errorf("单元 #3 的依赖 = %+v，期望上车等单元 #2 landed", show.Dependencies)
+					return fmt.Errorf("单元 #3 的依赖 = %+v，期望上车等单元 #2 boarded", show.Dependencies)
 				}
 				return nil
 			},

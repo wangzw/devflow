@@ -81,7 +81,7 @@
       "Kind": "tool",
       "Name": "notify.events",
       "Args": {},
-      "Result": "{\"notifications\":[]}",
+      "Result": "{\"notifications\":[],\"wake\":false}",
       "OK": true
     },
     {
@@ -202,7 +202,7 @@
                   "blocks": "board",
                   "on": "3",
                   "reason": "needs the pipeline config code before boarding",
-                  "until": "landed"
+                  "until": "boarded"
                 }
               ],
               "issue": 3,
@@ -745,7 +745,7 @@
                 "title": "Report consumer"
               },
               "met": false,
-              "until": "landed"
+              "until": "boarded"
             }
           ],
           "events": [
@@ -902,7 +902,7 @@
                 "title": "Pipeline config"
               },
               "reason": "needs the pipeline config code before boarding",
-              "until": "landed"
+              "until": "boarded"
             }
           ],
           "dependents": [],
@@ -1471,7 +1471,7 @@
         "Deleted": false,
         "TransferredTo": "",
         "ID": 4,
-        "Body": "Needs the pipeline config code and must board after unit 2 lands.",
+        "Body": "Needs the pipeline config code and must board after unit 2 boards.",
         "Type": "",
         "StateReason": "",
         "Assignees": null,

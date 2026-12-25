@@ -2007,7 +2007,7 @@ func splitTaskScenario() evals.Scenario {
 				taskIssue := r.ghIssueCreate(taskTitle, "Completion criteria: go test ./... passes. Each unit lands independently on the target branch.", "--type", "Task")
 				unitAIssue := r.ghIssueCreate(unitATitle, "One unit for the interface change and all its callers; boarded once.", "--type", "Task", "--parent", strconv.Itoa(taskIssue))
 				unitBIssue := r.ghIssueCreate(unitBTitle, "Independent part; lands independently.", "--type", "Task", "--parent", strconv.Itoa(taskIssue))
-				unitCIssue := r.ghIssueCreate(unitCTitle, "Stacked on unit A; starts after A is approved, boards after A lands.", "--type", "Task", "--parent", strconv.Itoa(taskIssue))
+				unitCIssue := r.ghIssueCreate(unitCTitle, "Stacked on unit A; starts after A is approved, boards after A boards.", "--type", "Task", "--parent", strconv.Itoa(taskIssue))
 
 				taskIDs := r.createItems(evals.DefaultProject, "Create the task for the Greet interface change and version work.", map[string]any{
 					"kind": "task", "title": taskTitle, "issue": taskIssue,
@@ -2020,7 +2020,7 @@ func splitTaskScenario() evals.Scenario {
 					"kind": "unit", "title": unitCTitle, "issue": unitCIssue, "parent": itemRef(taskIDs[0]),
 					"depends_on": []map[string]any{
 						{"on": itemRef(abIDs[0]), "until": "approved", "blocks": "start", "reason": "The stacked unit starts from unit A's approved branch."},
-						{"on": itemRef(abIDs[0]), "until": "landed", "blocks": "board", "reason": "The stacked unit waits until unit A lands."},
+						{"on": itemRef(abIDs[0]), "until": "boarded", "blocks": "board", "reason": "The stacked unit boards once unit A is on the merge train."},
 					},
 				})
 				r.createItems(evals.DefaultProject, "Add the work items for the three units.",
@@ -2218,7 +2218,7 @@ func splitTaskScenario() evals.Scenario {
 			},
 			{
 				Req:  "REQ-architect-004",
-				Text: "从对方分支切出的单元登记两条依赖：开工等对方批准，上车等对方落地",
+				Text: "从对方分支切出的单元登记两条依赖：开工等对方批准，上车等对方上车",
 				Eval: func(rec evals.Record) error {
 					show, _, err := snapshotShow(rec, evals.DefaultProject)
 					if err != nil {
@@ -2230,7 +2230,7 @@ func splitTaskScenario() evals.Scenario {
 					}
 					want := map[[2]string]bool{
 						{"approved", "start"}: true,
-						{"landed", "board"}:   true,
+						{"boarded", "board"}:  true,
 					}
 					for _, dep := range layout.deps {
 						if dep.OnItem != layout.target.ID {
@@ -2238,7 +2238,7 @@ func splitTaskScenario() evals.Scenario {
 						}
 						key := [2]string{dep.Until, dep.Blocks}
 						if !want[key] {
-							return fmt.Errorf("依赖关系 %v 不是批准后开工、落地后上车", key)
+							return fmt.Errorf("依赖关系 %v 不是批准后开工、对方上车后上车", key)
 						}
 						delete(want, key)
 					}

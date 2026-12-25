@@ -1799,7 +1799,7 @@ func TestSplitTaskLayoutAndChecks(t *testing.T) {
 	}) {
 		t.Fatal("split-task golden has no dependency action")
 	}
-	flow1TestExpectFail(t, "wrong dependency relations", checkRelations, wrongRelations, "不是批准后开工、落地后上车")
+	flow1TestExpectFail(t, "wrong dependency relations", checkRelations, wrongRelations, "不是批准后开工、对方上车后上车")
 }
 
 // TestSubmitOrderChecks checks submit-order sequencing, message unit references and commit evidence.
