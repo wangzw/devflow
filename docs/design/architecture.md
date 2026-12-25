@@ -1,6 +1,6 @@
 # 架构
 
-devflow 由一个本机常驻的服务和一份 skill 组成。服务记账、通知、对账，接收会话的遥测，提供只读的 Dashboard、回放、统计和可选的合并列车与观察面；skill 名为 devflow-workflow，规定 architect 和 engineer 两种会话的流程，并用规则文件把流程的预期交给服务。服务用 Go 编写，配置、日志、SQLite、HTTP、MCP 和探针都用 speed 的模块（[REF-speed](../references.md)）。会话通过单一 MCP 服务 `devflow`（`/mcp`）使用服务（[REF-mcp](../references.md)），人通过浏览器看 Dashboard。
+devflow 由一个本机常驻的服务和两份 skill 组成。服务记账、通知、对账，接收会话的遥测，提供只读的 Dashboard、回放、统计和可选的合并列车与观察面；第一份 skill 名为 devflow-workflow，规定 architect 和 engineer 两种会话的流程，并用规则文件把流程的预期交给服务；第二份名为 devflow-sessions，由[看护会话](../glossary.md)替用户在 tmux 里创建这两种会话并盯住它们的控制台，见 [sessions-skill](modules/design-sessions-skill.md)。服务用 Go 编写，配置、日志、SQLite、HTTP、MCP 和探针都用 speed 的模块（[REF-speed](../references.md)）。会话通过单一 MCP 服务 `devflow`（`/mcp`）使用服务（[REF-mcp](../references.md)），人通过浏览器看 Dashboard。
 
 ## 概览
 
@@ -81,6 +81,7 @@ block-beta
 | 单元越做越大，一轮评审审不透，architect 自己不一定察觉 | 规则文件写出规模上限，对账拿账上的计划规模和改动规模比较，超过的提示 owner；只提示不拒绝，再拆还是说明原因由 owner 决定，说明之后不再提示 | [reconcile](modules/design-reconcile.md#规模上限) |
 | 会话停下来等别人或等条件时，账上只看到一段空白 | 会话登记等待记录，服务在条目开工、上车和结束时结束不再成立的，对账核对它是否还成立、开得是否太久 | [ledger](modules/design-ledger.md#等待记录)、[reconcile](modules/design-reconcile.md#等待记录) |
 | 流程改变时不改服务 | 流程的预期写在规则文件里，服务不认识流程 | [skill](modules/design-skill.md)、[reconcile](modules/design-reconcile.md) |
+| 会话停在对话框上没人答，一对会话都停工，而它自己发不出求助 | [看护会话](../glossary.md)在 tmux 里用 devflow-workflow 的启动脚本创建会话，监视它们的控制台，在能判断的范围内答复；它不在服务里，对服务只读 | [sessions-skill](modules/design-sessions-skill.md) |
 | 账上看不到会话内部的经过，而遥测的量比账大得多 | 服务接收会话的遥测，存进同一个数据库（[ADR-telemetry-in-service](../adr/adr-telemetry-in-service.md)）；处理函数只放进队列，一个写者分批写入，不挡住记账 | [telemetry](modules/design-telemetry.md) |
 | 一个会话同时做几个单元，遥测分不出 token 花在哪个单元上 | 会话登记它启动的 Workflow 和派出的 subagent 为哪个条目工作，写者顺着请求带的 agent 编号找到最近一级登记（[ADR-tokens-by-agent-link](../adr/adr-tokens-by-agent-link.md)） | [telemetry](modules/design-telemetry.md#token-的归属)、[ledger](modules/design-ledger.md#ledgerlink_agent) |
 | 用户要看清一段时间里的经过，改进流程 | 回放把账、等待、异常和遥测按时间放在一起播放；统计命令按项目和日期给出单元和会话的数字，以及缺陷出自哪些单元 | [dashboard](modules/design-dashboard.md#回放)、[stats](modules/design-stats.md) |
@@ -122,10 +123,12 @@ graph TD
     notify -->|changelog.Log、changelog.Starter，可选 events.Registry| speed
     external --> remote["GitHub 和 git 仓库"]
     reconcile -->|读取 rules.yaml| skill["skill"]
+    sessions["sessions-skill"] -->|用启动脚本 cr.sh 启动会话| skill
+    sessions -->|只读 GET /api/v1/dashboard| dashboard
     testing["testing"] -.-> host
 ```
 
-箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。除 `peers` 外，业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配；`peers` 只有进程内接口，不访问数据库。`notify` 另外依赖 speed 的 `changelog.db` 模块交付的 `changelog.Log` 和 `changelog.Starter`（speed `pkg/changelog/changelog.go`），在调用方的事务里把通知追加到变更日志流，并在升级时接续流的位置；它可选地依赖 speed mcp 模块的 `events.Registry`，取到时登记事件类型 `notify.event` 的来源。`notify` 还可选地依赖 `metrics` 模块的 `metrics.Recorder`，取到时记通知的交付时延，取不到时不记；`metrics` 只在观察面与指标同时启用时装配，图中不画。`external` 是唯一在本机执行 git 命令、访问项目克隆的模块实现，也是 GitHub 与 git 访问的唯一提供方；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，不另设子包。`train` 通过 `external` 做段校验与差异读取，并经共享客户端读写 GitHub；共享客户端的写操作只供 `train` 在启用时用于检查请求、落地和清理，其余读取保持只读。`external` 自己只读观察，也不保存 train 的目标队列、合并段或清理状态。`train` 模块缺省由 `host` 装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 才从运行时模块列表去掉，配置即使关闭也会校验；显式关闭时模块列表、MCP 工具、路由、`notify` 的 train 事件来源和后台工作都与未接入合并列车时相同，全新或纯基线数据目录的迁移和 schema 指纹也不含 train，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留。`observe` 是只读投影，直接调用 `train.ManagerService` 解析项目后的 `Service` 读取视图、事件、报告与配置，也读取 `external` 的项目列表；它不持有 train 状态、不写数据库、不调用 GitHub，缺省由 `host` 装配在 `stats` 之后、`dashboard` 之前（`observe.enabled` 缺省 `true`），显式 `observe.enabled: false` 时才不装配；有效的 observe 启用要求 train 启用，train 关闭而 observe 仍有效启用时按配置错误拒绝启动，不自动关闭 observe。`observe.metrics` 缺省仍为 `false`；metrics 为 true 时要求 observe 但有效启用（缺省 observe 启用时可直接开启，显式 `observe.enabled=false` 时按配置错误拒绝），只有两者都为 true 才装配 `internal/metrics`、观察中间件与 OTel 回调，指标只挂 `api` 端点的 `/api/v1/observe/metrics`，不提供 ops `/metrics`。`LoadConfig` 给出这些生产缺省值；Go 零值 `Config{}` 与测试 Harness 仍显式保持基线关闭，这是测试隔离基线，不是生产缺省。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
+箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。除 `peers` 外，业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配；`peers` 只有进程内接口，不访问数据库。`notify` 另外依赖 speed 的 `changelog.db` 模块交付的 `changelog.Log` 和 `changelog.Starter`（speed `pkg/changelog/changelog.go`），在调用方的事务里把通知追加到变更日志流，并在升级时接续流的位置；它可选地依赖 speed mcp 模块的 `events.Registry`，取到时登记事件类型 `notify.event` 的来源。`notify` 还可选地依赖 `metrics` 模块的 `metrics.Recorder`，取到时记通知的交付时延，取不到时不记；`metrics` 只在观察面与指标同时启用时装配，图中不画。`external` 是唯一在本机执行 git 命令、访问项目克隆的模块实现，也是 GitHub 与 git 访问的唯一提供方；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，不另设子包。`train` 通过 `external` 做段校验与差异读取，并经共享客户端读写 GitHub；共享客户端的写操作只供 `train` 在启用时用于检查请求、落地和清理，其余读取保持只读。`external` 自己只读观察，也不保存 train 的目标队列、合并段或清理状态。`train` 模块缺省由 `host` 装配（`train.enabled` 缺省 `true`），显式 `train.enabled: false` 才从运行时模块列表去掉，配置即使关闭也会校验；显式关闭时模块列表、MCP 工具、路由、`notify` 的 train 事件来源和后台工作都与未接入合并列车时相同，全新或纯基线数据目录的迁移和 schema 指纹也不含 train，已有数据目录记录了 train 迁移时已发布的 train 迁移仍作为休眠 schema 参与迁移和指纹，pending train 迁移照常执行，表和记录保留。`observe` 是只读投影，直接调用 `train.ManagerService` 解析项目后的 `Service` 读取视图、事件、报告与配置，也读取 `external` 的项目列表；它不持有 train 状态、不写数据库、不调用 GitHub，缺省由 `host` 装配在 `stats` 之后、`dashboard` 之前（`observe.enabled` 缺省 `true`），显式 `observe.enabled: false` 时才不装配；有效的 observe 启用要求 train 启用，train 关闭而 observe 仍有效启用时按配置错误拒绝启动，不自动关闭 observe。`observe.metrics` 缺省仍为 `false`；metrics 为 true 时要求 observe 但有效启用（缺省 observe 启用时可直接开启，显式 `observe.enabled=false` 时按配置错误拒绝），只有两者都为 true 才装配 `internal/metrics`、观察中间件与 OTel 回调，指标只挂 `api` 端点的 `/api/v1/observe/metrics`，不提供 ops `/metrics`。`LoadConfig` 给出这些生产缺省值；Go 零值 `Config{}` 与测试 Harness 仍显式保持基线关闭，这是测试隔离基线，不是生产缺省。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`sessions-skill` 不在服务里，服务的代码不依赖它；它经 HTTP 只读 Dashboard 的数据接口，不调用 MCP 工具。`testing` 用虚线，表示只在测试中装配。
 
 `telemetry` 在 `ledger` 之上：它调用 `ledger` 读 agent 归属，调用 `session` 认出会话，被 `dashboard` 和 `stats` 调用，与 `notify`、`reconcile` 和 `observe` 互不调用。`stats` 只被 `host` 调用，读取 `reconcile`、`ledger`、`telemetry`、`session` 和 `external`，与 `dashboard`、`notify` 和 `observe` 互不调用；它从 `reconcile` 只读冲突的异常是否说明过原因。`observe` 只读取 `train` 和 `external`，不依赖 `dashboard`，与 `stats`、`telemetry`、`ledger`、`notify`、`reconcile` 互不调用；`train` 也不依赖 `observe`。
 
@@ -152,6 +155,11 @@ graph TD
         sessions -->|peers 工具：读出地址、加入专用话题、互发消息| broker
         broker -->|唤醒消息、会话之间的消息| sessions
         service -.->|MCP 事件订阅 notify.event 的推送| sessions
+        supervisor["看护会话"] -->|tmux：创建 pane，用 cr.sh 起会话，读屏，发送按键| tmux["tmux"]
+        tmux -->|pane 里运行| sessions
+        supervisor -->|HTTP，只读 Dashboard 的数据接口| service
+        supervisor -->|peers 工具：控制话题里的消息| broker
+        broker -->|控制话题里的消息| sessions
     end
     service -->|读；检查请求、落地与清理写| github["GitHub"]
     sessions -->|issue、评论、PR| github
@@ -160,6 +168,8 @@ graph TD
 一台机器只有一个服务进程，管理全部已登记的项目（REQ-operations-001、REQ-operations-002）。服务由操作系统托管，不随会话退出（REQ-operations-003）。运行期间数据库只由服务进程打开，命令行登记项目时调用服务的接口。
 
 peers Broker 是本机另外安装的进程，不归服务管理。服务启用 peers 时作为一个 agent 登记到 SDK 缺省选中的本机 Broker，与会话的 peers 适配器用的是同一个，Broker 不在或连不上时服务照常运行，只是没有 peers 唤醒（REQ-operations-032）。话题名在已配对的 Broker 之间通用，专用话题的名字带随机串，不同机器上的服务和会话因此各在各的话题里，见 [peers](modules/design-peers.md)。
+
+[看护会话](../glossary.md)是用户自己的一个 Claude Code 会话，不是服务的一部分，也不登记到服务。它经 tmux 在 pane 里用 devflow-workflow 的启动脚本创建 architect 和 engineer 会话，读它们的屏幕，在它们停住时发送按键；它经 HTTP 只读服务的 Dashboard 数据接口，用来判断项目是否登记、避开在用的会话名；它和它创建的会话经 peers 工具在[控制话题](../glossary.md)里互发消息，控制话题与服务的专用话题不是同一个。没有 Broker 时看护会话照常创建和监视会话，只是不建控制话题。详见 [sessions-skill](modules/design-sessions-skill.md)。
 
 服务直接使用项目在本机的克隆，不另存仓库。本地的分支、worktree 和没有推送的提交从克隆里读；目标分支在远端有变化时，用 `git fetch` 抓取这一个分支，再判断合并段有没有落地。服务在本机克隆里不创建提交，不改动分支和工作区；合并列车落地只在启用合并列车时通过 GitHub API 更新目标引用、检查请求和合并段分支，未启用时服务对 GitHub 只读，见 [external](modules/design-external.md#读取远端)。
 
@@ -482,6 +492,7 @@ speed 没有、不够用或者行为不对的地方，devflow 不自己补一套
 14. 只有 `peers` 导入 peers SDK。
 15. 会话要得知的事只有一份数据，即通知：读取、订阅和唤醒都围绕通知编号，查询的 `number`、唤醒消息里的编号和订阅的游标是同一个数，即通知在变更日志流上的位置；服务不另给会话提供与它平行的事件接口；轮询始终可用。
 16. 服务运行期间，会话的已读位置和交出位置只由 `notify.events` 的应答和被采用的 `after` 改变，升级时 `notify` 的 Migrate 阶段为已有会话设定初值；订阅的推送、peers 唤醒和守卫核对都不改变它们，确认只经查询。
+17. devflow-sessions 对服务只读：只读取 Dashboard 的数据接口，不调用 MCP 工具，也不以受管会话的身份调用服务。
 
 ## 实现状态
 
@@ -501,6 +512,7 @@ speed 没有、不够用或者行为不对的地方，devflow 不自己补一套
 | [external](modules/design-external.md) | 部分实现 |
 | [peers](modules/design-peers.md) | 部分实现 |
 | [skill](modules/design-skill.md) | 部分实现 |
+| [sessions-skill](modules/design-sessions-skill.md) | 已实现 |
 | [testing](modules/design-testing.md) | 部分实现 |
 
 状态说明：

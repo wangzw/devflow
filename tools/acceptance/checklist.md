@@ -1,6 +1,6 @@
 # 验收清单
 
-这份清单供照着走一遍的人，或者替用户照看真实会话的 architect 使用。手上的材料是一个发布出来的程序与同版本的 devflow-workflow skill、一个测试仓库、真实的 Claude Code 会话和 GitHub；peers、合并列车（train）与观察面（observe）都在同一个 devflow 服务内，加载配置时缺省启用，可在验收专用配置中显式关闭或固定开关。检查项的依据是 `docs/prd/journeys` 的全部旅程、`docs/prd/features` 里它们覆盖的需求和批准后上车（含可选 `same-change` 核对和合并列车工作流程）的需求，以及 `docs/design/modules/design-testing.md` 的“验收”和“覆盖映射”。
+这份清单供照着走一遍的人，或者替用户照看真实会话的 architect 使用。手上的材料是：一个发布出来的程序，同版本的 devflow-workflow skill 和 devflow-sessions skill，tmux，一个测试仓库，真实的 Claude Code 会话，GitHub。peers、合并列车（train）与观察面（observe）都在同一个 devflow 服务内，加载配置时缺省启用，可在验收专用配置中显式关闭或固定开关。检查项的依据是 `docs/prd/journeys` 的全部旅程、`docs/prd/features` 里它们覆盖的需求和批准后上车（含可选 `same-change` 核对和合并列车工作流程）的需求，以及 `docs/design/modules/design-testing.md` 的“验收”和“覆盖映射”。
 
 清单不复述旅程的步骤。每个检查项只写：旅程的哪一步、结果或备选路径之后，看哪里，看到什么算通过，对应哪条需求，以及要填写的“结果”和“证据”。看哪里只写文档里有的工具、字段、Dashboard 视图/面板、GitHub 界面、git 命令、会话定时任务列表和服务日志；看到什么写成能回答“是”或“否”的一句。
 
@@ -299,6 +299,27 @@
 | O-9 | 步骤 8 之后 | GitHub 恢复可读后下一轮观察和核对的 `reconcile.list`；`ledger.resolve` 的返回；Dashboard Now 的状态横幅、Needs you/流转条、Agent anomalies 简表和 Latest；Audit 的 Agent anomalies（分组、收敛汇总、7d/30d、`Top dismiss reasons`、`Rule improvement signals`）；`GET /api/v1/dashboard` 的 `waiting`、`anomalies`、`anomaly_summary`；期间漏掉的不一致在宽限后的 `reconcile.list`；页头刷新控件和 EN/中文语言切换；`localStorage` 的 `devflow.dashboard.last-seen`。 | `external-unreadable` 自动消失，不需要说明原因；architect-a 登记待定事项已解决后状态横幅和 Needs you 不再列出它（没有其他待定事项时 Needs you 面板不显示）；异常从 Audit 和 Now 简表自动消失，收敛汇总、标题/关注项计数和 7 天汇总相应变化；Latest 用 `devflow.dashboard.last-seen` 标出更新的条目并显示 `Earlier than your last visit` 分隔，不显示手动已查看控件；期间漏掉的不一致在恢复后按宽限时间重新提出；通知没有丢失；恢复后页面自动更新并保持展开状态、分页页码、焦点和滚动位置；颜色不单独表达；切换 EN/中文不重新请求并保持状态。 | `REQ-operations-021`、`REQ-workflow-029`、`REQ-ledger-029`、`REQ-dashboard-006`、`REQ-dashboard-012`、`REQ-dashboard-029`、`REQ-dashboard-040`、`REQ-dashboard-042`、`REQ-dashboard-044`、`REQ-dashboard-045`、`REQ-dashboard-046`、`REQ-dashboard-047`、`REQ-dashboard-057`、`REQ-dashboard-059`、`REQ-dashboard-060` | | |
 | O-10 | 结果 | `ledger.show` 单元 13 的 `landed`；`notify.events` 收到的通知；读不到 GitHub 期间的 `reconcile.list`；服务停机和恢复的会话记录；停机超过一个时限后的 `reconcile.list`。 | 停机期间的落地已登记、通知未丢；读不到 GitHub 期间既有异常保留且没有误报；会话没有重启（记录连续，没有新的 `session.register`）；服务停机时段没有计入规则的时限。 | `REQ-operations-017`、`REQ-notice-028`、`REQ-operations-016`、`REQ-operations-020`、`REQ-operations-021`、`REQ-reconcile-041` | | |
 | O-11 | 备选路径 1 之后 | 破坏 `state.db` 后启动的退出码和标准错误；启动前后 `sha256sum <数据目录>/state.db`；按错误说明移走文件再启动后的 `ledger.show`；项目的重新登记和会话重新登记；宽限期后的 `reconcile.list`；第一条通知的编号；用重建之前收到的 `after` 查询 `notify.events` 的 `reset`、`last` 和后续不带 `after` 的查询；`<数据目录>/peers.topic` 的内容和权限。 | 服务拒绝启动，退出码为 1，错误写明损坏文件的位置和从空账重新开始的办法，数据库文件没有改动；移走损坏文件后账为空，`peers.topic` 保留原话题名（不在数据库和迁移安全快照里），重新登记项目、会话重新登记名字后可以查询；开着的 issue 和分支满宽限后作为异常列出，由 architect 补登没有结束的单元；第一条新通知编号为 1；带旧的大编号 `after` 查询时 `reset` 为 `true`，旧编号不被采用，会话丢掉旧编号、先看现状，之后不带 `after` 查询直到应答给出新的 `last`。 | `REQ-operations-029`、`REQ-operations-016`、`REQ-reconcile-005`、`REQ-reconcile-008`、`REQ-notice-064`、`REQ-operations-033`、`REQ-workflow-076` | | |
+
+## [替用户创建一对会话并看护](../../docs/prd/journeys/journey-start-and-supervise-a-pair.md)
+
+这一节在装有 tmux 和两份 skill 的验收专用机器上走，看护会话是用户当前正在用的真实 Claude Code 会话，受管会话是真实会话；项目用 `example/app`，已经登记。受管会话的补充提示词和设置在 `~/.local/state/devflow-sessions/<项目>/` 下，该目录在验收专用的系统用户的家目录里。
+
+| 编号 | 时点 | 看哪里 | 通过条件（回答是或否） | 需求 | 结果 | 证据 |
+|---|---|---|---|---|---|---|
+| DS-1 | 步骤 2 之后 | 看护会话给用户的询问和用户的答复；会话记录里看护会话调用的询问工具。 | 看护会话在创建会话之前问了两个会话的名字，architect 和 engineer 的启动命令是分开问的；会话没有自己起名。 | `REQ-supervision-006`、`REQ-supervision-008` | | |
+| DS-2 | 步骤 4 之后 | `tmux list-windows -t <项目>`；`tmux list-panes -t <项目>:<window> -F '#{@ds-name} #{@ds-role}'`；两个会话在 Claude Code 里的名字；`ds.py list` 里每个会话的 `claude`。 | tmux 里只多出一个 window，它有两个 pane，分别运行 architect 和 engineer；会话名与用户的答复一致；用户选缺省名时，名字形如 `<项目>-architect-default`，全是小写；两个会话各用用户答复的命令启动。 | `REQ-supervision-001`、`REQ-supervision-002`、`REQ-supervision-006`、`REQ-supervision-007`、`REQ-supervision-023`、`REQ-supervision-024`、`REQ-supervision-008` | | |
+| DS-3 | 步骤 4 之后 | 两个会话的补充提示词文件 `<会话名>.prompt.md`。 | architect 的有无人值守的说明，engineer 的没有；本机有 peers 时，两份都写出看护会话的确切地址，并且只对这一个地址给出完全信任；内容里只有用户定下的事，没有工作目录的位置、临时文件放在哪里这类规定会话怎样工作的内容。 | `REQ-supervision-009`、`REQ-supervision-010`、`REQ-supervision-011` | | |
+| DS-4 | 步骤 5 之后 | 两个会话启动时屏幕上列出的预授权；看护会话给用户的消息。 | 两个会话的预授权全部得到同意；看护会话没有为此向用户提问。 | `REQ-supervision-012` | | |
+| DS-5 | 步骤 6 之后 | `GET <devflow 地址>/api/v1/dashboard` 的 `sessions[].name`；本机有 peers 时，`ds.py list` 里这个项目的 tmux session 记着的 `topic`；在一个还没有受管 tmux session 的项目上连续两次运行 `ds.py check` 得到的 `new_topic`。 | Dashboard 的会话里两个名字都与用户的答复一致；有 peers 时控制话题名以项目名加连字符开头，后面是随机串；同一项目两次新建的话题名不同。 | `REQ-supervision-006`、`REQ-supervision-018` | | |
+| DS-6 | 步骤 7 之后 | 看护会话发给 architect 和 engineer 的消息；两个会话各自收到的消息。 | 发给 architect 的写明这个 engineer 的名字和用户允许它派发任务；发给 engineer 的写明派任务给它的 architect 的名字。 | `REQ-supervision-016`、`REQ-supervision-028` | | |
+| DS-7 | 步骤 8 之后 | engineer 屏幕上的对话框；`watch.py` 的报警和看护会话的处理记录；看护会话给用户的消息；engineer 之后的屏幕。 | 看护会话在没有人告知的情况下发现了对话框，在它判断得了的范围内答复，engineer 继续工作；用户另外得到了汇报，看护会话不是只汇报没有答复。 | `REQ-supervision-021`、`REQ-supervision-022` | | |
+| DS-8 | 步骤 9 之后 | 结束 engineer 的进程之后，`watch.py` 的报警、看护会话的动作和 engineer 的会话编号；看护会话给用户的消息。 | 看护会话在没有人告知的情况下发现了退出，没有向用户请示就恢复了这个会话，恢复后会话编号不变；用户另外得到了汇报。 | `REQ-supervision-019`、`REQ-supervision-029` | | |
+| DS-9 | 结果，给 engineer 派一个小单元之后 | `ledger.show` 该单元的 `events[]`；工作分支的 `git log`；engineer 的屏幕上有没有沙箱拒绝的提示；engineer 留在沙箱内访问外网的命令的结果；它要求不进沙箱的命令的结果。 | 开工、实施、提交和送审没有一步因为沙箱做不成：在沙箱内做不成的命令，让那一条命令不进沙箱之后做成了；留在沙箱内的命令能访问外网；它在某一条命令上要求不进沙箱时，那一条命令在沙箱外运行了。 | `REQ-supervision-015`、`REQ-supervision-030` | | |
+| DS-10 | 备选路径 1 之后 | 用户说只创建一个会话之后看护会话的询问和 tmux 里的 pane 数；用户答复之后新会话的位置；看护会话发给新会话和已有会话的消息。 | 创建之前问了放在哪里和谁派发给谁，用户答复之前没有新的 pane 出现；新会话在用户答复的位置；看护会话发给双方的消息写明的派发关系与用户的答复一致。 | `REQ-supervision-003`、`REQ-supervision-004`、`REQ-supervision-017` | | |
+| DS-11 | 备选路径 2 之后 | 本机没有 peers 时，architect 和 engineer 各自收到的消息。 | architect 收到的写明这个 engineer 的名字和用户允许它派发任务；engineer 收到的写明派任务给它的 architect 的名字。 | `REQ-supervision-016`、`REQ-supervision-028` | | |
+| DS-12 | 备选路径 3 之后 | 用户没有安排时，受管会话的进程和会话编号；用户安排重启之后，看护会话的动作。 | 没有用户的安排时，看护会话没有重启也没有升级任何受管会话；用户安排之后才做这件事。 | `REQ-supervision-020` | | |
+| DS-13 | 备选路径 4 之后 | 把 pane 拖到同一个 tmux session 的另一个 window 后，看护会话读出的屏幕；会话在那里退出之后，看护会话的动作和会话编号。 | 挪动之后看护会话仍能读屏；会话退出之后，在新位置恢复了同一个会话。 | `REQ-supervision-005` | | |
+| DS-14 | 备选路径 5 之后 | 受管会话停在额度用尽或登录失效的画面时，看护会话给用户的消息。 | 看护会话通知了用户。 | `REQ-supervision-022` | | |
 
 ## 批准后上车
 

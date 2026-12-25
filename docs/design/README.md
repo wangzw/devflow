@@ -1,6 +1,6 @@
 # 设计文档
 
-devflow 让几个 Claude Code 会话在同一台机器上分工完成开发工作，由本机常驻的服务和 devflow-workflow skill 组成。本目录描述它的结构、模块边界和必须遵守的约束。
+devflow 让几个 Claude Code 会话在同一台机器上分工完成开发工作，由本机常驻的服务、devflow-workflow skill 和 devflow-sessions skill 组成。本目录描述它的结构、模块边界和必须遵守的约束。
 
 ## 索引
 
@@ -26,4 +26,5 @@ devflow 让几个 Claude Code 会话在同一台机器上分工完成开发工�
 | `train` | [train](modules/design-train.md) |
 | `observe` | [observe](modules/design-observe.md) |
 | `skill` | [skill](modules/design-skill.md) |
+| `sessions-skill` | [sessions-skill](modules/design-sessions-skill.md) |
 | `testing` | [testing](modules/design-testing.md) |

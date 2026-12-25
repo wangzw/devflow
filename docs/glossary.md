@@ -48,6 +48,8 @@
 | 遥测 | telemetry | 用启动脚本启动的 Claude Code 会话按 OpenTelemetry 发给服务的指标和事件，例如模型请求、工具调用和 token 用量。服务只保存其中的名字、计数、时长和结果，不含对话和工具的内容。遥测不属于账。 |
 | 调度开销 | scheduling overhead | 会话的主会话自己发出的模型请求用掉的 token，不含它派出的 agent 用掉的。它不算到任何单元上，按会话列出。 |
 | 没有归属的 token | unattributed tokens | 由 agent 发出、而这个 agent、它的各级上级和它所在的 Workflow 运行都没有登记 agent 归属的模型请求用掉的 token。按会话列出。 |
+| 看护会话 | supervising session | 替用户用 devflow-sessions 在 tmux 里创建 architect 和 engineer 会话、盯住它们的控制台、在它们停住时处理的 Claude Code 会话。它不登记到 devflow，也不做 architect 或 engineer 的工作。 |
+| 控制话题 | control topic | 看护会话和它创建的会话共用的 peers 话题，名字是项目名加随机串。它与服务的专用话题不是同一个。 |
 
 ## 事件
 

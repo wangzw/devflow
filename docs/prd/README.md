@@ -1,6 +1,6 @@
 # devflow 需求
 
-本目录描述 devflow 从外部可见的行为、约束与验收标准，包括 devflow 服务，以及 devflow-workflow 对 architect 和 engineer 会话的要求。
+本目录描述 devflow 从外部可见的行为、约束与验收标准，包括 devflow 服务，devflow-workflow 对 architect 和 engineer 会话的要求，以及 devflow-sessions 替用户创建和看护会话。
 
 ## 索引
 
@@ -29,6 +29,7 @@
 | 纠正填错的内容 | [纠正填错的内容](journeys/journey-correct-reported-content.md) |
 | 服务中断和 GitHub 登录失效 | [服务中断和 GitHub 登录失效](journeys/journey-recover-from-outage.md) |
 | 复盘一段时间的开发 | [复盘一段时间的开发](journeys/journey-review-a-period.md) |
+| 替用户创建一对会话并看护 | [替用户创建一对会话并看护](journeys/journey-start-and-supervise-a-pair.md) |
 
 ### 能力
 
@@ -52,6 +53,7 @@
 | 两个角色共用的流程要求 | [两个角色共用的流程要求](features/prd-workflow.md) |
 | architect | [architect](features/prd-architect.md) |
 | engineer | [engineer](features/prd-engineer.md) |
+| 替用户创建和看护会话 | [替用户创建和看护会话](features/prd-supervision.md) |
 
 ## 验收记录
 
