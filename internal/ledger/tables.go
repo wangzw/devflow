@@ -154,6 +154,7 @@ type pendingRow struct {
 	Resolution     string             `gorm:"column:resolution"`
 	ResolvedAt     *time.Time         `gorm:"column:resolved_at"`
 	ResolvedBy     *session.SessionID `gorm:"column:resolved_by"`
+	SessionID      *session.SessionID `gorm:"column:session_id"`
 }
 
 func (pendingRow) TableName() string { return "pending" }
@@ -365,6 +366,9 @@ func (r pendingRow) pending() (Pending, error) {
 	}
 	if r.ResolvedBy != nil {
 		p.ResolvedBy = *r.ResolvedBy
+	}
+	if r.SessionID != nil {
+		p.Session = *r.SessionID
 	}
 	return p, nil
 }

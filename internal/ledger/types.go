@@ -214,6 +214,16 @@ type Pending struct {
 	Resolution     string             // resolution; empty while unresolved.
 	ResolvedBy     session.SessionID  // session that resolved it.
 	ResolvedAt     time.Time          // zero means unresolved.
+	Session        session.SessionID  // session a service question asks about; zero for pending items raised by a session.
+}
+
+// SessionQuestion is a decision the service asks the user about a session.
+type SessionQuestion struct {
+	Session  session.SessionID  // session asked about; must be non-zero.
+	Project  external.ProjectID // project the question belongs to; must be non-zero.
+	Question string             // question text; must not be blank.
+	Context  string             // context text; must not be blank.
+	Options  []string           // offered choices; none may be blank.
 }
 
 // Wait kinds.
@@ -592,6 +602,21 @@ type Service interface {
 	// project; a missing item gives not-found and a mismatch gives
 	// invalid-argument.
 	AddDecision(tx *gorm.DB, d Decision) (DecisionID, error)
+	// RaiseSessionQuestion raises q as an unattached decision pending item
+	// recorded under the service and appends a pending-raised change, in the
+	// caller's write transaction without committing. When the session already
+	// has an unresolved question it returns that question's ID and writes
+	// nothing. Invalid fields give invalid-argument. The returned function is
+	// never nil; call it once after the transaction commits.
+	RaiseSessionQuestion(tx *gorm.DB, q SessionQuestion) (PendingID, func(), error)
+	// ResolveSessionQuestion records resolution under the service on a question
+	// raised by RaiseSessionQuestion and appends a pending-resolved change, in
+	// the caller's write transaction without committing. A question
+	// that already has a result is left unchanged. A missing pending item gives
+	// not-found; a pending item raised by a session, or a blank resolution,
+	// gives invalid-argument. The returned function is never nil; call it once
+	// after the transaction commits.
+	ResolveSessionQuestion(tx *gorm.DB, id PendingID, resolution string) (func(), error)
 	// Owners returns the distinct owners of all items in the project, including
 	// ended items.
 	Owners(tx *gorm.DB, project external.ProjectID) ([]session.SessionID, error)

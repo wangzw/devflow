@@ -655,7 +655,7 @@
             "type": "string"
           },
           "by": {
-            "description": "Session name that raised the pending item",
+            "description": "Session name that raised the pending item; service records are written as \"service\"",
             "type": "string"
           },
           "context": {
@@ -713,11 +713,15 @@
             ]
           },
           "resolved_by": {
-            "description": "Session name that recorded the result; null when unresolved",
+            "description": "Session name that recorded the result; service records are written as \"service\"; null when unresolved",
             "type": [
               "null",
               "string"
             ]
+          },
+          "session": {
+            "description": "Name of the session the service asks about; present only on questions the service raised about a session",
+            "type": "string"
           }
         },
         "type": "object"

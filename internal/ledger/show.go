@@ -75,11 +75,12 @@ type ledgerPending struct {
 	Context        string      `json:"context" description:"Context"`
 	Options        []string    `json:"options" description:"Options"`
 	Recommendation string      `json:"recommendation" description:"Recommendation"`
-	By             string      `json:"by" description:"Session name that raised the pending item"`
+	By             string      `json:"by" description:"Session name that raised the pending item; service records are written as \"service\""`
 	At             time.Time   `json:"at" description:"Time raised"`
 	Resolution     *string     `json:"resolution" nullable:"true" description:"The user's answer or how it was resolved; null when unresolved"`
-	ResolvedBy     *string     `json:"resolved_by" nullable:"true" description:"Session name that recorded the result; null when unresolved"`
+	ResolvedBy     *string     `json:"resolved_by" nullable:"true" description:"Session name that recorded the result; service records are written as \"service\"; null when unresolved"`
 	ResolvedAt     *time.Time  `json:"resolved_at" nullable:"true" description:"Time the result was available; null when unresolved"`
+	Session        string      `json:"session,omitempty" description:"Name of the session the service asks about; present only on questions the service raised about a session"`
 }
 
 type ledgerDecision struct {
@@ -1170,6 +1171,9 @@ func (s *service) showPendings(tx *gorm.DB, rows []pendingRow, state *loadedLedg
 		if row.ResolvedBy != nil && *row.ResolvedBy != 0 {
 			sessionSet[*row.ResolvedBy] = true
 		}
+		if row.SessionID != nil && *row.SessionID != 0 {
+			sessionSet[*row.SessionID] = true
+		}
 		if row.ItemID != nil && *row.ItemID != 0 && !seenItem[*row.ItemID] {
 			seenItem[*row.ItemID] = true
 			itemIDs = append(itemIDs, *row.ItemID)
@@ -1239,6 +1243,13 @@ func (s *service) showPendings(tx *gorm.DB, rows []pendingRow, state *loadedLedg
 			By:             by,
 			At:             clock.Local(pending.RaisedAt),
 		}
+		if pending.Session != 0 {
+			asked, err := wireSessionName(names, pending.Session)
+			if err != nil {
+				return nil, err
+			}
+			item.Session = *asked
+		}
 		if pending.Item != 0 {
 			ref, ok := itemsByID[pending.Item]
 			if !ok {
@@ -1251,13 +1262,11 @@ func (s *service) showPendings(tx *gorm.DB, rows []pendingRow, state *loadedLedg
 			item.Resolution = &resolution
 			resolvedAt := clock.Local(pending.ResolvedAt)
 			item.ResolvedAt = &resolvedAt
-			if pending.ResolvedBy != 0 {
-				resolvedBy, err := wireSessionName(names, pending.ResolvedBy)
-				if err != nil {
-					return nil, err
-				}
-				item.ResolvedBy = resolvedBy
+			resolvedBy, err := showRecorderName(names, pending.ResolvedBy)
+			if err != nil {
+				return nil, err
 			}
+			item.ResolvedBy = &resolvedBy
 		}
 		out = append(out, item)
 	}

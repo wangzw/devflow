@@ -271,7 +271,7 @@ func TestChangeMigration(t *testing.T) {
 		"0001_create.sql", "0002_events_commit_at.sql", "0003_reported_content.sql",
 		"0004_event_sizes.sql", "0005_waits.sql", "0006_metrics_project_at.sql",
 		"0007_agent_links.sql", "0008_introduced_by.sql", "0009_origin_traces.sql",
-		"0010_event_changes.sql",
+		"0010_event_changes.sql", "0011_pending_session.sql",
 	}
 
 	t.Run("empty database", func(t *testing.T) {
