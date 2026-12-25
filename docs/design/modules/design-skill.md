@@ -668,7 +668,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 
 ### 项目的准备
 
-每台机器做一次的有安装 git 2.41 或更新的版本，安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。`references/setup.md` 另外写明：用启动脚本启动的会话不在 Claude Code 的设置里另配遥测出口，要同时发往别处的在本机转发（REQ-telemetry-021）。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
+每台机器做一次的有安装 git 2.41 或更新的版本，安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。`references/setup.md` 另外写明：用启动脚本启动的会话不在 Claude Code 的设置里另配遥测出口，要同时发往别处的在本机转发（REQ-telemetry-021）。它还有一节讲怎样让跳过权限提示的 engineer 在 Claude Code 的沙箱里运行：设置经启动脚本的 `--settings` 传入，写明流程要沙箱放行什么、哪些事在沙箱里做不成和改用的办法，每条说法注明是试过的还是只来自 Claude Code 的文档。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
 
 | 准备 | 谁做 | 缺少时 |
 |---|---|---|
@@ -766,6 +766,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 启动脚本放行 peers 的 `list_agents` 和 `join_topic` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
 | 启动脚本合并调用方追加的系统提示词 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
 | 启动脚本合并调用方的 `--settings` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
+| 在沙箱里启动 engineer 的说明 | 已实现 | `skills/devflow-workflow/references/setup.md` |
 | 查询只带最近一份查询应答的 `last`，`reset` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`internal/testkit/evals/session_test.go`、`tools/check-skill-text.sh` |
 | 打开通知订阅，收到推送的事件时带 `pushed` 查询，收到截断标记时查询，订阅以被接替结束时停下 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/setup.md` |
 | 从通知得知合并段的结果和目标分支的变化，按编号查询合并段 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/architect.md` |

@@ -66,6 +66,70 @@ cr.sh engineer --name engineer-1 --settings '{"sandbox": {"enabled": true}}'
 
 值不是一个合法的 JSON 对象、文件读不了、写了两个 `--settings`，或者本机没有 `python3`，脚本报错退出，不启动会话。
 
+### 在沙箱里启动 engineer
+
+由另一个会话替用户启动并看护的 engineer，可以跳过权限提示（`--dangerously-skip-permissions`），同时在 Claude Code 的沙箱里运行。沙箱在这里用来防止命令意外弄坏开发环境，不当作安全边界，Claude Code 的文档也说它不是安全边界。沙箱只能用设置打开：把设置写在一个文件里，照上面“追加设置”一节经 `cr.sh` 传入，恢复会话时两个选项照样再写一遍。例如：
+
+```sh
+cr.sh engineer --name engineer-1 --dangerously-skip-permissions --settings ~/.config/devflow/engineer-sandbox.json
+```
+
+下文每条说法都注明依据。“试过”指 2026-12-25 在 Claude Code 2.1.352、Linux（aarch64）上试过：一个跳过权限提示、在沙箱里运行的 engineer 在 devflow 仓库里做完了几个单元的实施、推送、上车和清理，当时用户设置和项目设置里沙箱都关着，沙箱只来自 `--settings`。“文档”指只来自 Claude Code 的文档，没有试，出处是 https://code.claude.com/docs/en/ 下讲沙箱、设置、worktree 和权限模式的几页。经 `cr.sh` 合并设置这一步由脚本测试覆盖，没有用真实的会话试：试的时候 `cr.sh` 还不能合并调用方的设置，设置是由另一个 `--settings` 直接给的。
+
+设置文件的例子：
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "allowWrite": ["~/.cache/go-build", "~/go/pkg/mod"],
+      "allowRead": ["~/.ssh/id_ed25519"]
+    },
+    "network": {
+      "allowedDomains": ["github.com"]
+    },
+    "excludedCommands": ["git *"]
+  }
+}
+```
+
+`allowRead` 写自己推送用的私钥文件；文档写的是放进用户设置，放在 `--settings` 里也生效（试过）。`allowWrite` 写项目的构建和测试要写的工具缓存，例子里是 Go 的构建缓存和模块缓存的缺省位置，别的项目换成自己工具的；Linux 上列进去的目录要先存在（文档）。工具缓存是例子里唯一放开的项目目录之外的写入位置。会话的临时文件、试验副本和 worktree 都在项目目录里，不用另外放行，也不依赖 `/tmp` 和 `TMPDIR`。
+
+工具缓存没有列全时，有的工具只告警不失败：devflow 仓库的 `golangci-lint` 写不了 `~/.cache/golangci-lint`，一次运行打出几百条 `Failed to persist facts to cache` 的告警，检查结果不受影响（试过）。把这个目录也列进 `allowWrite` 之后告警还有没有，没有试。用环境变量 `GOLANGCI_LINT_CACHE` 把缓存指进项目也能跑通（试过），告警是否随之消失没有专门核对。
+
+| 流程要做的事 | 怎样做 | 依据 |
+|---|---|---|
+| 打开沙箱，起不来就不启动，命令失败时不退到沙箱之外重试 | `enabled`、`failIfUnavailable`、`allowUnsandboxedCommands: false`。跳过权限提示时，退到沙箱之外的重试不经询问就会执行（文档） | 试过 |
+| 经 SSH 抓取，推送工作分支和合并段分支，删除远端分支 | `allowRead` 列私钥文件，`allowedDomains` 列 git 主机。推送不加 `-u`。改写过提交的分支先用 `git push origin --delete <分支>` 删掉再推，`--force` 没有试 | 试过：没有 `allowRead` 时报 `Permission denied (publickey)`。`allowedDomains` 一项是文档，没有试去掉它 |
+| `gh` | 不用另外设置：`gh` 的凭据在沙箱里仍可读，跳过权限提示时没有列进 `allowedDomains` 的主机也能连（文档） | 试过：`gh issue view`、`gh issue edit`、`gh issue close`、`gh api`、`gh pr list` |
+| 构建和测试 | `allowWrite` 列工具缓存 | 试过：放开 Go 的两个缓存之后，`go build`、`go vet`、`go test` 都通过；不放开时一个小包的编译和测试也通过，`go vet` 和要下载模块的构建没有试 |
+| 监听回环地址的测试 | 不用另外设置：在同一条命令里起服务再连它 | 试过 |
+| skill 的脚本测试和 `make check-skill` | 不用另外设置：临时目录建在所在检出的 `.workflow/tmp/` 下，退出时删掉 | 试过：把 `TMPDIR` 指到一个空目录再运行 `make check-skill`，那个目录仍是空的，`/tmp` 下没有新增，`.workflow/tmp/` 下没有留下东西 |
+| 为工作项和合并段建 worktree | 派用 Agent 工具的 worktree 隔离（`isolation: "worktree"`）的 subagent，Claude Code 把 worktree 建在项目的 `.claude/worktrees/` 下，subagent 在里面切分支、提交、`cherry-pick`、推送 | 试过 |
+| 建分支 | `git branch --no-track <分支> <提交>` | 试过 |
+| 清理 worktree 和本地分支 | 在主工作树（项目根目录）里用相对路径 `git worktree remove`，删到一半的用 `git worktree prune`，再 `git branch -D`。subagent 结束前切回 Claude Code 建的分支、删掉自己建的本地分支的，worktree 随 subagent 结束移除 | 试过 |
+
+`excludedCommands` 里的 `git *` 让单独一条、不带绝对路径的 git 命令在沙箱之外运行，不受沙箱的限制，清理 worktree 靠它（试过）。带 `-C <绝对路径>` 或 `--git-dir=<绝对路径>` 的，以及目标是绝对路径的 `git worktree add`，仍在沙箱里（试过）；文档另说带 `cd`、命令替换或重定向的，以及与没有列进去的命令写在一起的，也留在沙箱里。留在沙箱里的 `git ls-remote`、`git branch --no-track` 和 `git push` 照样能做（试过）。
+
+在沙箱里做不成的事，以及改用的办法：
+
+- 自己用 `git worktree add` 建 worktree。主仓库的 `.git/worktrees` 在沙箱里只读，目标写绝对路径的报 `Read-only file system`（试过）。改派用 worktree 隔离的 subagent（试过）；文档说 Claude Code 为 worktree 运行的 git 命令在沙箱之外。目标写相对路径、单独一条命令的 `git worktree add --detach`，靠 `git *` 在沙箱之外运行，能建成；在里面用 `go -C`、`make -C` 跑过测试；用相对路径的 `git worktree remove` 也能移除（都试过）。它在 `.git/worktrees` 下的管理目录在沙箱里只读，在里面提交这类要写索引的 git 命令没有试，所以这个办法只用在只跑不提交的场合。
+- 写 `.git/config`。沙箱里 `.git/config` 和 `.git/hooks` 不可写（试过，文档也这样说）。在沙箱里以远端分支为起点建分支时要写跟踪配置，报 `could not lock config file .git/config: File exists`，退出码不是 0，分支建出来了但没有跟踪配置（试过）。改用 `git branch --no-track <分支> <提交>`，推送不加 `-u`（试过）。`git branch -D` 在沙箱里运行时也因此带一条 `error: could not lock config file .git/config` 和一条 `warning: update of config-file failed`，分支照样删掉，没有残留的配置（试过）。`git push -u`、`git branch -m` 没有试；文档的办法是在 Claude Code 之外运行这类命令。
+- 在另一个 worktree 里用绝对路径 `git worktree remove`。检出目录删掉了，`.git/worktrees` 下的记录删不掉，报 `Device or resource busy`，它占着的分支也删不掉（试过）。改在主工作树里用相对路径删，删到一半的用 `git worktree prune` 清掉（试过）。
+- 从 Bash 连本机的 devflow 服务，例如 `curl "$DEVFLOW_URL/health"`。连不上，设了 `network.allowAllUnixSockets: true` 也一样（试过）；文档说 Linux 上每条沙箱里的命令有自己的回环地址。会话照常用 devflow 和 peers 的 MCP 工具，不受影响（试过），不需要从 Bash 连。
+- 写 `/tmp`。沙箱里 `/tmp` 不可写（试过），例子没有放开它，照流程做事也用不到它。项目自己的测试或检查把文件写在 `/tmp` 或 `TMPDIR` 下的，在沙箱里要么失败，要么写到了项目目录之外，要先改成写在项目目录里，或者把它要写的那个目录先建好再列进 `allowWrite`。
+- 需要浏览器的检查，例如 devflow 仓库的 Mermaid 检查。浏览器起不来，报写不了 `~/.config/google-chrome-for-testing`，以及 `socket()` 不允许（试过）。把这个目录加进 `allowWrite`，并设 `network.allowAllUnixSockets: true` 之后能通过（试过，那一次 `/tmp` 也放开了）；这个目录在项目目录之外，所以例子里没有放。
+- 用 GPG 签名提交。`~/.gnupg` 在沙箱里缺省不可读，签名会失败（文档，没有试）。
+
+与这种启动方式有关的三点：
+
+- 换设置要重启会话。这次换设置都是让会话退出，再带着新的设置恢复（试过）。经 `--settings` 设的沙箱键，会话里的 `/sandbox` 改不了，它报 `Sandbox settings can't be changed here`（试过），文档的办法也是改了 `--settings` 再重启。不重启而直接改设置文件的结果没有试。重启之前建的 worktree 和里面的 subagent，恢复之后还能接着用（试过）。
+- 跳过权限提示的会话用不上 `notify.event` 订阅：文档说这种模式下订阅 MCP 事件仍要询问或者直接拒绝，没有人看着的会话等不到批准。这样的 engineer 靠 peers 唤醒和定时查询得知通知（文档，没有试）。
+- 沙箱里的命令运行期间，项目根目录和 `.claude/` 下会出现一批 0 字节、只读的占位文件，例如 `.bashrc`、`.gitconfig`、`.gitmodules` 和 `.claude/settings.json`，命令结束就没有了（试过）。这期间 `git status` 会多出未跟踪的条目。暂存时只按文件名暂存，不用 `git add -A` 和 `git add .`，这两种写法会把占位文件当成普通的空文件带进提交（没有试）。不要删它们，也不要为它们加忽略规则。沙箱里的 git 读不了 `.gitmodules` 的占位，会打一行 `warning: unable to access '…/.gitmodules': Permission denied`，不影响命令的结果（试过）。
+
 ## 每个项目
 
 | 准备 | 谁做 | 缺少时 |
