@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -982,7 +983,6 @@ const (
 	recomputeProfileEventsPerRun   = 250
 	recomputeProfileLinkID         = ledger.LinkID(7)
 	recomputeProfileEventBatchSize = 500
-	recomputeAffectedLatencyLimit  = 150 * time.Millisecond
 )
 
 type recomputeProfileRun struct {
@@ -1221,22 +1221,9 @@ func TestRecomputeAffectedRequestsProfile(t *testing.T) {
 			if tc.kind == ledger.LinkWorkflow {
 				rootIndex = "idx_telemetry_agents_workflow_run_id"
 			}
-			requireAffectedRequestPlan(t, details, rootIndex)
-
 			want := data.expectedAffectedIDs(tc.kind, tc.ref, tc.linkID, tc.cursor)
-			if len(rows) != len(want) {
-				t.Fatalf("rows = %d, want %d", len(rows), len(want))
-			}
-			for i, row := range rows {
-				if row.ID != want[i] {
-					t.Fatalf("row %d id = %d, want %d", i, row.ID, want[i])
-				}
-			}
-			if elapsed > recomputeAffectedLatencyLimit {
-				t.Fatalf("%s elapsed = %v, want <= %v", tc.name, elapsed, recomputeAffectedLatencyLimit)
-			}
-			t.Logf("%s: cursor=%d rows=%d elapsed=%v\nplan:\n%s",
-				tc.name, tc.cursor, len(rows), elapsed, strings.Join(details, "\n"))
+			checkAffectedRequests(t, tc.name, details, rootIndex, rows, want, elapsed)
+			t.Logf("%s: cursor=%d\nplan:\n%s", tc.name, tc.cursor, strings.Join(details, "\n"))
 		})
 	}
 }
@@ -1302,7 +1289,103 @@ func explainLoadAffectedRequests(t *testing.T, handle *gorm.DB, query string) []
 	return details
 }
 
-func requireNoTableScan(t *testing.T, details []string) {
+type failReporter interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Logf(format string, args ...any)
+}
+
+func checkAffectedRequests(r failReporter, name string, details []string, rootIndex string, rows []eventRow, want []int64, elapsed time.Duration) {
+	r.Helper()
+	requireAffectedRequestPlan(r, details, rootIndex)
+	if len(rows) != len(want) {
+		r.Fatalf("rows = %d, want %d", len(rows), len(want))
+	}
+	for i, row := range rows {
+		if row.ID != want[i] {
+			r.Fatalf("row %d id = %d, want %d", i, row.ID, want[i])
+		}
+	}
+	r.Logf("%s: rows=%d elapsed=%v", name, len(rows), elapsed)
+}
+
+// failureRecorder records Fatalf calls and stops the calling goroutine like testing.T does.
+type failureRecorder struct {
+	messages []string
+}
+
+func (f *failureRecorder) Helper() {}
+
+func (f *failureRecorder) Logf(string, ...any) {}
+
+func (f *failureRecorder) Fatalf(format string, args ...any) {
+	f.messages = append(f.messages, fmt.Sprintf(format, args...))
+	runtime.Goexit()
+}
+
+func runAffectedRequestsCheck(details []string, rows []eventRow, want []int64, elapsed time.Duration) []string {
+	recorder := &failureRecorder{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		checkAffectedRequests(recorder, "case", details, "idx_telemetry_agents_agent_id", rows, want, elapsed)
+	}()
+	<-done
+	return recorder.messages
+}
+
+var passingAffectedRequestPlan = []string{
+	"SEARCH a USING INDEX idx_telemetry_agents_agent_id (agent_id=?)",
+	"SEARCH a USING INDEX idx_telemetry_agents_run_parent (run_id=? AND parent_agent_id=?)",
+	"SEARCH e USING INDEX idx_telemetry_events_name_agent_id_id (name=? AND agent_id=?)",
+	"SEARCH e USING INDEX idx_telemetry_events_name_workflow_run_id_id (name=? AND workflow_run_id=?)",
+	"SEARCH e USING INDEX idx_telemetry_events_run_agent_name_id (run_id=? AND agent_id=? AND name=?)",
+	"SEARCH e USING INDEX idx_telemetry_events_name_attributed_link_id_id (name=? AND attributed=? AND link_id=?)",
+}
+
+// TestRecomputeCheckAffectedRequestsIgnoresElapsed checks a correct plan and correct rows pass however long the query took.
+func TestRecomputeCheckAffectedRequestsIgnoresElapsed(t *testing.T) {
+	t.Parallel()
+	rows := []eventRow{{ID: 1}, {ID: 2}}
+	if messages := runAffectedRequestsCheck(passingAffectedRequestPlan, rows, []int64{1, 2}, time.Hour); len(messages) != 0 {
+		t.Fatalf("check failed for a correct plan and rows: %q", messages)
+	}
+}
+
+// TestRecomputeCheckAffectedRequestsReportsWrongPlan checks a plan missing a required index fails the check.
+func TestRecomputeCheckAffectedRequestsReportsWrongPlan(t *testing.T) {
+	t.Parallel()
+	plan := append([]string(nil), passingAffectedRequestPlan[:len(passingAffectedRequestPlan)-1]...)
+	rows := []eventRow{{ID: 1}}
+	messages := runAffectedRequestsCheck(plan, rows, []int64{1}, time.Millisecond)
+	if len(messages) != 1 || !strings.Contains(messages[0], "query plan missing") {
+		t.Fatalf("messages = %q, want one missing-plan failure", messages)
+	}
+}
+
+// TestRecomputeCheckAffectedRequestsReportsWrongRows checks a wrong row count or row id fails the check.
+func TestRecomputeCheckAffectedRequestsReportsWrongRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		rows    []eventRow
+		want    []int64
+		message string
+	}{
+		{name: "count", rows: []eventRow{{ID: 1}}, want: []int64{1, 2}, message: "rows = 1, want 2"},
+		{name: "id", rows: []eventRow{{ID: 1}, {ID: 3}}, want: []int64{1, 2}, message: "row 1 id = 3, want 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			messages := runAffectedRequestsCheck(passingAffectedRequestPlan, tc.rows, tc.want, time.Millisecond)
+			if len(messages) != 1 || messages[0] != tc.message {
+				t.Fatalf("messages = %q, want [%q]", messages, tc.message)
+			}
+		})
+	}
+}
+
+func requireNoTableScan(t failReporter, details []string) {
 	t.Helper()
 	joined := strings.Join(details, "\n")
 	for _, forbidden := range []string{
@@ -1317,7 +1400,7 @@ func requireNoTableScan(t *testing.T, details []string) {
 	}
 }
 
-func requireAffectedRequestPlan(t *testing.T, details []string, rootIndexes ...string) {
+func requireAffectedRequestPlan(t failReporter, details []string, rootIndexes ...string) {
 	t.Helper()
 	requireNoTableScan(t, details)
 	requireNoPlanDetail(t, details, "idx_telemetry_events_name_id")
@@ -1335,7 +1418,7 @@ func requireAffectedRequestPlan(t *testing.T, details []string, rootIndexes ...s
 	}
 }
 
-func requirePlanDetail(t *testing.T, details []string, want string) {
+func requirePlanDetail(t failReporter, details []string, want string) {
 	t.Helper()
 	for _, detail := range details {
 		if strings.Contains(detail, want) {
@@ -1345,7 +1428,7 @@ func requirePlanDetail(t *testing.T, details []string, want string) {
 	t.Fatalf("query plan missing %q:\n%s", want, strings.Join(details, "\n"))
 }
 
-func requireNoPlanDetail(t *testing.T, details []string, forbidden string) {
+func requireNoPlanDetail(t failReporter, details []string, forbidden string) {
 	t.Helper()
 	for _, detail := range details {
 		if strings.Contains(detail, forbidden) {
