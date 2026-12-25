@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build release binaries and the skill archive for a version.
+# Build release binaries and the devflow-workflow and devflow-sessions skill archives for a version.
 # Usage: tools/build-release.sh <version> <output-dir>
 # Temporary files live in a directory under .workflow/tmp/ of the checkout containing this
 # script, whatever TMPDIR is; it is removed on every exit.
@@ -116,6 +116,12 @@ if ! git -C "$root/skills/devflow-workflow" -c tar.umask=0002 archive --format=t
   exit 1
 fi
 
+sessions_archive="$out_dir/devflow-sessions-$version.tar.gz"
+if ! git -C "$root/skills/devflow-sessions" -c tar.umask=0002 archive --format=tar --prefix=devflow-sessions/ "$commit" | gzip -n > "$sessions_archive"; then
+  printf 'Cannot package skills/devflow-sessions\n' >&2
+  exit 1
+fi
+
 host_goos=$(go env GOHOSTOS) || {
   printf '无法读取 GOHOSTOS。\n' >&2
   exit 1
@@ -198,6 +204,45 @@ if [ ! -f "$skill_root/scripts/cr.sh" ] || [ ! -x "$skill_root/scripts/cr.sh" ];
   exit 1
 fi
 
+if ! sessions_listing=$(tar -tzf "$sessions_archive"); then
+  printf 'Self-check failed: cannot list %s\n' "$sessions_archive" >&2
+  exit 1
+fi
+while IFS= read -r entry; do
+  if [ -z "$entry" ]; then
+    continue
+  fi
+  case "$entry" in
+    devflow-sessions|devflow-sessions/*) ;;
+    *)
+      printf 'Self-check failed: the devflow-sessions archive has an entry outside devflow-sessions/: %s\n' "$entry" >&2
+      exit 1
+      ;;
+  esac
+done <<EOF_SESSIONS_LIST
+$sessions_listing
+EOF_SESSIONS_LIST
+
+sessions_extract_dir="$check_dir/sessions"
+mkdir -p -- "$sessions_extract_dir"
+if ! tar -xzf "$sessions_archive" -C "$sessions_extract_dir"; then
+  printf 'Self-check failed: cannot extract %s\n' "$sessions_archive" >&2
+  exit 1
+fi
+sessions_root="$sessions_extract_dir/devflow-sessions"
+for required in SKILL.md assets/prompt-architect.md assets/prompt-engineer.md assets/prompt-no-peers.md; do
+  if [ ! -f "$sessions_root/$required" ]; then
+    printf 'Self-check failed: the devflow-sessions archive lacks devflow-sessions/%s\n' "$required" >&2
+    exit 1
+  fi
+done
+for script in ds.py watch.py; do
+  if [ ! -f "$sessions_root/scripts/$script" ] || [ ! -x "$sessions_root/scripts/$script" ]; then
+    printf 'Self-check failed: devflow-sessions/scripts/%s is missing or not executable\n' "$script" >&2
+    exit 1
+  fi
+done
+
 hash_files() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$@"
@@ -216,7 +261,8 @@ if ! (
     "devflow-$version-linux-arm64" \
     "devflow-$version-darwin-amd64" \
     "devflow-$version-darwin-arm64" \
-    "devflow-workflow-$version.tar.gz"
+    "devflow-workflow-$version.tar.gz" \
+    "devflow-sessions-$version.tar.gz"
 ) > "$out_dir/checksums.txt"; then
   printf '生成校验和失败。\n' >&2
   exit 1

@@ -67,13 +67,22 @@ run_capture() {
 make_repo() {
   local dir=$1
   mkdir -p -- "$dir/tools" "$dir/skills/devflow-workflow/assets" \
-    "$dir/skills/devflow-workflow/scripts" "$dir/cmd/devflow"
+    "$dir/skills/devflow-workflow/scripts" "$dir/skills/devflow-sessions/assets" \
+    "$dir/skills/devflow-sessions/scripts" "$dir/cmd/devflow"
   cp -p -- "$source_build" "$dir/tools/build-release.sh"
   printf 'skill\n' > "$dir/skills/devflow-workflow/SKILL.md"
   printf 'rules: []\n' > "$dir/skills/devflow-workflow/rules.yaml"
   printf '{}\n' > "$dir/skills/devflow-workflow/assets/mcp.json"
   printf '#!/bin/sh\nprintf "cr\\n"\n' > "$dir/skills/devflow-workflow/scripts/cr.sh"
   chmod +x -- "$dir/skills/devflow-workflow/scripts/cr.sh"
+  printf 'sessions\n' > "$dir/skills/devflow-sessions/SKILL.md"
+  for asset in prompt-architect.md prompt-engineer.md prompt-no-peers.md; do
+    printf 'prompt\n' > "$dir/skills/devflow-sessions/assets/$asset"
+  done
+  for script in ds.py watch.py; do
+    printf '#!/usr/bin/env python3\n' > "$dir/skills/devflow-sessions/scripts/$script"
+    chmod +x -- "$dir/skills/devflow-sessions/scripts/$script"
+  done
   printf 'package main\n\nfunc main() {}\n' > "$dir/cmd/devflow/main.go"
   git -C "$dir" init -q
   git -C "$dir" config user.name devflow-test
@@ -85,6 +94,12 @@ make_repo() {
     skills/devflow-workflow/rules.yaml \
     skills/devflow-workflow/assets/mcp.json \
     skills/devflow-workflow/scripts/cr.sh \
+    skills/devflow-sessions/SKILL.md \
+    skills/devflow-sessions/assets/prompt-architect.md \
+    skills/devflow-sessions/assets/prompt-engineer.md \
+    skills/devflow-sessions/assets/prompt-no-peers.md \
+    skills/devflow-sessions/scripts/ds.py \
+    skills/devflow-sessions/scripts/watch.py \
     cmd/devflow/main.go
   git -C "$dir" commit -q -m 'test fixture'
 }
@@ -360,7 +375,49 @@ if [ "$case_status" -eq 0 ]; then
     printf '用例 输出在仓库内且有本地标签 的可执行权限受 tar.umask 影响：\n%s\n' "$skill_listing" >&2
     failures=$((failures + 1))
   fi
+  if [ ! -f "$inside_out/devflow-sessions-0.1.0.tar.gz" ]; then
+    printf 'case inside-repo-with-local-tag: the devflow-sessions archive was not produced.\n' >&2
+    failures=$((failures + 1))
+  else
+    sessions_listing=$(tar -tvzf "$inside_out/devflow-sessions-0.1.0.tar.gz")
+    if ! printf '%s\n' "$sessions_listing" | grep -Fq -- '-rw-rw-r--'; then
+      printf 'case inside-repo-with-local-tag: devflow-sessions archive permissions are affected by tar.umask:\n%s\n' "$sessions_listing" >&2
+      failures=$((failures + 1))
+    fi
+    if ! printf '%s\n' "$sessions_listing" | grep -Fq -- '-rwxrwxr-x'; then
+      printf 'case inside-repo-with-local-tag: devflow-sessions executable permissions are affected by tar.umask:\n%s\n' "$sessions_listing" >&2
+      failures=$((failures + 1))
+    fi
+  fi
+  if [ "$(wc -l < "$inside_out/checksums.txt")" -ne 6 ] ||
+    ! grep -Fq -- 'devflow-sessions-0.1.0.tar.gz' "$inside_out/checksums.txt"; then
+    printf 'case inside-repo-with-local-tag: checksums.txt must have six lines including the devflow-sessions archive:\n%s\n' "$(cat "$inside_out/checksums.txt")" >&2
+    failures=$((failures + 1))
+  fi
 fi
+
+nonexec_repo="$work/nonexec-repo"
+make_repo "$nonexec_repo"
+chmod -x -- "$nonexec_repo/skills/devflow-sessions/scripts/ds.py"
+git -C "$nonexec_repo" add --chmod=-x skills/devflow-sessions/scripts/ds.py
+git -C "$nonexec_repo" commit -q -m 'drop the executable bit'
+nonexec_log="$work/stub-nonexec.log"
+: > "$nonexec_log"
+run_capture env PATH="$fake_ok:$PATH" FAKE_GO_LOG="$nonexec_log" \
+  "$nonexec_repo/tools/build-release.sh" 0.1.0 "$work/nonexec-out"
+expect_status "devflow-sessions ds.py not executable" 1
+expect_output_contains "devflow-sessions ds.py not executable" "devflow-sessions/scripts/ds.py is missing or not executable"
+
+nosessions_repo="$work/nosessions-repo"
+make_repo "$nosessions_repo"
+git -C "$nosessions_repo" rm -q -r skills/devflow-sessions
+git -C "$nosessions_repo" commit -q -m 'drop devflow-sessions'
+nosessions_log="$work/stub-nosessions.log"
+: > "$nosessions_log"
+run_capture env PATH="$fake_ok:$PATH" FAKE_GO_LOG="$nosessions_log" \
+  "$nosessions_repo/tools/build-release.sh" 0.1.0 "$work/nosessions-out"
+expect_status "no devflow-sessions in the repository" 1
+expect_output_contains "no devflow-sessions in the repository" "Cannot package skills/devflow-sessions"
 
 if [ "$failures" -ne 0 ]; then
   printf '构建脚本测试失败：%d 个用例没有通过。\n' "$failures" >&2
