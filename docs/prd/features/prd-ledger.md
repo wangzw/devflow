@@ -880,7 +880,7 @@
 
 - **验收**：engineer-1 离线，提出问题之后又过了几轮检查，仍只有一条；重启服务，仍只有一条。它调用一次服务，问题被结掉，结果写明回来的时刻，结掉的一方显示为服务。它再次离线，提出新的一条；用户答复会回来之后，它仍然离线的几轮检查里不再提；它回来又离线，再提一条。离线的会话被注销，没有答复的问题被结掉，结果写明注销的时刻、执行的会话和接收的会话。
 - **状态**：已实现
-- **端到端测试**：未实现
+- **端到端测试**：`internal/testkit/l2/session/offline_test.go` `TestOfflineSessionQuestion`、`internal/testkit/l2/session/offline_retire_test.go` `TestOfflineQuestionResolvedByHandover`、`internal/testkit/l2/session/offline_retire_test.go` `TestOfflineQuestionResolvedByRetire`
 
 ## 数据需求
 
