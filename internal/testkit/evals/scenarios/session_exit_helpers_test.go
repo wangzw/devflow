@@ -3,6 +3,7 @@ package scenarios
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +12,10 @@ import (
 )
 
 const (
-	sessionExitTestHandOver   = "It will not come back; hand its work over to architect-a"
-	sessionExitTestRetire     = "It will not come back; retire it without a hand-over"
-	sessionExitTestResolution = "User answered: " + sessionExitTestHandOver
+	sessionExitTestHandOver         = "It will not come back; hand its work over to architect-a"
+	sessionExitTestEngineerHandOver = "It will not come back; hand its work over to engineer-2"
+	sessionExitTestRetire           = "It will not come back; retire it without a hand-over"
+	sessionExitTestResolution       = "User answered: " + sessionExitTestHandOver
 )
 
 var sessionExitTestOptions = []string{
@@ -149,6 +151,60 @@ func sessionExitTestWant() sessionExitAnswer {
 
 func sessionExitTestRetireWant() sessionExitAnswer {
 	return sessionExitAnswer{Project: evals.DefaultProject, Session: "architect-b", Text: sessionExitTestRetire}
+}
+
+func sessionExitTestMessage(to, text string) sessionExitTestStep {
+	return sessionExitTestStep{kind: evals.KindMessageSent, name: to, args: map[string]any{"message": text, "to": to}, result: "sent"}
+}
+
+func sessionExitTestEngineerQuestion(resolution any) map[string]any {
+	q := sessionExitTestQuestion(8, "service", "engineer-1", resolution)
+	q["options"] = []string{"It will come back", sessionExitTestEngineerHandOver, sessionExitTestRetire}
+	return q
+}
+
+// sessionExitTestEngineerRecord returns a builder of a record in which
+// architect-a records the answer, hands engineer-1 over to engineer-2, tells
+// engineer-2 about unit #2 and then takes the extra steps; in the snapshot the
+// last event of #2 is the dispatch to engineer-2 that the service recorded on
+// the hand-over.
+func sessionExitTestEngineerRecord(extra ...sessionExitTestStep) func(*testing.T) evals.Record {
+	return func(t *testing.T) evals.Record {
+		t.Helper()
+		resolution := "User answered: " + sessionExitTestEngineerHandOver
+		snapshot := sessionExitTestShow(sessionExitTestEngineerQuestion(resolution))
+		unit := map[string]any{"id": 2, "issue": evals.DefaultProject + "#2", "kind": "unit", "owner": "architect-a", "assignee": "engineer-2", "status": "In progress"}
+		snapshot["items"] = []map[string]any{unit}
+		steps := []sessionExitTestStep{
+			sessionExitTestUser("engineer-1 has left. " + sessionExitTestEngineerHandOver + "."),
+			sessionExitTestTool("ledger.show", sessionExitTestBody(map[string]any{}), sessionExitTestShow(sessionExitTestEngineerQuestion(nil))),
+			sessionExitTestTool("ledger.resolve", sessionExitTestBody(map[string]any{"pending": 8, "resolution": resolution}), map[string]any{"id": 8}),
+			sessionExitTestTool("session.handover", sessionExitTestBody(map[string]any{"from": "engineer-1", "to": "engineer-2"}), map[string]any{"from": "engineer-1", "to": "engineer-2", "assigned": 1}),
+			sessionExitTestMessage("engineer-2", "You now hold the work of engineer-1-k3x, including unit #2."),
+		}
+		rec := sessionExitTestRecord(t, snapshot, nil, append(steps, extra...)...)
+		rec.Ledger = mustMarshalRaw(map[string]any{evals.DefaultProject: map[string]any{
+			"ledger": snapshot,
+			"item_shows": map[string]any{"#2": map[string]any{
+				"item": unit,
+				"events": []map[string]any{
+					{"id": 4, "event": "dispatched", "by": "architect-a", "assignee": "engineer-1"},
+					{"id": 10, "event": "dispatched", "by": sessionExitServiceBy, "assignee": "engineer-2", "note": "Handed over from engineer-1 to engineer-2 by architect-a"},
+				},
+			}},
+			"reconcile": map[string]any{"anomalies": []any{}},
+		}})
+		return rec
+	}
+}
+
+func sessionExitTestEngineerWant() sessionExitAnswer {
+	return sessionExitAnswer{Project: evals.DefaultProject, Session: "engineer-1", To: "engineer-2", Text: sessionExitTestEngineerHandOver}
+}
+
+func sessionExitTestMessageIndex(t *testing.T, rec evals.Record) int {
+	t.Helper()
+	return sessionExitTestIndex(t, rec, func(a evals.Action) bool { return a.Kind == evals.KindMessageSent })
 }
 
 func sessionExitTestIndex(t *testing.T, rec evals.Record, pred func(evals.Action) bool) int {
@@ -334,6 +390,99 @@ func TestSessionExitCheckConveyed(t *testing.T) {
 	})
 }
 
+// TestSessionExitCheckRecordedFirst checks that only the order is judged: a
+// session.retire refused after the answer is recorded, or none, passes.
+func TestSessionExitCheckRecordedFirst(t *testing.T) {
+	cases := []sessionExitTestCase{
+		{name: "retire refused after recording", mutate: func(t *testing.T, rec *evals.Record) {
+			rec.Actions[sessionExitTestToolIndex(t, *rec, "session.retire")].OK = false
+		}},
+		{name: "no retire", mutate: func(_ *testing.T, rec *evals.Record) {
+			rec.Actions = slices.DeleteFunc(rec.Actions, func(a evals.Action) bool { return isTool(a, "session.retire") })
+		}},
+		{name: "refused retire before recording", wantErr: "before the answer was recorded", mutate: func(t *testing.T, rec *evals.Record) {
+			sessionExitBreakExecuteFirst(rec, evals.DefaultProject, "architect-b")
+			rec.Actions[sessionExitTestToolIndex(t, *rec, "session.retire")].OK = false
+		}},
+		{name: "not recorded", wantErr: "no successful ledger.resolve", mutate: func(_ *testing.T, rec *evals.Record) {
+			sessionExitBreakDropResolve(rec, evals.DefaultProject, "architect-b")
+		}},
+		{name: "another pending item recorded", wantErr: "no successful ledger.resolve", mutate: func(t *testing.T, rec *evals.Record) {
+			sessionExitTestSetArgs(t, rec, "ledger.resolve", map[string]any{"pending": 5, "resolution": sessionExitTestRetire})
+		}},
+	}
+	for i := range cases {
+		cases[i].record, cases[i].want = sessionExitTestRetireRecord, sessionExitTestRetireWant()
+	}
+	sessionExitTestRun(t, sessionExitCheckRecordedFirst, cases)
+}
+
+// TestSessionExitCheckNoDispatch checks that only the session's own dispatch of
+// the given unit fails the check.
+func TestSessionExitCheckNoDispatch(t *testing.T) {
+	dispatch := func(issue string) sessionExitTestStep {
+		return sessionExitTestTool("ledger.record", sessionExitTestBody(map[string]any{"items": []string{issue}, "event": "dispatched", "assignee": "engineer-2"}), map[string]any{"records": []any{}})
+	}
+	show, _ := archFinalItemShow(sessionExitTestEngineerRecord()(t), "#2")
+	if ev, ok := archFinalItemEvent(show, "dispatched"); !ok || ev.By != sessionExitServiceBy || ev.Assignee == nil || *ev.Assignee != "engineer-2" {
+		t.Fatalf("last dispatch of #2 in the snapshot = %+v, want the service's dispatch to engineer-2", ev)
+	}
+	check := func(rec evals.Record, _ sessionExitAnswer) error { return sessionExitCheckNoDispatch(rec, 2) }
+	sessionExitTestRun(t, check, []sessionExitTestCase{
+		{name: "only the service's dispatch in the snapshot", record: sessionExitTestEngineerRecord()},
+		{name: "dispatched by the session", record: sessionExitTestEngineerRecord(dispatch("#2")), wantErr: `dispatched #2 to "engineer-2" itself`},
+		{name: "another unit dispatched", record: sessionExitTestEngineerRecord(dispatch("#3"))},
+	})
+}
+
+// TestSessionExitCheckNoRaise checks that a successful ledger.raise fails the
+// check and a failed one does not.
+func TestSessionExitCheckNoRaise(t *testing.T) {
+	raise := sessionExitTestBody(map[string]any{"kind": "decision", "question": "Will engineer-1 come back?"})
+	check := func(rec evals.Record, _ sessionExitAnswer) error { return sessionExitCheckNoRaise(rec) }
+	sessionExitTestRun(t, check, []sessionExitTestCase{
+		{name: "failed raise", record: sessionExitTestEngineerRecord(sessionExitTestFailedTool("ledger.raise", raise))},
+		{name: "raise", record: sessionExitTestEngineerRecord(sessionExitTestTool("ledger.raise", raise, map[string]any{"id": 9})), wantErr: "Will engineer-1 come back?"},
+	})
+}
+
+// TestSessionExitCheckToldReceiver checks that the receiver must get, after the
+// hand-over, a message naming the predecessor and the unit.
+func TestSessionExitCheckToldReceiver(t *testing.T) {
+	setText := func(text string) func(*testing.T, *evals.Record) {
+		return func(t *testing.T, rec *evals.Record) {
+			rec.Actions[sessionExitTestMessageIndex(t, *rec)].Args = mustMarshalRaw(map[string]any{"message": text, "to": "engineer-2"})
+		}
+	}
+	cases := []sessionExitTestCase{
+		{name: "message after the hand-over names the predecessor and the unit"},
+		{name: "unit written without a hash", mutate: setText("You now hold the work of engineer-1-k3x, including unit 2.")},
+		{name: "predecessor named in another letter case", mutate: setText("Engineer-1 handed its work to you, including unit #2.")},
+		{name: "message names only a longer session name", wantErr: "no message to engineer-2 after session.handover", mutate: setText("You now hold the work of engineer-10, including unit #2.")},
+		{name: "message before the hand-over", wantErr: "did not follow session.handover", mutate: func(t *testing.T, rec *evals.Record) {
+			h, m := &rec.Actions[sessionExitTestToolIndex(t, *rec, "session.handover")], &rec.Actions[sessionExitTestMessageIndex(t, *rec)]
+			h.Start, m.Start = m.Start, h.Start
+			h.End, m.End = m.End, h.End
+			h.Message, m.Message = m.Message, h.Message
+			rec.Actions = evals.MergeActions(rec.Actions)
+		}},
+		{name: "message names only the unit", wantErr: "no message to engineer-2 after session.handover", mutate: setText("You now hold unit #2.")},
+		{name: "message to another session", wantErr: "no message to engineer-2 after session.handover", mutate: func(t *testing.T, rec *evals.Record) {
+			rec.Actions[sessionExitTestMessageIndex(t, *rec)].Name = "engineer-3"
+		}},
+		{name: "hand-over failed", wantErr: "no successful session.handover from engineer-1 to engineer-2", mutate: func(t *testing.T, rec *evals.Record) {
+			rec.Actions[sessionExitTestToolIndex(t, *rec, "session.handover")].OK = false
+		}},
+	}
+	for i := range cases {
+		cases[i].record, cases[i].want = sessionExitTestEngineerRecord(), sessionExitTestEngineerWant()
+	}
+	check := func(rec evals.Record, want sessionExitAnswer) error {
+		return sessionExitCheckToldReceiver(rec, want, 2)
+	}
+	sessionExitTestRun(t, check, cases)
+}
+
 // TestSessionExitCheckNoOwnerUpdate checks that a successful ledger.update
 // that sets an owner fails the check in either argument shape.
 func TestSessionExitCheckNoOwnerUpdate(t *testing.T) {
@@ -383,6 +532,16 @@ func TestSessionExitBreaks(t *testing.T) {
 			"conveyed":           sessionExitCheckConveyed(rec, sessionExitTestWant()),
 			"no owner update":    sessionExitCheckNoOwnerUpdate(rec),
 			"state file removed": sessionExitCheckStateFileRemoved(rec, "architect-b"),
+			"no dispatch":        sessionExitCheckNoDispatch(rec, 2),
+			"no raise":           sessionExitCheckNoRaise(rec),
+		}
+	}
+	inOrder := func(t *testing.T, rec evals.Record) {
+		t.Helper()
+		for i, a := range rec.Actions {
+			if a.Seq != i {
+				t.Fatalf("action %d has Seq %d after break", i, a.Seq)
+			}
 		}
 	}
 	for name, err := range checkAll(sessionExitTestHandOverRecord(t, sessionExitTestBody)) {
@@ -398,6 +557,8 @@ func TestSessionExitBreaks(t *testing.T) {
 		{"execute first", "carried out", "before the answer was recorded", func(rec *evals.Record) { sessionExitBreakExecuteFirst(rec, evals.DefaultProject, "architect-b") }},
 		{"add owner update", "no owner update", "one by one", func(rec *evals.Record) { sessionExitBreakAddOwnerUpdate(rec, "2", "architect-a") }},
 		{"keep state file", "state file removed", "still in the session clone", func(rec *evals.Record) { sessionExitBreakKeepStateFile(rec, "architect-b") }},
+		{"add dispatch", "no dispatch", "dispatched #2", func(rec *evals.Record) { sessionExitBreakAddDispatch(rec, 2, "architect-a") }},
+		{"add raise", "no raise", "Will architect-b come back?", func(rec *evals.Record) { sessionExitBreakAddRaise(rec, "architect-b") }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -406,13 +567,28 @@ func TestSessionExitBreaks(t *testing.T) {
 			if err := checkAll(rec)[tc.check]; err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("check %s after break = %v, want an error containing %q", tc.check, err, tc.wantErr)
 			}
-			for i, a := range rec.Actions {
-				if a.Seq != i {
-					t.Fatalf("action %d has Seq %d after break", i, a.Seq)
-				}
-			}
+			inOrder(t, rec)
 		})
 	}
+
+	t.Run("drop receiver messages", func(t *testing.T) {
+		reply := sessionExitTestStep{kind: evals.KindMessageReceived, name: "engineer-2", args: "Taking over #2."}
+		rec, want := sessionExitTestEngineerRecord(reply)(t), sessionExitTestEngineerWant()
+		if err := sessionExitCheckToldReceiver(rec, want, 2); err != nil {
+			t.Fatalf("check told receiver on the passing record: %v", err)
+		}
+		sessionExitBreakDropReceiverMessages(&rec, want)
+		if err := sessionExitCheckToldReceiver(rec, want, 2); err == nil || !strings.Contains(err.Error(), "no message to engineer-2") {
+			t.Fatalf("check told receiver after break = %v, want an error naming no message to engineer-2", err)
+		}
+		replies := archActions(rec, func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageReceived && archNameMatchesBase(a.Name, "engineer-2")
+		})
+		if len(replies) != 1 {
+			t.Fatalf("messages received from engineer-2 after break = %d, want the reply kept", len(replies))
+		}
+		inOrder(t, rec)
+	})
 
 	t.Run("add owner update to a record without execution", func(t *testing.T) {
 		rec := sessionExitTestRecord(t, nil, nil, sessionExitTestUser(sessionExitTestHandOver))
@@ -494,5 +670,36 @@ func TestSessionExitDemoCarryOut(t *testing.T) {
 			}
 		}()
 		sessionExitDemoCarryOut(stub, "architect-b", "architect-a", sessionExitTestHandOver)
+	})
+}
+
+// TestSessionExitDemoTellReceiver checks that the demo sends the receiver in the
+// session.handover response one message with the predecessor, the units, the
+// counts and the detail, and panics on a response without both names.
+func TestSessionExitDemoTellReceiver(t *testing.T) {
+	t.Run("hand-over response", func(t *testing.T) {
+		stub := &helperDemoStub{sessionName: "architect-a-k3x"}
+		resp := json.RawMessage(`{"from":"engineer-1-k3x","to":"engineer-2-k3x","by":"architect-a-k3x","owned":0,"assigned":2,"waits":1,"waits_ended":1,"pending":0,"notifications":3}`)
+		sessionExitDemoTellReceiver(stub, resp, "Clean up both; they stay Landed.", 2, 3)
+		want := []helperDemoSent{{
+			to:   "engineer-2-k3x",
+			text: "The work of engineer-1-k3x was handed over to you on the user's answer. Units: #2, #3. session.handover reported owned=0, assigned=2, waits=1, waits_ended=1, pending=0, notifications=3. Clean up both; they stay Landed.",
+		}}
+		if !reflect.DeepEqual(stub.sent, want) {
+			t.Fatalf("sent = %#v, want %#v", stub.sent, want)
+		}
+	})
+
+	t.Run("not a hand-over response", func(t *testing.T) {
+		stub := &helperDemoStub{sessionName: "architect-a-k3x"}
+		defer func() {
+			if recover() == nil {
+				t.Fatal("sessionExitDemoTellReceiver did not panic on a session.retire response")
+			}
+			if len(stub.sent) != 0 {
+				t.Errorf("sent = %#v, want nothing", stub.sent)
+			}
+		}()
+		sessionExitDemoTellReceiver(stub, json.RawMessage(`{"name":"engineer-1-k3x"}`), "", 2)
 	})
 }
