@@ -1365,6 +1365,7 @@ func TestChangeWorkerProjectIsolation(t *testing.T) {
 // does not retry before the backoff expires and retries at the deadline
 // instead of slipping to the next interval tick.
 func TestChangeWorkerRetryTiming(t *testing.T) {
+	t.Parallel()
 	const (
 		retryDelay = 500 * time.Millisecond
 		calcDelay  = 20 * time.Millisecond

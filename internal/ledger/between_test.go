@@ -50,6 +50,7 @@ func betweenIDs(records []EventRecord) []EventID {
 // TestEventsBetweenDisplayTimeOrderingAndRange checks occurrence-time display,
 // backfilled placement, [from, to) boundaries, and ordering by display time.
 func TestEventsBetweenDisplayTimeOrderingAndRange(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	t0 := e.f.clock.Now()
 	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "display"})
@@ -119,6 +120,7 @@ func TestEventsBetweenDisplayTimeOrderingAndRange(t *testing.T) {
 // TestEventsBetweenPaginationAndDeleted checks cursor continuation, ID ties,
 // project isolation, page exhaustion, and skipping deleted events.
 func TestEventsBetweenPaginationAndDeleted(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	t0 := e.f.clock.Now()
 	unitA := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "A"})
@@ -189,6 +191,7 @@ func TestEventsBetweenPaginationAndDeleted(t *testing.T) {
 // TestEventsBetweenCausesMatchShow checks all cause kinds, exact text and
 // deletion flags, empty causes, and that Events/EventsSince leave text empty.
 func TestEventsBetweenCausesMatchShow(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	t0 := e.f.clock.Now()
 	issueTarget := 44
@@ -324,6 +327,7 @@ func TestEventsBetweenCausesMatchShow(t *testing.T) {
 // TestEventsBetweenCorrectedAtAndPosition checks latest correction time and
 // position on Events, EventsSince, and EventsBetween.
 func TestEventsBetweenCorrectedAtAndPosition(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	t0 := e.f.clock.Now()
 	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "corrected"})
@@ -406,6 +410,7 @@ func TestEventsBetweenCorrectedAtAndPosition(t *testing.T) {
 // TestContentSnapshotSkipsEventCorrections checks ContentSnapshot neither
 // queries corrections nor fills CorrectedAt, while Events still fills it.
 func TestContentSnapshotSkipsEventCorrections(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "snapshot"})
 	e.event("architect", newEvent{Item: unit, Event: EventCreated})
@@ -471,6 +476,7 @@ func TestContentSnapshotSkipsEventCorrections(t *testing.T) {
 // TestStatusAtStatesOrderAndBoundaries checks established, ended, withdrawn,
 // reopened, partial, boundary, recorded-later and ordering behavior.
 func TestStatusAtStatesOrderAndBoundaries(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	base := e.f.clock.Now()
 	atT := base.Add(35 * time.Minute)
@@ -648,6 +654,7 @@ func TestStatusAtStatesOrderAndBoundaries(t *testing.T) {
 // TestStatusAtRework checks Rework for returned, resubmitted, approved, plain,
 // reopened, and approved-status items.
 func TestStatusAtRework(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	items := make(map[string]ItemID)
 	add := func(name string) ItemID {
@@ -709,6 +716,7 @@ func TestStatusAtRework(t *testing.T) {
 // TestStatusAtDisplayOrderFixedCase reproduces the fixed case where a start is
 // recorded after dispatch but occurred before it.
 func TestStatusAtDisplayOrderFixedCase(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	t0 := e.f.clock.Now()
 	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "fixed"})
@@ -787,6 +795,7 @@ func TestStatusAtDisplayOrderFixedCase(t *testing.T) {
 
 // TestEventsBetweenInvalidLimitAndEmpty checks limit validation and empty pages.
 func TestEventsBetweenInvalidLimitAndEmpty(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	from := e.f.clock.Now()
 	to := from.Add(time.Hour)

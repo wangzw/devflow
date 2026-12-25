@@ -427,6 +427,7 @@ func requireNoCanceledSizeFingerprintLog(t *testing.T, logBuf *bytes.Buffer) {
 // cancellation error without a failure log, rather than returning a partial
 // fingerprint.
 func TestSizeFingerprintCancellationDoesNotLogError(t *testing.T) {
+	t.Parallel()
 	t.Run("canceled", func(t *testing.T) {
 		e := newReadySizeEnv(t)
 		var logBuf bytes.Buffer

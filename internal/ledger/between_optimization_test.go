@@ -104,6 +104,7 @@ func referenceStatusAt(t *testing.T, tx *gorm.DB, project external.ProjectID, at
 // derivation with the full event scan on replanned, repeated dispatched,
 // deleted, reopened, ended, occurrence-ordered and other-project events.
 func TestStatusAtMatchesReferenceOnMixedEvents(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	start := e.f.clock.Now()
 
@@ -175,6 +176,7 @@ func TestStatusAtMatchesReferenceOnMixedEvents(t *testing.T) {
 // ChangesStatus flags for repeated dispatches, replanned events, reopening and
 // deleted events against the event history.
 func TestEventsBetweenChangesStatusForDispatchAndReplanned(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "flags"})
 	t0 := e.f.clock.Now()
@@ -237,6 +239,7 @@ func TestEventsBetweenChangesStatusForDispatchAndReplanned(t *testing.T) {
 // StatusAt and EventsBetween calls across boundaries, limits, replanned and
 // dispatched events, occurrence ordering, deletions and other projects.
 func TestStatusAndEventsBetweenMatchesSeparateReads(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	base := e.f.clock.Now()
 	unitA := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "combined a"})
@@ -368,6 +371,7 @@ func TestStatusAndEventsBetweenMatchesSeparateReads(t *testing.T) {
 // ChangesStatus and final state, and that a deleted dispatch does not mask a
 // following normal dispatch.
 func TestStatusAtAndEventsBetweenOrderBackfilledDispatchesByDisplayTime(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	base := e.f.clock.Now()
 	at := func(offset time.Duration) time.Time { return base.Add(offset) }

@@ -82,6 +82,7 @@ func tfItemIDs(t *testing.T, e *showEnv, f Filter) []ItemID {
 // TestPendingsTimeRangeFilter checks pending interval overlap, exact endpoint
 // inclusion, open intervals ending at now, and Since and Unresolved stacking.
 func TestPendingsTimeRangeFilter(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	base := e.f.clock.Now()
 	from := base
@@ -144,6 +145,7 @@ func TestPendingsTimeRangeFilter(t *testing.T) {
 // TestDecisionsAndMetricsTimeRangeFilter checks decisions and metrics use
 // [From, To) on write time and stack with Since and MetricName.
 func TestDecisionsAndMetricsTimeRangeFilter(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	base := e.f.clock.Now()
 	from := base
@@ -239,6 +241,7 @@ func tfAddWait(t *testing.T, e *showEnv, row waitRow) WaitID {
 // TestWaitsTimeRangeFilter checks wait overlap uses display times, handles
 // service-ended and open intervals, endpoint boundaries, and stacks with Open.
 func TestWaitsTimeRangeFilter(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	base := e.f.clock.Now()
 	from := base.Add(time.Hour)
@@ -318,6 +321,7 @@ func TestWaitsTimeRangeFilter(t *testing.T) {
 // TestFilterTimeRangeValidationAndEmpty checks one-sided ranges fail and
 // reversed or equal ranges return empty non-nil results.
 func TestFilterTimeRangeValidationAndEmpty(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	base := e.f.clock.Now()
 	by := e.engineer1
@@ -413,6 +417,7 @@ func TestFilterTimeRangeValidationAndEmpty(t *testing.T) {
 // TestListEndedUntilAndEndedSince checks ended-time filters use the latest
 // ending, include EndedSince, exclude EndedUntil, and accept either alone.
 func TestListEndedUntilAndEndedSince(t *testing.T) {
+	t.Parallel()
 	e := newShowEnv(t)
 	base := e.f.clock.Now()
 	early := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "early"})

@@ -764,6 +764,7 @@ func (r *recordingTB) recorded() []string {
 
 // TestModuleFakeExternalConcurrentWrites checks external calls pass while another writer holds the lock briefly.
 func TestModuleFakeExternalConcurrentWrites(t *testing.T) {
+	t.Parallel()
 	e := wtNewEnv(t)
 	e.session("architect-a")
 	item := e.item(KindUnit, 0, "unit")
@@ -809,6 +810,7 @@ func TestModuleFakeExternalConcurrentWrites(t *testing.T) {
 
 // TestModuleFakeExternalConcurrentWritesWhileLockHeld checks an external call outside a transaction succeeds while another goroutine holds the write lock.
 func TestModuleFakeExternalConcurrentWritesWhileLockHeld(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	project := f.external.addProject("example/app")
 	entered := make(chan struct{})
