@@ -6,7 +6,30 @@ script_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P)
 source_build="$root/tools/build-release.sh"
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-build-release-test.XXXXXX")
+tmp_base=$root/.workflow/tmp
+if ! mkdir -p -- "$tmp_base"; then
+  echo "Cannot create $tmp_base" >&2
+  exit 1
+fi
+work=$(mktemp -d "$tmp_base/devflow-build-release-test.XXXXXX") || {
+  echo "Cannot create the temporary directory under $tmp_base" >&2
+  exit 1
+}
+
+cleanup() {
+  local status=$?
+  if [ -z "$work" ] || [[ $work != "$tmp_base"/?* || $work == */../* ]]; then
+    echo "Not removing the temporary directory '$work': it is not under $tmp_base/" >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf -- "$work"; then
+    echo "Cannot remove the temporary directory '$work'" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+export TMPDIR=$work
 echo "临时目录：$work"
 
 failures=0

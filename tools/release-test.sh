@@ -7,7 +7,30 @@ root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P)
 check_tag="$root/tools/check-release-tag.sh"
 publish="$root/tools/publish-release.sh"
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-release-test.XXXXXX")
+tmp_base=$root/.workflow/tmp
+if ! mkdir -p -- "$tmp_base"; then
+  echo "Cannot create $tmp_base" >&2
+  exit 1
+fi
+work=$(mktemp -d "$tmp_base/devflow-release-test.XXXXXX") || {
+  echo "Cannot create the temporary directory under $tmp_base" >&2
+  exit 1
+}
+
+cleanup() {
+  local status=$?
+  if [ -z "$work" ] || [[ $work != "$tmp_base"/?* || $work == */../* ]]; then
+    echo "Not removing the temporary directory '$work': it is not under $tmp_base/" >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf -- "$work"; then
+    echo "Cannot remove the temporary directory '$work'" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+export TMPDIR=$work
 echo "临时目录：$work"
 
 failures=0

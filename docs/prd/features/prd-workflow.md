@@ -674,9 +674,9 @@ architect 派发单元和登记计划变更时，必须按同一口径报告四�
 
 ### REQ-workflow-081
 
-会话和它派出的 subagent 存放自己产生的文件时，不得往 `/tmp` 写，`TMPDIR` 指向 `/tmp` 之下时也不得使用它；这些文件应当写在项目目录里：临时文件、试验副本和导出的旧版本必须放在所在检出根目录的 `.workflow/tmp/` 下，worktree 必须建在项目目录里。用完必须清理，不得留下东西。几个 worktree 同时工作时必须各用各的目录，互不冲突。skill 自己的脚本测试和 `make check-skill` 运行的检查必须遵守同样的规定。
+会话和它派出的 subagent 存放自己产生的文件时，不得往 `/tmp` 写，`TMPDIR` 指向 `/tmp` 之下时也不得使用它；这些文件应当写在项目目录里：临时文件、试验副本和导出的旧版本必须放在所在检出根目录的 `.workflow/tmp/` 下，worktree 必须建在项目目录里。用完必须清理，不得留下东西。几个 worktree 同时工作时必须各用各的目录，互不冲突。skill 自己的脚本测试，以及 `make check-skill`、`make check-docs` 和 `make check-repo` 运行的检查必须遵守同样的规定；工具在用户目录下的缓存不在此列。
 
-- **验收**：skill 的正文写明这几条规则和位置；把 `TMPDIR` 指向别处再运行 `make check-skill`，那个位置和 `/tmp` 下都没有新增的文件；运行结束之后，不论成功还是失败，`.workflow/tmp/` 下没有它留下的东西，也没有动别的运行建的目录。
+- **验收**：skill 的正文写明这几条规则和位置；把 `TMPDIR` 指向一个空目录，再运行 `make check-skill`、`make check-docs` 和 `make check-repo`，那个目录仍是空的，`/tmp` 下没有新增的文件；运行结束之后，不论成功还是失败，`.workflow/tmp/` 下没有它留下的东西，也没有动别的运行建的目录。
 - **状态**：已实现
 - **端到端测试**：未实现
 

@@ -2,18 +2,58 @@
 # Check that every Mermaid diagram in Markdown files under the given directories parses and renders.
 # Usage: tools/check-mermaid.sh [-j jobs] directory...
 # The job count can also be set with CHECK_MERMAID_JOBS; the default is the number of CPUs.
+# Temporary files live in a directory under .workflow/tmp/ of the checkout containing this
+# script, whatever TMPDIR is; it is removed on every exit. mmdc runs in that directory with a
+# relative TMPDIR: the browser binds a socket under TMPDIR, and an absolute path in a worktree
+# is longer than the socket path limit allows. XDG_CONFIG_HOME points into the directory too,
+# so the browser's crash report database does not go to ~/.config.
 set -euo pipefail
 
-out=$(mktemp -d "${TMPDIR:-/tmp}/devflow-check-mermaid.XXXXXX")
+script_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P)
+tmp_base=$root/.workflow/tmp
 
-exec python3 -I - "$out" "$@" <<'PY'
+if ! mkdir -p -- "$tmp_base"; then
+  echo "Cannot create $tmp_base" >&2
+  exit 1
+fi
+out=$(mktemp -d "$tmp_base/devflow-check-mermaid.XXXXXX") || {
+  echo "Cannot create the temporary directory under $tmp_base" >&2
+  exit 1
+}
+checker=""
+
+cleanup() {
+  local status=$?
+  if [ -z "$out" ] || [[ $out != "$tmp_base"/?* || $out == */../* ]]; then
+    echo "Not removing the temporary directory '$out': it is not under $tmp_base/" >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf -- "$out"; then
+    echo "Cannot remove the temporary directory '$out'" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
+}
+interrupt() {
+  if [ -n "$checker" ]; then
+    kill -TERM "$checker" 2>/dev/null || true
+    wait "$checker" 2>/dev/null || true
+  fi
+  exit 1
+}
+trap cleanup EXIT
+trap interrupt INT TERM HUP
+
+python3 -I - "$out" "$@" <<'PY' &
 import concurrent.futures
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 
 USAGE = "Usage: tools/check-mermaid.sh [-j jobs] directory..."
 
@@ -74,7 +114,7 @@ if browser and not os.access(browser, os.X_OK):
     print(f"PUPPETEER_EXECUTABLE_PATH is not an executable file: {browser}", file=sys.stderr)
     sys.exit(2)
 
-mmdc_args = [mmdc]
+mmdc_args = [os.path.abspath(mmdc)]
 ci = os.environ.get("CI", "").strip()
 if ci and ci.lower() != "false":
     # GitHub's Ubuntu images restrict user namespaces with AppArmor, so Chromium's
@@ -163,7 +203,6 @@ for path in paths:
 
 if total == 0:
     print(f"No Mermaid diagrams found: {', '.join(dirs)}", file=sys.stderr)
-    print(f"Output directory: {out_dir}", file=sys.stderr)
     sys.exit(1)
 
 
@@ -172,10 +211,80 @@ def summarize(result):
     if not text:
         return f"mmdc exited with code {result.returncode}"
     lines = text.splitlines()
-    shown = "\n".join(lines[:10])
-    if len(lines) > 10:
+    shown = "\n".join(lines[:30])
+    if len(lines) > 30:
         shown += "\n..."
     return shown
+
+
+# Not "tmp": a process whose current directory is / would resolve that to /tmp.
+MMDC_TMPDIR = "devflow-mmdc-tmp"
+os.makedirs(os.path.join(out_dir, MMDC_TMPDIR), exist_ok=True)
+mmdc_env = {k: v for k, v in os.environ.items() if k != "PUPPETEER_TMP_DIR"}
+for name in ("PUPPETEER_EXECUTABLE_PATH", "PUPPETEER_CACHE_DIR"):
+    if mmdc_env.get(name, "").strip():
+        mmdc_env[name] = os.path.abspath(mmdc_env[name].strip())
+mmdc_env["TMPDIR"] = MMDC_TMPDIR
+mmdc_env["XDG_CONFIG_HOME"] = os.path.join(out_dir, "xdg-config")
+
+running = set()
+running_lock = threading.Lock()
+interrupted = threading.Event()
+
+
+def run_mmdc(args):
+    """Runs mmdc in a session of its own, so that an interrupt can signal its process group.
+    puppeteer starts the browser detached, in a group of its own that this group does not
+    include; the browser ends through the TERM handling of puppeteer inside mmdc."""
+    with running_lock:
+        if interrupted.is_set():
+            raise OSError("interrupted")
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+            cwd=out_dir,
+            env=mmdc_env,
+        )
+        running.add(proc)
+    try:
+        stdout, stderr = proc.communicate()
+    finally:
+        with running_lock:
+            running.discard(proc)
+    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+
+
+def interrupt(signum, frame):
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+    interrupted.set()
+    with running_lock:
+        procs = list(running)
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+    for proc in procs:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # An mmdc killed without handling TERM leaves its browser running.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+    os._exit(1)
+
+
+for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(signum, interrupt)
 
 
 def render_block(path, block, work):
@@ -184,16 +293,10 @@ def render_block(path, block, work):
     body = block["body"]
     with open(source, "w", encoding="utf-8") as f:
         f.write(body if body.endswith("\n") else body + "\n")
-    result = subprocess.run(
-        [*mmdc_args, "-i", source, "-o", target, "-q"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    result = run_mmdc([*mmdc_args, "-i", source, "-o", target, "-q"])
     if result.returncode != 0:
         return [
-            f"{path}: diagram {block['index']} failed to render\n{summarize(result)}"
+            f"{path}: diagram {block['index']} (line {block['line']}) failed to render\n{summarize(result)}"
         ]
     return []
 
@@ -218,13 +321,7 @@ def render_file(path, blocks, file_no):
         return errors
 
     output = os.path.join(work, "out.md")
-    result = subprocess.run(
-        [*mmdc_args, "-i", path, "-o", output, "-a", work, "-j", "1", "-q"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    result = run_mmdc([*mmdc_args, "-i", os.path.abspath(path), "-o", output, "-a", work, "-j", "1", "-q"])
     rendered = []
     if result.returncode == 0:
         rendered = [
@@ -273,9 +370,9 @@ if errors:
     for error in errors:
         print(error, file=sys.stderr)
         print(file=sys.stderr)
-    print(f"Output directory: {out_dir}", file=sys.stderr)
     sys.exit(1)
 
 print(f"Checked {total} Mermaid diagrams in {len(targets)} files, all passed.")
-print(f"Output directory: {out_dir}")
 PY
+checker=$!
+wait "$checker"

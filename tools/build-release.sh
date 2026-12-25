@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build release binaries and the skill archive for a version.
 # Usage: tools/build-release.sh <version> <output-dir>
+# Temporary files live in a directory under .workflow/tmp/ of the checkout containing this
+# script, whatever TMPDIR is; it is removed on every exit.
 set -euo pipefail
 
 usage='用法：tools/build-release.sh <版本> <输出目录>'
@@ -60,6 +62,31 @@ if [ -n "$worktree_status" ]; then
   exit 1
 fi
 
+tmp_base=$root/.workflow/tmp
+if ! mkdir -p -- "$tmp_base"; then
+  printf 'Cannot create %s\n' "$tmp_base" >&2
+  exit 1
+fi
+check_dir=$(mktemp -d "$tmp_base/devflow-build-check.XXXXXX") || {
+  printf 'Cannot create the temporary directory under %s\n' "$tmp_base" >&2
+  exit 1
+}
+
+cleanup() {
+  local status=$?
+  if [ -z "$check_dir" ] || [[ $check_dir != "$tmp_base"/?* || $check_dir == */../* ]]; then
+    printf "Not removing the temporary directory '%s': it is not under %s/\n" "$check_dir" "$tmp_base" >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf -- "$check_dir"; then
+    printf "Cannot remove the temporary directory '%s'\n" "$check_dir" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+export TMPDIR=$check_dir GOTMPDIR=$check_dir
+
 platforms=(
   "linux amd64"
   "linux arm64"
@@ -88,11 +115,6 @@ if ! git -C "$root/skills/devflow-workflow" -c tar.umask=0002 archive --format=t
   printf '打包 skill 失败。\n' >&2
   exit 1
 fi
-
-check_dir=$(mktemp -d "${TMPDIR:-/tmp}/devflow-build-check.XXXXXX") || {
-  printf '无法建立临时目录。\n' >&2
-  exit 1
-}
 
 host_goos=$(go env GOHOSTOS) || {
   printf '无法读取 GOHOSTOS。\n' >&2

@@ -63,7 +63,7 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 
 仓库里的 `skills/devflow-workflow` 是 skill 的唯一源文件，宿主安装位置只是副本，不是源文件。修改 skill 时以仓库文件为准；改动合并之后由宿主用现有的安装或同步流程把最终仓库目录同步到安装位置，使用前必须与仓库同步。服务不写仓库外的文件。安装副本可能含有尚未合回仓库的更新：当前安装副本比仓库副本新时，必须先把安装副本中更新的内容合入仓库源文件，再在仓库文件上修改，不能用仓库旧文件直接覆盖安装位置；同步前必须保留安装副本已有的更新，同步和验收由宿主完成。
 
-会话和它派出的 subagent 不往 `/tmp` 写文件，`TMPDIR` 指向 `/tmp` 之下时也不用它，产生的文件尽量写在项目目录里（REQ-workflow-081）：`/tmp` 有多大不确定，放在那里的东西还可能被别人读到，而项目目录一定写得进去。临时文件、试验副本和导出的旧版本放在所在检出根目录的 `.workflow/tmp/<用途>/` 下，在项目根目录里是项目根目录的，在 worktree 里是那个 worktree 的，所以几个 worktree 同时工作时互不冲突；用完必须删掉，不留下。计划和会话的状态文件只在项目根目录的 `.workflow/` 里。skill 自己的两个脚本测试同样把临时目录建在所在检出的 `.workflow/tmp/` 下，不认 `TMPDIR`，不在本仓库的检出里运行时报错停下；退出时删掉自己的临时目录，成功失败都一样，别的运行建的目录不碰。
+会话和它派出的 subagent 不往 `/tmp` 写文件，`TMPDIR` 指向 `/tmp` 之下时也不用它，产生的文件尽量写在项目目录里（REQ-workflow-081）：`/tmp` 有多大不确定，放在那里的东西还可能被别人读到，而项目目录一定写得进去。临时文件、试验副本和导出的旧版本放在所在检出根目录的 `.workflow/tmp/<用途>/` 下，在项目根目录里是项目根目录的，在 worktree 里是那个 worktree 的，所以几个 worktree 同时工作时互不冲突；用完必须删掉，不留下。计划和会话的状态文件只在项目根目录的 `.workflow/` 里。skill 自己的两个脚本测试同样把临时目录建在所在检出的 `.workflow/tmp/` 下，不认 `TMPDIR`，不在本仓库的检出里运行时报错停下；退出时删掉自己的临时目录，成功失败都一样，别的运行建的目录不碰。`make check-skill` 运行的 `tools/` 下的三个检查测试，`make check-docs` 运行的 `tools/check-mermaid.sh`，`make check-repo` 运行的 `tools/build-release-test.sh`、`tools/release-test.sh` 和 `tools/build-release.sh` 同样如此。后三个把自己的临时目录交给它们启动的工具当 `TMPDIR`，构建用的 `go` 还有 `GOTMPDIR`。`tools/check-mermaid.sh` 在自己的临时目录里运行 `mmdc`，`TMPDIR` 写成相对路径：浏览器在 `TMPDIR` 下建的套接字路径有长度上限，绝对路径在 worktree 里会超过；浏览器的 profile 和别的文件也留在这个目录里。
 
 `rules.yaml` 放在 skill 的目录里，与正文一起安装和更新（REQ-workflow-038）。服务的配置指向安装之后的这个文件（REQ-operations-013），配置项见 [host](design-host.md)。
 

@@ -37,6 +37,7 @@ check-repo:
 	shellcheck skills/devflow-workflow/scripts/cr.sh skills/devflow-workflow/scripts/plan-history.sh skills/devflow-workflow/scripts/tests/run.sh skills/devflow-workflow/scripts/tests/plan-history.sh tools/*.sh
 	tools/build-release-test.sh
 	tools/release-test.sh
+	tools/check-tools-tmpdir-test.sh
 	actionlint -ignore 'label "ubuntu-26.04" is unknown'
 	tools/check-go-groups.sh
 	@tracked="$$(git ls-files --cached -- .mcp.json .merge-train)" || exit 1; \
