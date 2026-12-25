@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/vislake/speed/pkg/changelog"
 	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/core/coretest"
 	speeddb "github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
 
@@ -27,7 +27,10 @@ import (
 	"github.com/wangzw/devflow/internal/worker"
 )
 
-const wakeWaitLimit = 5 * time.Second
+const (
+	wakeWaitLimit    = 5 * time.Second
+	wakePollInterval = time.Millisecond
+)
 
 type wakeTestEnv struct {
 	clk     *testclock.Clock
@@ -195,7 +198,7 @@ func waitWakeScanned(t *testing.T, wake *wakeExecutor, mod *module, number int64
 
 func waitWakeFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(wakeWaitLimit)
+	deadline := time.Now().Add(coretest.Scale(wakeWaitLimit))
 	for {
 		if cond() {
 			return
@@ -203,7 +206,7 @@ func waitWakeFor(t *testing.T, what string, cond func() bool) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
-		runtime.Gosched()
+		time.Sleep(wakePollInterval)
 	}
 }
 

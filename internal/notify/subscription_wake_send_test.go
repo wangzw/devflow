@@ -893,6 +893,7 @@ func TestSubscriptionWakeSendPrecheck(t *testing.T) {
 			t.Fatal("registration listing did not invalidate absent saved address")
 		}
 		env.clk.Advance(time.Minute)
+		env.waitIdle(t)
 		now := env.clk.Now()
 		n := seedWakeNotice(t, env.db, now, 1)
 		sub, _, _ := env.open(t, 1, "key-1")
@@ -920,6 +921,7 @@ func TestSubscriptionWakeSendPrecheck(t *testing.T) {
 			t.Fatal("registration listing did not invalidate absent saved address")
 		}
 		env.clk.Advance(time.Minute)
+		env.waitIdle(t)
 		env.peer.SetMembers(address)
 		now := env.clk.Now()
 		n := seedWakeNotice(t, env.db, now, 1)
