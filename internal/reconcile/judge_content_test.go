@@ -825,8 +825,9 @@ func TestContentBaseEarly(t *testing.T) {
 	})
 }
 
-// TestContentBaseLate checks the code line comparison between submission and
-// landing sizes, including the ratio and 100-line boundaries.
+// TestContentBaseLate checks the code line comparison between the submissions
+// of a round and its landing, including the ratio and 100-line boundaries, size
+// states and where a round starts.
 func TestContentBaseLate(t *testing.T) {
 	t.Parallel()
 	now := judgeSharedNow()
@@ -964,6 +965,202 @@ func TestContentBaseLate(t *testing.T) {
 		c := jfFindCandidate(t, judgeContent(f.in), KindContentIncorrect, fmt.Sprintf("event/%d", second))
 		if c.Basis != "base-late" {
 			t.Errorf("Basis = %q, want base-late", c.Basis)
+		}
+	})
+
+	resubmitted := func(t *testing.T, subs []ledger.Size, land ledger.Size) (*judgeFixture, ledger.ItemID, []ledger.EventID, ledger.EventID) {
+		t.Helper()
+		f := contentFixture(now, contentRules())
+		u := contentItem(f, ledger.KindUnit, 0, 54, "Resubmitted unit")
+		ids := make([]ledger.EventID, 0, len(subs))
+		for i, size := range subs {
+			if i > 0 {
+				contentRecord(f, u, ledger.EventRecord{Event: ledger.EventReturned, Note: "rework"})
+			}
+			e := ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111", Base: "2222222"}
+			if size.State == ledger.SizeNoCommits {
+				e.Commit, e.Base = "", ""
+			}
+			id := contentRecord(f, u, e)
+			if size.State != "" {
+				f.in.Sizes[id] = size
+			}
+			ids = append(ids, id)
+		}
+		landID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventLanded, Commit: "1111111", Base: "2222222"})
+		f.in.Sizes[landID] = land
+		f.in.Recheck[u] = true
+		return f, u, ids, landID
+	}
+
+	t.Run("small rework after a resubmission", func(t *testing.T) {
+		t.Parallel()
+		f, _, _, _ := resubmitted(t, []ledger.Size{contentReadySize(900, 70, 0), contentReadySize(0, 0, 0)}, contentReadySize(902, 70, 0))
+		jfWantNone(t, judgeContent(f.in))
+	})
+
+	t.Run("rework deleting most lines", func(t *testing.T) {
+		t.Parallel()
+		f, _, _, _ := resubmitted(t, []ledger.Size{contentReadySize(300, 100, 0), contentReadySize(0, 300, 0)}, contentReadySize(80, 20, 0))
+		jfWantNone(t, judgeContent(f.in))
+	})
+
+	t.Run("first submission base late", func(t *testing.T) {
+		t.Parallel()
+		f, u, subs, landID := resubmitted(t, []ledger.Size{contentReadySize(50, 10, 0), contentReadySize(15, 5, 0)}, contentReadySize(600, 100, 0))
+		c := jfFindCandidate(t, judgeContent(f.in), KindContentIncorrect, fmt.Sprintf("event/%d", subs[1]))
+		if c.Basis != "base-late" {
+			t.Errorf("Basis = %q, want base-late", c.Basis)
+		}
+		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleAssignee}) {
+			t.Errorf("Tell = %+v, want assignee", c.Tell)
+		}
+		wantText := fmt.Sprintf("%s: submissions %d, %d changed 80 code lines in total, landing %d changed 700 code lines",
+			contentItemDesc(f, u), subs[0], subs[1], landID)
+		if c.Text != wantText {
+			t.Errorf("Text = %q, want %q", c.Text, wantText)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		subs []ledger.Size
+		land ledger.Size
+		want bool
+		text func(subs []ledger.EventID, land ledger.EventID) string
+	}{
+		{"resubmission base late", []ledger.Size{contentReadySize(250, 50, 0), contentReadySize(15, 5, 0)}, contentReadySize(600, 120, 0), true, nil},
+		{"rework rewriting lines", []ledger.Size{contentReadySize(150, 50, 0), contentReadySize(150, 150, 0)}, contentReadySize(150, 50, 0), false, nil},
+		{"earlier submission pending", []ledger.Size{{State: ledger.SizePending}, contentReadySize(0, 0, 0)}, contentReadySize(902, 70, 0), false, nil},
+		{"earlier submission unavailable", []ledger.Size{{State: ledger.SizeUnavailable}, contentReadySize(0, 0, 0)}, contentReadySize(902, 70, 0), false, nil},
+		{"earlier submission without size", []ledger.Size{{}, contentReadySize(0, 0, 0)}, contentReadySize(902, 70, 0), false, nil},
+		{"earlier no commits counts as zero", []ledger.Size{{State: ledger.SizeNoCommits}, contentReadySize(50, 10, 0)}, contentReadySize(600, 100, 0), true, nil},
+		{
+			name: "latest no commits counts as zero",
+			subs: []ledger.Size{contentReadySize(50, 10, 0), {State: ledger.SizeNoCommits}},
+			land: contentReadySize(600, 100, 0),
+			want: true,
+			text: func(subs []ledger.EventID, land ledger.EventID) string {
+				return fmt.Sprintf("submissions %d, %d changed 60 code lines in total, landing %d changed 700 code lines", subs[0], subs[1], land)
+			},
+		},
+		{
+			name: "one ready submission compares both ways",
+			subs: []ledger.Size{contentReadySize(600, 100, 0), {State: ledger.SizeNoCommits}},
+			land: contentReadySize(50, 10, 0),
+			want: true,
+			text: func(subs []ledger.EventID, land ledger.EventID) string {
+				return fmt.Sprintf("submissions %d, %d changed 700 code lines in total, landing %d changed 60 code lines", subs[0], subs[1], land)
+			},
+		},
+		{"all no commits", []ledger.Size{{State: ledger.SizeNoCommits}, {State: ledger.SizeNoCommits}}, contentReadySize(600, 100, 0), false, nil},
+	} {
+		tc := tc
+		t.Run("round "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, u, subs, landID := resubmitted(t, tc.subs, tc.land)
+			j := judgeContent(f.in)
+			if tc.want {
+				c := jfFindCandidate(t, j, KindContentIncorrect, fmt.Sprintf("event/%d", subs[len(subs)-1]))
+				if tc.text != nil {
+					if wantText := contentItemDesc(f, u) + ": " + tc.text(subs, landID); c.Text != wantText {
+						t.Errorf("Text = %q, want %q", c.Text, wantText)
+					}
+				}
+				return
+			}
+			jfWantNone(t, j)
+		})
+	}
+
+	t.Run("round starts at the latest reopening", func(t *testing.T) {
+		t.Parallel()
+		f := contentFixture(now, contentRules())
+		u := contentItem(f, ledger.KindUnit, 0, 55, "Reopened unit")
+		first := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111", Base: "2222222"})
+		firstLand := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventLanded, Commit: "1111111", Base: "2222222"})
+		contentRecord(f, u, ledger.EventRecord{Event: ledger.EventReopened, Note: "again"})
+		second := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "3333333", Base: "1111111"})
+		landID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventLanded, Commit: "3333333", Base: "1111111"})
+		f.in.Recheck[u] = true
+		contentSetSize(f, first, contentReadySize(540, 100, 0))
+		contentSetSize(f, firstLand, contentReadySize(540, 100, 0))
+		contentSetSize(f, second, contentReadySize(50, 10, 0))
+		contentSetSize(f, landID, contentReadySize(600, 100, 0))
+		c := jfFindCandidate(t, judgeContent(f.in), KindContentIncorrect, fmt.Sprintf("event/%d", second))
+		wantText := fmt.Sprintf("%s: submission %d changed 60 code lines, landing %d changed 700 code lines", contentItemDesc(f, u), second, landID)
+		if c.Text != wantText {
+			t.Errorf("Text = %q, want %q", c.Text, wantText)
+		}
+	})
+
+	t.Run("redispatch keeps the round", func(t *testing.T) {
+		t.Parallel()
+		f := contentFixture(now, contentRules())
+		u := contentItem(f, ledger.KindUnit, 0, 56, "Handed over unit")
+		contentRecord(f, u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 2})
+		first := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111", Base: "2222222"})
+		contentRecord(f, u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 3})
+		second := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "3333333", Base: "1111111"})
+		landID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventLanded, Commit: "3333333", Base: "2222222"})
+		f.in.Recheck[u] = true
+		contentSetSize(f, first, contentReadySize(900, 70, 0))
+		contentSetSize(f, second, contentReadySize(0, 0, 0))
+		contentSetSize(f, landID, contentReadySize(902, 70, 0))
+		jfWantNone(t, judgeContent(f.in))
+	})
+
+	t.Run("landing again after reopening without a submission", func(t *testing.T) {
+		t.Parallel()
+		f := contentFixture(now, contentRules())
+		u := contentItem(f, ledger.KindUnit, 0, 57, "Landed again unit")
+		sub := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111", Base: "2222222"})
+		firstLand := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventLanded, Commit: "1111111", Base: "2222222"})
+		contentRecord(f, u, ledger.EventRecord{Event: ledger.EventReopened, Note: "again"})
+		landID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventLanded, Commit: "3333333", Base: "1111111"})
+		f.in.Recheck[u] = true
+		contentSetSize(f, sub, contentReadySize(50, 10, 0))
+		contentSetSize(f, firstLand, contentReadySize(50, 10, 0))
+		contentSetSize(f, landID, contentReadySize(600, 100, 0))
+		jfWantNone(t, judgeContent(f.in))
+	})
+
+	t.Run("submission without a commit counts as zero whatever its size state", func(t *testing.T) {
+		t.Parallel()
+		build := func(size *ledger.Size) (*judgeFixture, ledger.ItemID, ledger.EventID, ledger.EventID, ledger.EventID) {
+			f := contentFixture(now, contentRules())
+			u := contentItem(f, ledger.KindUnit, 0, 58, "Resubmitted without a commit")
+			first := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111", Base: "2222222"})
+			contentRecord(f, u, ledger.EventRecord{Event: ledger.EventReturned, Note: "rework"})
+			second := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventSubmitted})
+			landID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventLanded, Commit: "1111111", Base: "2222222"})
+			f.in.Recheck[u] = true
+			contentSetSize(f, first, contentReadySize(50, 10, 0))
+			if size != nil {
+				contentSetSize(f, second, *size)
+			}
+			contentSetSize(f, landID, contentReadySize(600, 100, 0))
+			return f, u, first, second, landID
+		}
+		f, u, first, second, landID := build(&ledger.Size{State: ledger.SizeNoCommits})
+		want := judgeContent(f.in)
+		c := jfFindCandidate(t, want, KindContentIncorrect, fmt.Sprintf("event/%d", second))
+		wantText := fmt.Sprintf("%s: submissions %d, %d changed 60 code lines in total, landing %d changed 700 code lines",
+			contentItemDesc(f, u), first, second, landID)
+		if c.Text != wantText {
+			t.Errorf("Text = %q, want %q", c.Text, wantText)
+		}
+		for _, tc := range []struct {
+			name string
+			size *ledger.Size
+		}{
+			{"pending", &ledger.Size{State: ledger.SizePending}},
+			{"without size", nil},
+		} {
+			f, _, _, _, _ := build(tc.size)
+			if got := judgeContent(f.in); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: judgement = %+v, want %+v as for no-commits", tc.name, got, want)
+			}
 		}
 	})
 }

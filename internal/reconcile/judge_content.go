@@ -357,8 +357,62 @@ func contentEarlyBaseFindings(it ledger.Item, evs []ledger.EventRecord, sizes ma
 }
 
 func contentLateBaseFindings(it ledger.Item, evs []ledger.EventRecord, sizes map[ledger.EventID]ledger.Size, check func(ledger.ItemID, ledger.EventID) bool) []contentFinding {
-	if it.Kind != ledger.KindUnit || it.Status != ledger.EventLanded {
+	landIdx, round := contentLandingRound(it, evs)
+	if len(round) == 0 {
 		return nil
+	}
+	sub, land := evs[round[len(round)-1]], evs[landIdx]
+	landSize, landOK := sizes[land.ID]
+	if !landOK || landSize.State != ledger.SizeReady {
+		return nil
+	}
+	subLines, ready := 0, 0
+	for _, idx := range round {
+		if evs[idx].Commit == "" {
+			continue
+		}
+		size, ok := sizes[evs[idx].ID]
+		if !ok || size.State != ledger.SizeReady {
+			return nil
+		}
+		subLines += size.Code.Added + size.Code.Deleted
+		ready++
+	}
+	if ready == 0 {
+		return nil
+	}
+	if !check(it.ID, sub.ID) {
+		return nil
+	}
+	landLines := landSize.Code.Added + landSize.Code.Deleted
+	f := contentFinding{
+		Item:    it.ID,
+		Event:   sub.ID,
+		EventAt: sub.At,
+		Status:  contentSatisfied,
+	}
+	if contentSizeDoubled(subLines, landLines) && (ready == 1 || landLines > subLines) {
+		f.Status = contentMismatched
+		f.Basis = []string{"base-late"}
+		f.Tell = []rules.Role{rules.RoleAssignee}
+		if len(round) == 1 {
+			f.Text = fmt.Sprintf("submission %d changed %s, landing %d changed %s",
+				sub.ID, contentCodeLines(subLines), land.ID, contentCodeLines(landLines))
+		} else {
+			ids := make([]string, 0, len(round))
+			for _, idx := range round {
+				ids = append(ids, strconv.FormatInt(int64(evs[idx].ID), 10))
+			}
+			f.Text = fmt.Sprintf("submissions %s changed %s in total, landing %d changed %s",
+				strings.Join(ids, ", "), contentCodeLines(subLines), land.ID, contentCodeLines(landLines))
+		}
+	}
+	return []contentFinding{f}
+}
+
+func contentLandingRound(it ledger.Item, evs []ledger.EventRecord) (int, []int) {
+	if it.Kind != ledger.KindUnit || it.Status != ledger.EventLanded {
+		return -1, nil
 	}
 	landIdx := -1
 	for i := len(evs) - 1; i >= 0; i-- {
@@ -367,44 +421,17 @@ func contentLateBaseFindings(it ledger.Item, evs []ledger.EventRecord, sizes map
 			break
 		}
 	}
-	if landIdx < 0 {
-		return nil
+	start := landIdx - 1
+	for start >= 0 && evs[start].Event != ledger.EventReopened {
+		start--
 	}
-	subIdx := -1
-	for i := landIdx - 1; i >= 0; i-- {
+	var round []int
+	for i := start + 1; i < landIdx; i++ {
 		if evs[i].Event == ledger.EventSubmitted {
-			subIdx = i
-			break
+			round = append(round, i)
 		}
 	}
-	if subIdx < 0 {
-		return nil
-	}
-	sub, land := evs[subIdx], evs[landIdx]
-	subSize, subOK := sizes[sub.ID]
-	landSize, landOK := sizes[land.ID]
-	if !subOK || !landOK || subSize.State != ledger.SizeReady || landSize.State != ledger.SizeReady {
-		return nil
-	}
-	if !check(it.ID, sub.ID) {
-		return nil
-	}
-	subLines := subSize.Code.Added + subSize.Code.Deleted
-	landLines := landSize.Code.Added + landSize.Code.Deleted
-	f := contentFinding{
-		Item:    it.ID,
-		Event:   sub.ID,
-		EventAt: sub.At,
-		Status:  contentSatisfied,
-	}
-	if contentSizeDoubled(subLines, landLines) {
-		f.Status = contentMismatched
-		f.Basis = []string{"base-late"}
-		f.Tell = []rules.Role{rules.RoleAssignee}
-		f.Text = fmt.Sprintf("submission %d changed %s, landing %d changed %s",
-			sub.ID, contentCodeLines(subLines), land.ID, contentCodeLines(landLines))
-	}
-	return []contentFinding{f}
+	return landIdx, round
 }
 
 func contentSizeDoubled(a, b int) bool {

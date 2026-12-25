@@ -64,37 +64,34 @@ func referenceContentQuality(t *testing.T, f *qualityFixture, project external.P
 			continue
 		}
 		evs := byItem[item.ID]
-		lastLand := -1
-		if item.Status == ledger.EventLanded {
-			for i := len(evs) - 1; i >= 0; i-- {
-				if evs[i].Event == ledger.EventLanded {
-					lastLand = i
-					break
-				}
+		for _, event := range evs {
+			if event.Event == ledger.EventSubmitted && event.ID > baseline && !event.At.Before(since) {
+				load(event.ID)
 			}
 		}
-		needLand := false
-		if lastLand >= 0 {
-			for i := lastLand - 1; i >= 0; i-- {
-				if evs[i].Event != ledger.EventSubmitted {
-					continue
-				}
-				needLand = evs[i].ID > baseline && !evs[i].At.Before(since)
+		if item.Status != ledger.EventLanded {
+			continue
+		}
+		lastLand := -1
+		for i := len(evs) - 1; i >= 0; i-- {
+			if evs[i].Event == ledger.EventLanded {
+				lastLand = i
 				break
 			}
 		}
-		for i, event := range evs {
-			switch event.Event {
-			case ledger.EventSubmitted:
-				if event.ID > baseline && !event.At.Before(since) {
-					load(event.ID)
-				}
-			case ledger.EventLanded:
-				if needLand && i == lastLand {
-					load(event.ID)
-				}
+		var round []ledger.EventRecord
+		for i := lastLand - 1; i >= 0 && evs[i].Event != ledger.EventReopened; i-- {
+			if evs[i].Event == ledger.EventSubmitted {
+				round = append(round, evs[i])
 			}
 		}
+		if len(round) == 0 || round[0].ID <= baseline || round[0].At.Before(since) {
+			continue
+		}
+		for _, event := range round {
+			load(event.ID)
+		}
+		load(evs[lastLand].ID)
 	}
 	findings := judgeContentFindings(contentCheckInput{
 		Items:    items,
@@ -402,6 +399,30 @@ func TestContentQualityMatchesReference(t *testing.T) {
 	f.putItem(ledger.Item{ID: 23, Kind: ledger.KindTask, Status: ledger.EventCreated})
 	f.putEvents(23, rec(130, ledger.EventCreated, 1, since), rec(131, ledger.EventCompleted, 0, since.Add(time.Hour)))
 
+	f.putItem(ledger.Item{ID: 24, Kind: ledger.KindUnit, Status: ledger.EventLanded})
+	submission := func(id ledger.EventID, at time.Time) ledger.EventRecord {
+		e := rec(id, ledger.EventSubmitted, 1, at)
+		e.Commit, e.Reason, e.Base = "mmm", "r", "b"
+		e.Causes = []ledger.Cause{{Kind: "event", ID: 1}}
+		return e
+	}
+	rec142 := rec(142, ledger.EventReopened, 1, t0.Add(2*time.Minute))
+	rec142.Note = "again"
+	f.putEvents(24,
+		submission(140, t0),
+		rec(141, ledger.EventLanded, 0, t0.Add(time.Minute)),
+		rec142,
+		submission(143, since.Add(-time.Second)),
+		rec(144, ledger.EventReturned, 1, since),
+		submission(145, since.Add(time.Hour)),
+		rec(146, ledger.EventLanded, 0, since.Add(2*time.Hour)),
+	)
+	f.putSize(140, qualityReadySize(540, 100, 0))
+	f.putSize(141, qualityReadySize(540, 100, 0))
+	f.putSize(143, qualityReadySize(900, 70, 0))
+	f.putSize(145, qualityReadySize(0, 0, 0))
+	f.putSize(146, qualityReadySize(902, 70, 0))
+
 	f.putSize(14, qualityReadySize(10, 5, 0))
 	f.putSize(15, ledger.Size{State: ledger.SizeUnavailable})
 	f.ql.corrections = []qualityCorrection{
@@ -428,7 +449,7 @@ func TestContentQualityMatchesReference(t *testing.T) {
 			{Event: ledger.EventSubmitted, Require: []string{"base"}, Tell: []rules.Role{rules.RoleAssignee}},
 		}}},
 	}
-	baselines := []ledger.EventID{0, 12, 21, 60, 100, 110, 131, 200}
+	baselines := []ledger.EventID{0, 12, 21, 60, 100, 110, 131, 143, 200}
 	sinces := []time.Time{
 		t0.Add(-time.Hour),
 		since,
@@ -466,4 +487,6 @@ func TestContentQualityMatchesReference(t *testing.T) {
 	checkAll("old submission size added")
 	f.ql.deleted[110] = true
 	checkAll("candidate event deleted")
+	f.putSize(143, ledger.Size{State: ledger.SizePending})
+	checkAll("earlier submission of the round pending")
 }

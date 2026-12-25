@@ -756,7 +756,7 @@ func TestContentQualityBaseChecks(t *testing.T) {
 			subID := ledger.EventID(item*10 + 1)
 			landID := ledger.EventID(item*10 + 2)
 			f.putEvents(item,
-				ledger.EventRecord{ID: subID, Event: ledger.EventSubmitted, By: 1, At: since},
+				ledger.EventRecord{ID: subID, Event: ledger.EventSubmitted, By: 1, Commit: "1111111", At: since},
 				ledger.EventRecord{ID: landID, Event: ledger.EventLanded, By: 0, At: since},
 			)
 			if withSub {
@@ -792,7 +792,7 @@ func TestContentQualityBaseChecks(t *testing.T) {
 		f.setBaseline(t, 20)
 		f.putItem(ledger.Item{ID: 10, Kind: ledger.KindUnit, Status: ledger.EventLanded})
 		f.putEvents(10,
-			ledger.EventRecord{ID: 21, Event: ledger.EventSubmitted, By: 1, At: since},
+			ledger.EventRecord{ID: 21, Event: ledger.EventSubmitted, By: 1, Commit: "1111111", At: since},
 			ledger.EventRecord{ID: 15, Event: ledger.EventLanded, By: 0, At: since.Add(-24 * time.Hour)},
 		)
 		f.putSize(21, qualityReadySize(30, 30, 0))
@@ -809,7 +809,7 @@ func TestContentQualityBaseChecks(t *testing.T) {
 		add := func(item ledger.ItemID, subID, landID ledger.EventID, subAt time.Time) {
 			f.putItem(ledger.Item{ID: item, Kind: ledger.KindUnit, Status: ledger.EventLanded})
 			f.putEvents(item,
-				ledger.EventRecord{ID: subID, Event: ledger.EventSubmitted, By: 1, At: subAt},
+				ledger.EventRecord{ID: subID, Event: ledger.EventSubmitted, By: 1, Commit: "1111111", At: subAt},
 				ledger.EventRecord{ID: landID, Event: ledger.EventLanded, By: 0, At: since},
 			)
 			f.putSize(subID, qualityReadySize(30, 30, 0))
@@ -820,6 +820,39 @@ func TestContentQualityBaseChecks(t *testing.T) {
 		add(30, 24, 25, since.Add(-time.Second))
 		got := f.quality(t, 1, since)
 		qualityWant(t, "late base window", got, Quality{Required: 2, Mismatched: 1})
+	})
+
+	resubmitted := func(f *qualityFixture, item ledger.ItemID, first ledger.EventID, firstAt time.Time) {
+		f.putItem(ledger.Item{ID: item, Kind: ledger.KindUnit, Status: ledger.EventLanded})
+		f.putEvents(item,
+			ledger.EventRecord{ID: first, Event: ledger.EventSubmitted, By: 1, Commit: "1111111", At: firstAt},
+			ledger.EventRecord{ID: first + 1, Event: ledger.EventReturned, By: 1, Note: "rework", At: firstAt},
+			ledger.EventRecord{ID: first + 2, Event: ledger.EventSubmitted, By: 1, Commit: "2222222", At: since},
+			ledger.EventRecord{ID: first + 3, Event: ledger.EventLanded, By: 0, At: since},
+		)
+		f.putSize(first, qualityReadySize(900, 70, 0))
+		f.putSize(first+2, qualityReadySize(0, 0, 0))
+		f.putSize(first+3, qualityReadySize(902, 70, 0))
+	}
+
+	t.Run("late base reads a submission of the round before the window", func(t *testing.T) {
+		t.Parallel()
+		f := newQualityFixture(t, now)
+		f.setRules(emptyContent())
+		f.setBaseline(t, 0)
+		resubmitted(f, 10, 11, since.Add(-time.Hour))
+		got := f.quality(t, 1, since)
+		qualityWant(t, "round before window", got, Quality{Required: 2})
+	})
+
+	t.Run("late base reads a submission of the round before the baseline", func(t *testing.T) {
+		t.Parallel()
+		f := newQualityFixture(t, now)
+		f.setRules(emptyContent())
+		f.setBaseline(t, 21)
+		resubmitted(f, 10, 21, since)
+		got := f.quality(t, 1, since)
+		qualityWant(t, "round before baseline", got, Quality{Required: 2})
 	})
 }
 
@@ -1155,7 +1188,7 @@ func TestContentQualityReadsInCallerTransaction(t *testing.T) {
 	f.setBaseline(t, 1)
 	f.putItem(ledger.Item{ID: 10, Kind: ledger.KindUnit, Status: ledger.EventLanded})
 	f.putEvents(10,
-		ledger.EventRecord{ID: 10, Event: ledger.EventSubmitted, By: 1, At: since},
+		ledger.EventRecord{ID: 10, Event: ledger.EventSubmitted, By: 1, Commit: "1111111", At: since},
 		ledger.EventRecord{ID: 11, Event: ledger.EventLanded, By: 0, At: since},
 	)
 	f.putSize(10, qualityReadySize(10, 5, 0))

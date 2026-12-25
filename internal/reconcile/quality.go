@@ -113,37 +113,22 @@ func (s *service) contentQualitySizes(tx *gorm.DB, items []ledger.Item, events m
 			continue
 		}
 		evs := events[item.ID]
-		lastLand := -1
-		if item.Status == ledger.EventLanded {
-			for i := len(evs) - 1; i >= 0; i-- {
-				if evs[i].Event == ledger.EventLanded {
-					lastLand = i
-					break
-				}
+		for _, event := range evs {
+			if event.Event == ledger.EventSubmitted && event.ID > baseline && !event.At.Before(since) {
+				add(event.ID)
 			}
 		}
-		needLand := false
-		if lastLand >= 0 {
-			for i := lastLand - 1; i >= 0; i-- {
-				if evs[i].Event != ledger.EventSubmitted {
-					continue
-				}
-				needLand = evs[i].ID > baseline && !evs[i].At.Before(since)
-				break
-			}
+		landIdx, round := contentLandingRound(item, evs)
+		if len(round) == 0 {
+			continue
 		}
-		for i, event := range evs {
-			switch event.Event {
-			case ledger.EventSubmitted:
-				if event.ID > baseline && !event.At.Before(since) {
-					add(event.ID)
-				}
-			case ledger.EventLanded:
-				if needLand && i == lastLand {
-					add(event.ID)
-				}
-			}
+		if last := evs[round[len(round)-1]]; last.ID <= baseline || last.At.Before(since) {
+			continue
 		}
+		for _, idx := range round {
+			add(evs[idx].ID)
+		}
+		add(evs[landIdx].ID)
 	}
 	if len(needed) == 0 {
 		return map[ledger.EventID]ledger.Size{}, nil
