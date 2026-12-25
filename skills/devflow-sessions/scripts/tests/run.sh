@@ -1,24 +1,107 @@
 #!/usr/bin/env bash
 # Mechanical tests of ds.py and watch.py. They use a private tmux server, a
-# private state directory, a throwaway git repository and fake-claude.sh in
-# place of claude, so no real session is started and the user's own tmux is
-# not touched. The devflow service must answer at DEVFLOW_URL, because the
-# real cr.sh launcher is used and it checks that before it starts anything.
+# private state directory, a throwaway git repository, fake-claude.sh in place
+# of claude and a stand-in devflow service, so no real session is started and
+# neither the user's own tmux nor a devflow service running on this machine is
+# touched. ds.py starts sessions through the cr.sh of the same checkout.
+# Usage: bash this-file. Needs tmux, python3 and a git checkout of the
+# repository. Everything the tests create, the private tmux server's socket
+# included, lives in one temporary directory under .workflow/tmp/ of the
+# checkout that contains this script, ignoring TMPDIR, and is removed on every
+# exit.
 set -u
 
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 skill=$(dirname -- "$(dirname -- "$here")")
-# Everything the tests create lives in one directory beside this script, the
-# private tmux server's socket included, and is removed when the script ends,
-# whether the tests passed or not. Nothing is written under /tmp.
-root=$(mktemp -d "$here/.run.XXXXXX")
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+if ! checkout=$(git -C "$here" rev-parse --show-toplevel) ||
+  ! git -C "$here" ls-files --error-unmatch -- "$(basename -- "${BASH_SOURCE[0]}")" >/dev/null; then
+  echo "$here is not in a git checkout that tracks this script: run it from a git checkout of the repository" >&2
+  exit 1
+fi
+checkout=$(CDPATH='' cd -- "$checkout" && pwd -P)
+tmp_base=$checkout/.workflow/tmp
+if ! mkdir -p -- "$tmp_base" || ! tmp_base=$(CDPATH='' cd -- "$tmp_base" && pwd -P) ||
+  ! root=$(mktemp -d "$tmp_base/ds.XXXXXX"); then
+  echo "cannot create a temporary directory under $tmp_base" >&2
+  exit 1
+fi
 export TMUX_TMPDIR="$root"
-export DS_TMUX_SOCKET="dst-$$"
+export DS_TMUX_SOCKET="$root/s"
+
+# Stops the private tmux server and every background process of this script,
+# the stand-in service included, then removes only the directory this script
+# created, on every exit.
 cleanup() {
-  tmux -L "$DS_TMUX_SOCKET" kill-server 2>/dev/null
-  case "$root" in "$here"/.run.*) rm -rf -- "$root" ;; esac
+  local status=$? jobs_left
+  [ ! -S "$DS_TMUX_SOCKET" ] || tmux -S "$DS_TMUX_SOCKET" kill-server 2>/dev/null
+  mapfile -t jobs_left < <(jobs -p)
+  if [ "${#jobs_left[@]}" -gt 0 ]; then
+    kill "${jobs_left[@]}" 2>/dev/null
+    wait "${jobs_left[@]}" 2>/dev/null
+  fi
+  if [ -z "$root" ] || [[ $root != "$tmp_base"/?* || $root == */../* ]]; then
+    echo "Not removing the temporary directory '$root': it is not under $tmp_base/" >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf -- "$root"; then
+    echo "Cannot remove the temporary directory '$root'" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+if ! command -v tmux >/dev/null; then
+  echo "tmux is not on PATH: these tests need it" >&2
+  exit 1
+fi
+socket_bytes=$(printf '%s' "$DS_TMUX_SOCKET" | LC_ALL=C wc -c)
+socket_bytes=$((socket_bytes))
+if [ "$socket_bytes" -gt 107 ]; then
+  echo "the tmux socket path $DS_TMUX_SOCKET is $socket_bytes bytes, longer than the limit of 107 bytes for a Unix socket: run the tests in a worktree with a shorter name" >&2
+  exit 1
+fi
+
+# A stand-in devflow service: cr.sh asks /health before it starts a session,
+# and ds.py reads the registered projects and the sessions in use from
+# /api/v1/dashboard.
+cat >"$root/devflow.py" <<'EOF'
+import http.server, json, sys
+DASHBOARD = json.dumps({"sessions": [], "projects": ["example/demo-proj"]}).encode()
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+        elif self.path == "/api/v1/dashboard":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(DASHBOARD)))
+            self.end_headers()
+            self.wfile.write(DASHBOARD)
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open(sys.argv[1], "w") as out:
+    out.write(str(server.server_port))
+server.serve_forever()
+EOF
+python3 -I "$root/devflow.py" "$root/port" &
+for _ in $(seq 50); do
+  [ -s "$root/port" ] && break
+  sleep 0.1
+done
+if [ ! -s "$root/port" ]; then
+  echo "the stand-in devflow service did not start" >&2
+  exit 1
+fi
+DEVFLOW_URL="http://127.0.0.1:$(cat "$root/port")"
+export DEVFLOW_URL
+
 export DS_STATE_DIR="$root/state"
 export XDG_CACHE_HOME="$root/cache"
 mkdir -p "$XDG_CACHE_HOME"
@@ -40,6 +123,9 @@ git -C "$proj" -c user.name=t -c user.email=t@example.invalid commit -q --allow-
 git -C "$proj" remote add origin git@github.com:example/demo-proj.git
 
 o=$(ds check --project-dir "$proj")
+has "$o" '"registered": true' "check finds the project registered with the devflow service"
+has "$o" '"problems": []' "check lists no problem when the launcher and the devflow service are in place"
+has "$o" "\"launcher\": \"$checkout/skills/devflow-workflow/scripts/cr.sh\"" "check names the launcher of devflow-workflow beside the skill"
 case "$o" in *'"new_topic": "demo-proj-'[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'"'*) ok "a new control topic is named after the project plus a random part" ;; *) bad "a new control topic is named after the project plus a random part" "got: $(printf '%s' "$o" | grep topic)" ;; esac
 o=$(ds names --project-dir "$proj"); has "$o" '"architect": "demo-proj-architect-default"' "default architect name"
 has "$o" '"engineer": "demo-proj-engineer-default"' "default engineer name"
@@ -52,7 +138,7 @@ o=$(ds names --project-dir "$proj" --slug Dashboard 2>&1); has "$o" 'demo-proj-a
 W=demo-proj-default
 A=demo-proj:demo-proj-architect-default
 E=demo-proj:demo-proj-engineer-default
-tm() { tmux -L "$DS_TMUX_SOCKET" "$@"; }
+tm() { tmux -S "$DS_TMUX_SOCKET" "$@"; }
 geo() { tm list-panes -s -t demo-proj: -F '#{@ds-name} #{window_name} #{pane_left} #{pane_top}' | awk -v n="$1" '$1 == n {print $2, $3, $4}'; }
 o=$(ds start --project-dir "$proj" --role architect --name demo-proj-architect-default --window "$W" --claude "$fake" \
   --topic demo-proj-1a2b --manager 'tester@host#abcdef' 2>&1); has "$o" "\"started\": \"$A\"" "architect started"
@@ -133,6 +219,22 @@ sleep 5
 o=$(ds screen "$E"); has "$o" 'resumed ' "the resumed window runs the same session id"
 has "$o" 'title demo-proj-engineer-default' "the resumed session keeps its name"
 ds say "$E" --text 'exit 1' >/dev/null; sleep 2
+
+# A copy of ds.py with no devflow-workflow beside it: the launcher is found
+# beside the skill, never on PATH, so it is reported and nothing is started.
+# The pane of $E is dead here, so resume reaches the launcher check, and
+# --again takes the loop guard out of the way.
+nl="$root/no-launcher/devflow-sessions/scripts"
+mkdir -p "$nl"
+cp "$skill/scripts/ds.py" "$nl/ds.py"
+nlds() { python3 -I "$nl/ds.py" "$@"; }
+o=$(nlds check --project-dir "$proj")
+has "$o" 'devflow-workflow is not installed beside this skill' "check reports a skill with no devflow-workflow beside it"
+o=$(nlds start --project-dir "$proj" --role engineer --name demo-proj-engineer-nolauncher --claude "$fake" 2>&1); code $? 3 "start is refused when devflow-workflow is not beside the skill"
+if [ -e "$DS_STATE_DIR/demo-proj/demo-proj-engineer-nolauncher.prompt.md" ]; then bad "a refused start writes no prompt file"; else ok "a refused start writes no prompt file"; fi
+o=$(nlds resume "$E" --again 2>&1); code $? 3 "resume is refused when devflow-workflow is not beside the skill"
+has "$o" 'devflow-workflow is not installed beside this skill' "the refusal to resume says what is missing"
+
 o=$(ds resume "$E" 2>&1); code $? 3 "a second exit within minutes is not resumed"
 has "$o" 'report this instead' "the refusal says to report"
 

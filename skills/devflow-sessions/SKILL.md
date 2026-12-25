@@ -19,7 +19,7 @@ description: >-
 ## 前提
 
 - 会话一律跑在 tmux 里，用的是用户平时那个 tmux 服务。
-- PATH 上的 `cr.sh` 是 devflow-workflow 的启动脚本，devflow 服务在运行，项目已经登记到 devflow。
+- 启动脚本是与本 skill 装在同一个 skills 目录下的 devflow-workflow 的 `scripts/cr.sh`，不必在 PATH 上；devflow 服务在运行，项目已经登记到 devflow。
 - `ds.py check --project-dir <项目目录>` 会逐项核对，缺什么在 `problems` 里写明。项目没有登记时告诉用户，登记与否由用户定。
 
 ## 布局

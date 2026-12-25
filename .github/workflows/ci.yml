@@ -16,7 +16,7 @@ jobs:
   repo-checks:
     name: repo-checks
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,6 +100,11 @@ jobs:
             "shellcheck-v${shellcheck_version}/shellcheck"
 
           printf '%s\n' "$bin" >> "$GITHUB_PATH"
+
+      - name: Install tmux
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends tmux
 
       - name: Run make check-skill
         run: make check-skill

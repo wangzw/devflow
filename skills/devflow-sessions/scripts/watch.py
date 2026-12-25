@@ -27,6 +27,7 @@ from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
 import ds  # noqa: E402
 
 DIALOG_TOOLS = ("AskUserQuestion", "ExitPlanMode")
