@@ -162,7 +162,7 @@ func TestTablesBuilt(t *testing.T) {
 		},
 		"pending": {
 			"id", "project_id", "item_id", "kind", "question", "context", "options",
-			"recommendation", "raised_at", "raised_by", "resolution", "resolved_at", "resolved_by",
+			"recommendation", "raised_at", "raised_by", "resolution", "resolved_at", "resolved_by", "session_id",
 		},
 		"waits": {
 			"id", "project_id", "item_id", "kind", "waited_session_id", "waited_item_id",
