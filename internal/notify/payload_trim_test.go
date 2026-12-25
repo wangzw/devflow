@@ -26,6 +26,7 @@ func trimTestNotification() notifyNotification {
 		ClosedAnomalies: []int64{2},
 		Train:           &notifyTrainMetadata{Target: "main", EventID: 9, SegmentID: 4},
 		Delayed:         true,
+		HandedOver:      &notifyHandedOver{From: "architect-a", Number: 5},
 	}
 }
 
@@ -64,6 +65,9 @@ func TestTrimEventPayloadLimitAndText(t *testing.T) {
 		}
 		if _, ok := decodeJSONObject(t, payloadRaw)["details_omitted"]; ok {
 			t.Errorf("payload JSON includes details_omitted: %s", payloadRaw)
+		}
+		if _, ok := decodeJSONObject(t, payloadRaw)["handed_over"]; !ok {
+			t.Errorf("payload JSON has no handed_over: %s", payloadRaw)
 		}
 		notificationRaw, err := json.Marshal(n)
 		if err != nil {
@@ -225,7 +229,8 @@ func TestTrimEventPayloadLimitAndText(t *testing.T) {
 			!reflect.DeepEqual(payload.Project, original.Project) ||
 			!reflect.DeepEqual(payload.Item, original.Item) ||
 			!reflect.DeepEqual(payload.Train, original.Train) ||
-			payload.Delayed != original.Delayed {
+			payload.Delayed != original.Delayed ||
+			!reflect.DeepEqual(payload.HandedOver, original.HandedOver) {
 			t.Error("trimmed payload changed fields other than text")
 		}
 		if !reflect.DeepEqual(n, original) || n.Text != originalText {
@@ -297,8 +302,12 @@ func TestTrimEventPayloadAnomaliesAndMinimal(t *testing.T) {
 			!reflect.DeepEqual(payload.Project, n.Project) ||
 			!reflect.DeepEqual(payload.Item, n.Item) ||
 			!reflect.DeepEqual(payload.Train, n.Train) ||
-			payload.Delayed != n.Delayed {
+			payload.Delayed != n.Delayed ||
+			!reflect.DeepEqual(payload.HandedOver, n.HandedOver) {
 			t.Error("trimmed payload changed fields other than anomalies and closed_anomalies")
+		}
+		if _, ok := object["handed_over"]; !ok {
+			t.Errorf("reduced payload JSON has no handed_over: %s", raw)
 		}
 		if !reflect.DeepEqual(n, original) {
 			t.Error("trimEventPayload mutated the input notification")

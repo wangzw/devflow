@@ -1116,3 +1116,63 @@ func TestDelayedFieldProjection(t *testing.T) {
 		t.Errorf("combined stored data = %q", stored[2].Data)
 	}
 }
+
+// TestHandOverFieldProjection checks that handed_over appears only when stored
+// data contains it, with the original recipient resolved to its current name
+// in the same Names call as the recipients.
+func TestHandOverFieldProjection(t *testing.T) {
+	t.Parallel()
+	f := newPageFixture(t)
+	f.session.setNames(map[session.SessionID]string{3: "architect-a", 7: "architect-b"})
+	f.publishMeta(t, Notice{Event: recipients.EventUnitLanded, Text: "handed", Recipients: []session.SessionID{7}},
+		storedMetadata{Delayed: true, HandedOver: &storedHandedOver{Session: 3, Number: 5}})
+	f.publishMeta(t, Notice{Event: recipients.EventUnitLanded, Text: "plain", Recipients: []session.SessionID{7}}, storedMetadata{})
+
+	got, err := f.read(t, 7, 0)
+	if err != nil {
+		t.Fatalf("readPage: %v", err)
+	}
+	if len(got.Notifications) != 2 {
+		t.Fatalf("got %d notifications, want 2", len(got.Notifications))
+	}
+	if handedOver := got.Notifications[0].HandedOver; handedOver == nil || handedOver.From != "architect-a" || handedOver.Number != 5 {
+		t.Errorf("handed_over = %+v, want architect-a/5", handedOver)
+	}
+	if got.Notifications[1].HandedOver != nil {
+		t.Errorf("plain notification handed_over = %+v, want nil", got.Notifications[1].HandedOver)
+	}
+	if calls := f.session.namesCallCount(); calls != 1 {
+		t.Errorf("Names calls = %d, want 1", calls)
+	}
+	if want := []session.SessionID{3, 7}; !slices.Equal(f.session.lastNamesIDs(), want) {
+		t.Errorf("Names ids = %v, want %v", f.session.lastNamesIDs(), want)
+	}
+	handedJSON, err := json.Marshal(got.Notifications[0])
+	if err != nil {
+		t.Fatalf("marshal handed-over notification: %v", err)
+	}
+	if !bytes.HasSuffix(handedJSON, []byte(`,"delayed":true,"handed_over":{"from":"architect-a","number":5}}`)) {
+		t.Errorf("handed-over JSON = %s, want trailing delayed then handed_over", handedJSON)
+	}
+	plainJSON, err := json.Marshal(got.Notifications[1])
+	if err != nil {
+		t.Fatalf("marshal plain notification: %v", err)
+	}
+	if bytes.Contains(plainJSON, []byte(`"handed_over"`)) {
+		t.Errorf("plain JSON = %s, must omit handed_over", plainJSON)
+	}
+	var stored string
+	if err := f.db.Raw(`SELECT data FROM notifications WHERE number = 1`).Scan(&stored).Error; err != nil {
+		t.Fatalf("read stored data: %v", err)
+	}
+	if want := `{"delayed":true,"handed_over":{"session":3,"number":5}}`; stored != want {
+		t.Errorf("stored data = %s, want %s", stored, want)
+	}
+
+	f.session.setNames(map[session.SessionID]string{7: "architect-b"})
+	if _, err := f.read(t, 7, 0); err == nil {
+		t.Error("readPage succeeded without a name for the original recipient, want error")
+	} else if problem := apperr.Problem(err); problem.Type != "urn:devflow:internal" {
+		t.Errorf("problem type = %q, want urn:devflow:internal", problem.Type)
+	}
+}

@@ -30,6 +30,20 @@ var expectedToolSchemas = map[string]objectExpect{
 			"body": {Properties: []string{"directory", "from", "peers_address", "project", "takeover", "to"}, Required: []string{"to"}},
 		},
 	},
+	"session.handover": {
+		Properties: []string{"body"},
+		Required:   []string{"body"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"from", "to"}, Required: []string{"from", "to"}},
+		},
+	},
+	"session.retire": {
+		Properties: []string{"body"},
+		Required:   []string{"body"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"name"}, Required: []string{"name"}},
+		},
+	},
 	"ledger.create": {
 		Properties: []string{"body"},
 		Required:   []string{"body"},

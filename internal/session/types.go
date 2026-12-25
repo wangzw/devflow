@@ -60,4 +60,6 @@ type Service interface {
 	// Displaced returns the takeover channel for the caller's session key and a release function.
 	// With no session key it returns a closed channel and a no-op release; calls for the same key share a channel while its entry remains, each adds a holder, and the last holder removes the entry. Release is idempotent per call and affects only the channel it obtained; the channel closes when session.register or session.rename replaces the key. Displaced does not access the database.
 	Displaced(ctx context.Context) (<-chan struct{}, func())
+	// SetHandoverSteps replaces the steps run by a hand-over or retirement with steps, kept in the given order.
+	SetHandoverSteps(steps ...HandoverStep)
 }

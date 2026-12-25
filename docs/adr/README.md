@@ -11,6 +11,7 @@
 - [会话定时查询通知](adr-notify-polling.md)
 - [通知编号与已读位置建在变更日志上](adr-notify-numbers-on-changelog.md)
 - [会话用标识认出，用名字接回身份](adr-session-key-and-name.md)
+- [按用户的答复移交或注销离线的会话](adr-session-handover.md)
 
 ## 合并列车
 

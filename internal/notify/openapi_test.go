@@ -502,7 +502,7 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 		eventsOpenAPIObject(t, notificationsSchema["items"], "notifications items schema"))
 	notificationProperties := eventsOpenAPIObject(t, notificationSchema["properties"], "notification properties")
 	notificationRequired := eventsOpenAPIRequired(t, notificationSchema, "notification schema")
-	for _, name := range []string{"closed_anomalies", "train", "delayed"} {
+	for _, name := range []string{"closed_anomalies", "train", "delayed", "handed_over"} {
 		if slices.Contains(notificationRequired, name) {
 			t.Errorf("notification required = %v includes optional field %q", notificationRequired, name)
 		}
@@ -553,6 +553,27 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 	if slices.Contains(trainRequired, "segment_id") {
 		t.Errorf("train required = %v includes optional segment_id", trainRequired)
 	}
+	handedOverProperty := eventsOpenAPIObject(t, notificationProperties["handed_over"], "handed_over schema")
+	if description, _ := handedOverProperty["description"].(string); description == "" {
+		t.Error("handed_over has no description")
+	}
+	handedOverSchema := eventsResolveSchema(t, document, handedOverProperty)
+	handedOverProperties := eventsOpenAPIObject(t, handedOverSchema["properties"], "handed_over properties")
+	for name, wantType := range map[string]string{"from": "string", "number": "integer"} {
+		schema := eventsOpenAPIObject(t, handedOverProperties[name], "handed_over "+name+" schema")
+		if schema["type"] != wantType {
+			t.Errorf("handed_over %s schema type = %v, want %s", name, schema["type"], wantType)
+		}
+		if description, _ := schema["description"].(string); description == "" {
+			t.Errorf("handed_over %s has no description", name)
+		}
+		if eventsSchemaAllowsNull(schema) {
+			t.Errorf("handed_over %s allows null: %v", name, schema)
+		}
+	}
+	if required := eventsOpenAPIRequired(t, handedOverSchema, "handed_over schema"); !slices.Equal(required, []string{"from", "number"}) {
+		t.Errorf("handed_over required = %v, want [from number]", required)
+	}
 
 	components := eventsOpenAPIObject(t, document["components"], "components")
 	schemas := eventsOpenAPIObject(t, components["schemas"], "components.schemas")
@@ -561,7 +582,7 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 			t.Errorf("component schema %q does not start with notify", name)
 		}
 	}
-	for _, name := range []string{"notifyEventsOutput", "notifyNotification", "notifyItem", "notifyTrainMetadata"} {
+	for _, name := range []string{"notifyEventsOutput", "notifyNotification", "notifyItem", "notifyTrainMetadata", "notifyHandedOver"} {
 		if _, ok := schemas[name]; !ok {
 			t.Errorf("components.schemas has no %q", name)
 		}

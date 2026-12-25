@@ -41,6 +41,7 @@
 | engineer | engineer | 实施、送审、上车和清理的会话。 |
 | owner | owner | 负责一个条目的 architect 会话。工作项的 owner 是所属单元的 owner。 |
 | assignee | assignee | 负责一个条目的 engineer 会话。工作项的 assignee 是所属单元的 assignee。 |
+| 移交 | hand-over | 按用户的答复，把一个离线会话现在的全部责任交给用户指定的会话：它是 owner 的条目和 assignee 的单元、它开着的等待记录、它没读的通知。它登记过的事仍算在它名下，它的记录随之注销。 |
 | 会话名 | session name | 会话在 Claude Code 里的名字，也是它在 devflow 里的名字，在本机不重复。 |
 | 会话标识 | session key | 会话每次启动时生成的随机值，随每次调用发给服务，用来认出调用者。它不是密码。 |
 | 在线 | online | 会话现在的标识在最近 30 分钟之内成功调用过 devflow 的工具。服务刚启动时没有会话在线。 |

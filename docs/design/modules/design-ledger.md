@@ -741,6 +741,7 @@ type Blocking struct {
 | `Pendings(tx, Filter)`、`Decisions(tx, Filter) []Decision`、`Metrics(tx, Filter)` | 待定事项、决策和统计信息，按编号排列 |
 | `DecisionCorrections(tx *gorm.DB, project external.ProjectID, ids []DecisionID) (map[DecisionID][]DecisionCorrection, error)` | 项目里这些编号中存在的决策各给出一份按更正时刻和编号排列的更正列表，按决策编号索引；没有更正的决策给空列表；不属于这个项目或不存在的编号不在结果里；`before` 内容不合法或更正的会话名找不到时返回错误 |
 | `AddDecision(tx, Decision) (DecisionID, error)` | 登记决策，供 `reconcile` 在自己的事务里记入说明的原因，不判断重复 |
+| `HandOver(tx *gorm.DB, from, to, by session.Session, at time.Time) (session.HandoverResult, error)` | 实现 `session` 的 `HandoverStep`：在 `session` 的写事务里，按用户的答复把 `from` 的条目、派发和开着的等待记录转给 `to`；`to` 的编号为零时只检查名下有没有没结束的东西，什么都不写。规则见[移交](#移交)。不自行提交，提交之后的唤醒放在返回的 `AfterCommit` 里 |
 | `Waits(tx, WaitFilter) []Wait` | 等待记录，按编号排列。时间段按显示时刻筛选，供回放使用；[reconcile](design-reconcile.md#等待记录) 计时仍用登记的时刻 |
 | `InProgress(tx) bool` | 本机全部项目里，有没有当前状态是“In progress”、没有结束的单元或工作项。所属单元已结束的工作项不算 |
 | `Owners(tx, ProjectID) []SessionID` | 项目全部条目的 owner，去掉重复的，包括已结束的条目 |
@@ -1028,6 +1029,8 @@ sequenceDiagram
 
 `EventRecord.ChangesStatus` 给出这个判断的结果，对账核对前一件事时用它跳过，不重新判断（REQ-reconcile-028）。
 
+[移交](#移交)时服务登记的 `dispatched` 也按这个规则判断：单元之前派发过的，它不改变状态，只改变 assignee。
+
 `StepStartedAt` 取 `StatusAt` 和之后按次序最近一次再次派发中较晚的，换 engineer 之后当前这一步因此重新计时（REQ-reconcile-026）。工作项没有自己的派发，先取所属单元按次序最近一次再次派发，再与工作项的 `StatusAt` 比较。
 
 一个条目的推导要读它的全部事件，时间与事件数成正比。列表从每个条目的末尾往回读到第一件改变状态的事为止，通常只读几条，所以在[性能与容量目标](../architecture.md#性能与容量目标)的规模上不需要保存当前状态。
@@ -1285,6 +1288,21 @@ sequenceDiagram
 
 起因写 `wait` 的，指向的等待记录必须存在，而且它登记开始的时刻不晚于这件事登记的时刻（REQ-ledger-078）。
 
+### 移交
+
+`session.handover` 和 `session.retire` 调用 `HandOver`，在 `session` 的写事务里执行，登记时刻都用传入的 `at`，变化的登记人是 `by`（REQ-ledger-102）。写入用与[登记一件事](#登记一件事)相同的推导、比较和变化追加，在调用方的事务里做；提交之后的唤醒由返回的 `AfterCommit` 做。
+
+`to` 不为零时：
+
+- owner：全部项目里 `owner` 是 `from` 的任务和单元，已结束的在内，改为 `to`；每个条目追加一条 `item-updated` 变化，格式与 `ledger.update` 相同，`fields` 只有 `owner`，登记人是 `by`。工作项没有自己的 owner，不动。
+- assignee：推导出的 assignee 是 `from`、`Dispatched` 为真的单元，已结束的在内，由服务登记一次 `dispatched`，`assignee` 写 `to`，登记人为零，`note` 写明从哪个会话移交给哪个会话、由谁执行；`items.assignee` 的缓存随之刷新，工作项取所属单元的。`Dispatched` 为假的，即重新开始之后还没有再派发的，不登记。这件 `dispatched` 按[当前状态](#当前状态)的规则不改变状态，已结束的条目照旧被跳过，所以不提出次序和计时的异常；登记人为零，不核对自报内容；没结束的单元当前这一步从这一刻重新计时，与手工换 engineer 相同。
+- 等待记录：`from` 登记的开着的等待记录，登记人改为 `to`，编号、开始时刻、原因和发生时间不变；问 `from` 的开着的等答复记录，被问的会话改为 `to`。改写之后等自己的，即登记人和被问的会话都是 `to` 的，以及改写之后与同一登记人已有的开着的记录完全相同的（REQ-ledger-071），不改写，由服务结束这一条，结束时刻是 `at`，与[等待记录](#等待记录)里服务结束的写法相同；那个登记人原有的记录不变。已经结束的等待记录不动。
+- 待定事项：`from` 提出、还没有结果的只计数，不改，仍记在 `from` 名下。
+
+事件、决策、待定事项的登记人，已结束的等待记录，agent 归属和已有变化的登记人都不改。
+
+`to` 的编号为零时什么都不写：`from` 是没结束的条目的 owner、是 `Dispatched` 为真的没结束单元的 assignee，或者有它登记的、问它的开着的等待记录的，返回 `invalid-state`，`detail` 写明各有多少；否则只填 `Ended`，即仍写着它是 owner 或 assignee 的已结束条目数。
+
 ### 用时
 
 登记一件改变状态的事时，写入它与前一件改变状态的事之间的用时，名字是 `<前一件事>..<这件事>`，例如 `started..submitted`，单位是秒（REQ-ledger-030）。
@@ -1324,6 +1342,7 @@ sequenceDiagram
 - 改动身份由单独的后台任务计算，不阻塞事件登记、改动规模和场景核对，也不与已有执行者共用。外部计算在事务之外调用；写入前在写事务里重新检查事件未删除、锚点未变、`base`/`tip` 未变且行仍为 `pending`，与更正、删除或锚点变化并发时以写事务里看到的为准，作废的结果丢弃后等待新任务。
 - 代码追溯由自己的执行者逐件落地处理，不与自己并发。`Blame` 在事务之外调用，写入之前在写事务里重新检查落地和修复提交，所以与删除、更正同时发生时，以写事务里看到的为准。
 - `AddDecision` 和全部读取方法加入调用方的事务，不自行提交。`AddDecision` 不追加变化。
+- `HandOver` 在 `session` 的写事务里执行，不自行提交；事务回滚时账上什么都不留下。写入追加的变化在事务提交之后由 `AfterCommit` 唤醒读账的变化的一方。
 
 ## 实现状态
 
@@ -1342,6 +1361,7 @@ sequenceDiagram
 | 改动规模和计划规模 | 已实现 | `internal/ledger/sizes.go`、`internal/ledger/size_worker.go`、`internal/ledger/plan_size.go`、`internal/ledger/show.go`、`internal/ledger/landing.go` |
 | 改动身份 | 已实现 | `internal/ledger/changes.go`、`internal/ledger/change_worker.go`、`internal/ledger/migrations/sqlite/0010_event_changes.sql`、`internal/ledger/show.go` |
 | 用时和统计信息 | 已实现 | `internal/ledger/timing.go`、`internal/ledger/derive_diff.go`、`internal/ledger/write.go`、`internal/ledger/stats.go`、`internal/ledger/landing_changes.go` |
+| 移交（`HandOver`） | 已实现 | `internal/ledger/handover.go`、`internal/ledger/types.go` |
 | 等待记录 | 已实现 | `internal/ledger/migrations/sqlite/0005_waits.sql`、`internal/ledger/waits.go`、`internal/ledger/wait_tools.go`、`internal/ledger/types.go`、`internal/ledger/tables.go`、`internal/ledger/load.go`、`internal/ledger/stats.go`、`internal/ledger/tool.go`、`internal/ledger/wire.go`、`internal/ledger/show.go`、`internal/ledger/record.go`、`internal/ledger/reported.go`、`internal/ledger/events.go`、`internal/ledger/correct.go`、`internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/write.go` |
 | agent 归属 | 已实现 | `internal/ledger/agent_links.go`、`internal/ledger/migrations/sqlite/0007_agent_links.sql` |
 | 引入于和代码追溯 | 已实现 | `internal/ledger/introduced_by.go`、`internal/ledger/introduced_by_show.go`、`internal/ledger/migrations/sqlite/0008_introduced_by.sql`、`internal/ledger/traces.go`、`internal/ledger/trace_worker.go`、`internal/ledger/traces_show.go`、`internal/ledger/traces_landing.go`、`internal/ledger/traces_delete_correct.go`、`internal/ledger/migrations/sqlite/0009_origin_traces.sql`、`internal/ledger/show.go` |

@@ -95,6 +95,8 @@ func TestHostResponseDeclarations(t *testing.T) {
 		"reconcile.dismiss",
 		"session.register",
 		"session.rename",
+		"session.handover",
+		"session.retire",
 		"notify.events",
 	}
 

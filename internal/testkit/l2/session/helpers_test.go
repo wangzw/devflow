@@ -232,6 +232,12 @@ type noticeWire struct {
 	Text       string          `json:"text"`
 	Recipients []string        `json:"recipients"`
 	Anomalies  []int64         `json:"anomalies"`
+	HandedOver *handedOverWire `json:"handed_over"`
+}
+
+type handedOverWire struct {
+	From   string `json:"from"`
+	Number int64  `json:"number"`
 }
 
 type noticeListWire struct {

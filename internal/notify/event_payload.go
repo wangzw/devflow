@@ -31,6 +31,7 @@ type notifyEventPayload struct {
 	ClosedAnomalies []int64              `json:"closed_anomalies,omitempty"`
 	Train           *notifyTrainMetadata `json:"train,omitempty"`
 	Delayed         bool                 `json:"delayed,omitempty"`
+	HandedOver      *notifyHandedOver    `json:"handed_over,omitempty" description:"Present only on a notification republished by a hand-over: the original recipient and notification number"`
 	DetailsOmitted  bool                 `json:"details_omitted,omitempty"`
 }
 
@@ -56,5 +57,6 @@ func notifyEventPayloadFromNotification(n notifyNotification) notifyEventPayload
 		ClosedAnomalies: n.ClosedAnomalies,
 		Train:           n.Train,
 		Delayed:         n.Delayed,
+		HandedOver:      n.HandedOver,
 	}
 }

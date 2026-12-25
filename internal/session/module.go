@@ -35,6 +35,12 @@ var sessionRegisterDocument []byte
 //go:embed openapi/session_rename.json
 var sessionRenameDocument []byte
 
+//go:embed openapi/session_handover.json
+var sessionHandoverDocument []byte
+
+//go:embed openapi/session_retire.json
+var sessionRetireDocument []byte
+
 var (
 	sessionRegisterSpec = speedhttp.Spec{
 		Endpoint: "api",
@@ -47,6 +53,18 @@ var (
 		Prefix:   "api",
 		Version:  "v1",
 		Document: sessionRenameDocument,
+	}
+	sessionHandoverSpec = speedhttp.Spec{
+		Endpoint: "api",
+		Prefix:   "api",
+		Version:  "v1",
+		Document: sessionHandoverDocument,
+	}
+	sessionRetireSpec = speedhttp.Spec{
+		Endpoint: "api",
+		Prefix:   "api",
+		Version:  "v1",
+		Document: sessionRetireDocument,
 	}
 )
 
@@ -67,9 +85,11 @@ func Module(o Options) core.Module {
 		},
 		Resources: []any{
 			db.Migrations{FS: sessionMigrations()},
-			speedhttp.Operations{sessionRegisterOperation, sessionRenameOperation},
+			speedhttp.Operations{sessionRegisterOperation, sessionRenameOperation, sessionHandoverOperation, sessionRetireOperation},
 			sessionRegisterSpec,
 			sessionRenameSpec,
+			sessionHandoverSpec,
+			sessionRetireSpec,
 		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			database, err := core.Resolve[db.Database](reg)
@@ -118,6 +138,16 @@ func Module(o Options) core.Module {
 				sessionRenameOperation.Method,
 				sessionRenameSpec.ResolvePath(sessionRenameOperation.Path),
 				sessionRenameOperation.Handle(apperr.Handler(svc.handleRename)),
+			)
+			endpoint.Route(
+				sessionHandoverOperation.Method,
+				sessionHandoverSpec.ResolvePath(sessionHandoverOperation.Path),
+				sessionHandoverOperation.Handle(apperr.Handler(svc.handleHandover)),
+			)
+			endpoint.Route(
+				sessionRetireOperation.Method,
+				sessionRetireSpec.ResolvePath(sessionRetireOperation.Path),
+				sessionRetireOperation.Handle(apperr.Handler(svc.handleRetire)),
 			)
 			return nil
 		},

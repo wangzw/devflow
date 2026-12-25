@@ -33,7 +33,7 @@ func (m *module) publishWithMetadata(tx *gorm.DB, n Notice, meta storedMetadata)
 		return 0, err
 	}
 	var item *ledger.Item
-	if n.Item != 0 {
+	if n.Item != 0 && meta.Snapshot == nil {
 		got, lookupErr := m.ledger.Get(tx, n.Item)
 		if lookupErr != nil {
 			return 0, lookupErr
@@ -51,7 +51,7 @@ func (m *module) publishWithMetadata(tx *gorm.DB, n Notice, meta storedMetadata)
 		return 0, nil
 	}
 	var projectName string
-	if n.Project != 0 {
+	if n.Project != 0 && meta.Snapshot == nil {
 		project, lookupErr := m.external.Get(tx, n.Project)
 		if lookupErr != nil {
 			return 0, lookupErr

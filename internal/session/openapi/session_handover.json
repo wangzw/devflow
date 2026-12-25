@@ -1,0 +1,256 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "additionalProperties": true,
+        "description": "An RFC 9457 problem document. Beside the members listed here it may carry extension members, top-level members whose names and meaning the problem type defines; a client ignores those it does not know. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "sessionHandoverResponse": {
+        "properties": {
+          "assigned": {
+            "description": "Units, finished ones included, whose assignee moved to the receiving session",
+            "type": "integer"
+          },
+          "by": {
+            "description": "Name of the calling session, which carried out the user's answer",
+            "type": "string"
+          },
+          "from": {
+            "description": "Name of the retired session record",
+            "type": "string"
+          },
+          "notifications": {
+            "description": "Unread notifications of the retired session sent again to the receiving session as new notifications",
+            "type": "integer"
+          },
+          "owned": {
+            "description": "Tasks and units, finished ones included, whose owner moved to the receiving session",
+            "type": "integer"
+          },
+          "pending": {
+            "description": "Open pending items raised by the retired session; they stay under its name",
+            "type": "integer"
+          },
+          "retired_at": {
+            "description": "When the record was retired, in the local time zone",
+            "format": "date-time",
+            "type": "string"
+          },
+          "to": {
+            "description": "Name of the receiving session",
+            "type": "string"
+          },
+          "waits": {
+            "description": "Open waits now started by the receiving session or waiting on it",
+            "type": "integer"
+          },
+          "waits_ended": {
+            "description": "Open waits the service ended instead of moving: those that would wait on their own recorder, and those that once rewritten would repeat an open wait already there",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "by",
+          "retired_at",
+          "owned",
+          "assigned",
+          "waits",
+          "waits_ended",
+          "pending",
+          "notifications"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/session/handover": {
+      "post": {
+        "description": "Carry out the user's answer that an offline session will not come back and that its work goes to the running session the user named. Moves to that session the tasks and units the offline session owns and the units assigned to it, finished ones included, its open waits and the waits on it, and its unread notifications as new notifications, then retires its record. Events, decisions and pending items it recorded stay under its name. Refused with invalid-state when the session is not marked offline or has made a successful call since; this check cannot be skipped.",
+        "operationId": "session.handover",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "from": {
+                    "description": "Current name of the offline session record whose work is handed over, case-sensitive; cannot be empty",
+                    "type": "string"
+                  },
+                  "to": {
+                    "description": "Current name of the running session the user named to receive the work, case-sensitive; may be the calling session; cannot be empty or equal to from",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "description": "Hand-over parameters",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/sessionHandoverResponse"
+                }
+              }
+            },
+            "description": "Hand-over succeeded"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request parameters or format"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing session identifier or unregistered identifier"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The requested object does not exist"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request conflicts with the current state"
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The identifier was taken over by another session, or the cursor has expired"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Commit does not exist"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal service error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "External system unavailable"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The service is stopping"
+          }
+        },
+        "security": [],
+        "summary": "Hand an offline session's work over to another session",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

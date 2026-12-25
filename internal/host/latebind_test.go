@@ -15,8 +15,10 @@ import (
 	speeddb "github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 type lateBindFakeNotifyService struct {
@@ -54,6 +56,58 @@ var (
 	_ reconcile.Service    = (*lateBindFakeReconcileService)(nil)
 	_ notify.AnomalyStates = (*lateBindFakeReconcileService)(nil)
 )
+
+type lateBindFakeSessionService struct {
+	session.Service
+
+	mu       sync.Mutex
+	calls    [][]session.HandoverStep
+	recorder *[]string
+}
+
+func (s *lateBindFakeSessionService) SetHandoverSteps(steps ...session.HandoverStep) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, slices.Clone(steps))
+	if s.recorder != nil {
+		*s.recorder = append(*s.recorder, "bind handover")
+	}
+}
+
+func (s *lateBindFakeSessionService) setCalls() [][]session.HandoverStep {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+type lateBindFakeLedgerService struct {
+	ledger.Service
+}
+
+var (
+	_ session.Service      = (*lateBindFakeSessionService)(nil)
+	_ session.HandoverStep = (*lateBindFakeLedgerService)(nil)
+)
+
+func lateBindFakeProviderModule(name string, token, svc any, events *[]string) core.Module {
+	return core.Module{
+		Name:     name,
+		Provides: []core.Provision{{Token: token}},
+		Resources: []any{speeddb.Migrations{FS: fstest.MapFS{
+			"sqlite/0001_" + strings.ReplaceAll(name, "-", "_") + ".sql": &fstest.MapFile{
+				Data: []byte("CREATE TABLE IF NOT EXISTS " + strings.ReplaceAll(name, "-", "_") + " (id INTEGER PRIMARY KEY);"),
+			},
+		}}},
+		New: func(context.Context, *core.Registry) (any, error) {
+			*events = append(*events, "new "+name)
+			return svc, nil
+		},
+		Start: func(context.Context, *core.Registry, any) error {
+			*events = append(*events, "start "+name)
+			return nil
+		},
+	}
+}
 
 func lateBindFakeNotifyModule(name string, svc *lateBindFakeNotifyService, events *[]string) core.Module {
 	return core.Module{
@@ -137,6 +191,8 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 		wantRequires := []core.Requirement{
 			{Token: (*notify.Service)(nil)},
 			{Token: (*reconcile.Service)(nil)},
+			{Token: (*session.Service)(nil), Optional: true},
+			{Token: (*ledger.Service)(nil), Optional: true},
 		}
 		if !slices.Equal(mod.Requires, wantRequires) {
 			t.Errorf("late binding requires = %#v, want %#v", mod.Requires, wantRequires)
@@ -302,6 +358,82 @@ func TestHostAnomalyStatesBinding(t *testing.T) {
 		}
 		if calls := notifySvc.setCalls(); len(calls) != 0 {
 			t.Errorf("offline migrate called SetAnomalyStates: %#v", calls)
+		}
+	})
+}
+
+// TestHostHandoverStepsBinding checks that the late binding module hands
+// session exactly the ledger and notify services as hand-over steps, ledger
+// first, once after every module is constructed and before any module starts,
+// and leaves the steps unset when ledger is not assembled.
+func TestHostHandoverStepsBinding(t *testing.T) {
+	t.Run("ledger then notify before start", func(t *testing.T) {
+		dir := t.TempDir()
+		var events []string
+		notifySvc := &lateBindFakeNotifyService{recorder: &events}
+		reconcileSvc := &lateBindFakeReconcileService{}
+		sessionSvc := &lateBindFakeSessionService{recorder: &events}
+		ledgerSvc := &lateBindFakeLedgerService{}
+		modules := []core.Module{
+			lateBindFakeProviderModule("fake-session", (*session.Service)(nil), sessionSvc, &events),
+			lateBindFakeProviderModule("fake-ledger", (*ledger.Service)(nil), ledgerSvc, &events),
+			lateBindFakeNotifyModule("fake-notify", notifySvc, &events),
+			lateBindFakeReconcileModule("fake-reconcile", reconcileSvc, &events),
+		}
+		inst := startTestStart(t, context.Background(), lateBindStartOptions(dir, modules))
+		calls := sessionSvc.setCalls()
+		if len(calls) != 1 {
+			t.Fatalf("SetHandoverSteps calls = %#v, want one call", calls)
+		}
+		want := []session.HandoverStep{ledgerSvc, notifySvc}
+		if !slices.Equal(calls[0], want) {
+			t.Fatalf("hand-over steps = %#v, want the ledger service then the notify service %#v", calls[0], want)
+		}
+		if got := notifySvc.setCalls(); len(got) != 1 || got[0] != notify.AnomalyStates(reconcileSvc) {
+			t.Errorf("SetAnomalyStates calls = %#v, want one call with the reconcile service instance", got)
+		}
+		bind := slices.Index(events, "bind handover")
+		for _, name := range []string{"fake-session", "fake-ledger", "fake-notify", "fake-reconcile"} {
+			if created := slices.Index(events, "new "+name); created < 0 || created > bind {
+				t.Errorf("hand-over binding at %d did not follow New of %s: %v", bind, name, events)
+			}
+		}
+		for i, event := range events {
+			if strings.HasPrefix(event, "start ") && i < bind {
+				t.Errorf("module started before the hand-over binding: %v", events)
+			}
+		}
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := inst.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	})
+
+	t.Run("missing ledger leaves the steps unset", func(t *testing.T) {
+		dir := t.TempDir()
+		var events []string
+		notifySvc := &lateBindFakeNotifyService{recorder: &events}
+		reconcileSvc := &lateBindFakeReconcileService{}
+		sessionSvc := &lateBindFakeSessionService{recorder: &events}
+		modules := []core.Module{
+			lateBindFakeProviderModule("fake-session", (*session.Service)(nil), sessionSvc, &events),
+			lateBindFakeNotifyModule("fake-notify", notifySvc, &events),
+			lateBindFakeReconcileModule("fake-reconcile", reconcileSvc, &events),
+		}
+		inst := startTestStart(t, context.Background(), lateBindStartOptions(dir, modules))
+		if calls := sessionSvc.setCalls(); len(calls) != 0 {
+			t.Errorf("SetHandoverSteps calls = %#v, want none without a ledger provider", calls)
+		}
+		if got := notifySvc.setCalls(); len(got) != 1 {
+			t.Errorf("SetAnomalyStates calls = %#v, want one call", got)
+		}
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := inst.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop: %v", err)
 		}
 	})
 }

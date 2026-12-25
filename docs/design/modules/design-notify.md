@@ -18,6 +18,7 @@
 
 - 处理账的变化、外部变化和合并列车的事件，按[事件与接收者](#事件与接收者)得出名单，保存通知，以变更日志流 `notify.notifications` 上的位置编号；升级时让流接续升级之前发出过的编号（REQ-notice-024、REQ-notice-058、REQ-notice-067）。
 - 按处理的次序决定一条评论是单独通知还是计入条目登记时的汇总（REQ-notice-007、REQ-notice-052）。
+- 会话的责任移交给另一个会话时，把发给原会话的未读通知作为新通知重发给接收的会话，标明原来的接收者和编号（REQ-notice-076）。
 - 把持续处理失败的变化搁置并定时重试，使后面的变化照常产生通知（REQ-notice-049、REQ-notice-050），重试产生的通知标明 `delayed`（REQ-notice-051）；向 `reconcile` 提供搁置的变化。
 - 为 `reconcile` 保存异常的通知（REQ-notice-011），读取时标出其中已经不再开着的异常（REQ-notice-048）。
 - 提供 `notify.events`，立即返回发给本会话的新通知（REQ-notice-001）；按会话带来的编号和保存的交出位置决定采不采用，保存每个会话的已读位置、交出位置和最近一次查询的时间（REQ-notice-025、REQ-notice-026、REQ-notice-064、REQ-notice-065、REQ-notice-068）。
@@ -97,6 +98,7 @@ type ShelvedChange struct {
 type Service interface {
     Publish(tx *gorm.DB, n Notice) (int64, error)
     SetAnomalyStates(a AnomalyStates)
+    HandOver(tx *gorm.DB, from, to, by session.Session, at time.Time) (session.HandoverResult, error)
     ReadStates(tx *gorm.DB) ([]ReadState, error)
     Shelved(tx *gorm.DB) ([]ShelvedChange, error)
 }
@@ -106,6 +108,7 @@ type Service interface {
 |---|---|
 | `Publish` | 在调用方的事务里向流 `notify.notifications` 追加一个日志项，以它的位置为编号保存一条通知和名单，返回编号，见[编号](#编号)。名单先把已经[注销](../../glossary.md)的会话经 `session.CurrentOf` 换成最终接手的会话，没有接手的去掉，再去掉重复的和空缺的；剩下为空时不追加、不保存，返回 0（REQ-notice-012、REQ-notice-018、REQ-notice-075）。`CurrentOf` 出错时返回错误，什么都不保存。调用方的事务须是 `internal/dbtx` 的写事务。事务提交之后，接收者查询就能得到；[提交之后的信号](#提交之后的信号)由 notify 从变更日志得知，调用方不另行通知 |
 | `SetAnomalyStates` | 设置 `AnomalyStates` 的实现。speed 先构造 notify、后构造 `reconcile`，所以 [host](design-host.md) 在 speed 的 Init 阶段调用它一次，这时两个模块的实例都已构造、都还没有启动；启动之后不再调用。没有设置时，通知对象省略 `closed_anomalies` |
+| `HandOver` | 实现 `session` 的 `HandoverStep`：在 `session` 的写事务里，把发给 `from`、编号大于它的已读位置的通知重发给 `to`，规则见[移交时重发未读通知](#移交时重发未读通知)；`to` 的编号为零时只数未读，什么都不写。不自行提交 |
 | `AnomalyStates.Closed` | 给出 `ids` 里已经说明原因或已经消失的异常编号，查不到的编号不返回，见[已经结束的异常](#已经结束的异常)。实现在 [reconcile](design-reconcile.md) |
 | `ReadStates` | 每条会话记录一行：已读位置（`acked`）、交出位置（`offered`）、未读条数、最早未读时间、最早未交出时间、最近一次调用 `notify.events` 的时间（`queried_at`）和唤醒状态。会话记录由 [session](design-session.md) 的 `All` 列出，没有 `notify_reads` 记录的会话 `Acked`、`Offered` 为 0，`LastQueriedAt` 为空。会话记录、`Wake` 以外的各项和保存的地址在调用方的事务里读出，算法见[未读和未交出](#未读和未交出)；`Wake` 由保存的地址和内存里的状态得出，取值见[唤醒状态](#唤醒状态) |
 | `Shelved` | 搁置表里的全部变化，含来源、序号、项目、失败次数、最近一次的错误、首次和最近一次失败的时间，认不出项目的 `Project` 为 0。`reconcile` 用它按项目提出异常，`dashboard` 用它显示 `Project` 为 0 的变化 |
@@ -163,6 +166,7 @@ type Service interface {
 | `closed_anomalies` | `anomalies` 里读取时已经不再开着的编号，包括自行消失的和已经说明原因的；没有时省略（REQ-notice-048） |
 | `train` | 只在来自 train 事件的通知里有，含 `target`、`event_id`，针对合并段的通知另有 `segment_id`（REQ-notice-034），例如 `{"target": "main", "event_id": 812, "segment_id": 31}` |
 | `delayed` | 这条通知由[搁置](#搁置)之后的重试产生时为 `true`，否则省略（REQ-notice-051）。它说的事可能已经过时 |
+| `handed_over` | 这条通知由[移交](#移交时重发未读通知)时的重发产生时是对象，否则省略（REQ-notice-076）：`from` 是原来的接收者的会话名，`number` 是原来那条通知的编号，两个都必有。它说的事原来的接收者可能已经处理过，也可能已经过时 |
 
 没有新通知而 `after` 采用了的，应答是一个空列表加上 `wake`，省去 `last`、`more` 和 `reset`，会话下一次仍带原来的编号。空闲的会话反复查询，大多数应答都是这一种：
 
@@ -201,7 +205,7 @@ notify 在自己描述符的 `Resources` 里声明一个 MCP 事件类型（spee
 | `Servers` | `devflow`，即 `internal/host/http.go` 的 `mcpServerName` |
 | `Description` | 英文，写明：事件是发给订阅会话的通知，与 `notify.events` 返回的通知对象相同；推送不确认，确认只经 `notify.events` 的 `after`；载荷超过 16 KiB 时裁剪并标 `details_omitted` |
 | `Arguments` | `{"type": "object", "properties": {}, "additionalProperties": false}` |
-| `Payload` | 通知对象的 JSON Schema：`notify.events` 的通知对象，另加可省略的布尔字段 `details_omitted`。由 Go 类型经 speed 的 `eventsgen.Schema` 生成，提交为 JSON 文件，生成测试守住两者一致 |
+| `Payload` | 通知对象的 JSON Schema：`notify.events` 的通知对象（含可省略的 `handed_over`），另加可省略的布尔字段 `details_omitted`。由 Go 类型经 speed 的 `eventsgen.Schema` 生成，提交为 JSON 文件，生成测试守住两者一致 |
 | `Guard` | [`notify.state`](#notifystate) |
 
 notify 把 speed 的 `events.Registry` 列为可选依赖，在 Init 里取到就登记 `notify.event` 的来源，取不到就跳过，这时没有订阅推送。
@@ -348,7 +352,7 @@ stateDiagram-v2
 
 `at` 是事情发生的时刻，对外显示；`created_at` 是保存的时刻，用来计算保留期，并与会话的 `queried_at` 比较。两者可能相差很久，例如停机期间的评论，按 `at` 计算会在会话读到之前就过期。
 
-`data` 保存产生通知时项目的名字，条目的种类、标题、issue 和状态，异常的编号，来自 train 的通知的 `target`、`event_id` 和 `segment_id`，以及搁置之后重试产生的通知的 `delayed`。仓库改名之后，已保存的通知仍写原来的名字。正文和 `data` 保存之后不再改变，所以先后来取的接收者看到的内容相同（REQ-notice-022）；`closed_anomalies` 在读取时算出，不写回 `data`。会话名是例外：名单存编号，返回时换成当前的名字，与 Claude Code 里的会话名一致（REQ-session-002、REQ-session-009）。正文里因此不写会话名。
+`data` 保存产生通知时项目的名字，条目的种类、标题、issue 和状态，异常的编号，来自 train 的通知的 `target`、`event_id` 和 `segment_id`，搁置之后重试产生的通知的 `delayed`，以及移交时重发的通知的 `handed_over`（原来的接收者的会话编号和原来的通知编号）。仓库改名之后，已保存的通知仍写原来的名字。正文和 `data` 保存之后不再改变，所以先后来取的接收者看到的内容相同（REQ-notice-022）；`closed_anomalies` 在读取时算出，不写回 `data`。会话名是例外：名单存编号，返回时换成当前的名字，与 Claude Code 里的会话名一致（REQ-session-002、REQ-session-009）。正文里因此不写会话名。
 
 流 `notify.notifications` 的每个日志项对应一条通知，位置就是通知编号，内容只有：
 
@@ -757,6 +761,8 @@ session 为每个标识提供接替通道（`Displaced`，见 [session](design-s
 3. `text` 为空仍超过的，再去掉 `anomalies` 和 `closed_anomalies`。
 4. 仍超过的，载荷只留 `number`、`at`、`event` 和 `details_omitted`。
 
+`handed_over` 与 `delayed` 一样，完整和缩减的载荷都带着，最小的载荷不带。
+
 #### 打开的订阅的计数
 
 notify 在内存里按会话记着打开的订阅，每个订阅一项：打开时的标识、接替通道和这个订阅的写出记录。`Open` 成功时加入，`Close` 调用时去掉。计数的订阅是在表里、接替通道没有关闭的那些，即打开时的标识仍是会话的当前标识；接替通道已经关闭的订阅在 `Close` 之前还在表里，但不计数。表只在进程内，重启清空。
@@ -884,6 +890,23 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 
 `anomaly` 通知的 `closed_anomalies` 在读取时算出：`anomalies` 里此刻已经不在清单上开着的编号，包括自行消失的和已经说明原因的（REQ-notice-048）。查询在读通知的同一个事务里调用 `AnomalyStates.Closed`，清单里查不到的编号不列入；还没有经 `SetAnomalyStates` 设置实现时不调用，`closed_anomalies` 省略。已保存的正文和 `data` 不变；同一时刻读取的接收者得到相同的结果，先后读取的可能不同，因为其间可能有异常消失或者说明了原因。
 
+### 移交时重发未读通知
+
+`HandOver` 在 `session` 的写事务里执行（[ADR-session-handover](../../adr/adr-session-handover.md)）。
+
+`to` 不为零时：
+
+1. 读 `from` 的已读位置，没有 `notify_reads` 行的算 0。
+2. 按编号从小到大取出发给 `from`、编号大于这个位置、接收者里没有 `to` 的通知。
+3. 每条照原样作为新通知发给 `to`，名单只有 `to`：`event`、`project`、`item`、`at`、正文照抄，异常通知照抄 `anomalies`，带 train 元数据的和带 `delayed` 的照抄；另记 `handed_over`，写 `from` 的编号和原来的编号。经与 `Publish` 相同的路径保存，编号取流 `notify.notifications` 的新位置，所以大于库里已有的全部编号，次序与原来相同。
+4. 填 `Notifications` 为重发的条数。
+
+不改任何会话的已读位置和交出位置，不改原来的通知和名单。原来的通知仍属于 `from`，随它的记录一起留在库里，直到过保留期。`data` 里存原会话的编号，读取时换成名字（[架构不变量](../architecture.md#架构不变量)第 8 条）；`from` 的记录已经注销，名字照旧显示。
+
+`to` 的编号为零时什么都不写，`Unread` 填编号大于 `from` 的已读位置的通知数，这些通知不再发给任何会话。
+
+重发的通知提交之后与其他通知一样触发信号，经唤醒通道让 `to` 来读。
+
 ### 保留
 
 通知从保存的时刻起保留一段时间，由 [host](design-host.md) 的配置 `notify.retention` 给出。每小时删除一次过期的通知和名单。流 `notify.notifications` 声明同样的保留期，日志项由 `changelog.db` 按它自己的周期清理。编号不复用，删除不影响递增。`notify_reads` 不随之删除。带着过期编号来的会话，`after` 不大于交出位置的照常采用，得到还保留着的全部通知，不带 `reset`；更早的已经不能取得，由它查询账和异常得知现状。
@@ -932,6 +955,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 - `Publish` 使用调用方的事务，向流追加日志项、保存通知和名单与异常标为已通知一起提交或一起撤销。调用方的事务是 `internal/dbtx` 的写事务，所以 `Append` 认得出它所在的连接池。SQLite 同时只有一个写事务，所以两次保存不会取到同一个位置。
 - 每次查询用一个短的写事务：识别调用者、读 `notify_reads`、读通知、更新 `acked`、`offered` 和 `queried_at`、写 `delivered_at`、读异常的状态在一起。同一个会话同时查询几次时依次执行，`acked` 和 `offered` 只增不减，结果与先后无关。交付时延的样本在事务提交之后记录。
 - 发信号的执行者只有一个，在 `Changed` 上等待，读已经提交的通知，不在任何写事务里发出信号或者调用 peers。
+- `HandOver` 使用调用方的事务，与 `Publish` 相同：重发的通知和名单随移交的事务一起提交或一起撤销。
 - 守卫 `notify.state` 用一个只读事务，不写任何表。
 - 订阅的打开先取接替通道、后在一个只读事务里认定调用者；`Match` 在适配器的事务结束之后，用自己的只读事务读通知和名单，读取出错时把错误返回给 speed 重试。
 - 订阅的状态在 `Open` 里建立，在 `Close` 里释放，不挂在 `Open` 收到的上下文上；`Close` 在这个订阅每一次 `Written` 返回之后才调用。
@@ -956,6 +980,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 建立 `notify_reads` 的迁移之后新增的迁移：`notify_reads` 加列 `acked`、`offered` 并写入升级的记号，`notification_recipients` 加列 `delivered_at`，Migrate 阶段补建每个会话的 `notify_reads` 行 | 已实现 | `internal/notify/migrations/sqlite/0005_notify_read_positions.sql`、`internal/notify/migrate_reads.go`、`internal/notify/module.go`、`internal/notify/migrate_test.go`、`internal/notify/module_test.go` |
 | train 事件作为第三个来源和 train 通知 | 已实现 | `internal/notify/processor.go`、`internal/notify/handle_train.go`、`internal/notify/train_source.go`、`internal/notify/recipients/train.go`、`internal/notify/recipients/train_text.go` |
 | 按处理次序判断评论的条目是否已经登记，`issue-comments-before` | 已实现 | `internal/notify/comments.go`、`internal/notify/handle.go`、`internal/notify/migrate.go`、`internal/notify/recipients`、`internal/notify/publish.go`、`internal/notify/migrations/sqlite/0003_notify_issue_marks.sql` |
+| 移交时重发未读通知（`HandOver`）和 `handed_over` | 已实现 | `internal/notify/handover.go`、`internal/notify/types.go`、`internal/notify/service.go`、`internal/notify/stored.go`、`internal/notify/publish.go`、`internal/notify/page.go`、`internal/notify/event_payload.go`、`internal/notify/openapi/notify_events.json`、`internal/notify/openapi/notify_event_payload.json` |
 | 搁置 | 已实现 | `internal/notify/processor.go`、`internal/notify/shelve.go`、`internal/notify/publish.go` |
 | `notify.events` 和最近一次查询的时间 | 已实现 | `internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/readstate.go`、`internal/notify/migrations/sqlite/0004_notify_reads.sql` |
 | `notify.events` 的 `pushed` 确认：`pushed` 只接受正整数，不改变返回的通知、`last`、`more`、`reset`、`acked`、`offered` 和 `queried_at`；查询在会话锁内用订阅写出记录的并集核对 `pushed`，相符时把最近一次确认更新为查询时刻并清除这个标识的失效状态，不相符的忽略且不报错；`woken` 和 `pushed` 各自核对，`woken` 不确认或恢复订阅，`pushed` 不确认 peers 唤醒 | 已实现 | `internal/notify/events.go`、`internal/notify/query.go`、`internal/notify/types.go`、`internal/notify/subscription_wake_state.go`、`internal/notify/openapi/notify_events.json`；测试 `internal/notify/events_test.go`、`internal/notify/subscription_wake_query_test.go`（`TestSubscriptionWakeQueryPushedValidation`、`TestSubscriptionWakeQueryPushedPreservesResponse`、`TestSubscriptionWakePushed`、`TestSubscriptionWakeQueryPushedBodyBytes`）、`internal/notify/subscription_wake_state_test.go`（`TestSubscriptionWakeConfirmMatching`、`TestSubscriptionWakeConfirmBoundary`、`TestSubscriptionWakeConfirmOldWriteAfterConfirm`）、`internal/testkit/l2/contract/notify_events_test.go`（`TestNotifyEventsPushedToolSchemaAndOpenAPI`、`TestNotifyEventsPushedMCPAndHTTPContract`）、`internal/testkit/l2/notices/subscription_wake_test.go`（`TestNotifySubscriptionWakePushed*`、`TestNotifySubscriptionWakeInvalidArgumentsKeepState`） |

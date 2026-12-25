@@ -37,6 +37,14 @@ type notifyNotification struct {
 	ClosedAnomalies []int64              `json:"closed_anomalies,omitempty"`
 	Train           *notifyTrainMetadata `json:"train,omitempty"`
 	Delayed         bool                 `json:"delayed,omitempty"`
+	HandedOver      *notifyHandedOver    `json:"handed_over,omitempty" description:"Present only on a notification republished by a hand-over: the original recipient and notification number"`
+}
+
+type notifyHandedOver struct {
+	From   string `json:"from" required:"true" description:"Name of the session the original notification was sent to"`
+	Number int64  `json:"number" required:"true" description:"Number of the original notification"`
+
+	fromID session.SessionID
 }
 
 type notifyTrainMetadata struct {
@@ -240,12 +248,20 @@ func (m *module) projectNotifications(tx *gorm.DB, notifications []notifyNotific
 	byNumber := make(map[int64][]session.SessionID, len(notifications))
 	ids := make([]session.SessionID, 0)
 	seen := make(map[session.SessionID]struct{})
-	for _, row := range recipientRows {
-		sid := session.SessionID(row.SessionID)
-		byNumber[row.Number] = append(byNumber[row.Number], sid)
+	addID := func(sid session.SessionID) {
 		if _, ok := seen[sid]; !ok {
 			seen[sid] = struct{}{}
 			ids = append(ids, sid)
+		}
+	}
+	for _, row := range recipientRows {
+		sid := session.SessionID(row.SessionID)
+		byNumber[row.Number] = append(byNumber[row.Number], sid)
+		addID(sid)
+	}
+	for i := range notifications {
+		if handedOver := notifications[i].HandedOver; handedOver != nil {
+			addID(handedOver.fromID)
 		}
 	}
 	slices.Sort(ids)
@@ -264,6 +280,13 @@ func (m *module) projectNotifications(tx *gorm.DB, notifications []notifyNotific
 				return fmt.Errorf("notify: session %d has no name", sid)
 			}
 			notification.Recipients = append(notification.Recipients, name)
+		}
+		if handedOver := notification.HandedOver; handedOver != nil {
+			name, ok := names[handedOver.fromID]
+			if !ok || name == "" {
+				return fmt.Errorf("notify: session %d has no name", handedOver.fromID)
+			}
+			handedOver.From = name
 		}
 	}
 	return m.projectClosedAnomalies(tx, notifications)
@@ -309,6 +332,12 @@ func notificationFromRow(row pageRow) (notifyNotification, error) {
 	}
 	if data.Delayed {
 		notification.Delayed = true
+	}
+	if data.HandedOver != nil {
+		notification.HandedOver = &notifyHandedOver{
+			Number: data.HandedOver.Number,
+			fromID: data.HandedOver.Session,
+		}
 	}
 	return notification, nil
 }

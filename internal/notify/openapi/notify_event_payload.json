@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "notifyHandedOver": {
+      "properties": {
+        "from": {
+          "description": "Name of the session the original notification was sent to",
+          "type": "string"
+        },
+        "number": {
+          "description": "Number of the original notification",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "number"
+      ],
+      "type": "object"
+    },
     "notifyItem": {
       "properties": {
         "id": {
@@ -75,6 +93,10 @@
     },
     "event": {
       "type": "string"
+    },
+    "handed_over": {
+      "$ref": "#/$defs/notifyHandedOver",
+      "description": "Present only on a notification republished by a hand-over: the original recipient and notification number"
     },
     "item": {
       "anyOf": [

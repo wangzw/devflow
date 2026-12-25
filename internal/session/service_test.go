@@ -2457,3 +2457,49 @@ func TestServiceCurrentOf(t *testing.T) {
 		requireAppError(t, err, apperr.Internal, "loops")
 	})
 }
+
+type handoverStepStub struct {
+	name string
+}
+
+func (*handoverStepStub) HandOver(*gorm.DB, Session, Session, Session, time.Time) (HandoverResult, error) {
+	return HandoverResult{}, nil
+}
+
+func (s *handoverStepStub) String() string {
+	return s.name
+}
+
+// TestSetHandoverSteps checks that the stored steps are the given ones in the given order and that a later call replaces them.
+func TestSetHandoverSteps(t *testing.T) {
+	t.Parallel()
+	svc := newService(nil, nil, nil)
+	if got := svc.handoverStepList(); len(got) != 0 {
+		t.Fatalf("steps before SetHandoverSteps = %v, want none", got)
+	}
+
+	first := &handoverStepStub{name: "first"}
+	second := &handoverStepStub{name: "second"}
+	third := &handoverStepStub{name: "third"}
+
+	given := []HandoverStep{first, second, third}
+	var iface Service = svc
+	iface.SetHandoverSteps(given...)
+	if got, want := svc.handoverStepList(), []HandoverStep{first, second, third}; !slices.Equal(got, want) {
+		t.Fatalf("steps = %v, want %v", got, want)
+	}
+	given[0] = third
+	if got, want := svc.handoverStepList(), []HandoverStep{first, second, third}; !slices.Equal(got, want) {
+		t.Fatalf("steps after the caller changed its slice = %v, want %v", got, want)
+	}
+
+	svc.SetHandoverSteps(third, first)
+	if got, want := svc.handoverStepList(), []HandoverStep{third, first}; !slices.Equal(got, want) {
+		t.Fatalf("steps after the second call = %v, want %v", got, want)
+	}
+
+	svc.SetHandoverSteps()
+	if got := svc.handoverStepList(); len(got) != 0 {
+		t.Fatalf("steps after an empty call = %v, want none", got)
+	}
+}

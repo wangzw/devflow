@@ -86,4 +86,13 @@ type Service interface {
 	ReadStates(tx *gorm.DB) ([]ReadState, error)
 	// Shelved returns every shelved change in the caller's transaction.
 	Shelved(tx *gorm.DB) ([]ShelvedChange, error)
+	// HandOver is the notify step of a hand-over or retirement, run in the
+	// session write transaction tx; it implements session.HandoverStep. With a
+	// non-zero to.ID it republishes to to, as new notifications marked
+	// handed_over, every notification sent to from above from's acknowledged
+	// position that to did not already receive, and reports their count in
+	// Notifications. With a zero to.ID it writes nothing and reports from's
+	// unread notifications in Unread. It changes no read position and no
+	// existing notification.
+	HandOver(tx *gorm.DB, from, to, by session.Session, at time.Time) (session.HandoverResult, error)
 }

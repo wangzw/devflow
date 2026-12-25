@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"strings"
+	"time"
 	"unicode"
 
 	"gorm.io/gorm"
@@ -36,6 +37,36 @@ type sessionResponse struct {
 	PeersTopic *string `json:"peers_topic,omitempty" description:"Name of the service's dedicated peers topic to join; omitted when peers is not assembled or has no topic"`
 }
 
+type sessionHandoverRequest struct {
+	From string `json:"from" required:"true" description:"Current name of the offline session record whose work is handed over, case-sensitive; cannot be empty"`
+	To   string `json:"to" required:"true" description:"Current name of the running session the user named to receive the work, case-sensitive; may be the calling session; cannot be empty or equal to from"`
+}
+
+type sessionHandoverResponse struct {
+	From          string    `json:"from" required:"true" description:"Name of the retired session record"`
+	To            string    `json:"to" required:"true" description:"Name of the receiving session"`
+	By            string    `json:"by" required:"true" description:"Name of the calling session, which carried out the user's answer"`
+	RetiredAt     time.Time `json:"retired_at" required:"true" description:"When the record was retired, in the local time zone"`
+	Owned         int       `json:"owned" required:"true" description:"Tasks and units, finished ones included, whose owner moved to the receiving session"`
+	Assigned      int       `json:"assigned" required:"true" description:"Units, finished ones included, whose assignee moved to the receiving session"`
+	Waits         int       `json:"waits" required:"true" description:"Open waits now started by the receiving session or waiting on it"`
+	WaitsEnded    int       `json:"waits_ended" required:"true" description:"Open waits the service ended instead of moving: those that would wait on their own recorder, and those that once rewritten would repeat an open wait already there"`
+	Pending       int       `json:"pending" required:"true" description:"Open pending items raised by the retired session; they stay under its name"`
+	Notifications int       `json:"notifications" required:"true" description:"Unread notifications of the retired session sent again to the receiving session as new notifications"`
+}
+
+type sessionRetireRequest struct {
+	Name string `json:"name" required:"true" description:"Current name of the offline session record to retire, case-sensitive; cannot be empty"`
+}
+
+type sessionRetireResponse struct {
+	Name      string    `json:"name" required:"true" description:"Name of the retired session record"`
+	By        string    `json:"by" required:"true" description:"Name of the calling session, which carried out the user's answer"`
+	RetiredAt time.Time `json:"retired_at" required:"true" description:"When the record was retired, in the local time zone"`
+	Ended     int       `json:"ended" required:"true" description:"Finished items that still name the retired session as owner or assignee; they stay on the record"`
+	Unread    int       `json:"unread" required:"true" description:"Notifications the retired session did not read; they are not sent to any session"`
+}
+
 var sessionRegisterOperation = speedhttp.NewOperation[sessionRegisterRequest, sessionResponse](
 	"session.register",
 	"POST",
@@ -56,6 +87,30 @@ var sessionRenameOperation = speedhttp.NewOperation[sessionRenameRequest, sessio
 	"Rename the session to the given name. When restarting with a new name after the session exited, set from to rename and register at the same time. When from completes registration, write directory and project together, or omit both when the session is outside a git repository; without from, do not set directory, project, or takeover. Write takeover true only when the session with the same name is known to be the same session.",
 	&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "Rename parameters"},
 	speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "Rename succeeded"}),
+	speedhttp.Public(),
+	speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}}),
+)
+
+var sessionHandoverOperation = speedhttp.NewOperation[sessionHandoverRequest, sessionHandoverResponse](
+	"session.handover",
+	"POST",
+	"/session/handover",
+	"Hand an offline session's work over to another session",
+	"Carry out the user's answer that an offline session will not come back and that its work goes to the running session the user named. Moves to that session the tasks and units the offline session owns and the units assigned to it, finished ones included, its open waits and the waits on it, and its unread notifications as new notifications, then retires its record. Events, decisions and pending items it recorded stay under its name. Refused with invalid-state when the session is not marked offline or has made a successful call since; this check cannot be skipped.",
+	&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "Hand-over parameters"},
+	speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "Hand-over succeeded"}),
+	speedhttp.Public(),
+	speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}}),
+)
+
+var sessionRetireOperation = speedhttp.NewOperation[sessionRetireRequest, sessionRetireResponse](
+	"session.retire",
+	"POST",
+	"/session/retire",
+	"Retire an offline session without a hand-over",
+	"Carry out the user's answer that an offline session will not come back and that no session takes over its work. Retires its record when it owns no unfinished task or unit, is the assignee of no unfinished dispatched unit, and has no open wait it started or that waits on it; otherwise refused with invalid-state naming what it still holds, and session.handover is needed instead. Its unread notifications are not sent to any session. Refused with invalid-state when the session is not marked offline or has made a successful call since; this check cannot be skipped.",
+	&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "Retirement parameters"},
+	speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "Retirement succeeded"}),
 	speedhttp.Public(),
 	speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}}),
 )
@@ -142,6 +197,26 @@ func validateRenameRequest(in sessionRenameRequest) error {
 		return err
 	}
 	return validatePeersAddress(in.PeersAddress)
+}
+
+func validateHandoverRequest(in sessionHandoverRequest) error {
+	if in.From == "" {
+		return apperr.New(apperr.InvalidArgument, "from cannot be empty")
+	}
+	if in.To == "" {
+		return apperr.New(apperr.InvalidArgument, "to cannot be empty")
+	}
+	if in.From == in.To {
+		return apperr.New(apperr.InvalidArgument, "from and to are both %q; to must name another session", in.From)
+	}
+	return nil
+}
+
+func validateRetireRequest(in sessionRetireRequest) error {
+	if in.Name == "" {
+		return apperr.New(apperr.InvalidArgument, "name cannot be empty")
+	}
+	return nil
 }
 
 func sessionResponseFrom(result claimed, peersTopic string) sessionResponse {

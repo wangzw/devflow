@@ -282,6 +282,8 @@ func (f *fakeSessions) Displaced(context.Context) (<-chan struct{}, func()) {
 	return ch, func() {}
 }
 
+func (f *fakeSessions) SetHandoverSteps(...session.HandoverStep) {}
+
 type fakeExternal struct {
 	t  testing.TB
 	db *gorm.DB

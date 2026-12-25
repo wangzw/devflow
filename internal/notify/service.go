@@ -68,8 +68,22 @@ type storedNotice struct {
 }
 
 type storedMetadata struct {
-	Train   *storedTrainMetadata `json:"train,omitempty"`
-	Delayed bool                 `json:"delayed,omitempty"`
+	Train      *storedTrainMetadata `json:"train,omitempty"`
+	Delayed    bool                 `json:"delayed,omitempty"`
+	HandedOver *storedHandedOver    `json:"handed_over,omitempty"`
+	// Snapshot, when set, is stored as the project name and item instead of
+	// looking them up again.
+	Snapshot *storedSnapshot `json:"-"`
+}
+
+type storedHandedOver struct {
+	Session session.SessionID `json:"session"`
+	Number  int64             `json:"number"`
+}
+
+type storedSnapshot struct {
+	Project string
+	Item    *storedItem
 }
 
 type storedTrainMetadata struct {
@@ -79,11 +93,12 @@ type storedTrainMetadata struct {
 }
 
 type storedData struct {
-	Project   string               `json:"project,omitempty"`
-	Item      *storedItem          `json:"item,omitempty"`
-	Anomalies []int64              `json:"anomalies,omitempty"`
-	Train     *storedTrainMetadata `json:"train,omitempty"`
-	Delayed   bool                 `json:"delayed,omitempty"`
+	Project    string               `json:"project,omitempty"`
+	Item       *storedItem          `json:"item,omitempty"`
+	Anomalies  []int64              `json:"anomalies,omitempty"`
+	Train      *storedTrainMetadata `json:"train,omitempty"`
+	Delayed    bool                 `json:"delayed,omitempty"`
+	HandedOver *storedHandedOver    `json:"handed_over,omitempty"`
 }
 
 type storedItem struct {

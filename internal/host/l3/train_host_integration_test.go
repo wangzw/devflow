@@ -154,7 +154,7 @@ var trainIntegrationBodyTools = []string{
 }
 
 var trainIntegrationLegacyOperations = []string{
-	"session.register", "session.rename",
+	"session.register", "session.rename", "session.handover", "session.retire",
 	"ledger.create", "ledger.record", "ledger.show", "ledger.update",
 	"ledger.delete", "ledger.correct", "ledger.decide", "ledger.raise",
 	"ledger.resolve", "ledger.start_wait", "ledger.end_wait",
@@ -1150,6 +1150,7 @@ func TestTrainHostHealthReadyAndLegacyTools(t *testing.T) {
 	paths, _ := doc["paths"].(map[string]any)
 	for _, path := range []string{
 		"/api/v1/session/register", "/api/v1/session/rename",
+		"/api/v1/session/handover", "/api/v1/session/retire",
 		"/api/v1/ledger/create", "/api/v1/ledger/record",
 		"/api/v1/notify/events", "/api/v1/reconcile/list",
 		"/api/v1/trains/config", "/api/v1/trains/targets/{target}/status",

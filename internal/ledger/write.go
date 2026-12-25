@@ -43,39 +43,51 @@ func (w *writer) st() *writeState {
 }
 
 func (s *service) write(ctx context.Context, at time.Time, fn func(w *writer) error) error {
-	var ws *writeState
+	var wake func()
 	err := dbtx.Write(ctx, s.db, func(tx *gorm.DB) error {
-		ws = newWriteState()
-		w := &writer{s: s, tx: tx, at: at, state: ws}
-		if err := fn(w); err != nil {
-			return err
-		}
-		if err := w.compareAfter(tx, ws); err != nil {
-			return err
-		}
-		if ws.afterChanges != nil {
-			return ws.afterChanges(tx)
-		}
-		return nil
+		var err error
+		wake, err = s.writeIn(tx, at, fn)
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	if ws != nil {
-		if ws.changedAny {
-			s.wakeSubscribers()
-			if ws.wakeLanding && s.landing != nil {
-				s.landing.wake()
-			}
-		}
-		if ws.wakeTraces {
-			s.wakeTraces()
-		}
-		if ws.wakeChanges {
-			s.wakeChanges()
+	wake()
+	return nil
+}
+
+// writeIn runs fn as a ledger write in tx without committing it and returns
+// the wake-ups to call once tx has committed.
+func (s *service) writeIn(tx *gorm.DB, at time.Time, fn func(w *writer) error) (func(), error) {
+	ws := newWriteState()
+	w := &writer{s: s, tx: tx, at: at, state: ws}
+	if err := fn(w); err != nil {
+		return nil, err
+	}
+	if err := w.compareAfter(tx, ws); err != nil {
+		return nil, err
+	}
+	if ws.afterChanges != nil {
+		if err := ws.afterChanges(tx); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return func() { s.wakeAfterWrite(ws) }, nil
+}
+
+func (s *service) wakeAfterWrite(ws *writeState) {
+	if ws.changedAny {
+		s.wakeSubscribers()
+		if ws.wakeLanding && s.landing != nil {
+			s.landing.wake()
+		}
+	}
+	if ws.wakeTraces {
+		s.wakeTraces()
+	}
+	if ws.wakeChanges {
+		s.wakeChanges()
+	}
 }
 
 func (w *writer) compareAfter(tx *gorm.DB, ws *writeState) error {
@@ -204,16 +216,23 @@ func (w *writer) endServiceWaits(itemIDs []ItemID, kinds []string) error {
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	for _, row := range rows {
-		if err := w.tx.Model(&waitRow{}).
-			Where("id = ?", row.ID).
-			Updates(map[string]any{
-				"ended_at":        w.waitEndTime(row.StartedAt),
-				"ended_by":        nil,
-				"ended_how":       "service",
-				"end_occurred_at": nil,
-			}).Error; err != nil {
-			return fmt.Errorf("ledger: ending service waits: %w", err)
+		if err := w.endWaitByService(row); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func (w *writer) endWaitByService(row waitRow) error {
+	if err := w.tx.Model(&waitRow{}).
+		Where("id = ?", row.ID).
+		Updates(map[string]any{
+			"ended_at":        w.waitEndTime(row.StartedAt),
+			"ended_by":        nil,
+			"ended_how":       "service",
+			"end_occurred_at": nil,
+		}).Error; err != nil {
+		return fmt.Errorf("ledger: ending service waits: %w", err)
 	}
 	return nil
 }

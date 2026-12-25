@@ -195,6 +195,7 @@ devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库�
 | `session` | 识别调用者 | 全部提供工具的模块 | 一次请求来自哪个会话、默认指哪个项目；observe 的 JSON 路由不使用会话默认项目 |
 | `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard`、`stats` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻；`CurrentOf`：编号当前由哪个会话负责，`notify` 和 `reconcile` 用它把已经注销的会话的接收者改投给接手的会话，`ledger` 用它在拒绝写入已经注销的会话时写明最终接手的会话 |
 | `session` | 会话记录和 peers 地址 | `notify` | 列出全部会话记录，供每个会话的查询记录和唤醒状态逐条给出；一个会话保存的 peers 地址，以及全部会话的地址；`Displaced`：请求上下文里的标识的接替通道，这个标识被接替的事务提交之后关闭，订阅据此不再匹配并立即结束 |
+| `ledger`、`notify` | 移交步骤 | `session` | 按用户的答复移交或注销离线会话时，在 `session` 的写事务里执行的一步：`ledger` 转条目、派发和开着的等待记录，`notify` 重发未读通知；接口 `HandoverStep` 由 `session` 声明，`host` 在全部模块构造之后、启动之前交给 `session` |
 | `session` | 由标识查会话 | `telemetry` | 标识属于哪个会话，已被接替的标识也算 |
 | `telemetry` | 最近收到遥测的时刻 | `dashboard` | 每个会话最近一次收到并写入的遥测是什么时候到达的 |
 | `telemetry` | 回放的活动和明细 | `dashboard` | 会话按时间段的活动、每日汇总、原始的明细、每天丢弃的条数，以及原始遥测从什么时候起还在 |
@@ -476,7 +477,7 @@ speed 没有、不够用或者行为不对的地方，devflow 不自己补一套
 
 ## 架构不变量
 
-1. 依赖只从上往下：`host`、`dashboard`、`observe`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`train`、`session`、`external`、`peers`；条件装配的 `observe`、`train`、`peers` 未启用时不存在。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用；`observe` 只调用 `train` 和 `external`，只被 `host` 装配；`train` 只调用 `session` 和 `external`（含共享 GitHub 客户端），只被 `host`、`observe`、`notify` 调用；`peers` 不调用任何业务模块，只被 `host`、`session`、`notify` 调用；`notify` 不导入 `reconcile`，异常的状态经 `host` 注入的 `AnomalyStates` 读取。下层不调用上层。
+1. 依赖只从上往下：`host`、`dashboard`、`observe`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`train`、`session`、`external`、`peers`；条件装配的 `observe`、`train`、`peers` 未启用时不存在。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用；`observe` 只调用 `train` 和 `external`，只被 `host` 装配；`train` 只调用 `session` 和 `external`（含共享 GitHub 客户端），只被 `host`、`observe`、`notify` 调用；`peers` 不调用任何业务模块，只被 `host`、`session`、`notify` 调用；`notify` 不导入 `reconcile`，异常的状态经 `host` 注入的 `AnomalyStates` 读取；`session` 不导入 `ledger` 和 `notify`，移交和注销的步骤经 `host` 注入的 `HandoverStep` 调用，两者在 `session` 的事务里写自己的表，仍是一张表由一个模块写（不变量第 4 条）。下层不调用上层。
 2. 除合并列车的检查请求、落地和清理外，服务对 GitHub 只读；共享 GitHub 客户端仅供 `train` 在启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭）于这些操作中写 GitHub 的分支、检查和引用，这是唯一写入例外；显式关闭 train 时服务仍只读 GitHub。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
 3. 只有 `external` 实现和暴露 GitHub 和 git 访问；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，共享客户端的写操作只供 `train` 使用；`train` 只经共享客户端访问 GitHub，`external` 不保存 train 状态，其他业务模块不直接导入 GitHub 或 git 客户端。
 4. 一张表只有一个模块写入。

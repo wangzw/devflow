@@ -24,6 +24,8 @@ func TestOpenAPIFragmentsMatchDeclarations(t *testing.T) {
 	}{
 		{"session.register", "openapi/session_register.json", sessionRegisterOperation, sessionRegisterDocument},
 		{"session.rename", "openapi/session_rename.json", sessionRenameOperation, sessionRenameDocument},
+		{"session.handover", "openapi/session_handover.json", sessionHandoverOperation, sessionHandoverDocument},
+		{"session.retire", "openapi/session_retire.json", sessionRetireOperation, sessionRetireDocument},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

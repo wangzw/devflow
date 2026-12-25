@@ -17,6 +17,10 @@ func validToolArgs(tool string) map[string]any {
 		return map[string]any{"name": "header-probe"}
 	case "session.rename":
 		return map[string]any{"to": "header-probe"}
+	case "session.handover":
+		return map[string]any{"from": "header-probe-from", "to": "header-probe"}
+	case "session.retire":
+		return map[string]any{"name": "header-probe"}
 	case "ledger.create":
 		return map[string]any{"items": []map[string]any{{"kind": "unit", "title": "header probe"}}}
 	case "ledger.update":
@@ -271,6 +275,42 @@ func TestArgumentErrorsAndToolCallLog(t *testing.T) {
 			Session: "engineer-missing-field", Project: projectA, Tool: "ledger.create",
 			Status: 400, Code: "invalid-argument",
 		})
+	})
+
+	t.Run("session-handover-and-retire-arguments", func(t *testing.T) {
+		const name = "engineer-handover-arguments"
+		registered := h.Session(projectA, name)
+		unregistered := h.Connect("handover-arguments-key")
+		t.Cleanup(unregistered.Exit)
+		for _, tc := range []struct {
+			name      string
+			tool      string
+			args      map[string]any
+			wrongType bool
+			detail    string
+		}{
+			{name: "handover-missing-from", tool: "session.handover", args: map[string]any{"to": "architect-b"}, detail: "from cannot be empty"},
+			{name: "handover-missing-to", tool: "session.handover", args: map[string]any{"from": "architect-a"}, detail: "to cannot be empty"},
+			{name: "retire-missing-name", tool: "session.retire", args: map[string]any{}, detail: "name cannot be empty"},
+			{name: "handover-wrong-type", tool: "session.handover", args: map[string]any{"from": 1, "to": "architect-b"}, wrongType: true},
+			{name: "retire-wrong-type", tool: "session.retire", args: map[string]any{"name": true}, wrongType: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, want := registered, toolCallRecord{Session: name, Project: projectA}
+				if tc.wrongType {
+					s, want = unregistered, toolCallRecord{Session: "not registered"}
+				}
+				r, logLine := callWithOneLog(t, h, func() testkit.Result {
+					return s.Call(tc.tool, tc.args)
+				})
+				problem := requireProblem(t, tc.tool, r, 400, "invalid-argument")
+				if tc.detail != "" {
+					requireDetailContains(t, problem, tc.detail)
+				}
+				want.Tool, want.Status, want.Code = tc.tool, 400, "invalid-argument"
+				requireToolLog(t, logLine, want)
+			})
+		}
 	})
 
 	t.Run("wrong-body-type", func(t *testing.T) {

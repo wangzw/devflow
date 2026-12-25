@@ -688,4 +688,18 @@ type Service interface {
 	// of changes wakes all subscribers; a subscriber that is not receiving does
 	// not block the writer.
 	Subscribe() <-chan struct{}
+	// HandOver is the ledger's session.HandoverStep. With a non-zero to.ID it
+	// makes to the owner of every task and unit owned by from, each with an
+	// item-updated change recorded by by; records a service dispatched event to
+	// to on every dispatched unit assigned to from, ended ones included, without
+	// changing its status; moves the open waits recorded by from or asking from
+	// to to, ending by the service instead those that would then wait on their
+	// own recorder or repeat another open wait; and counts the unresolved
+	// pending items raised by from. With a zero to.ID it changes nothing and
+	// returns invalid-state when from owns an unfinished item, is the assignee
+	// of an unfinished dispatched unit or has an open wait it recorded or is
+	// asked in, otherwise it counts the ended tasks and units from owns or is
+	// assigned. Writes use at, join tx and never commit; AfterCommit wakes the
+	// ledger's readers and must be called only after tx commits.
+	HandOver(tx *gorm.DB, from, to, by session.Session, at time.Time) (session.HandoverResult, error)
 }

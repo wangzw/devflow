@@ -117,6 +117,10 @@ func (f *fakeNotifier) Shelved(tx *gorm.DB) ([]notify.ShelvedChange, error) {
 	return changes, nil
 }
 
+func (f *fakeNotifier) HandOver(*gorm.DB, session.Session, session.Session, session.Session, time.Time) (session.HandoverResult, error) {
+	return session.HandoverResult{}, nil
+}
+
 func (f *fakeNotifier) setShelved(changes ...notify.ShelvedChange) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
