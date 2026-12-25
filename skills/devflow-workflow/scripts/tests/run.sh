@@ -10,15 +10,34 @@ work=$(CDPATH='' cd -- "$work" && pwd -P)
 passed=0
 failed=0
 
-# Stand-in: write each DEVFLOW_ environment variable, each telemetry environment variable and each argument on its own line; arguments do not contain newlines.
+# Stand-in: write each DEVFLOW_ environment variable, each telemetry environment variable and each argument on its own line. That record assumes arguments without newlines; a value that can contain them, such as the merged system prompt, is read from the NUL-delimited record in $CR_TEST_OUT.args.
 cat >"$work/claude" <<'EOF'
 #!/usr/bin/env bash
 {
   env | grep -E '^(DEVFLOW_[A-Z]+|CLAUDE_CODE_ENABLE_TELEMETRY|CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG|OTEL_[A-Z0-9_]+)='
   for arg in "$@"; do printf 'arg:%s\n' "$arg"; done
 } >"$CR_TEST_OUT"
+printf '%s\0' "$@" >"$CR_TEST_OUT.args"
 EOF
 chmod +x "$work/claude"
+
+# Reader for the NUL-delimited argument record, which keeps multi-line arguments whole.
+# count <file> <arg>: how many arguments equal arg; prefixed <file> <text>: how many arguments start with text; value <file> <arg>: the argument after the first one equal to arg; has <file> <text>: exit 0 when an argument equals text; after <file> <arg>: the arguments after arg and its value, joined by |.
+cat >"$work/args.py" <<'EOF'
+import sys
+args = open(sys.argv[1], "rb").read().decode().split("\0")[:-1]
+cmd, arg = sys.argv[2], sys.argv[3]
+if cmd == "count":
+    print(args.count(arg))
+elif cmd == "prefixed":
+    print(sum(a.startswith(arg) for a in args))
+elif cmd == "value":
+    sys.stdout.write(args[args.index(arg) + 1])
+elif cmd == "has":
+    sys.exit(0 if arg in args else 1)
+elif cmd == "after":
+    sys.stdout.write("|".join(args[args.index(arg) + 2:]))
+EOF
 
 # Service that returns 200 only for /health, with a system-assigned port.
 cat >"$work/health.py" <<'EOF'
@@ -69,14 +88,17 @@ run_path=${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
 env_extra=()
 
 # run <directory> <args...>: run cr.sh in the directory with an empty environment apart from PATH, HOME and env_extra; results go to status, err, and $work/out.<number>.
+# The standard input is the runner's own unless use_stdin names a file.
 count=0
 run() {
   local dir=$1
   shift
   count=$((count + 1))
   out=$work/out.$count
-  err=$(CDPATH='' cd -- "$dir" && env -i PATH="$run_path" HOME="$work/home" "${env_extra[@]}" CR_CLAUDE="$work/claude" CR_TEST_OUT="$out" DEVFLOW_URL="${use_url-$url}" bash "$cr" "$@" 2>&1 >/dev/null)
+  if [ -n "${use_stdin-}" ]; then exec 3<"$use_stdin"; else exec 3<&0; fi
+  err=$(CDPATH='' cd -- "$dir" && env -i PATH="$run_path" HOME="$work/home" "${env_extra[@]}" CR_CLAUDE="$work/claude" CR_TEST_OUT="$out" DEVFLOW_URL="${use_url-$url}" bash "$cr" "$@" 2>&1 >/dev/null <&3)
   status=$?
+  exec 3<&-
 }
 
 ok() {
@@ -349,6 +371,94 @@ This is a new session."*) ok ;;
 esac
 check_telemetry_env "fork resume" "$(session_of)"
 if role_text | grep -q 'set takeover to true'; then bad "--fork-session role prompt mentions takeover"; else ok; fi
+
+# Caller-supplied system prompt text is merged into the single inline --append-system-prompt.
+prompt_count() { python3 -I "$work/args.py" "$out.args" count "$1"; }
+prompt_value() { python3 -I "$work/args.py" "$out.args" value "$1"; }
+arg_present() { python3 -I "$work/args.py" "$out.args" has "$1"; }
+# Exactly one argument starts with --append-system-prompt, and it is that option itself: neither the option with = nor --append-system-prompt-file reached claude.
+single_prompt_option() { [ "$(python3 -I "$work/args.py" "$out.args" prefixed --append-system-prompt)" = 1 ] && [ "$(prompt_count --append-system-prompt)" = 1 ]; }
+run "$dir" engineer --name engineer-1
+base_prompt=$(prompt_value --append-system-prompt)
+run "$dir" engineer --name engineer-1 --append-system-prompt "caller text"
+if [ "$(prompt_count --append-system-prompt)" = 1 ]; then ok; else bad "inline option: expected exactly one --append-system-prompt, got $(prompt_count --append-system-prompt)"; fi
+if [ "$(prompt_value --append-system-prompt)" = "$base_prompt"$'\n\n'"caller text" ]; then ok; else bad "inline option: merged prompt: $(prompt_value --append-system-prompt)"; fi
+if arg_present "caller text"; then bad "inline option: caller text is still a separate argument"; else ok; fi
+printf 'text from file\n' >"$work/extra.md"
+run "$dir" engineer --name engineer-1 --append-system-prompt-file "$work/extra.md"
+if [ "$(prompt_count --append-system-prompt-file)" = 0 ]; then ok; else bad "file option: --append-system-prompt-file was passed to claude"; fi
+if [ "$(prompt_value --append-system-prompt)" = "$base_prompt"$'\n\n'"text from file" ]; then ok; else bad "file option: merged prompt: $(prompt_value --append-system-prompt)"; fi
+# The = spelling is handled the same way.
+run "$dir" engineer --name engineer-1 --append-system-prompt=caller=text --append-system-prompt-file="$work/extra.md"
+if single_prompt_option && [ "$(prompt_value --append-system-prompt)" = "$base_prompt"$'\n\n'"caller=text"$'\n\n'"text from file" ]; then ok; else bad "= spelling: $(prompt_value --append-system-prompt)"; fi
+# Inline and file texts interleave in the order written, after the role prompt.
+printf 'file two\n\nwith blank line\n\n' >"$work/extra2.md"
+run "$dir" engineer --name engineer-1 --append-system-prompt one --append-system-prompt-file "$work/extra.md" --append-system-prompt=three --append-system-prompt-file="$work/extra2.md" --append-system-prompt five
+expected=$base_prompt$'\n\n'"one"$'\n\n'"text from file"$'\n\n'"three"$'\n\n'"file two"$'\n\n'"with blank line"$'\n\n'"five"
+if single_prompt_option && [ "$(prompt_value --append-system-prompt)" = "$expected" ]; then ok; else bad "several texts: $(prompt_value --append-system-prompt)"; fi
+# A resumed session keeps the takeover sentence first, then the caller texts.
+run "$dir" engineer --resume engineer-1 --append-system-prompt "caller text"
+resume_prompt=$(prompt_value --append-system-prompt)
+case $resume_prompt in
+  "$base_prompt This session is a resumed session;"*"set takeover to true."$'\n\n'"caller text") ok ;;
+  *) bad "resume with caller text: $resume_prompt" ;;
+esac
+# Values that look like options are text, not options.
+run "$dir" engineer --name engineer-1 --append-system-prompt -- --append-system-prompt -c --append-system-prompt-file "$work/extra.md"
+if [ "$status" -eq 0 ] && [ "$(prompt_value --append-system-prompt)" = "$base_prompt"$'\n\n'"--"$'\n\n'"-c"$'\n\n'"text from file" ]; then ok; else bad "option-like values: exit code ${status}, $err"; fi
+# A value that names an option neither resumes nor renames the session.
+run "$dir" engineer --name engineer-1 --append-system-prompt --resume
+if [ "$status" -eq 0 ] && single_prompt_option && [[ $(prompt_value --append-system-prompt) == "$base_prompt"$'\n\n'"--resume" ]] && [ "$(prompt_count --resume)" = 0 ]; then ok; else bad "value --resume: exit code ${status}, $err"; fi
+case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
+  "--name|engineer-1|--|This is a new session."*) ok ;;
+  *) bad "value --resume: arguments: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
+esac
+run "$dir" engineer --name engineer-1 --append-system-prompt --name
+if [ "$status" -eq 0 ] && single_prompt_option && [[ $(prompt_value --append-system-prompt) == "$base_prompt"$'\n\n'"--name" ]] && [ "$(prompt_count --name)" = 1 ]; then ok; else bad "value --name: exit code ${status}, $err"; fi
+case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
+  "--name|engineer-1|--|This is a new session."*) ok ;;
+  *) bad "value --name: arguments: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
+esac
+# Empty text and empty files add nothing.
+: >"$work/empty.md"
+run "$dir" engineer --name engineer-1 --append-system-prompt "" --append-system-prompt-file "$work/empty.md" --append-system-prompt=
+if single_prompt_option && [ "$(prompt_count --append-system-prompt-file)" = 0 ] && [ "$(prompt_value --append-system-prompt)" = "$base_prompt" ]; then ok; else bad "empty texts: $(prompt_value --append-system-prompt)"; fi
+# Errors name the option and do not start claude.
+run "$dir" engineer --name engineer-1 --append-system-prompt
+rejected "--append-system-prompt without a value" 2 "cr.sh: --append-system-prompt needs a value"
+run "$dir" engineer --name engineer-1 --append-system-prompt-file
+rejected "--append-system-prompt-file without a value" 2 "cr.sh: --append-system-prompt-file needs a value"
+run "$dir" engineer --name engineer-1 --append-system-prompt-file "$work/no-such-file.md"
+rejected "missing prompt file" 2 "cr.sh: --append-system-prompt-file: cannot read file"
+run "$dir" engineer --name engineer-1 --append-system-prompt-file="$work/no-such-file.md"
+rejected "missing prompt file with =" 2 "cr.sh: --append-system-prompt-file: cannot read file"
+# A value of - is a file name, never the standard input: with text on the standard input, a missing file named - is still an error, and a file named - in the directory is read.
+printf 'text from stdin\n' >"$work/stdin.txt"
+use_stdin=$work/stdin.txt
+run "$dir" engineer --name engineer-1 --append-system-prompt-file -
+rejected "prompt file - is not the standard input" 2 "cr.sh: --append-system-prompt-file: cannot read file"
+run "$dir" engineer --name engineer-1 --append-system-prompt-file=-
+rejected "prompt file=- is not the standard input" 2 "cr.sh: --append-system-prompt-file: cannot read file"
+mkdir -p "$work/dash"
+printf 'text from dash file\n' >"$work/dash/-"
+run "$work/dash" engineer --name engineer-1 --append-system-prompt-file -
+if [ "$status" -eq 0 ] && single_prompt_option && [ "$(prompt_value --append-system-prompt)" = "$base_prompt"$'\n\n'"text from dash file" ]; then ok; else bad "file named -: exit code ${status}, $err"; fi
+unset use_stdin
+# These errors come before the service is contacted: with no service running they still exit 2, not 1.
+use_url=http://127.0.0.1:9
+run "$dir" engineer --name engineer-1 --append-system-prompt
+rejected "--append-system-prompt without a value, service not running" 2 "cr.sh: --append-system-prompt needs a value"
+run "$dir" engineer --name engineer-1 --append-system-prompt-file
+rejected "--append-system-prompt-file without a value, service not running" 2 "cr.sh: --append-system-prompt-file needs a value"
+run "$dir" engineer --name engineer-1 --append-system-prompt-file "$work/no-such-file.md"
+rejected "missing prompt file, service not running" 2 "cr.sh: --append-system-prompt-file: cannot read file"
+unset use_url
+# The other arguments keep their order and are passed unchanged.
+run "$dir" engineer --model opus --append-system-prompt "caller text" --name engineer-1 --append-system-prompt-file "$work/extra.md" --fork-session --resume engineer-1
+case $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt) in
+  "--model|opus|--name|engineer-1|--fork-session|--resume|engineer-1|--|This is a new session."*) ok ;;
+  *) bad "other arguments: $(python3 -I "$work/args.py" "$out.args" after --append-system-prompt)" ;;
+esac
 
 # Run through a symlink.
 ln -s "$here/../cr.sh" "$work/link.sh"

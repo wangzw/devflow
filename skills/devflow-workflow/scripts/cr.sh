@@ -13,10 +13,14 @@ Session names can be any format, such as architect-a or engineer-1, and must be 
 Resume from the directory where the session was originally started. If you omit the session name, or the name is not unique, choose from the list.
 Passing --name when resuming renames the session.
 
+Extra system prompt text goes in the other options as --append-system-prompt <text> or --append-system-prompt-file <file>, each as often as needed. cr.sh appends the texts, in the order written, after the role prompt and passes claude a single --append-system-prompt. Write them again when resuming.
+
 Environment variables:
   DEVFLOW_URL        address of the devflow service, default http://127.0.0.1:40700
   DEVFLOW_TELEMETRY  set to 0 to turn off telemetry for the session, default on
   CR_CLAUDE          claude command or path to run, without arguments, default claude
+
+A wrapper script named by CR_CLAUDE that appends its own system prompt should use --append-system-prompt-file; it takes effect together with the --append-system-prompt of cr.sh. Its own --append-system-prompt or --settings comes before those of cr.sh and is overridden by them.
 EOF
 }
 
@@ -44,13 +48,45 @@ named=0
 resumed=0
 forked=0
 expect_name=0
-for arg in "$@"; do
+extra_prompts=()
+rest=()
+
+add_prompt_file() {
+  local content
+  if ! content=$(cat 2>/dev/null <"$2"); then
+    die "$1: cannot read file $2"
+  fi
+  [ -z "$content" ] || extra_prompts+=("$content")
+}
+
+while [ "$#" -gt 0 ]; do
+  arg=$1
+  shift
   if [ "$expect_name" -eq 1 ]; then
     name=$arg
     expect_name=0
+    rest+=("$arg")
     continue
   fi
   case "$arg" in
+    --append-system-prompt | --append-system-prompt-file)
+      [ "$#" -gt 0 ] || die "${arg} needs a value after it"
+      if [ "$arg" = --append-system-prompt ]; then
+        [ -z "$1" ] || extra_prompts+=("$1")
+      else
+        add_prompt_file "$arg" "$1"
+      fi
+      shift
+      continue
+      ;;
+    --append-system-prompt=*)
+      [ -z "${arg#--append-system-prompt=}" ] || extra_prompts+=("${arg#--append-system-prompt=}")
+      continue
+      ;;
+    --append-system-prompt-file=*)
+      add_prompt_file --append-system-prompt-file "${arg#--append-system-prompt-file=}"
+      continue
+      ;;
     --) die "-- is not allowed in arguments; the opening message is provided by this script" ;;
     -n | --name)
       named=1
@@ -64,7 +100,10 @@ for arg in "$@"; do
     --fork-session) forked=1 ;;
     -c | --continue) die "${arg} is not supported; it does not select a role; use --resume to resume a specific session" ;;
   esac
+  rest+=("$arg")
 done
+# ${rest[@]+...} keeps an empty array from failing under set -u on bash before 4.4.
+set -- ${rest[@]+"${rest[@]}"}
 
 if [ "$named" -eq 0 ] && [ "$resumed" -eq 0 ]; then
   die "A new session needs --name to set the session name, for example cr.sh $role --name $role-1; use --resume to resume"
@@ -164,6 +203,9 @@ if [ "$resumed" -eq 1 ] && [ "$forked" -eq 0 ]; then
 else
   opening="This is a new session. Follow the session start and resume steps in SKILL.md."
 fi
+for part in ${extra_prompts[@]+"${extra_prompts[@]}"}; do
+  prompt="${prompt}"$'\n\n'"${part}"
+done
 
 settings='{"permissions": {"allow": ["mcp__devflow", "mcp__peer__list_agents", "mcp__peer__join_topic"]}'
 if [ -n "$telemetry_settings_env" ]; then

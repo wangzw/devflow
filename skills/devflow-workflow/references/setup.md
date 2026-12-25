@@ -42,6 +42,18 @@ DEVFLOW_TELEMETRY=0 cr.sh engineer --name engineer-1
 
 devflow 自身的观察指标在设置 `observe.metrics: true` 时提供（observe 默认启用，不需要另外写 `observe.enabled: true`；显式关闭 observe 时设置 `observe.metrics: true` 按 `config-error` 拒绝），指标名为 `devflow_*` 和 `devflow_observe_*`，OTel 仪器作用域为 `devflow`，`service.name` 缺省为 `devflow`，可在可选的 `observability.otel.service-name` 中配置；指标只在 `api` 端点的 `/api/v1/observe/metrics` 暴露，不提供 ops `/metrics`。
 
+### 追加系统提示词
+
+要给用 `cr.sh` 启动的会话追加系统提示词，例如由另一个会话替用户启动 architect 和 engineer 时写明加入哪个 peers 话题，把 Claude Code 自己的 `--append-system-prompt <文本>` 或 `--append-system-prompt-file <文件>` 写在 `cr.sh` 的其他参数里，可以写多个。例如：
+
+```sh
+cr.sh engineer --name engineer-1 --append-system-prompt-file ~/.config/devflow/engineer-extra.md
+```
+
+脚本把这些文本按写的次序接在角色说明后面，合成一个 `--append-system-prompt` 交给 `claude`，角色说明不会被顶掉。脚本不记这些文本，恢复会话时照样再写一遍。选项后面没有值，或者文件读不了，脚本报错退出，不启动会话。
+
+`CR_CLAUDE` 指向包装脚本，而包装脚本自己也要追加系统提示词的，用 `--append-system-prompt-file` 传，它与脚本的 `--append-system-prompt` 同时生效。包装脚本自己写的 `--append-system-prompt` 和 `--settings` 排在脚本的前面，Claude Code 对重复的这两个选项只取最后一个，所以会被脚本的顶掉。
+
 ## 每个项目
 
 | 准备 | 谁做 | 缺少时 |

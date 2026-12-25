@@ -261,7 +261,9 @@ cr.sh <角色> --name <会话名> [claude 的其他参数]      新启动
 cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]      恢复
 ```
 
-角色是 `architect` 或 `engineer`，写错时报错退出。新启动时必须写会话名，没有写的也报错退出。恢复时在原来启动它的目录里执行；不写会话名，或者几个会话用过同一个名字时，Claude Code 打开选择列表，由用户选择，选中之后会话照样自己开始工作。恢复时另写 `--name`，会话就换成新的名字。恢复时加上 `--fork-session` 的，Claude Code 复制原来的对话，另建一个会话（[REF-claude-code-cli](../../references.md)），所以脚本按新启动的会话给出角色说明和开场的话，不写接替。角色后面的参数原样交给 `claude`，有两种例外报错退出：`--continue` 不分角色，会接上目录里最近的任何一个会话；`--` 与脚本给出的开场的话冲突。
+角色是 `architect` 或 `engineer`，写错时报错退出。新启动时必须写会话名，没有写的也报错退出。恢复时在原来启动它的目录里执行；不写会话名，或者几个会话用过同一个名字时，Claude Code 打开选择列表，由用户选择，选中之后会话照样自己开始工作。恢复时另写 `--name`，会话就换成新的名字。恢复时加上 `--fork-session` 的，Claude Code 复制原来的对话，另建一个会话（[REF-claude-code-cli](../../references.md)），所以脚本按新启动的会话给出角色说明和开场的话，不写接替。角色后面的参数原样交给 `claude`，例外有两类。两种报错退出：`--continue` 不分角色，会接上目录里最近的任何一个会话；`--` 与脚本给出的开场的话冲突。脚本自己也要传的选项由脚本收下，与自己的合并之后只传一个，不原样转交，见下面各段。
+
+调用方写的 `--append-system-prompt` 和 `--append-system-prompt-file` 由脚本收下。Claude Code 对重复的 `--append-system-prompt` 只取最后一个，原样转交会顶掉角色说明。脚本把它们的文本按写的次序接在角色说明后面，相邻两段隔一个空行，合成一个 `--append-system-prompt`；文件的内容由脚本读出，脚本自己不传 `--append-system-prompt-file`。两个选项都可以写多次，`--选项 值` 和 `--选项=值` 两种写法都认，值不当作选项解释。选项后面没有值，或者文件读不了，报错退出。脚本不记这些文本，恢复时要再写一遍。
 
 脚本设定以下环境变量，每次启动和恢复都重新设定，两者得到的内容相同（REQ-session-015、REQ-session-016）：
 
@@ -270,7 +272,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 | `DEVFLOW_SESSION` | 新生成的随机标识，不重复使用以前的 |
 | `DEVFLOW_URL` | 服务的地址。执行脚本之前已经设定的沿用，否则是 [host](design-host.md) 规定的缺省监听地址 |
 
-执行脚本之前可以设定 `CR_CLAUDE`，写要执行的 `claude` 命令或路径，测试用它换成替身。会话所在的目录和项目不由脚本给出，由会话在登记名字时自己写明，服务核对。
+执行脚本之前可以设定 `CR_CLAUDE`，写要执行的 `claude` 命令或路径，测试用它换成替身。它指向包装脚本时，包装脚本自己要追加的系统提示词用 `--append-system-prompt-file` 传，与脚本的 `--append-system-prompt` 同时生效；包装脚本自己写的 `--append-system-prompt` 和 `--settings` 排在脚本的前面，会被脚本的顶掉。下面两点 Claude Code 的文档没有写，是在 2.1.352 上试出来的：重复的 `--append-system-prompt` 只取最后一个；它与 `--append-system-prompt-file` 同时生效。会话所在的目录和项目不由脚本给出，由会话在登记名字时自己写明，服务核对。
 
 脚本还为会话打开[遥测](../../glossary.md)，发给服务的 `otel` 端点（REQ-telemetry-018）。下列变量同时设在两处：导出到启动 `claude` 的环境里，也放进传给它的 `--settings` 的 `env`。两处防的情况不同。总开关 `CLAUDE_CODE_ENABLE_TELEMETRY` 的说明只列了启动环境、用户设置和托管设置，没有提命令行，只放在 `--settings` 里可能不生效；设置文件的 `env` 按变量覆盖从启动环境继承的值（[REF-claude-code-env-vars](../../references.md)），只设在启动环境里，用户设置里同名的值会压过它，而 `--settings` 的优先级高于用户、项目和本地的设置，只低于托管设置（[REF-claude-code-settings](../../references.md)）。两处在实际的版本上是否都生效，由验收确认。值都是写好的字面值，Claude Code 不展开其中的变量（[REF-claude-code-monitoring](../../references.md)）。
 
@@ -460,8 +462,8 @@ D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点�
 ```text
 claude --mcp-config <skill 目录>/assets/mcp.json
        --settings '{"permissions": {"allow": ["mcp__devflow", <peers 的 list_agents>, <peers 的 join_topic>]}, "env": {<遥测的变量>}}'
-       --append-system-prompt '<角色说明>'
-       <用户写的参数>
+       --append-system-prompt '<角色说明，后面接调用方追加的系统提示词>'
+       <用户写的其余参数>
        -- '<开场的话>'
 ```
 
@@ -758,6 +760,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 按 `wake` 定查询周期，`delayed`、`closed_anomalies` 和 `issue-comments-before` 的处理，连不上时的重试 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |
 | peers 地址的上报、加入专用话题、带 `woken` 的唤醒查询和重新上报的处理 | 已实现 | `skills/devflow-workflow/SKILL.md` |
 | 启动脚本放行 peers 的 `list_agents` 和 `join_topic` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
+| 启动脚本合并调用方追加的系统提示词 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
 | 查询只带最近一份查询应答的 `last`，`reset` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`internal/testkit/evals/session_test.go`、`tools/check-skill-text.sh` |
 | 打开通知订阅，收到推送的事件时带 `pushed` 查询，收到截断标记时查询，订阅以被接替结束时停下 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/setup.md` |
 | 从通知得知合并段的结果和目标分支的变化，按编号查询合并段 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/architect.md` |
