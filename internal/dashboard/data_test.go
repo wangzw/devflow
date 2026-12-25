@@ -3534,6 +3534,59 @@ func TestDataRetiredSessionNotListed(t *testing.T) {
 	}
 }
 
+// TestDataSessionOffline checks that every listed session carries
+// offline_since and last_call_at, null for a running session without a saved
+// call and the local time of the stored value otherwise.
+func TestDataSessionOffline(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	lastCall := dataNow.Add(-2 * time.Hour)
+	offlineSince := dataNow.Add(-90 * time.Minute)
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "running", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour), LastCallAt: dataNow.Add(-time.Minute)},
+		{ID: 2, Name: "away", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour), LastCallAt: lastCall, OfflineSince: offlineSince},
+		{ID: 3, Name: "fresh", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+	}
+
+	resp := f.readOK(t, "")
+	data, err := json.Marshal(resp.Sessions)
+	if err != nil {
+		t.Fatalf("marshal sessions: %v", err)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("decode sessions: %v", err)
+	}
+	byName := make(map[string]map[string]any, len(got))
+	for _, entry := range got {
+		byName[entry["name"].(string)] = entry
+	}
+	format := func(at time.Time) any { return clock.Local(at).Format(time.RFC3339Nano) }
+	want := map[string][2]any{
+		"running": {nil, format(dataNow.Add(-time.Minute))},
+		"away":    {format(offlineSince), format(lastCall)},
+		"fresh":   {nil, nil},
+	}
+	for name, pair := range want {
+		entry, ok := byName[name]
+		if !ok {
+			t.Fatalf("session %q missing from %v", name, dataSessionNames(resp.Sessions))
+		}
+		for i, key := range []string{"offline_since", "last_call_at"} {
+			value, present := entry[key]
+			if !present {
+				t.Errorf("session %q has no %s key", name, key)
+				continue
+			}
+			if value != pair[i] {
+				t.Errorf("session %q %s = %v, want %v", name, key, value, pair[i])
+			}
+		}
+	}
+}
+
 // TestDataSessionTelemetry checks project-scoped session inclusion by recent
 // name, the ten-minute no-telemetry rule, boundary times, LastReceived output,
 // and that markers leave other session fields unchanged.

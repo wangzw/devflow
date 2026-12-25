@@ -291,6 +291,8 @@ type sessionEntry struct {
 	Waits               wireSlice[waitEntry]       `json:"waits"`
 	LastRecorded        *time.Time                 `json:"last_recorded"`
 	RegisteredAt        time.Time                  `json:"registered_at"`
+	OfflineSince        *time.Time                 `json:"offline_since"`
+	LastCallAt          *time.Time                 `json:"last_call_at"`
 	LastReceived        *time.Time                 `json:"last_received"`
 	NoTelemetryReceived bool                       `json:"no_telemetry_received"`
 	LastQueriedAt       *time.Time                 `json:"last_queried_at"`

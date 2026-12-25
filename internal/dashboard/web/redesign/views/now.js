@@ -1949,10 +1949,28 @@ function sessionItemSnapshot(session, key, now, labels) {
       text: wake,
     });
   }
+  const offlineInfo = timeInfo(entry.offlineSince, now, "");
+  const offline = offlineInfo.ms !== null;
+  if (offline) {
+    metaItems.unshift({
+      key: "offline",
+      message: "offline since {value}",
+      time: offlineInfo,
+    });
+    const lastCall = timeInfo(entry.lastCallAt, now, "");
+    metaItems.splice(
+      1,
+      0,
+      lastCall.ms !== null
+        ? { key: "last-call", message: "last call {value}", time: lastCall }
+        : { key: "last-call", message: "last call unknown", params: {} },
+    );
+  }
   metaItems.push(unreadMetaItem(entry, now));
   return {
     key,
     name,
+    offline,
     flagged,
     activity,
     telemetry,
@@ -1997,6 +2015,7 @@ function sessionsSnapshot(model, ctx) {
     locale: currentLocale(view),
     single: Boolean(root.ctx && root.ctx.single),
     title: t("Sessions"),
+    offlineTitle: t("Offline"),
     count: sessions.length,
     flagged,
     flaggedText: flagged > 0 ? t("{n} flagged", { n: num(flagged) }) : "",
@@ -2022,7 +2041,7 @@ function buildSessionHead(item, labels) {
     { class: "session-head" },
     item.flagged
       ? icon("alert", labels.attention)
-      : h("i", { class: "dot live", "aria-hidden": "true" }),
+      : h("i", { class: item.offline ? "dot offline" : "dot live", "aria-hidden": "true" }),
     h("strong", { class: "session-name", title: item.name }, raw(item.name)),
     activity,
   );
@@ -2148,19 +2167,40 @@ function buildSessions(snapshot, model, ctx) {
   const view = isObject(ctx) ? ctx : {};
   const rctx = displayContext(root, view);
   const body = [];
+  const running = snapshot.items.filter((item) => !item.offline);
+  const offline = snapshot.items.filter((item) => item.offline);
   if (snapshot.items.length === 0) {
     body.push(empty(snapshot.emptyText));
-  } else {
-    const list = pager(
-      view.ui,
-      "sessions",
-      snapshot.items,
-      (item) => buildSessionCard(item, snapshot, view.ui, rctx),
-      SESSIONS_INITIAL,
-      SESSIONS_STEP,
+  }
+  if (running.length > 0) {
+    body.push(
+      wrapPager(
+        view.ui,
+        "sessions",
+        running,
+        (item) => buildSessionCard(item, snapshot, view.ui, rctx),
+        SESSIONS_INITIAL,
+        SESSIONS_STEP,
+      ),
     );
-    list.setAttribute("data-render-key", "pager:sessions");
-    body.push(list);
+  }
+  if (offline.length > 0) {
+    body.push(
+      h(
+        "h3",
+        { class: "group-title", "data-render-key": "group:sessions-offline" },
+        snapshot.offlineTitle,
+        h("span", { class: "count" }, num(offline.length)),
+      ),
+      wrapPager(
+        view.ui,
+        "sessions-offline",
+        offline,
+        (item) => buildSessionCard(item, snapshot, view.ui, rctx),
+        SESSIONS_INITIAL,
+        SESSIONS_STEP,
+      ),
+    );
   }
   const aside =
     snapshot.flaggedText !== ""

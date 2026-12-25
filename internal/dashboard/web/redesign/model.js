@@ -356,6 +356,8 @@ function normSession(rawSession, matchesProject, now) {
   const statusCounts = [...statusTally.entries()].sort(
     (left, right) => sessionStatusOrder(left[0]) - sessionStatusOrder(right[0]),
   );
+  const offlineSince = finiteTimeOrNull(rawSession.offline_since);
+  const offline = offlineSince !== null;
   const reasons = [];
   if (rawSession.no_telemetry_received === true) {
     reasons.push(messageLabel("No telemetry received"));
@@ -425,8 +427,10 @@ function normSession(rawSession, matchesProject, now) {
     oldestUnofferedAt,
     unofferedOverdue,
     noTelemetry: rawSession.no_telemetry_received === true,
-    reasons,
-    flagged: reasons.length > 0,
+    offlineSince,
+    lastCallAt: finiteTimeOrNull(rawSession.last_call_at),
+    reasons: offline ? [] : reasons,
+    flagged: !offline && reasons.length > 0,
   };
 }
 
@@ -680,7 +684,7 @@ function buildAttention(model) {
   add(
     "warn",
     "telemetry",
-    model.sessions.filter((session) => session.noTelemetry).length,
+    model.sessions.filter((session) => session.noTelemetry && session.offlineSince === null).length,
     "{n} session without telemetry",
     "{n} sessions without telemetry",
     { view: "now", anchor: "sessions" },
@@ -894,7 +898,9 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
     .map((session, index) => ({ session: normSession(session, matchesProject, now), index }))
     .sort(
       (left, right) =>
-        Number(right.session.flagged) - Number(left.session.flagged) || left.index - right.index,
+        Number(left.session.offlineSince !== null) - Number(right.session.offlineSince !== null) ||
+        Number(right.session.flagged) - Number(left.session.flagged) ||
+        left.index - right.index,
     )
     .map((entry) => entry.session);
 

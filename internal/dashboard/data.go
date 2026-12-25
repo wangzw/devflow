@@ -1491,6 +1491,15 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 			local := clock.Local(last)
 			lastRecordedAt = &local
 		}
+		var offlineSince, lastCallAt *time.Time
+		if !s.OfflineSince.IsZero() {
+			local := clock.Local(s.OfflineSince)
+			offlineSince = &local
+		}
+		if !s.LastCallAt.IsZero() {
+			local := clock.Local(s.LastCallAt)
+			lastCallAt = &local
+		}
 		receivedAt, hasReceived := received[s.ID]
 		var lastReceived *time.Time
 		if hasReceived && !receivedAt.IsZero() {
@@ -1527,6 +1536,8 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 			Waits:               waits,
 			LastRecorded:        lastRecordedAt,
 			RegisteredAt:        clock.Local(s.RegisteredAt),
+			OfflineSince:        offlineSince,
+			LastCallAt:          lastCallAt,
 			LastReceived:        lastReceived,
 			NoTelemetryReceived: noTelemetry,
 			LastQueriedAt:       lastQueriedAt,

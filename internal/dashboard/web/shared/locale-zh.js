@@ -228,6 +228,9 @@ export const ZH = {
   "queried": "查询通知",
   "wake {state}": "唤醒 {state}",
   "Last queried: {value}": "最近查询：{value}",
+  "offline since {value}": "{value}离线",
+  "last call {value}": "最近调用 {value}",
+  "last call unknown": "最近调用时间未知",
   "Wake: {value}": "唤醒：{value}",
   "Unread: {n}": "未读：{n}",
   "Unread: {n}, oldest {value}": "未读：{n}，最早 {value}",
@@ -748,6 +751,7 @@ export const ZH = {
   // ---- Now units and Merge train details ----
   "Unusually long (5× usual)": "用时超过平时 5 倍",
   "Last queried": "最近查询",
+  "Offline": "离线",
   "Wake": "唤醒",
   "Name registered": "登记名字时间",
   "Unit status: {summary}": "单元状态：{summary}",

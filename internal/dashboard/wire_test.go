@@ -64,6 +64,8 @@ func TestWireFilledResponse(t *testing.T) {
 	registeredAt := time.Date(2026, 12, 16, 9, 0, 0, 0, loc)
 	lastReceived := time.Date(2026, 12, 17, 9, 56, 0, 0, loc)
 	lastQueriedAt := time.Date(2026, 12, 17, 9, 57, 0, 0, loc)
+	offlineSince := time.Date(2026, 12, 17, 9, 30, 0, 0, loc)
+	lastCallAt := time.Date(2026, 12, 17, 9, 0, 0, 0, loc)
 	oldestUnreadAt := time.Date(2026, 12, 17, 9, 50, 0, 0, loc)
 	firstFailedAt := time.Date(2026, 12, 17, 8, 0, 0, 0, loc)
 	lastFailedAt := time.Date(2026, 12, 17, 9, 0, 0, 0, loc)
@@ -357,6 +359,8 @@ func TestWireFilledResponse(t *testing.T) {
 			}},
 			LastRecorded:        wirePtr(lastRecorded),
 			RegisteredAt:        registeredAt,
+			OfflineSince:        wirePtr(offlineSince),
+			LastCallAt:          wirePtr(lastCallAt),
 			LastReceived:        wirePtr(lastReceived),
 			NoTelemetryReceived: false,
 			LastQueriedAt:       wirePtr(lastQueriedAt),
@@ -471,6 +475,7 @@ func TestWireFilledResponse(t *testing.T) {
       "reason": "Conflicting deployment", "started_at": "2026-12-17T09:45:00+08:00", "work_item": null
     }],
     "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00",
+    "offline_since": "2026-12-17T09:30:00+08:00", "last_call_at": "2026-12-17T09:00:00+08:00",
     "last_received": "2026-12-17T09:56:00+08:00", "no_telemetry_received": false,
     "last_queried_at": "2026-12-17T09:57:00+08:00", "wake": "peers",
     "unread": 2, "oldest_unread_at": "2026-12-17T09:50:00+08:00", "oldest_unoffered_at": null
@@ -720,6 +725,7 @@ func TestWireZeroValues(t *testing.T) {
 			want: `{
   "name": "", "owner_units": [], "assignee_units": [], "waits": [],
   "last_recorded": null, "registered_at": "` + zeroTime + `",
+  "offline_since": null, "last_call_at": null,
   "last_received": null, "no_telemetry_received": false,
   "last_queried_at": null, "wake": "",
   "unread": 0, "oldest_unread_at": null, "oldest_unoffered_at": null

@@ -1718,6 +1718,7 @@ func TestRedesignNowSessions(t *testing.T) {
   check(Boolean(panel), "sessions panel exists");
   eq(panel.querySelector(".panel-head .count").textContent, "9", "sessions total count");
   eq(panel.querySelector(".panel-aside .tag").textContent, "2 flagged", "flagged aside text");
+  eq(panel.querySelector(".group-title"), null, "no offline group without offline sessions");
 
   const cards = Array.from(panel.querySelectorAll("article.session"));
   eq(cards.map((card) => card.querySelector(".session-name").textContent),
@@ -1781,6 +1782,65 @@ func TestRedesignNowSessions(t *testing.T) {
   eq(detailBody.querySelectorAll("dt")[1].textContent, "Last recorded", "Last recorded detail label");
   eq(detailBody.querySelectorAll("dd time")[1].textContent, "2026-12-20 11:55:00 UTC+00:00",
     "Last recorded full local time");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("offline sessions are grouped after running ones", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const unitRef = (id, status) => ({
+    project: "example/app",
+    item: { id, kind: "unit", title: "Unit " + id, issue: "example/app#" + id, status },
+  });
+  const sessions = [
+    mkSession("away", {
+      owner_units: [unitRef(51, "In progress")], unread: 3,
+      offline_since: at(-3600), last_call_at: at(-5400), no_telemetry_received: true,
+    }),
+    mkSession("old", { offline_since: at(-7200), last_call_at: null }),
+    mkSession("running", { last_recorded: at(-60), last_received: at(-60), offline_since: null, last_call_at: at(-30) }),
+  ];
+  const h = makeHarness({ responder: baseResponder({ raw: baseRaw({ projects: ["example/app"], sessions }) }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+
+  const panel = document.getElementById("sessions");
+  eq(panel.querySelector(".panel-aside"), null, "an offline session is not flagged");
+  const title = panel.querySelector(".group-title");
+  check(Boolean(title), "offline group title exists");
+  eq(title.textContent.startsWith("Offline"), true, "offline group title text");
+  eq(title.querySelector(".count").textContent, "2", "offline group count");
+  const cards = Array.from(panel.querySelectorAll("article.session"));
+  eq(cards.map((card) => card.querySelector(".session-name").textContent), ["running", "away", "old"],
+    "offline sessions listed after the running one");
+  eq(document.querySelector('[data-key="attention:telemetry"]'), null, "offline sessions are not counted as without telemetry");
+  eq(panel.querySelectorAll(".session-head .dot.live").length, 1, "only the running card draws the live dot");
+  eq(cards[0].querySelector(".session-head .dot.live") !== null, true, "running card draws the live dot");
+  const away = cards[1];
+  eq(away.getAttribute("data-tone"), "", "offline card is not warn toned");
+  const meta = away.querySelector(".session-meta").textContent;
+  check(meta.includes("offline since 1h ago"), "offline since relative time: " + meta);
+  check(meta.includes("last call 1h 30m ago"), "last call relative time: " + meta);
+  check(cards[2].querySelector(".session-meta").textContent.includes("last call unknown"), "unknown last call");
+  check(meta.includes("Unread: 3"), "unread shown: " + meta);
+  check(away.querySelector(".session-load").textContent.includes("owner of 1"), "offline owner units shown");
+  check(cards[0].querySelector(".session-meta").textContent.includes("offline since") === false,
+    "running card has no offline text");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("only offline sessions show no empty text", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const sessions = [mkSession("away", { offline_since: at(-3600), last_call_at: at(-5400) })];
+  const h = makeHarness({ responder: baseResponder({ raw: baseRaw({ projects: ["example/app"], sessions }) }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const panel = document.getElementById("sessions");
+  eq(panel.querySelector(".empty"), null, "no empty text when only offline sessions exist");
+  eq(panel.querySelectorAll("article.session").length, 1, "the offline card is listed");
   await h.cleanup();
 `)
 	})
