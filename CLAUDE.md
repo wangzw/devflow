@@ -40,3 +40,17 @@ Never add Co-Authored-By trailers to commit messages.
 - `docs`: `docs/`, `README.md`
 - `project`: repository-level configuration and guidance (`CLAUDE.md`, `.gitignore`, `Makefile`, `.github/`, `tools/`)
 - `deps`: dependency updates
+
+## Basic Checks
+
+Supplements the boarding step of the `devflow-workflow` skill: these are the basic checks of this repository, run on a merge segment after it is rebuilt and before it is pushed. Run the ones that match what the change touches, on the checkout that holds the segment, written `<checkout>` below. None of them runs a test; the merge train runs the test suites.
+
+- Shell scripts changed: `shellcheck <changed scripts>`.
+- Skill text changed (`skills/devflow-workflow`, except its scripts): `tools/check-skill-text.sh <checkout>/skills/devflow-workflow`.
+- Documents changed (`docs/`): `check_documents.py --root <checkout>` from the `document-standards` skill, and `env -C <checkout> python3 tools/check-coverage.py`.
+- Go code changed: `make -C <checkout> check-go-static`. Its temporary files must stay under `<checkout>/.workflow/tmp/`: when the target does not set its own temporary directory, set `TMPDIR` and `GOTMPDIR` to a new directory there, because `go build`, `go vet` and `golangci-lint` otherwise write to `/tmp`.
+- Always, when the segment carries a commit that was not in the approved change: `make -C <checkout> check-commits BASE=<base of the segment>`.
+
+Rendering Mermaid diagrams (`tools/check-mermaid.sh`) is not a basic check. Run it only when resolving a conflict changed a file that contains a diagram, on the directory that holds that file.
+
+Temporary files of these checks stay under `.workflow/tmp/` of the checkout that runs them and are removed when the check ends.

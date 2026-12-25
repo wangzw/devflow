@@ -16,7 +16,7 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 4. engineer-1 登记开工，In progress 列仍展开，Dashboard 随即只更新变化的单元卡片并显示“In progress”，已打开的单元行和卡片明细、焦点和滚动位置保持不变，停在这个状态达到平时用时 5 倍时的超长用时提示随之消失。
 5. engineer-1 修好两个问题，重新送审 C3，逐条写明怎样处理的。
 6. architect-a 再次评审，批准 C3。
-7. engineer-1 基于最新 `next_base` 构建合并段并上车，C3 的改动落地；上车不重新送审，也不因变基重新运行本地测试。
+7. engineer-1 基于最新 `next_base` 构建合并段，做完基础检查后上车，C3 的改动落地；上车不重新送审，也不运行测试。
 
 ## 结果
 

@@ -1560,7 +1560,7 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 
 ### 上车和合并段检查
 
-批准之后，engineer 或它启动的上车 subagent 在临时 worktree 或临时分支上，从 `train.status` 读到的目标分支最新 `next_base` 出发重放本单元提交，不改动已批准的工作分支；机械性冲突在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接提交合并段（REQ-engineer-022、REQ-engineer-050）。批准即上车授权，上车时不再送审或取得新批准，不因变基、解决冲突或修正机械问题重新运行本地测试。
+批准之后，engineer 或它启动的上车 subagent 在临时 worktree 或临时分支上，从 `train.status` 读到的目标分支最新 `next_base` 出发重放本单元提交，不改动已批准的工作分支；机械性冲突在合并段上用推理解决，并在登记 `boarded` 的 `note` 写明冲突和解决理由，直接提交合并段（REQ-engineer-022、REQ-engineer-050）。批准即上车授权，上车时不再送审或取得新批准；推送之前只对合并段做一次基础检查，不运行测试（REQ-workflow-082）。
 
 `train.status` 或 `train.submit` 返回 `not-found` 时，是目标分支不存在或没有登记；`train.submit` 的目标不在允许列表里或返回 `max_targets` 时，是目标分支登记不了。engineer 遇到这些情况停止上车并告诉 architect，不重新构建也不重新提交。`train.submit` 收到的每个合并段都进入合并列车队列。train 为每个新合并段运行目标分支要求的全部必需检查，不因合并段基于最新 `next_base` 重建、解决冲突或使用同一批准而跳过检查，也不复用旧合并段或批准前的检查结果（REQ-workflow-061）。
 
