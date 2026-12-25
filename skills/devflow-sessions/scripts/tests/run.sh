@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# Mechanical tests of ds.py and watch.py. They use a private tmux server, a
+# private state directory, a throwaway git repository and fake-claude.sh in
+# place of claude, so no real session is started and the user's own tmux is
+# not touched. The devflow service must answer at DEVFLOW_URL, because the
+# real cr.sh launcher is used and it checks that before it starts anything.
+set -u
+
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+skill=$(dirname -- "$(dirname -- "$here")")
+# Everything the tests create lives in one directory beside this script, the
+# private tmux server's socket included, and is removed when the script ends,
+# whether the tests passed or not. Nothing is written under /tmp.
+root=$(mktemp -d "$here/.run.XXXXXX")
+export TMUX_TMPDIR="$root"
+export DS_TMUX_SOCKET="dst-$$"
+cleanup() {
+  tmux -L "$DS_TMUX_SOCKET" kill-server 2>/dev/null
+  case "$root" in "$here"/.run.*) rm -rf -- "$root" ;; esac
+}
+trap cleanup EXIT
+export DS_STATE_DIR="$root/state"
+export XDG_CACHE_HOME="$root/cache"
+mkdir -p "$XDG_CACHE_HOME"
+export CLAUDE_CONFIG_DIR="$root/claude"
+fake="$here/fake-claude.sh"
+proj="$root/demo-proj"
+pass=0
+fail=0
+
+ds() { python3 -I "$skill/scripts/ds.py" "$@"; }
+watch() { python3 -I "$skill/scripts/watch.py" "$@"; }
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; }
+has() { case "$1" in *"$2"*) ok "$3" ;; *) bad "$3" "wanted: $2 | got: $(printf '%s' "$1" | head -c 300)" ;; esac; }
+code() { if [ "$1" -eq "$2" ]; then ok "$3"; else bad "$3" "exit $1, wanted $2"; fi; }
+
+git init -q "$proj"
+git -C "$proj" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+git -C "$proj" remote add origin git@github.com:example/demo-proj.git
+
+o=$(ds check --project-dir "$proj")
+case "$o" in *'"new_topic": "demo-proj-'[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'"'*) ok "a new control topic is named after the project plus a random part" ;; *) bad "a new control topic is named after the project plus a random part" "got: $(printf '%s' "$o" | grep topic)" ;; esac
+o=$(ds names --project-dir "$proj"); has "$o" '"architect": "demo-proj-architect-default"' "default architect name"
+has "$o" '"engineer": "demo-proj-engineer-default"' "default engineer name"
+has "$o" '"window": "demo-proj-default"' "default window name for a pair"
+o=$(ds names --project-dir "$proj" --slug Dashboard 2>&1); has "$o" 'demo-proj-architect-dashboard' "slug is lower-cased"
+
+# A pair shares one window: the architect's pane on the left, the engineer's on
+# the right. A session is addressed as <tmux session>:<its name>, whichever
+# window and pane it is in.
+W=demo-proj-default
+A=demo-proj:demo-proj-architect-default
+E=demo-proj:demo-proj-engineer-default
+tm() { tmux -L "$DS_TMUX_SOCKET" "$@"; }
+geo() { tm list-panes -s -t demo-proj: -F '#{@ds-name} #{window_name} #{pane_left} #{pane_top}' | awk -v n="$1" '$1 == n {print $2, $3, $4}'; }
+o=$(ds start --project-dir "$proj" --role architect --name demo-proj-architect-default --window "$W" --claude "$fake" \
+  --topic demo-proj-1a2b --manager 'tester@host#abcdef' 2>&1); has "$o" "\"started\": \"$A\"" "architect started"
+has "$o" "\"window\": \"$W\"" "the architect opens the pair's window"
+o=$(ds start --project-dir "$proj" --role engineer --name demo-proj-engineer-default --window "$W" --claude "$fake" 2>&1)
+has "$o" "\"started\": \"$E\"" "engineer joins the existing tmux session"
+has "$o" '"placed": "right of demo-proj-architect-default"' "the engineer's pane goes to the right of the architect's"
+has "$o" '"topic": "demo-proj-1a2b"' "engineer inherits the recorded topic"
+# Another tmux session, the most recently used one, has a window that carries
+# the project's name, as a user's own session may. It stays for the rest of
+# the tests: a target must mean the tmux session, never that window.
+tm new-session -d -s trap -n demo-proj 'sleep 900'
+# A terminal of another size is attached to that other session in control
+# mode and has reported its size, as iTerm2 does. Its input stays open for the
+# life of this script through file descriptor 9.
+mkfifo "$root/cc.in"
+tm -C attach -t trap <"$root/cc.in" >/dev/null 2>&1 &
+exec 9>"$root/cc.in"
+printf 'refresh-client -C 80,25\n' >&9
+sleep 5
+o=$(ds list); has "$o" '"name": "demo-proj-engineer-default"' "a window elsewhere with the project's name does not hide the sessions"
+
+code "$(tm list-windows -t demo-proj | wc -l)" 1 "a pair shares one window"
+code "$(tm list-panes -t "demo-proj:$W" | wc -l)" 2 "the window has one pane per session"
+has "$(geo demo-proj-architect-default)" "$W 0 0" "the architect's pane is on the left"
+g=$(geo demo-proj-engineer-default)
+case "$g" in "$W 0 0" | "") bad "the engineer's pane is beside it" "got: $g" ;; "$W "*" 0") ok "the engineer's pane is beside it" ;; *) bad "the engineer's pane is beside it" "got: $g" ;; esac
+
+o=$(ds screen "$A"); has "$o" 'auto mode on' "architect runs in auto mode"
+p=$(cat "$DS_STATE_DIR/demo-proj/demo-proj-architect-default.prompt.md")
+t=$(cat "$CLAUDE_CONFIG_DIR"/projects/*/demo-proj-architect-default.prompt.txt)
+has "$t" "$p" "the architect's claude command carries the supplementary prompt text"
+has "$o" 'prompt-inline' "the launcher's own role prompt is still passed"
+o=$(ds screen "$E"); has "$o" 'bypass permissions on' "engineer runs with prompts bypassed"
+has "$o" 'settings' "engineer got a settings file"
+has "$p" 'tester@host#abcdef' "prompt names the trusted address"
+has "$p" 'demo-proj-1a2b' "prompt names the topic"
+has "$p" '无人值守' "architect prompt sets unattended mode"
+p=$(cat "$DS_STATE_DIR/demo-proj/demo-proj-engineer-default.prompt.md")
+case "$p" in *无人值守*) bad "engineer prompt does not mention unattended mode" ;; *) ok "engineer prompt does not mention unattended mode" ;; esac
+s=$(cat "$DS_STATE_DIR/demo-proj/demo-proj-engineer-default.settings.json")
+has "$s" '"allowUnsandboxedCommands": true' "an engineer's command may leave the sandbox when it asks to"
+has "$s" '"git *"' "every engineer runs git outside the sandbox"
+has "$s" "\"$XDG_CACHE_HOME\"" "every engineer may write the user's cache directory"
+has "$s" '"enabled": true' "engineer runs in a sandbox"
+has "$s" '"failIfUnavailable": true' "engineer fails without a sandbox"
+o=$(ds list); has "$o" '"manager": "tester@host#abcdef"' "tmux session records the trusted address"
+o=$(ds check --project-dir "$proj"); has "$o" '"topic": "demo-proj-1a2b"' "check gives the recorded topic"
+case "$o" in *new_topic*) bad "no new topic is offered when one is recorded" ;; *) ok "no new topic is offered when one is recorded" ;; esac
+n=$(tm list-windows -t demo-proj -F '#{window_name} #{automatic-rename} #{remain-on-exit}' | grep -c "^$W 0 on\$")
+code "$n" 1 "the window keeps its name and its panes stay after exit"
+
+watch --interval 1 --max-seconds 4 --startup-seconds 1 >"$root/w1.out" 2>&1; code $? 0 "watch is quiet while both sessions look normal"
+
+ds say "$A" --text dialog >/dev/null; sleep 1
+watch --interval 1 --max-seconds 30 --dialog-seconds 2 --startup-seconds 1 >"$root/w2.out" 2>&1; code $? 3 "watch raises an alarm for a dialog"
+has "$(cat "$root/w2.out")" "ALERT console-waiting target=$A" "the alarm names the window"
+has "$(cat "$root/w2.out")" 'May I push the branch?' "the alarm shows the screen"
+watch --interval 1 --max-seconds 3 --dialog-seconds 1 --startup-seconds 1 --ignore "pane:$A" >/dev/null 2>&1; code $? 0 "an ignored window raises no alarm"
+ds say "$A" --text normal >/dev/null; sleep 1
+watch --interval 1 --max-seconds 3 --dialog-seconds 1 --startup-seconds 1 >/dev/null 2>&1; code $? 0 "watch is quiet again after the dialog is answered"
+# While subagents run, a list of them replaces the usual footer and carries a
+# "to select" hint. That is not a dialog and nobody has to answer it.
+ds say "$A" --text agents >/dev/null; sleep 1
+watch --interval 1 --max-seconds 5 --dialog-seconds 1 --startup-seconds 1 >"$root/w2b.out" 2>&1; code $? 0 "the list of running subagents is not a dialog"
+ds say "$A" --text normal >/dev/null; sleep 1
+
+ds say "$E" --text 'exit 7' >/dev/null; sleep 2
+watch --interval 1 --max-seconds 20 >"$root/w3.out" 2>&1; code $? 3 "watch raises an alarm when a session exits"
+has "$(cat "$root/w3.out")" "ALERT session-exited target=$E" "the alarm names the exited window"
+has "$(cat "$root/w3.out")" 'status 7' "the alarm gives the exit status"
+o=$(ds screen "$A"); has "$o" 'auto mode on' "the other session of the pair keeps running"
+case "$(ds list)" in *'"exit_status": "7"'*'"exit_status": "7"'*) bad "an exit status belongs to one pane only" ;; *) ok "an exit status belongs to one pane only" ;; esac
+ds resume "$A" >/dev/null 2>&1; code $? 3 "a running session is not resumed"
+o=$(ds resume "$E" 2>&1); code $? 0 "an exited session is resumed in place"
+has "$o" '"resumed"' "resume reports what it did"
+sleep 5
+o=$(ds screen "$E"); has "$o" 'resumed ' "the resumed window runs the same session id"
+has "$o" 'title demo-proj-engineer-default' "the resumed session keeps its name"
+ds say "$E" --text 'exit 1' >/dev/null; sleep 2
+o=$(ds resume "$E" 2>&1); code $? 3 "a second exit within minutes is not resumed"
+has "$o" 'report this instead' "the refusal says to report"
+
+# Sandbox additions the user agreed to reach a session at a restart the user
+# arranged, and only then: recovering from an unexpected exit changes nothing.
+mkdir -p "$root/extra-dir"
+printf '{"filesystem": {"allowWrite": ["%s", "%s/missing"]}, "network": {"allowAllUnixSockets": true}, "excludedCommands": ["docker *"], "allowUnsandboxedCommands": false, "enabled": false, "failIfUnavailable": false}\n' \
+  "$root/extra-dir" "$root" >"$DS_STATE_DIR/demo-proj/sandbox-extra.json"
+sf="$DS_STATE_DIR/demo-proj/demo-proj-engineer-default.settings.json"
+o=$(ds resume "$E" --again 2>&1); code $? 0 "an exited engineer is brought back on purpose"
+case "$(cat "$sf")" in *extra-dir*) bad "recovering from an unexpected exit leaves the settings alone" ;; *) ok "recovering from an unexpected exit leaves the settings alone" ;; esac
+sleep 5
+ds say "$E" --text 'exit 0' >/dev/null; sleep 2
+o=$(ds resume "$E" --planned 2>&1); code $? 0 "an engineer is restarted as the user arranged"
+has "$o" '"settings_refreshed": true' "resume reports that it rewrote the settings"
+s=$(cat "$sf")
+has "$s" '"docker *"' "a planned restart picks up the project's sandbox additions"
+has "$s" '"git *"' "an addition is joined to what every engineer gets"
+has "$s" '"allowAllUnixSockets": true' "nested additions are merged"
+has "$s" "$root/extra-dir" "an existing write path is kept"
+case "$s" in *missing*) bad "a write path that does not exist is left out" ;; *) ok "a write path that does not exist is left out" ;; esac
+has "$s" '"allowUnsandboxedCommands": true' "additions cannot keep a command inside the sandbox"
+has "$s" '"enabled": true' "additions cannot switch the sandbox off"
+has "$s" '"failIfUnavailable": true' "additions cannot let a session start without the sandbox"
+sleep 4
+
+ds say "$A" --text 'exit 0' >/dev/null; sleep 2
+o=$(ds resume "$A" --planned 2>&1); code $? 0 "a restart the user arranged is resumed"
+has "$o" '"planned": true' "resume reports that it was planned"
+sleep 5
+ds say "$A" --text 'exit 3' >/dev/null; sleep 2
+o=$(ds resume "$A" 2>&1); code $? 0 "an unexpected exit right after a planned restart is still resumed"
+sleep 5
+ds say "$A" --text 'exit 4' >/dev/null; sleep 2
+o=$(ds resume "$A" 2>&1); code $? 3 "a second unexpected exit within minutes is not resumed"
+o=$(ds resume "$A" --again 2>&1); code $? 0 "the refusal can be overridden on purpose"
+sleep 4
+
+o=$(ds start --project-dir "$proj" --role architect --name demo-proj-architect-default --claude "$fake" 2>&1); code $? 3 "a name in use is refused"
+o=$(ds names --project-dir "$proj"); has "$o" 'demo-proj-architect-default-2' "the next default name avoids the one in use"
+o=$(ds start --project-dir "$proj" --role architect --name Bad_Name --claude "$fake" 2>&1); code $? 3 "an upper-case name is refused"
+
+# One session on its own: a window of its own unless the caller names a place.
+S1=demo-proj-engineer-solo
+S2=demo-proj-architect-solo
+o=$(ds start --project-dir "$proj" --role engineer --name "$S1" --claude "$fake" 2>&1)
+has "$o" '"placed": "new window"' "a single session gets a window of its own by default"
+has "$o" "\"window\": \"$S1\"" "that window is named after the session"
+code "$(tm display-message -p -t "demo-proj:$S1" '#{window_width}')" 200 "a new window gets the size asked for, whatever terminal is attached elsewhere"
+code "$(tm list-windows -t demo-proj | wc -l)" 2 "the tmux session now has two windows"
+o=$(ds start --project-dir "$proj" --role architect --name "$S2" --beside "$S1" --split below --claude "$fake" 2>&1)
+has "$o" "\"placed\": \"below $S1\"" "a single session can be placed below another"
+has "$(geo "$S1")" "$S1 0 0" "the neighbour keeps the top of its window"
+g=$(geo "$S2")
+case "$g" in "$S1 0 0" | "") bad "the new pane is in the neighbour's window, underneath" "got: $g" ;; "$S1 0 "*) ok "the new pane is in the neighbour's window, underneath" ;; *) bad "the new pane is in the neighbour's window, underneath" "got: $g" ;; esac
+o=$(ds start --project-dir "$proj" --role architect --name demo-proj-architect-lost --beside no-such-session --claude "$fake" 2>&1)
+code $? 3 "a place beside a session that does not exist is refused"
+o=$(ds start --project-dir "$proj" --role architect --name demo-proj-architect-lost --window "$W" --beside "$S1" --claude "$fake" 2>&1)
+code $? 3 "a window and a neighbour that disagree are refused"
+tm new-window -d -t demo-proj: -n not-ours 'sleep 60'
+o=$(ds start --project-dir "$proj" --role architect --name demo-proj-architect-lost --window not-ours --claude "$fake" 2>&1)
+code $? 3 "a window that holds no session of this skill is not split"
+
+# The user may rearrange the windows while the sessions run. Inside the tmux
+# session a pane may go anywhere: it is found by its own marks, not by its
+# window, and it stays after its session exits wherever it was moved to.
+pane_of() { tm list-panes -s -t demo-proj: -F '#{@ds-name} #{pane_id}' | awk -v n="$1" '$1 == n {print $2}'; }
+tm break-pane -d -s "$(pane_of demo-proj-engineer-default)" -t demo-proj: -n loose
+o=$(ds screen "$E"); has "$o" 'bypass permissions on' "a session moved into a window of its own is still read"
+ds say "$E" --text 'exit 0' >/dev/null; sleep 2
+has "$(ds list)" '"dead": true' "its pane stays after the session exits, also in a window the skill did not create"
+o=$(ds resume "$E" --planned 2>&1); code $? 0 "and it is resumed in place there"
+sleep 4
+tm join-pane -d -h -s "$(pane_of demo-proj-engineer-default)" -t "$(pane_of demo-proj-architect-default)"
+o=$(ds screen "$E"); has "$o" 'bypass permissions on' "a session moved back beside the other is still read"
+
+# A pane that leaves the managed tmux session, or disappears, is an alarm.
+watch --interval 1 --max-seconds 25 --startup-seconds 1 >"$root/w4.out" 2>&1 &
+wp=$!
+sleep 3
+tm join-pane -d -s "$(pane_of "$S1")" -t trap:
+wait "$wp"; code $? 3 "watch raises an alarm when a pane is moved to another tmux session"
+has "$(cat "$root/w4.out")" "ALERT session-gone target=demo-proj:$S1" "the alarm names the session that left"
+has "$(cat "$root/w4.out")" 'tmux session trap' "the alarm says where its pane is now"
+tm join-pane -d -s "$(tm list-panes -a -F '#{@ds-name} #{pane_id}' | awk -v n="$S1" '$1 == n {print $2}')" -t demo-proj:
+o=$(ds screen "demo-proj:$S1"); has "$o" 'bypass permissions on' "moved back, the session is managed again"
+watch --interval 1 --max-seconds 25 --startup-seconds 1 >"$root/w5.out" 2>&1 &
+wp=$!
+sleep 3
+tm kill-pane -t "$(pane_of "$S2")"
+wait "$wp"; code $? 3 "watch raises an alarm when a session's pane disappears"
+has "$(cat "$root/w5.out")" "ALERT session-gone target=demo-proj:$S2" "the alarm names the session that is gone"
+
+# A session whose pane is gone is brought back in a new pane, with the same session id.
+o=$(ds start --project-dir "$proj" --role engineer --name "$S1" --resume --claude "$fake" 2>&1)
+code $? 3 "a session that still has a pane is not started a second time"
+o=$(ds start --project-dir "$proj" --role architect --name "$S2" --resume --claude "$fake" 2>&1)
+has "$o" "\"started\": \"demo-proj:$S2\"" "a session whose pane is gone is brought back"
+sleep 5
+o=$(ds screen "demo-proj:$S2"); has "$o" 'resumed ' "the new pane runs the same Claude Code session"
+has "$o" "title $S2" "and keeps its name"
+
+other="$root/other-proj"
+git init -q "$other"
+git -C "$other" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+tm new-session -d -s other-proj 'sleep 60'
+o=$(ds start --project-dir "$other" --role architect --name other-proj-architect-default --claude "$fake" 2>&1)
+code $? 3 "a tmux session this skill did not create is left alone"
+ds screen other-proj:0 >/dev/null 2>&1; code $? 3 "an unmanaged tmux session cannot be read through the skill"
+
+nb=$(tm list-panes -t "demo-proj:$W" | wc -l)
+o=$(ds close "$A" 2>&1); has "$o" '"closed"' "close removes a session's pane"
+code "$(tm list-panes -t "demo-proj:$W" | wc -l)" $((nb - 1)) "the other sessions in that window keep their panes"
+o=$(ds screen "$E"); has "$o" 'bypass permissions on' "and keep running"
+o=$(ds close "demo-proj:$S2" 2>&1); has "$o" '"closed"' "closing the last pane of a window works"
+case "$(tm list-windows -t demo-proj -F '#{window_name}')" in *"$S2"*) bad "a window without panes is gone" ;; *) ok "a window without panes is gone" ;; esac
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]
