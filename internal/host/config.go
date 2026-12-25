@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -136,8 +137,15 @@ type Config struct {
 // module switch, which defaults to true.
 // Errors are in English and name the file; validation errors of host keys list
 // each offending key on its own line with its value and the requirement.
-// LoadConfig writes no files and creates no directories.
+// LoadConfig writes no files and creates no directories. The diagnostics that
+// speed writes while loading go to os.Stderr.
 func LoadConfig(path string) (Config, error) {
+	return loadConfig(path, nil)
+}
+
+// loadConfig is LoadConfig with the diagnostics written to configDiagnostics,
+// only before it returns; os.Stderr when nil.
+func loadConfig(path string, configDiagnostics io.Writer) (Config, error) {
 	filePath, err := configAbsolutePath(path)
 	if err != nil {
 		return Config{}, err
@@ -173,7 +181,7 @@ func LoadConfig(path string) (Config, error) {
 		Name:      "host-config-source",
 		Resources: []any{config.Source(configBytesSource{data: payload})},
 	})
-	reader, err := config.Load(context.Background(), reg, []string{"--config", configSourceLocator})
+	reader, err := config.LoadWith(context.Background(), reg, []string{"--config", configSourceLocator}, config.LoadOptions{Stderr: configDiagnostics})
 	if err != nil {
 		return Config{}, configLoadError(filePath, normalized.tree, err)
 	}

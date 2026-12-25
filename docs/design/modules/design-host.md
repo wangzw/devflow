@@ -113,6 +113,8 @@ http:
 
 数据库和日志的位置由数据目录得出，端点、MCP 服务和网页的挂载位置写在程序里，都不能配置。`host` 先从配置读出数据目录，取得锁之后用 `LoadConfig` 校验全部配置，再用校验过的值生成运行中的 speed 模块所读的配置文档，运行中的模块不读用户的文件。
 
+`LoadConfig` 和运行配置文档的加载都经 speed 的配置模块。speed 每加载一次，就为这次登记的模块的每个敏感项在标准错误写一行，说明它的值来自哪一层，不写出值。配置里有 `observability.otlp` 时两次加载都登记 otlp 模块，`devflow serve` 的标准错误上敏感项 `observability.otlp.headers` 那一行因此出现两次，内容相同；`devflow migrate`、`project add`、`stats` 和 `stats origins` 只在读配置文件的那一次加载里登记 otlp 模块，各写一次。两次都保留：每一行对应一次实际的加载，启动在两次加载之间失败时，第一次写出的那一行仍在标准错误上。
+
 配置不从环境变量取值，也不设环境变量的前缀，包括 GitHub 凭据；共享 GitHub 客户端只使用本机 `gh auth token --hostname github.com` 的登录，不在配置中提供 token 项。会话的环境里有 `DEVFLOW_SESSION` 等变量，在会话里执行 `devflow` 命令时，它们不应当影响配置。
 
 规则文件不存在时拒绝启动，内容不合法时照常启动，由 `reconcile` 提出 `rules-invalid` 异常。

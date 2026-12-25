@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +24,9 @@ func observabilityTestLoad(t *testing.T, body string) (Config, string, error) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	cfg, err := LoadConfig(path)
+	var diagnostics bytes.Buffer
+	cfg, err := loadConfig(path, &diagnostics)
+	startTestLogDiagnostics(t, &diagnostics)
 	return cfg, path, err
 }
 

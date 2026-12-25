@@ -56,8 +56,9 @@ func migrateFailureExitCode(err error) int {
 // module services: migration-declaring modules are registered for their
 // declarations only. The schema fingerprint is written only after migrations
 // succeed, and a migration failure names the safety backup when one was made.
-// The diagnostics written while loading the migration configuration go to
-// configDiagnostics, only before the function returns; os.Stderr when nil.
+// The diagnostics written while reading the configuration file and loading the
+// migration configuration go to configDiagnostics, only before the function
+// returns; os.Stderr when nil.
 func runMigrateWithModules(ctx context.Context, configPath string, modules migrateModulesFunc, configDiagnostics io.Writer) (err error) {
 	if modules == nil {
 		return &StartError{Kind: StartConfig, Detail: "no module list was provided for migration", Err: errors.New("host: migrate module list is nil")}
@@ -80,7 +81,7 @@ func runMigrateWithModules(ctx context.Context, configPath string, modules migra
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return startContextError(ctxErr)
 	}
-	c, err := LoadConfig(configPath)
+	c, err := loadConfig(configPath, configDiagnostics)
 	if err != nil {
 		return &StartError{Kind: StartConfig, Detail: err.Error(), Err: err}
 	}
