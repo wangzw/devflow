@@ -989,10 +989,10 @@ func TestKeptBrowserServesLaterTests(t *testing.T) {
 	}
 }
 
-// TestBrowserShutdownHelperProcess blocks until killed when started by TestSharedBrowserShutdownKillsLeftovers.
+// TestBrowserShutdownHelperProcess blocks until killed when started by TestSharedBrowserShutdownKillsLeftovers or TestKillLeftoversFindsRewrittenCommandLines.
 func TestBrowserShutdownHelperProcess(t *testing.T) {
 	if os.Getenv("DEVFLOW_TEST_BROWSER_HELPER") != "1" {
-		t.Skip("only runs as the helper process for TestSharedBrowserShutdownKillsLeftovers")
+		t.Skip("only runs as the helper process for TestSharedBrowserShutdownKillsLeftovers and TestKillLeftoversFindsRewrittenCommandLines")
 	}
 	if err := os.WriteFile(os.Getenv("DEVFLOW_TEST_BROWSER_READY"), []byte("ready"), 0o600); err != nil {
 		t.Fatalf("failed to signal readiness: %v", err)
@@ -1415,6 +1415,14 @@ func setStartupTimeout(t *testing.T, d time.Duration) {
 func realBrowserPath(t testing.TB) string {
 	t.Helper()
 	if path := os.Getenv("PUPPETEER_EXECUTABLE_PATH"); path != "" {
+		// Stub browsers exec this path from the browser directory, so a relative path is resolved here; a bare name is left to the PATH search.
+		if filepath.Base(path) != path {
+			abs, err := filepath.Abs(path)
+			if err != nil {
+				t.Fatalf("failed to resolve PUPPETEER_EXECUTABLE_PATH %q: %v", path, err)
+			}
+			return abs
+		}
 		return path
 	}
 	for _, candidate := range []string{

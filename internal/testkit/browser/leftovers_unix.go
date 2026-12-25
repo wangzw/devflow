@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -13,7 +14,7 @@ import (
 	"time"
 )
 
-// killLeftovers kills processes with --user-data-dir=dir on their command line and rescans until several passes find none, because Chrome child processes can outlive the main process and keep writing to the directory.
+// killLeftovers kills processes whose command line names dir as --user-data-dir or carries a --database= path under dir, such as crashpad handlers, and rescans until several passes find none, because these processes can outlive the main process and keep writing to the directory.
 func killLeftovers(dir string) {
 	const (
 		quietPasses = 3
@@ -37,8 +38,17 @@ func killProcessesUsing(dir string) int {
 	return killProcessesFromPS(dir)
 }
 
+// leftoverArg reports whether arg is --user-data-dir=dir or a --database= flag whose cleaned path lies under dir.
+func leftoverArg(arg, dir string) bool {
+	if arg == "--user-data-dir="+dir {
+		return true
+	}
+	path, ok := strings.CutPrefix(arg, "--database=")
+	return ok && strings.HasPrefix(filepath.Clean(path), dir+string(filepath.Separator))
+}
+
+// killProcessesFromProc also splits each argument at spaces, because Chromium rewrites the process title of the browser and of its children other than the crashpad handler into one string of space-separated arguments.
 func killProcessesFromProc(dir string) int {
-	want := "--user-data-dir=" + dir
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return 0
@@ -54,16 +64,28 @@ func killProcessesFromProc(dir string) int {
 		if err != nil {
 			continue
 		}
-		for arg := range bytes.SplitSeq(cmdline, []byte{0}) {
-			if string(arg) == want {
-				if syscall.Kill(pid, syscall.SIGKILL) == nil {
-					n++
-				}
-				break
-			}
+		if !cmdlineHasLeftoverArg(cmdline, dir) {
+			continue
+		}
+		if syscall.Kill(pid, syscall.SIGKILL) == nil {
+			n++
 		}
 	}
 	return n
+}
+
+func cmdlineHasLeftoverArg(cmdline []byte, dir string) bool {
+	for arg := range bytes.SplitSeq(cmdline, []byte{0}) {
+		if leftoverArg(string(arg), dir) {
+			return true
+		}
+		for part := range bytes.SplitSeq(arg, []byte{' '}) {
+			if leftoverArg(string(part), dir) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func killProcessesFromPS(dir string) int {
@@ -72,6 +94,7 @@ func killProcessesFromPS(dir string) int {
 		return 0
 	}
 	want := "--user-data-dir=" + dir
+	database := " --database=" + dir + string(filepath.Separator)
 	self := os.Getpid()
 	var n int
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -84,8 +107,8 @@ func killProcessesFromPS(dir string) int {
 		if err != nil || pid == self {
 			continue
 		}
-		// ps joins the arguments into one string, so the surrounding spaces keep the flag from matching a longer argument.
-		if !strings.Contains(command+" ", want+" ") {
+		// ps joins the arguments into one string, so the surrounding spaces keep a flag from matching inside a longer argument.
+		if !strings.Contains(command+" ", want+" ") && !strings.Contains(" "+command, database) {
 			continue
 		}
 		if syscall.Kill(pid, syscall.SIGKILL) == nil {

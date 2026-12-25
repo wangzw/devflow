@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -32,6 +34,10 @@ const (
 	outputLimit           = 64 << 10
 	removeDirAttempts     = 20
 	removeDirDelay        = 25 * time.Millisecond
+
+	// browserTempDirName is the browser's TMPDIR relative to the browser directory; it must be a name found nowhere else, so a process running in another directory fails instead of writing there.
+	browserTempDirName   = "devflow-browser-tmpdir"
+	browserConfigDirName = "devflow-browser-config"
 )
 
 // startupTimeoutNanos sets the browser start timeout in nanoseconds; zero uses defaultStartupTimeout.
@@ -337,7 +343,7 @@ func waitForExiting() {
 }
 
 // New returns a chromedp context for t on the headless browser process shared by this test process and closes its page when t ends.
-// The first live New starts the shared browser in a private user data directory; the last live context closes the browser and removes that directory, and a later New starts a new process, except under Main, which closes the browser after the last test.
+// The first live New starts the shared browser in a private directory under TMPDIR that is its user data directory and working directory and, on Linux, holds its temporary files and crash reports; the last live context closes the browser and removes that directory, and a later New starts a new process, except under Main, which closes the browser after the last test.
 // Each New gets a separate browser context and page, so storage, cookies, cache, exception and Content Security Policy listeners, and manual timers belong only to that test.
 // A failed or timed-out start is retried once; failure names both attempts and includes the browser output. If the browser exits while t uses it, t fails with the reason and a later New starts a new process.
 // It uses PUPPETEER_EXECUTABLE_PATH when set and otherwise lets chromedp find a browser, failing t with a message that names the variable when no browser starts and names the sandbox when the sandbox cannot start.
@@ -523,6 +529,15 @@ func startFailure(failures []error) error {
 func allocatorOptions(userDataDir string, output *outputBuffer, timeout time.Duration) []chromedp.ExecAllocatorOption {
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.UserDataDir(userDataDir),
+		// On Linux, Chromium creates its singleton socket under TMPDIR and a Unix socket path is limited to 108 bytes, so a relative TMPDIR keeps the path short however deep the browser directory is.
+		chromedp.Env("TMPDIR=" + browserTempDirName),
+		// On Linux, Chromium writes its crash reports under XDG_CONFIG_HOME, not under --user-data-dir.
+		chromedp.Env("XDG_CONFIG_HOME=" + filepath.Join(userDataDir, browserConfigDirName)),
+		// ModifyCmdFunc replaces chromedp's default command setup, which sets the parent-death signal on Linux.
+		chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
+			cmd.Dir = userDataDir
+			setParentDeathSignal(cmd)
+		}),
 		// Lets the attempt timer end the wait so its timeout message includes the browser output.
 		chromedp.StartTimeout(timeout + startTimeoutMargin),
 		chromedp.CombinedOutput(output),
@@ -536,16 +551,41 @@ func allocatorOptions(userDataDir string, output *outputBuffer, timeout time.Dur
 		opts = append(opts, chromedp.Flag("no-sandbox", true))
 	}
 	if path := os.Getenv("PUPPETEER_EXECUTABLE_PATH"); path != "" {
+		// The browser starts in its own directory, so a relative path is resolved here; a bare name is left to the PATH search.
+		if filepath.Base(path) != path {
+			if abs, err := filepath.Abs(path); err == nil {
+				path = abs
+			}
+		}
 		opts = append(opts, chromedp.ExecPath(path))
 	}
 	return opts
 }
 
+// newBrowserDir creates a browser directory under TMPDIR with the browser's temporary and configuration directories in it and returns its absolute path.
+func newBrowserDir() (string, error) {
+	dir, err := os.MkdirTemp("", "devflow-test-browser-")
+	if err != nil {
+		return "", fmt.Errorf("failed to create browser user data directory: %w", err)
+	}
+	abs, err := filepath.Abs(dir)
+	for _, sub := range []string{browserTempDirName, browserConfigDirName} {
+		if err == nil {
+			err = os.Mkdir(filepath.Join(abs, sub), 0o700)
+		}
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("failed to prepare browser user data directory: %w", err)
+	}
+	return abs, nil
+}
+
 func startBrowserAttempt() (*browserProc, error) {
 	timeout := startupTimeout()
-	userDataDir, err := os.MkdirTemp("", "devflow-test-browser-")
+	userDataDir, err := newBrowserDir()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create browser user data directory: %w", err)
+		return nil, err
 	}
 	output := &outputBuffer{}
 	allocOpts := allocatorOptions(userDataDir, output, timeout)
