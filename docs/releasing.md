@@ -41,18 +41,19 @@ tools/build-release.sh X.Y.Z /path/to/empty-dir
 make release-binaries VERSION=X.Y.Z OUT=/path/to/empty-dir
 ```
 
-输出目录不存在时脚本创建；已存在时必须为空，不能是文件；非空目录不会被覆盖或清理。构建脚本用 `CGO_ENABLED=0` 交叉编译四个平台的程序，写入 `internal/host.version`，用目标提交通过 `git archive` 打包 `skills/devflow-workflow`，并完成自检：本机平台的程序执行 `devflow version` 的输出必须等于版本号；每个程序的 `go version -m` 构建信息中的 `GOOS` 和 `GOARCH` 必须与文件名相符；skill 包的顶层目录必须是 `devflow-workflow/`，并包含 `SKILL.md`、`rules.yaml`、`assets/mcp.json` 和可执行的 `scripts/cr.sh`。
+输出目录不存在时脚本创建；已存在时必须为空，不能是文件；非空目录不会被覆盖或清理。构建脚本用 `CGO_ENABLED=0` 交叉编译四个平台的程序，写入 `internal/host.version`，用目标提交通过 `git archive` 分别打包 `skills/devflow-workflow` 和 `skills/devflow-sessions`，并完成自检：本机平台的程序执行 `devflow version` 的输出必须等于版本号；每个程序的 `go version -m` 构建信息中的 `GOOS` 和 `GOARCH` 必须与文件名相符；devflow-workflow 包的顶层目录必须是 `devflow-workflow/`，并包含 `SKILL.md`、`rules.yaml`、`assets/mcp.json` 和可执行的 `scripts/cr.sh`；devflow-sessions 包的顶层目录必须是 `devflow-sessions/`，并包含 `SKILL.md`、`assets/prompt-architect.md`、`assets/prompt-engineer.md`、`assets/prompt-no-peers.md` 和可执行的 `scripts/ds.py`、`scripts/watch.py`。
 
-构建成功后输出目录有六个文件：
+构建成功后输出目录有七个文件：
 
 - `devflow-<版本>-linux-amd64`
 - `devflow-<版本>-linux-arm64`
 - `devflow-<版本>-darwin-amd64`
 - `devflow-<版本>-darwin-arm64`
 - `devflow-workflow-<版本>.tar.gz`
+- `devflow-sessions-<版本>.tar.gz`
 - `checksums.txt`
 
-其中 `<版本>` 是去掉 `v` 的版本号。`checksums.txt` 用 `sha256sum`（没有时用 `shasum -a 256`）生成，覆盖四个平台二进制和 `devflow-workflow-<版本>.tar.gz` 共五个文件，不包含 `checksums.txt` 自身。
+其中 `<版本>` 是去掉 `v` 的版本号。`checksums.txt` 用 `sha256sum`（没有时用 `shasum -a 256`）生成，覆盖四个平台二进制、`devflow-workflow-<版本>.tar.gz` 和 `devflow-sessions-<版本>.tar.gz` 共六个文件，不包含 `checksums.txt` 自身。
 
 ## 发布（推送标签）
 
@@ -102,7 +103,7 @@ prerelease 判定只看标签去掉 `v` 后的版本号是否含有 `-`。草稿
 
 ## 发布后核对
 
-- 在 GitHub Release 页面确认六个资产齐全，下载 `checksums.txt` 并核对其中列出的四个平台二进制和 skill 包的 SHA-256；安装和校验命令见 [README 的 Installation](../README.md#installation)。
+- 在 GitHub Release 页面确认七个资产齐全，下载 `checksums.txt` 并核对其中列出的四个平台二进制和两个 skill 包的 SHA-256；安装和校验命令见 [README 的 Installation](../README.md#installation)。
 - 安装或运行本版程序，确认 `devflow version` 输出去掉开头 `v` 的版本号。
 - 确认 `README.md` 的 Installation 示例版本与本次发布一致。README 不在发布流水线中修改，版本示例需要单独在仓库里更新。
 - 已有的历史验收记录（`tools/acceptance/records/`）保持原样，不为发布改写。

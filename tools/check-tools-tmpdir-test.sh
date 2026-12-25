@@ -255,6 +255,15 @@ make_tree() {
       printf '{}\n' >"$dir/skills/devflow-workflow/assets/mcp.json"
       printf '#!/bin/sh\n' >"$dir/skills/devflow-workflow/scripts/cr.sh"
       chmod +x -- "$dir/skills/devflow-workflow/scripts/cr.sh"
+      mkdir -p -- "$dir/skills/devflow-sessions/assets" "$dir/skills/devflow-sessions/scripts"
+      printf 'sessions\n' >"$dir/skills/devflow-sessions/SKILL.md"
+      for asset in prompt-architect.md prompt-engineer.md prompt-no-peers.md; do
+        printf 'prompt\n' >"$dir/skills/devflow-sessions/assets/$asset"
+      done
+      for script in ds.py watch.py; do
+        printf '#!/usr/bin/env python3\n' >"$dir/skills/devflow-sessions/scripts/$script"
+        chmod +x -- "$dir/skills/devflow-sessions/scripts/$script"
+      done
       git -C "$dir" init -q
       git -C "$dir" config user.name devflow-test
       git -C "$dir" config user.email devflow-test@example.com

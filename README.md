@@ -1,6 +1,6 @@
 # devflow
 
-devflow lets several Claude Code sessions on the same machine divide the development work among them. It has two parts: a single service that stays running on the local machine, keeping records for the sessions, sending notifications and reconciling them, and providing a read-only Dashboard for people; and a skill called devflow-workflow that defines how architect and engineer sessions work together. Sessions reach the service through one MCP server named `devflow`.
+devflow lets several Claude Code sessions on the same machine divide the development work among them. It has a service and two skills: a single service that stays running on the local machine, keeping records for the sessions, sending notifications and reconciling them, and providing a read-only Dashboard for people; a skill called devflow-workflow that defines how architect and engineer sessions work together; and an optional skill called devflow-sessions that lets one Claude Code session start the architect and engineer sessions for you in tmux and watch over them. Sessions reach the service through one MCP server named `devflow`.
 
 The same service also includes a peers wake module, the merge train and a read-only observation surface. All three are on by default: without explicit configuration the service registers with the local peers Broker to wake sessions, checks and lands merge segments in the service process and serves the observation endpoints. Set `peers.enabled: false` to disable the peers module, `train.enabled: false` to disable the train runtime and `observe.enabled: false` to disable the observation endpoints; peers is independent of the other switches. Because observe requires train, disabling train also requires setting `observe.enabled: false`, otherwise the service refuses to start with a config error. There is no separate merge-train service to install or start. The service only reads GitHub unless the merge train is enabled, in which case its check requests, landing and cleanup are the only GitHub writes; GitHub credentials are loaded lazily from the local `gh` login.
 
@@ -9,21 +9,24 @@ The same service also includes a peers wake module, the merge train and a read-o
 - Linux or macOS, amd64 or arm64.
 - git 2.41 or newer, curl, and a logged-in GitHub CLI (`gh auth login`). Change size is read from `.gitattributes` per commit; earlier versions cannot compute it, and the rest of the service works as usual. The launcher script `cr.sh` uses curl to check whether the service responds. When extra settings are passed to `cr.sh` with `--settings`, it also needs python3 to merge them with its own.
 - Claude Code 2.1.330 or newer; on earlier versions the scheduled task that queries notifications expires after 7 days.
-- The develop-convention skill. The devflow release package contains only the devflow-workflow skill, so develop-convention must be installed manually as described in "Installation" below.
+- The develop-convention skill. The devflow release contains the devflow-workflow and devflow-sessions skills as separate packages but not develop-convention, which you install manually as described in "Installation" below.
+- Only for the optional devflow-sessions skill: tmux and python3 3.7 or newer. It has been tested on Linux only.
 
 ## Installation
 
-Get the program, skill and checksums for the same version from [Releases](https://github.com/wangzw/devflow/releases). `platform` is one of `linux-amd64`, `linux-arm64`, `darwin-amd64`, `darwin-arm64`: check the system with `uname -sm`; `Linux` with `x86_64` is `linux-amd64`, `Linux` with `aarch64` is `linux-arm64`, `Darwin` with `x86_64` is `darwin-amd64`, and `Darwin` with `arm64` is `darwin-arm64`. The example below uses version 0.3.0 on Linux amd64:
+Get the program, skills and checksums for the same version from [Releases](https://github.com/wangzw/devflow/releases). `platform` is one of `linux-amd64`, `linux-arm64`, `darwin-amd64`, `darwin-arm64`: check the system with `uname -sm`; `Linux` with `x86_64` is `linux-amd64`, `Linux` with `aarch64` is `linux-arm64`, `Darwin` with `x86_64` is `darwin-amd64`, and `Darwin` with `arm64` is `darwin-arm64`. The example below uses version 0.3.0 on Linux amd64:
 
 ```sh
 version=0.3.0
 platform=linux-amd64
-dir=$(mktemp -d /tmp/devflow-install.XXXXXX)
+mkdir -p ~/.cache
+dir=$(mktemp -d ~/.cache/devflow-install.XXXXXX)
 gh release download "v$version" --repo wangzw/devflow --dir "$dir" \
   --pattern "devflow-$version-$platform" \
   --pattern "devflow-workflow-$version.tar.gz" \
+  --pattern "devflow-sessions-$version.tar.gz" \
   --pattern checksums.txt
-(cd "$dir" && grep -F -e "devflow-$version-$platform" -e "devflow-workflow-$version.tar.gz" checksums.txt | sha256sum --check)
+(cd "$dir" && grep -F -e "devflow-$version-$platform" -e "devflow-workflow-$version.tar.gz" -e "devflow-sessions-$version.tar.gz" checksums.txt | sha256sum --check)
 ```
 
 On macOS, replace `sha256sum` on the last line with `shasum -a 256`.
@@ -37,14 +40,33 @@ tar -xzf "$dir/devflow-workflow-$version.tar.gz" -C ~/.claude/skills
 ~/.local/bin/devflow version
 ```
 
-The devflow release package contains only the devflow-workflow skill. develop-convention is a separate skill and must be installed manually: clone the repository from https://github.com/wangzw/develop-convention and run its `scripts/install.sh develop-convention`, which installs to `~/.claude/skills/develop-convention` by default:
+Optionally install devflow-sessions, which lets one Claude Code session start and watch architect and engineer sessions in tmux. Extract it into the same skills directory as devflow-workflow, because it starts sessions with the `scripts/cr.sh` of the devflow-workflow next to it. If `~/.claude/skills/devflow-sessions` already exists (for example a copy made by hand or changed locally), do not extract over it: move the whole directory away first, extract, compare the moved copy with `diff -r`, and delete the moved copy only after you have confirmed that no change in it needs to be kept.
+
+```sh
+if [ -f "$dir/devflow-sessions-$version.tar.gz" ]; then
+  if [ -e ~/.claude/skills/devflow-sessions ]; then mv ~/.claude/skills/devflow-sessions "$dir/devflow-sessions-old"; fi
+  tar -xzf "$dir/devflow-sessions-$version.tar.gz" -C ~/.claude/skills
+  [ ! -e "$dir/devflow-sessions-old" ] || diff -r "$dir/devflow-sessions-old" ~/.claude/skills/devflow-sessions
+fi
+```
+
+If the release has no devflow-sessions package, the commands above change nothing.
+
+develop-convention is a separate skill and must be installed manually: clone the repository from https://github.com/wangzw/develop-convention and run its `scripts/install.sh develop-convention`, which installs to `~/.claude/skills/develop-convention` by default:
 
 ```sh
 git clone https://github.com/wangzw/develop-convention.git "$dir/develop-convention"
 (cd "$dir/develop-convention" && scripts/install.sh develop-convention)
 ```
 
-When you specify the skills directory with `CLAUDE_SKILLS_DIR` or the install script's `--dest`, both skills must be installed to the same directory.
+When you specify the skills directory with `CLAUDE_SKILLS_DIR` or the install script's `--dest`, all the skills you install (devflow-workflow, develop-convention and, if used, devflow-sessions) must be installed to the same directory.
+
+Once everything is installed and checked, remove the download directory. If devflow-sessions replaced an existing copy, first review the `diff -r` output, because the moved copy is in this directory. The checkout of develop-convention contains read-only files, so make the directory writable before removing it:
+
+```sh
+chmod -R u+w "$dir"
+rm -r "$dir"
+```
 
 Write the configuration `~/.config/devflow/config.yaml`. The rules file is installed with the skill, and its location must be specified:
 
@@ -143,11 +165,13 @@ The merge train, when enabled, uses these same project registrations, the same d
 ~/.claude/skills/devflow-workflow/scripts/cr.sh engineer --name engineer-1
 ```
 
+If you installed devflow-sessions, you can instead ask one Claude Code session to start and watch these sessions for you; see `~/.claude/skills/devflow-sessions/SKILL.md`.
+
 The first time a project is used, the architect goes through the skill's [project setup](skills/devflow-workflow/references/setup.md) item by item.
 
 ## Upgrading
 
-The program and the skill are released together with the same version; install both from the same release. For an ordinary upgrade where only the rules file changed, upgrade the service first, then update the skill, because the new rules file may use syntax the old service does not understand; if reversed, `rules-invalid` anomalies appear and clear once the service is upgraded. When a release changes the contract between the service and the skill, or renames or removes tools or fields (for example the notification query rename to `notify.events`, or the removed train event tools and event cursor field), switch the service and the skill to that version together: the old skill and its scheduled task call interfaces that no longer exist, and the new skill calls interfaces the old service does not provide. After updating the skill, each running session must reload it and delete and recreate its notification query scheduled task from the new prompt; otherwise every idle query keeps calling the old interfaces and fails. Sessions started or resumed with `cr.sh` rebuild the task themselves.
+The program and the skills are released together with the same version; install them from the same release. For an ordinary upgrade where only the rules file changed, upgrade the service first, then update the skill, because the new rules file may use syntax the old service does not understand; if reversed, `rules-invalid` anomalies appear and clear once the service is upgraded. When a release changes the contract between the service and the skill, or renames or removes tools or fields (for example the notification query rename to `notify.events`, or the removed train event tools and event cursor field), switch the service and the skill to that version together: the old skill and its scheduled task call interfaces that no longer exist, and the new skill calls interfaces the old service does not provide. After updating the skill, each running session must reload it and delete and recreate its notification query scheduled task from the new prompt; otherwise every idle query keeps calling the old interfaces and fails. Sessions started or resumed with `cr.sh` rebuild the task themselves.
 
 You cannot go back to an older program after upgrading and keep using the new database, because the old program does not understand new migrations. A migration safety snapshot is a copy of the database taken before the upgraded program applies new migrations; restoring it rolls back to that pre-upgrade state and loses writes made after the upgrade. It does not contain `schema.fingerprint` or `peers.topic`: to roll back, also restore the fingerprint (or delete it if the old version had none), while `peers.topic` stays in the data directory so the dedicated topic name remains the same. `<data-dir>/peers.topic` is not part of the database and is never copied into a migration safety snapshot. See the migration guide for the rollback steps and limits.
 
@@ -178,11 +202,28 @@ You cannot go back to an older program after upgrading and keep using the new da
    tar -xzf "$dir/devflow-workflow-$version.tar.gz" -C ~/.claude/skills
    ```
 
+   If you installed devflow-sessions, do the same for it, then compare the two directories. When the old one holds changes made on this machine, keep it until you have decided what to carry over, and delete it only after you have confirmed that nothing in it is needed. Skip this if you did not install it. The commands also change nothing when the release has no devflow-sessions package.
+
+   ```sh
+   if [ -d ~/.claude/skills/devflow-sessions ] && [ -f "$dir/devflow-sessions-$version.tar.gz" ]; then
+     if [ -e ~/.claude/skills/devflow-sessions ]; then mv ~/.claude/skills/devflow-sessions "$dir/devflow-sessions-old"; fi
+     tar -xzf "$dir/devflow-sessions-$version.tar.gz" -C ~/.claude/skills
+     [ ! -e "$dir/devflow-sessions-old" ] || diff -r "$dir/devflow-sessions-old" ~/.claude/skills/devflow-sessions
+   fi
+   ```
+
 4. Have running sessions reload the skill and rebuild the notification query scheduled task. When neither `scripts/cr.sh` nor `assets/mcp.json` has changed, reloading the skill and rebuilding the task is enough: sessions do not need to restart, and they resume on their own after the service comes back. When either has changed, reloading the skill does not update the arguments, environment variables and MCP configuration passed at startup, so exit the running sessions and resume them with `cr.sh <role> --resume` (the full script path is `~/.claude/skills/devflow-workflow/scripts/cr.sh`); resuming rebuilds the task. In either case, delete the old task before creating the new one, because an old task prompt can call removed tools. You can compare these two files with the moved old directory using the commands below:
 
    ```sh
    diff -u "$dir/devflow-workflow-old/scripts/cr.sh" ~/.claude/skills/devflow-workflow/scripts/cr.sh
    diff -u "$dir/devflow-workflow-old/assets/mcp.json" ~/.claude/skills/devflow-workflow/assets/mcp.json
+   ```
+
+5. After the `diff -u` output above and the `diff -r` output of devflow-sessions have been reviewed, and nothing in the moved old directories needs to be kept, delete the download directory. The old directories are in it, and some of its files are read-only, so make it writable first:
+
+   ```sh
+   chmod -R u+w "$dir"
+   rm -r "$dir"
    ```
 
 ## Building from source

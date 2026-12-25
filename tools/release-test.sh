@@ -315,6 +315,7 @@ make_dist() {
     printf 'binary-%s\n' "$platform" > "$dir/devflow-$version-$platform"
   done
   printf 'skill\n' > "$dir/devflow-workflow-$version.tar.gz"
+  printf 'skill\n' > "$dir/devflow-sessions-$version.tar.gz"
   printf 'checksums\n' > "$dir/checksums.txt"
 }
 
@@ -365,8 +366,11 @@ seed_assets() {
   for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
     printf 'devflow-%s-%s\n' "$version" "$platform" >> "$state_dir/assets"
   done
-  printf 'devflow-workflow-%s.tar.gz\n' "$version" >> "$state_dir/assets"
-  printf 'checksums.txt\n' >> "$state_dir/assets"
+  {
+    printf 'devflow-workflow-%s.tar.gz\n' "$version"
+    printf 'devflow-sessions-%s.tar.gz\n' "$version"
+    printf 'checksums.txt\n'
+  } >> "$state_dir/assets"
 }
 
 run_publish() {
@@ -471,6 +475,10 @@ expect_assets_complete() {
   done
   if ! grep -Fxq -- "devflow-workflow-$version.tar.gz" "$state_dir/assets"; then
     printf '用例 %s 的发布里缺少 skill 包。\n' "$label" >&2
+    failures=$((failures + 1))
+  fi
+  if ! grep -Fxq -- "devflow-sessions-$version.tar.gz" "$state_dir/assets"; then
+    printf 'case %s: the release lacks the devflow-sessions archive.\n' "$label" >&2
     failures=$((failures + 1))
   fi
   if ! grep -Fxq -- "checksums.txt" "$state_dir/assets"; then
