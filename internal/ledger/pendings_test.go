@@ -22,12 +22,26 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
+var ledgerTestDBTemplateDir string
+
 // TestMain sets a fixed non-UTC local zone so response timezone conversion is observable on any host,
-// and puts gin in test mode before any test builds an engine.
+// puts gin in test mode before any test builds an engine, and owns the directory of the shared
+// database template.
 func TestMain(m *testing.M) {
 	time.Local = time.FixedZone("UTC+8", 8*60*60)
 	gin.SetMode(gin.TestMode)
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "devflow-ledger-test-db-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ledger tests: creating database template directory: %v\n", err)
+		os.Exit(1)
+	}
+	ledgerTestDBTemplateDir = dir
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil && code == 0 {
+		fmt.Fprintf(os.Stderr, "ledger tests: removing database template directory: %v\n", err)
+		code = 1
+	}
+	os.Exit(code)
 }
 
 type ptEnv struct {

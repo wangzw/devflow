@@ -49,11 +49,28 @@ type toolResult struct {
 	Body   json.RawMessage
 }
 
+var (
+	ledgerTestDBTemplateOnce sync.Once
+	ledgerTestDBTemplate     *dbtest.Template
+	ledgerTestDBTemplateErr  error
+)
+
+func ledgerTestDB(t testing.TB) *dbtest.Template {
+	t.Helper()
+	ledgerTestDBTemplateOnce.Do(func() {
+		ledgerTestDBTemplate, ledgerTestDBTemplateErr = dbtest.NewTemplate(t, ledgerTestDBTemplateDir, Module(Options{}))
+	})
+	if ledgerTestDBTemplateErr != nil {
+		t.Fatalf("prepare ledger test database template: %v", ledgerTestDBTemplateErr)
+	}
+	return ledgerTestDBTemplate
+}
+
 func newFixture(t testing.TB) *fixture {
 	t.Helper()
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	fault := dbtest.NewWriteFault()
-	db := dbtest.Open(t,
+	db := ledgerTestDB(t).Open(t,
 		Module(Options{Clock: clk}),
 		core.Module{Name: "ledger-test-fault", Resources: []any{fault.Plugin()}},
 	)
