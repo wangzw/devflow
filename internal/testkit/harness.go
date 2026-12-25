@@ -38,6 +38,7 @@ import (
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/metrics"
 	"github.com/wangzw/devflow/internal/peers"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -459,7 +460,8 @@ func (h *Harness) truncateModules(modules []core.Module, upTo string) []core.Mod
 }
 
 func (h *Harness) supportModule(plugins []speeddb.Plugin) core.Module {
-	resources := make([]any, 0, len(plugins))
+	resources := make([]any, 0, len(plugins)+1)
+	resources = append(resources, dbtest.SlowStatementDefaults())
 	for _, plugin := range plugins {
 		resources = append(resources, plugin)
 	}

@@ -24,6 +24,8 @@ import (
 	speeddb "github.com/vislake/speed/pkg/db"
 	"github.com/vislake/speed/pkg/db/sqlite"
 	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 // TestStartResolvesCapabilities checks that Start delivers the real changelog
@@ -393,6 +395,39 @@ func TestStartWithKeepsAssemblyDSN(t *testing.T) {
 		}
 		if latest != 0 {
 			t.Errorf("Latest of empty stream = %d, want 0", latest)
+		}
+	})
+}
+
+// TestSlowStatementConfigDocument checks that the configuration document gives
+// speed the test slow-statement threshold unless DBItems sets one.
+func TestSlowStatementConfigDocument(t *testing.T) {
+	t.Setenv("GATE_TIME_SCALE", "2")
+	threshold := func(t *testing.T, opts Options) any {
+		t.Helper()
+		document, err := configDocument(opts, "assembly-dsn")
+		if err != nil {
+			t.Fatalf("configDocument: %v", err)
+		}
+		var decoded struct {
+			DB struct {
+				SQLite map[string]any `json:"sqlite"`
+			} `json:"db"`
+		}
+		if err := json.Unmarshal(document, &decoded); err != nil {
+			t.Fatalf("decoding the configuration document: %v", err)
+		}
+		return decoded.DB.SQLite["slow-statement-threshold"]
+	}
+	t.Run("default", func(t *testing.T) {
+		if got, want := threshold(t, Options{}), dbtest.SlowStatementThreshold().String(); got != want {
+			t.Errorf("db.sqlite.slow-statement-threshold = %v, want %v", got, want)
+		}
+	})
+	t.Run("DBItems wins", func(t *testing.T) {
+		got := threshold(t, Options{DBItems: map[string]any{"slow-statement-threshold": "1s"}})
+		if got != "1s" {
+			t.Errorf("db.sqlite.slow-statement-threshold = %v, want 1s", got)
 		}
 	})
 }

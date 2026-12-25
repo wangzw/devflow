@@ -12,12 +12,14 @@ import (
 	"github.com/vislake/speed/pkg/config"
 	jsonformat "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
 	"github.com/vislake/speed/pkg/db/sqlite"
 )
 
 // ConfigReader returns the configuration reader dbtest supplies under
 // config.ModuleName, loading dsn as db.sqlite.dsn through speed's configuration
-// loader. The loader's diagnostics go to t's log, not to standard error.
+// loader. The loader's diagnostics go to t's log, not to standard error. The
+// slow-statement threshold in the configuration is SlowStatementThreshold.
 func ConfigReader(t testing.TB, dsn string) config.Reader {
 	t.Helper()
 	reader, err := loadConfigReader(t, t.Context(), dsn)
@@ -31,7 +33,10 @@ func loadConfigReader(t testing.TB, ctx context.Context, dsn string) (config.Rea
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
 		"db": map[string]any{
-			"sqlite": map[string]any{"dsn": dsn},
+			"sqlite": map[string]any{
+				"dsn":                             dsn,
+				speeddb.SlowStatementThresholdKey: SlowStatementThreshold().String(),
+			},
 		},
 	})
 	if err != nil {

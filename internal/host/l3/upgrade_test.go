@@ -410,7 +410,10 @@ func startUpgradeInstance(t *testing.T, f *processFixture, files map[string]stri
 		Clock: clk,
 		Modules: func(c host.Config) []core.Module {
 			modules := host.DefaultModules(c, clk)
-			return append(modules, dbtest.Migrations(t, files))
+			return append(modules, dbtest.Migrations(t, files), core.Module{
+				Name:      "l3-slow-statement-defaults",
+				Resources: []any{dbtest.SlowStatementDefaults()},
+			})
 		},
 	})
 	if err != nil {

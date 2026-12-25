@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"io/fs"
+	"log"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/vislake/speed/pkg/config"
 	"github.com/vislake/speed/pkg/core"
@@ -746,7 +749,7 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading 0001_train_schema.sql: %v", err)
 	}
-	raw, err := gorm.Open(sqlite.Dialector(dbtx.DSN(path)), &gorm.Config{})
+	raw, err := gorm.Open(sqlite.Dialector(dbtx.DSN(path)), slowStatementGormConfig())
 	if err != nil {
 		t.Fatalf("opening the 0001-only database: %v", err)
 	}
@@ -1178,7 +1181,7 @@ func TestMigrationUpgradeSeedTargetUnavailable(t *testing.T) {
 		}
 		return string(data)
 	}
-	raw, err := gorm.Open(sqlite.Dialector(dbtx.DSN(path)), &gorm.Config{})
+	raw, err := gorm.Open(sqlite.Dialector(dbtx.DSN(path)), slowStatementGormConfig())
 	if err != nil {
 		t.Fatalf("opening the 0002 database: %v", err)
 	}
@@ -1398,4 +1401,16 @@ func TestMigrationUpgradeSeedTargetUnavailable(t *testing.T) {
 	if rerunRecords != 3 {
 		t.Errorf("migration records after rerun = %d, want 3", rerunRecords)
 	}
+}
+
+// slowStatementGormConfig returns a GORM config whose logger matches
+// logger.Default except for the slow-statement threshold, which is
+// dbtest.SlowStatementThreshold.
+func slowStatementGormConfig() *gorm.Config {
+	return &gorm.Config{Logger: logger.New(log.New(os.Stdout, "\r\n", log.LstdFlags), logger.Config{
+		SlowThreshold:             dbtest.SlowStatementThreshold(),
+		LogLevel:                  logger.Warn,
+		IgnoreRecordNotFoundError: false,
+		Colorful:                  true,
+	})}
 }

@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 // StreamsModuleName is the module name of the module returned by Streams.
@@ -38,7 +39,9 @@ const (
 // Options adjusts the configuration of an assembly started by StartWith.
 type Options struct {
 	// DBItems is merged into the db.sqlite configuration section. The dsn
-	// item is always set by the assembly and cannot be overridden.
+	// item is always set by the assembly and cannot be overridden. Without a
+	// slow-statement-threshold item, the threshold is
+	// dbtest.SlowStatementThreshold.
 	DBItems map[string]any
 	// ChangelogItems is placed under the changelog.db configuration section.
 	// An empty map uses speed's defaults.
@@ -212,9 +215,12 @@ func validateModules(modules []core.Module) error {
 }
 
 func configDocument(opts Options, dsn string) ([]byte, error) {
-	section := make(map[string]any, len(opts.DBItems)+1)
+	section := make(map[string]any, len(opts.DBItems)+2)
 	for key, value := range opts.DBItems {
 		section[key] = value
+	}
+	if _, ok := section[speeddb.SlowStatementThresholdKey]; !ok {
+		section[speeddb.SlowStatementThresholdKey] = dbtest.SlowStatementThreshold().String()
 	}
 	section["dsn"] = dsn
 	document := map[string]any{

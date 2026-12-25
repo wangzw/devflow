@@ -18,6 +18,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/testkit/changelogtest"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 const notifyTestPollInterval = 20 * time.Millisecond
@@ -47,7 +48,10 @@ func openNotifyDB(t testing.TB, o Options, extra ...core.Module) *notifyAssembly
 func openNotifyDBAt(t *testing.T, path string, o Options, extra ...core.Module) *notifyAssembly {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
-		"db.sqlite": map[string]any{"dsn": dbtx.DSN(path)},
+		"db.sqlite": map[string]any{
+			"dsn":                        dbtx.DSN(path),
+			db.SlowStatementThresholdKey: dbtest.SlowStatementThreshold().String(),
+		},
 		"changelog": map[string]any{
 			"db": map[string]any{"poll-interval": notifyTestPollInterval.String()},
 		},

@@ -849,7 +849,7 @@ func TestCapacitySeedUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading 0001_train_schema.sql: %v", err)
 	}
-	raw, err := gorm.Open(sqlite.Dialector(dbtx.DSN(path)), &gorm.Config{})
+	raw, err := gorm.Open(sqlite.Dialector(dbtx.DSN(path)), slowStatementGormConfig())
 	if err != nil {
 		t.Fatalf("opening 0001-only database: %v", err)
 	}

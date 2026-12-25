@@ -1104,23 +1104,12 @@ func (f *trainL2Fixture) WaitForLog(mark int, what string, pred func(trainL2LogR
 	return found
 }
 
-// trainL2IsEnvironmentalSlowStatementWarn reports whether a parsed service log
-// record is speed's db.sqlite slow-statement timing diagnostic. Only this exact
-// triple is load-dependent environmental noise; production log levels and all
-// other WARN/ERROR assertions remain unchanged.
-func trainL2IsEnvironmentalSlowStatementWarn(level, module, msg string) bool {
-	return strings.EqualFold(level, "WARN") && module == "db.sqlite" && msg == "slow statement"
-}
-
 func (f *trainL2Fixture) RequireNoWarnOrErrorLogs(mark int) {
 	f.t.Helper()
 	var bad []string
 	for _, record := range f.LogRecordsSince(mark) {
 		switch record.Level {
 		case "WARN", "WARNING", "ERROR":
-			if trainL2IsEnvironmentalSlowStatementWarn(record.Level, record.Module, record.Msg) {
-				continue
-			}
 			bad = append(bad, record.Line)
 		}
 	}
@@ -1292,59 +1281,6 @@ func TestHelperLoggingCapture(t *testing.T) {
 		t.Errorf("train l2: no log records after mark %d", mark)
 	}
 	f.RequireNoWarnOrErrorLogs(mark)
-}
-
-func TestHelperSlowStatementWarnClassification(t *testing.T) {
-	cases := []struct {
-		name    string
-		line    string
-		ignored bool
-	}{
-		{
-			name:    "exact slow statement warn",
-			line:    `{"time":"2026-12-22T04:56:17.255599066Z","level":"WARN","msg":"slow statement","module":"db.sqlite","threshold":200000000,"elapsed":390253627,"rows":1,"statement":"SELECT * FROM train_targets WHERE repo = ? ORDER BY repo ASC, target ASC","caller":".../internal/train/store.go:191"}`,
-			ignored: true,
-		},
-		{
-			name:    "slow statement error",
-			line:    `{"level":"ERROR","msg":"slow statement","module":"db.sqlite"}`,
-			ignored: false,
-		},
-		{
-			name:    "another db sqlite warn",
-			line:    `{"level":"WARN","msg":"gorm warning","module":"db.sqlite"}`,
-			ignored: false,
-		},
-		{
-			name:    "slow statement warn from another module",
-			line:    `{"level":"WARN","msg":"slow statement","module":"train"}`,
-			ignored: false,
-		},
-		{
-			name:    "statement failed error",
-			line:    `{"level":"ERROR","msg":"statement failed","module":"db.sqlite"}`,
-			ignored: false,
-		},
-		{
-			name:    "other error",
-			line:    `{"level":"ERROR","msg":"boom","module":"train"}`,
-			ignored: false,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			record := trainL2ParseLogRecord(t, tc.line)
-			got := trainL2IsEnvironmentalSlowStatementWarn(record.Level, record.Module, record.Msg)
-			if got != tc.ignored {
-				t.Fatalf("trainL2IsEnvironmentalSlowStatementWarn(%q, %q, %q) = %v, want %v",
-					record.Level, record.Module, record.Msg, got, tc.ignored)
-			}
-			isWarnOrError := record.Level == "WARN" || record.Level == "WARNING" || record.Level == "ERROR"
-			if !tc.ignored && !isWarnOrError {
-				t.Fatalf("case %q is not a WARN or ERROR record: %s", tc.name, record.Line)
-			}
-		})
-	}
 }
 
 func TestHelperIntegrationFlowsMapping(t *testing.T) {

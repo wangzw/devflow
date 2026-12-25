@@ -1150,8 +1150,11 @@ func (d testDefaultsDocument) Data() []byte   { return d.body }
 func testDefaultsModule(t *testing.T, dsn string) core.Module {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
-		"db.sqlite": map[string]any{"dsn": dsn},
-		"http":      testHTTPSection(),
+		"db.sqlite": map[string]any{
+			"dsn":                        dsn,
+			db.SlowStatementThresholdKey: dbtest.SlowStatementThreshold().String(),
+		},
+		"http": testHTTPSection(),
 	})
 	if err != nil {
 		t.Fatalf("marshal config defaults: %v", err)

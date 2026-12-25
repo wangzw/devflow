@@ -30,7 +30,8 @@ const MigrationsModule = "test-migrations"
 // with the connection parameters from dbtx.DSN, and applies the migrations
 // declared by modules. Modules are registered for their declarations alone:
 // their callbacks do not run, while their migrations and database plugins take
-// effect. The configuration loader's diagnostics go to t's log. The handle is
+// effect. The configuration loader's diagnostics go to t's log, and its
+// slow-statement threshold is SlowStatementThreshold. The handle is
 // closed when the test cleans up. Open fails the test when a module declares
 // migrations without a sqlite directory, when a migration cannot be applied, or
 // when closing the handle fails at cleanup.
@@ -111,7 +112,8 @@ func NewTemplate(t testing.TB, dir string, modules ...core.Module) (*Template, e
 // whose migrations the template already records and whose database plugins
 // take effect. The handle is closed when the test cleans up, and Open fails the
 // test on the same conditions as package function Open. The configuration
-// loader's diagnostics go to t's log.
+// loader's diagnostics go to t's log, and its slow-statement threshold is
+// SlowStatementThreshold.
 func (tpl *Template) Open(t testing.TB, modules ...core.Module) *gorm.DB {
 	t.Helper()
 	if tpl == nil || tpl.path == "" {
