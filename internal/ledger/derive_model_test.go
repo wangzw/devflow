@@ -13,6 +13,7 @@ type modelRules struct {
 	replannedChangesStatus       bool
 	repeatDispatchChangesStatus  bool
 	dropDepPostUntilReset        bool
+	dropLandedMeetsBoarded       bool
 	swapDependencyChanges        bool
 	anyDependencyMet             bool
 	keepEndedDependencyChanges   bool
@@ -280,7 +281,7 @@ func modelDepMetInEvents(live []bookEvent, until Event, rules modelRules) bool {
 	seenUntil := false
 	met := false
 	for _, e := range live {
-		if e.Event == until {
+		if modelDepAwaits(until, e.Event, rules) {
 			seenUntil = true
 			met = true
 			continue
@@ -288,8 +289,7 @@ func modelDepMetInEvents(live []bookEvent, until Event, rules modelRules) bool {
 		if rules.dropDepPostUntilReset || !seenUntil {
 			continue
 		}
-		switch e.Event {
-		case EventReturned, EventStarted, EventWithdrawn, EventReopened:
+		if modelDepResets(until, e.Event) {
 			met = false
 		}
 	}
@@ -297,6 +297,24 @@ func modelDepMetInEvents(live []bookEvent, until Event, rules modelRules) bool {
 		return seenUntil
 	}
 	return seenUntil && met
+}
+
+func modelDepAwaits(until, ev Event, rules modelRules) bool {
+	if ev == until {
+		return true
+	}
+	return until == EventBoarded && ev == EventLanded && !rules.dropLandedMeetsBoarded
+}
+
+func modelDepResets(until, ev Event) bool {
+	switch ev {
+	case EventReturned, EventStarted, EventWithdrawn, EventReopened:
+		return true
+	case EventUnboarded:
+		return until == EventBoarded
+	default:
+		return false
+	}
 }
 
 func modelDepNeverMet(b book, dep bookDep, rules modelRules) bool {

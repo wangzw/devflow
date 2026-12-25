@@ -91,7 +91,7 @@ func depMetEvents(events []bookEvent, until Event) bool {
 		if e.Deleted {
 			continue
 		}
-		if e.Event == until {
+		if e.Event == until || (until == EventBoarded && e.Event == EventLanded) {
 			found = i
 		}
 	}
@@ -106,6 +106,10 @@ func depMetEvents(events []bookEvent, until Event) bool {
 		switch e.Event {
 		case EventReturned, EventStarted, EventWithdrawn, EventReopened:
 			return false
+		case EventUnboarded:
+			if until == EventBoarded {
+				return false
+			}
 		}
 	}
 	return true

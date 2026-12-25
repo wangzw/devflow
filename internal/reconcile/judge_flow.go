@@ -161,7 +161,7 @@ func flowDependencyUndo(x *judgeIndex, on ledger.ItemID, until ledger.Event) (le
 	evs := x.in.Events[on]
 	untilIdx := -1
 	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Event == until {
+		if evs[i].Event == until || (until == ledger.EventBoarded && evs[i].Event == ledger.EventLanded) {
 			untilIdx = i
 			break
 		}
@@ -173,6 +173,10 @@ func flowDependencyUndo(x *judgeIndex, on ledger.ItemID, until ledger.Event) (le
 		switch e.Event {
 		case ledger.EventReturned, ledger.EventStarted, ledger.EventWithdrawn, ledger.EventReopened:
 			return evs[untilIdx], e, true
+		case ledger.EventUnboarded:
+			if until == ledger.EventBoarded {
+				return evs[untilIdx], e, true
+			}
 		}
 	}
 	return ledger.EventRecord{}, ledger.EventRecord{}, false
@@ -188,6 +192,8 @@ func flowUndoLabel(e ledger.Event) string {
 		return "withdrawal"
 	case ledger.EventReopened:
 		return "reopen"
+	case ledger.EventUnboarded:
+		return "unboarding"
 	default:
 		return judgeEventMoment(e)
 	}

@@ -1276,6 +1276,7 @@ func TestDeriveRandomControls(t *testing.T) {
 		{"replanned changes status", func(r *modelRules) { r.replannedChangesStatus = true }},
 		{"repeated dispatched changes status", func(r *modelRules) { r.repeatDispatchChangesStatus = true }},
 		{"dependency post-until reset dropped", func(r *modelRules) { r.dropDepPostUntilReset = true }},
+		{"landed does not meet boarded dependency", func(r *modelRules) { r.dropLandedMeetsBoarded = true }},
 		{"dependency change direction swapped", func(r *modelRules) { r.swapDependencyChanges = true }},
 		{"any dependency satisfies step", func(r *modelRules) { r.anyDependencyMet = true }},
 		{"ended items keep dependency changes", func(r *modelRules) { r.keepEndedDependencyChanges = true }},

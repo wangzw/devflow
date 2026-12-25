@@ -154,6 +154,66 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		}
 	})
 
+	t.Run("boarded target unboarded then completed", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		f.in.Rules = &rules.Rules{}
+		target := f.item(ledger.KindUnit, 0, 13, "Unboarded unit")
+		f.record(target, ledger.EventRecord{Event: ledger.EventDispatched})
+		f.record(target, ledger.EventRecord{Event: ledger.EventStarted})
+		f.record(target, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111"})
+		f.record(target, ledger.EventRecord{Event: ledger.EventApproved, Commit: "1111111"})
+		f.record(target, ledger.EventRecord{Event: ledger.EventBoarded, Commit: "1111111"})
+		f.record(target, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "segment canceled"})
+		f.record(target, ledger.EventRecord{Event: ledger.EventCompleted})
+		waiter := f.item(ledger.KindUnit, 0, 14, "Waiting unit")
+		f.in.Deps[waiter] = []ledger.Dependency{{
+			On:       target,
+			Until:    ledger.EventBoarded,
+			Blocks:   ledger.StepBoard,
+			Met:      false,
+			NeverMet: true,
+		}}
+
+		j := judgeFlow(f.in)
+		key := fmt.Sprintf("item/%d/%d/boarded/board", waiter, target)
+		c := jfFindCandidate(t, j, KindDependencyNeverMet, key)
+		wantText := fmt.Sprintf("Unit %d (example/app#14 Waiting unit) waits for Unit %d (example/app#13 Unboarded unit) to become Boarded: the dependency target reached Boarded, then was undone by unboarding; status is Completed", waiter, target)
+		if c.Text != wantText {
+			t.Errorf("Text = %q, want %q", c.Text, wantText)
+		}
+	})
+
+	t.Run("boarded target landed without boarding then reopened", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		f.in.Rules = &rules.Rules{}
+		target := f.item(ledger.KindUnit, 0, 13, "Reopened unit")
+		f.record(target, ledger.EventRecord{Event: ledger.EventDispatched})
+		f.record(target, ledger.EventRecord{Event: ledger.EventStarted})
+		f.record(target, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111"})
+		f.record(target, ledger.EventRecord{Event: ledger.EventApproved, Commit: "1111111"})
+		f.record(target, ledger.EventRecord{Event: ledger.EventLanded, Commit: "1111111"})
+		f.record(target, ledger.EventRecord{Event: ledger.EventReopened, Note: "merged by mistake"})
+		f.record(target, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "abandoned"})
+		waiter := f.item(ledger.KindUnit, 0, 14, "Waiting unit")
+		f.in.Deps[waiter] = []ledger.Dependency{{
+			On:       target,
+			Until:    ledger.EventBoarded,
+			Blocks:   ledger.StepBoard,
+			Met:      false,
+			NeverMet: true,
+		}}
+
+		j := judgeFlow(f.in)
+		key := fmt.Sprintf("item/%d/%d/boarded/board", waiter, target)
+		c := jfFindCandidate(t, j, KindDependencyNeverMet, key)
+		wantText := fmt.Sprintf("Unit %d (example/app#14 Waiting unit) waits for Unit %d (example/app#13 Reopened unit) to become Boarded: the dependency target reached Landed, then was undone by reopen; status is Withdrawn", waiter, target)
+		if c.Text != wantText {
+			t.Errorf("Text = %q, want %q", c.Text, wantText)
+		}
+	})
+
 	t.Run("work item required event recorded then undone", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)

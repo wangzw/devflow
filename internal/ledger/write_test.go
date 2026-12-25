@@ -1110,3 +1110,101 @@ func TestWriteAddEventFailEachWrite(t *testing.T) {
 		wtCheckConditions(t, rows[1], nil, nil, nil)
 	})
 }
+
+// wtBoardedDependency returns units x and y where y may board only after x
+// boards; x is boarded and y is approved, or boarded too when waiterBoarded.
+func wtBoardedDependency(t *testing.T, waiterBoarded bool) (*utEnv, ItemID, ItemID) {
+	t.Helper()
+	e := newUTEnv(t)
+	e.session("engineer-1")
+	x := e.item(KindUnit, 0, "x", 0)
+	y := e.item(KindUnit, 0, "y", 0)
+	e.dep(y, x, EventBoarded, StepBoard, "stack on x")
+	dtEvent(t, e, "engineer-1", newEvent{Item: x, Event: EventApproved, Commit: "abcdef1"})
+	dtEvent(t, e, "engineer-1", newEvent{Item: y, Event: EventApproved, Commit: "abcdef2"})
+	dtEvent(t, e, "engineer-1", newEvent{Item: x, Event: EventBoarded, Commit: "abcdef1", Base: "1234567", Branch: "seg-x"})
+	if waiterBoarded {
+		dtEvent(t, e, "engineer-1", newEvent{Item: y, Event: EventBoarded, Commit: "abcdef2", Base: "abcdef1", Branch: "seg-y"})
+	}
+	return e, x, y
+}
+
+// wtDependencyChange returns the only dependency change appended after seq.
+func wtDependencyChange(t *testing.T, e *utEnv, seq int64) (Change, DependencyData) {
+	t.Helper()
+	var found []Change
+	for _, c := range e.changes(seq) {
+		if c.Kind == ChangeDependencyMet || c.Kind == ChangeDependencyUnmet {
+			found = append(found, c)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("dependency changes after sequence %d = %+v, want one", seq, found)
+	}
+	var data DependencyData
+	if err := json.Unmarshal(found[0].Data, &data); err != nil {
+		t.Fatalf("decoding dependency change data %s: %v", found[0].Data, err)
+	}
+	return found[0], data
+}
+
+// TestWriteBoardedDependencyFollowsUnboarding checks that a dependency waiting
+// for boarded becomes unmet when the awaited unit unboards and met again when
+// it boards again, lands or has its unboarding deleted.
+func TestWriteBoardedDependencyFollowsUnboarding(t *testing.T) {
+	t.Parallel()
+	for _, waiterBoarded := range []bool{false, true} {
+		name := "waiter approved"
+		if waiterBoarded {
+			name = "waiter boarded"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, x, y := wtBoardedDependency(t, waiterBoarded)
+
+			seq := e.lastSeq()
+			dtEvent(t, e, "engineer-1", newEvent{Item: x, Event: EventUnboarded, Note: "segment canceled"})
+			c, data := wtDependencyChange(t, e, seq)
+			want := DependencyData{Step: StepBoard, CausedByItem: x, CausedByEvent: EventUnboarded}
+			if c.Kind != ChangeDependencyUnmet || c.Item != y || data != want {
+				t.Errorf("change after unboarding = %+v data = %+v, want dependency-unmet for %d with %+v", c, data, y, want)
+			}
+
+			seq = e.lastSeq()
+			dtEvent(t, e, "engineer-1", newEvent{Item: x, Event: EventBoarded, Commit: "abcdef1", Base: "7654321", Branch: "seg-x2"})
+			c, data = wtDependencyChange(t, e, seq)
+			want = DependencyData{Step: StepBoard, CausedByItem: x, CausedByEvent: EventBoarded}
+			if c.Kind != ChangeDependencyMet || c.Item != y || data != want {
+				t.Errorf("change after boarding again = %+v data = %+v, want dependency-met for %d with %+v", c, data, y, want)
+			}
+		})
+	}
+
+	t.Run("landed after unboarding", func(t *testing.T) {
+		t.Parallel()
+		e, x, y := wtBoardedDependency(t, true)
+		dtEvent(t, e, "engineer-1", newEvent{Item: x, Event: EventUnboarded, Note: "segment canceled"})
+
+		seq := e.lastSeq()
+		dtEvent(t, e, "engineer-1", newEvent{Item: x, Event: EventLanded, Commit: "abcdef1"})
+		c, data := wtDependencyChange(t, e, seq)
+		want := DependencyData{Step: StepBoard, CausedByItem: x, CausedByEvent: EventLanded}
+		if c.Kind != ChangeDependencyMet || c.Item != y || data != want {
+			t.Errorf("change after landing = %+v data = %+v, want dependency-met for %d with %+v", c, data, y, want)
+		}
+	})
+
+	t.Run("unboarding deleted", func(t *testing.T) {
+		t.Parallel()
+		e, x, y := wtBoardedDependency(t, true)
+		unboarded := dtEvent(t, e, "engineer-1", newEvent{Item: x, Event: EventUnboarded, Note: "segment canceled"})
+
+		seq := e.lastSeq()
+		dtDecode(t, dtDelete(t, e, "engineer-1", unboarded, "unboarded recorded by mistake"))
+		c, data := wtDependencyChange(t, e, seq)
+		want := DependencyData{Step: StepBoard, CausedByItem: x, CausedByEvent: EventUnboarded, Deleted: true}
+		if c.Kind != ChangeDependencyMet || c.Item != y || data != want {
+			t.Errorf("change after deleting unboarding = %+v data = %+v, want dependency-met for %d with %+v", c, data, y, want)
+		}
+	})
+}

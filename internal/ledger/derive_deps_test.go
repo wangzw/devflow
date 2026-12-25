@@ -63,7 +63,8 @@ func depsTestExpectPanicContaining(t *testing.T, want string, fn func()) {
 	fn()
 }
 
-// TestDeriveDepsRequirement024 checks dependency met status from the latest until event and later blockers.
+// TestDeriveDepsRequirement024 checks dependency met status from the latest until event and later blockers,
+// including unboarding for a dependency waiting for boarded.
 func TestDeriveDepsRequirement024(t *testing.T) {
 	waiter := depsTestItem(12, KindUnit, depsTestEvent(1, 0, EventCreated))
 	base := []bookEvent{
@@ -73,36 +74,60 @@ func TestDeriveDepsRequirement024(t *testing.T) {
 		{ID: 14, At: depsTestTime(4), Event: EventSubmitted, Commit: "c1"},
 		{ID: 15, At: depsTestTime(5), Event: EventApproved, Commit: "c1"},
 	}
-	dep := bookDep{Waiter: 12, On: 11, Until: EventApproved, Blocks: StepStart, Reason: "wait approval"}
+	then := func(extra ...bookEvent) []bookEvent {
+		return append(append([]bookEvent(nil), base...), extra...)
+	}
+	boarded := bookEvent{ID: 16, At: depsTestTime(6), Event: EventBoarded, Branch: "seg", Commit: "c1"}
+	unboarded := bookEvent{ID: 17, At: depsTestTime(7), Event: EventUnboarded, Note: "leave"}
+	deletedUnboarded := unboarded
+	deletedUnboarded.Deleted = true
 
 	cases := []struct {
-		name   string
-		events []bookEvent
-		want   bool
+		name      string
+		until     Event
+		events    []bookEvent
+		want      bool
+		wantNever bool
 	}{
-		{"approved", base, true},
-		{"approved then boarded", append(append([]bookEvent(nil), base...),
-			bookEvent{ID: 16, At: depsTestTime(6), Event: EventBoarded, Branch: "seg", Commit: "c1"}), true},
-		{"approved then unboarded", append(append([]bookEvent(nil), base...),
-			bookEvent{ID: 16, At: depsTestTime(6), Event: EventUnboarded, Note: "leave"}), true},
-		{"approved then landed", append(append([]bookEvent(nil), base...),
-			bookEvent{ID: 16, At: depsTestTime(6), Event: EventLanded, Commit: "c1"}), true},
-		{"approved then returned", append(append([]bookEvent(nil), base...),
-			bookEvent{ID: 16, At: depsTestTime(6), Event: EventReturned, Note: "fix"}), false},
-		{"approved returned then approved", append(append([]bookEvent(nil), base...),
+		{"approved", EventApproved, base, true, false},
+		{"approved then boarded", EventApproved, then(
+			bookEvent{ID: 16, At: depsTestTime(6), Event: EventBoarded, Branch: "seg", Commit: "c1"}), true, false},
+		{"approved then unboarded", EventApproved, then(
+			bookEvent{ID: 16, At: depsTestTime(6), Event: EventUnboarded, Note: "leave"}), true, false},
+		{"approved then landed", EventApproved, then(
+			bookEvent{ID: 16, At: depsTestTime(6), Event: EventLanded, Commit: "c1"}), true, false},
+		{"approved then returned", EventApproved, then(
+			bookEvent{ID: 16, At: depsTestTime(6), Event: EventReturned, Note: "fix"}), false, false},
+		{"approved returned then approved", EventApproved, then(
 			bookEvent{ID: 16, At: depsTestTime(6), Event: EventReturned, Note: "fix"},
-			bookEvent{ID: 17, At: depsTestTime(7), Event: EventApproved, Commit: "c2"}), true},
+			bookEvent{ID: 17, At: depsTestTime(7), Event: EventApproved, Commit: "c2"}), true, false},
+		{"boarded", EventBoarded, then(boarded), true, false},
+		{"boarded then unboarded", EventBoarded, then(boarded, unboarded), false, false},
+		{"boarded unboarded then boarded", EventBoarded, then(boarded, unboarded,
+			bookEvent{ID: 18, At: depsTestTime(8), Event: EventBoarded, Branch: "seg2", Commit: "c1"}), true, false},
+		{"boarded unboarded then landed", EventBoarded, then(boarded, unboarded,
+			bookEvent{ID: 18, At: depsTestTime(8), Event: EventLanded, Commit: "c1"}), true, false},
+		{"boarded then landed", EventBoarded, then(boarded,
+			bookEvent{ID: 17, At: depsTestTime(7), Event: EventLanded, Commit: "c1"}), true, false},
+		{"boarded unboarded then completed", EventBoarded, then(boarded, unboarded,
+			bookEvent{ID: 18, At: depsTestTime(8), Event: EventCompleted}), false, true},
+		{"boarded then deleted unboarded", EventBoarded, then(boarded, deletedUnboarded), true, false},
+		{"landed without boarding", EventBoarded, then(
+			bookEvent{ID: 16, At: depsTestTime(6), Event: EventLanded, Commit: "c1"}), true, false},
+		{"approved boarded returned then landed", EventApproved, then(boarded,
+			bookEvent{ID: 17, At: depsTestTime(7), Event: EventReturned, Note: "fix"},
+			bookEvent{ID: 18, At: depsTestTime(8), Event: EventLanded, Commit: "c1"}), false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			testBook := depsTestBook(waiter, depsTestItem(11, KindUnit, tc.events...))
-			testBook.Deps = []bookDep{dep}
+			testBook.Deps = []bookDep{{Waiter: 12, On: 11, Until: tc.until, Blocks: StepStart, Reason: "wait"}}
 			got := derive(testBook, 12)
 			if len(got.Deps) != 1 || got.Deps[0].Met != tc.want {
 				t.Fatalf("Deps = %+v, want Met %v", got.Deps, tc.want)
 			}
-			if got.Deps[0].NeverMet {
-				t.Fatalf("NeverMet = true, want false")
+			if got.Deps[0].NeverMet != tc.wantNever {
+				t.Fatalf("NeverMet = %v, want %v", got.Deps[0].NeverMet, tc.wantNever)
 			}
 		})
 	}
@@ -157,7 +182,8 @@ func TestDeriveDepsRequirement025(t *testing.T) {
 	}
 }
 
-// TestDeriveDepsUntilFollowedByEvent checks every valid until event followed by blocking, neutral, or repeated events.
+// TestDeriveDepsUntilFollowedByEvent checks every valid until event followed by blocking, neutral, or repeated events,
+// where unboarded blocks only a dependency waiting for boarded.
 func TestDeriveDepsUntilFollowedByEvent(t *testing.T) {
 	type untilCase struct {
 		name   string
@@ -200,10 +226,24 @@ func TestDeriveDepsUntilFollowedByEvent(t *testing.T) {
 		{"work item completed", KindWorkItem, mkEvents(EventCreated, EventStarted, EventCompleted), EventCompleted},
 		{"task completed", KindTask, mkEvents(EventCreated, EventCompleted), EventCompleted},
 	}
-	blocking := []Event{EventReturned, EventStarted, EventWithdrawn, EventReopened}
-	neutral := []Event{EventReplanned, EventDispatched, EventBoarded, EventUnboarded, EventLanded, EventCompleted}
+	blockingFor := func(until Event) []Event {
+		events := []Event{EventReturned, EventStarted, EventWithdrawn, EventReopened}
+		if until == EventBoarded {
+			events = append(events, EventUnboarded)
+		}
+		return events
+	}
+	neutralFor := func(until Event) []Event {
+		events := []Event{EventReplanned, EventDispatched, EventBoarded, EventLanded, EventCompleted}
+		if until != EventBoarded {
+			events = append(events, EventUnboarded)
+		}
+		return events
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			blocking := blockingFor(tc.until)
+			neutral := neutralFor(tc.until)
 			on := depsTestItem(11, tc.kind, tc.events...)
 			unitBook := func(on bookItem) book {
 				b := depsTestBook(depsTestItem(12, KindUnit, depsTestEvent(100, 0, EventCreated)))
@@ -242,14 +282,10 @@ func TestDeriveDepsUntilFollowedByEvent(t *testing.T) {
 					t.Errorf("after neutral %q, met = false, want true", ev)
 				}
 			}
-			var blocker Event
-			for _, ev := range blocking {
-				if ev.AppliesTo(tc.kind) && ev != tc.until {
-					blocker = ev
-					break
+			for _, blocker := range blocking {
+				if !blocker.AppliesTo(tc.kind) || blocker == tc.until {
+					continue
 				}
-			}
-			if blocker != "" {
 				events := append(append([]bookEvent(nil), tc.events...),
 					bookEvent{ID: 60, At: depsTestTime(20), Event: blocker},
 					bookEvent{ID: 61, At: depsTestTime(21), Event: tc.until},
