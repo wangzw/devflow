@@ -356,7 +356,6 @@ func TestWaitForGoroutinesAtMostAcceptsLateExit(t *testing.T) {
 // which never exits within the limit fails the wait and the failure carries
 // the goroutine stacks.
 func TestWaitForGoroutinesAtMostFailsOnStuckGoroutine(t *testing.T) {
-	baseline := runtime.NumGoroutine()
 	release := make(chan struct{})
 	exited := make(chan struct{})
 	go func() {
@@ -368,13 +367,18 @@ func TestWaitForGoroutinesAtMostFailsOnStuckGoroutine(t *testing.T) {
 		<-exited
 	})
 
+	// The running test itself is always a goroutine, so zero is never reached
+	// whatever other goroutines are still exiting.
 	var r recorder
-	waitForGoroutinesAtMost(&r, baseline, 50*time.Millisecond)
+	waitForGoroutinesAtMost(&r, 0, 50*time.Millisecond)
 	if len(r.failures) != 1 {
 		t.Fatalf("failures = %v, want exactly one", r.failures)
 	}
-	if !strings.Contains(r.failures[0], "TestWaitForGoroutinesAtMostFailsOnStuckGoroutine") {
-		t.Errorf("failure does not carry the goroutine stacks: %s", r.failures[0])
+	// The test function's own goroutine is running, not blocked on a channel,
+	// so only the stuck goroutine can produce this header and frame.
+	stuck := regexp.MustCompile(`goroutine \d+ \[chan receive\]:\n\s*\S*TestWaitForGoroutinesAtMostFailsOnStuckGoroutine\.func\d+\(`)
+	if !stuck.MatchString(r.failures[0]) {
+		t.Errorf("failure does not carry the stack of the stuck goroutine: %s", r.failures[0])
 	}
 }
 
