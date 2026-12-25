@@ -1129,7 +1129,7 @@ func TestJudgeSizeDriftRecipients(t *testing.T) {
 	led.putItem(ledger.Item{ID: unit + 10, Project: 1, Kind: ledger.KindUnit, Owner: 102})
 	led.putItem(ledger.Item{ID: unit + 20, Project: 2, Kind: ledger.KindUnit, Owner: 202})
 	ext := newFakeExternal()
-	s := newService(nil, ext, led, Options{})
+	s := newService(nil, ext, led, newFakeSessions(), Options{})
 	recips := func() []session.SessionID {
 		got, err := s.recipients(nil, 1, cand.Item, cand.Tell)
 		if err != nil {

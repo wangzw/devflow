@@ -725,6 +725,14 @@ Claude Code 给用 worktree 隔离的 subagent 建的分支，名字是 `worktre
 - **状态**：已实现
 - **端到端测试**：未实现
 
+### REQ-reconcile-087
+
+异常的接收者是已经[注销](../../glossary.md)的会话时，系统必须改为接手它的工作的会话，接手的会话又注销的，改为最后接手的会话；清单里的接收者、通知和提出时记下的接收者都一样。没有接手的会话的，不得列它为接收者；一个接收者都不剩的，照 REQ-notice-012 留在清单里，不通知。
+
+- **验收**：engineer-1 的记录注销并移交给 engineer-2：条目的 owner 是 engineer-1 时，异常的接收者是 engineer-2；`content-incorrect` 里填写的一方是 engineer-1 且 owner 也改投 engineer-2 的，engineer-2 只出现一次；等待记录的登记人或被问的会话是 engineer-1 的异常，接收者是 engineer-2。新提出的异常通知发给 engineer-2，提出时记下的接收者是 engineer-2。engineer-3 的记录只注销、没有移交，是条目的 owner 而且没有别的接收者：异常留在清单里，接收者为空，没有会话收到通知。没有注销的会话的异常与原来相同。
+- **状态**：已实现
+- **端到端测试**：未实现
+
 ## 假设与依赖
 
 - 会话改 issue、清理分支时使用用户的 GitHub 账号，系统分不清一个 issue 或分支是人建的还是会话建的。

@@ -49,7 +49,7 @@ func TestClosedReturnsClosedIDs(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
 	raised := closedTestTimePtr(now.Add(-time.Hour))
 
@@ -86,7 +86,7 @@ func TestClosedEmptyIDsNoQuery(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	var queries int
 	if err := db.Callback().Query().Before("gorm:query").Register("closed_test_count_query", func(*gorm.DB) {
 		queries++
@@ -129,7 +129,7 @@ func TestClosedUsesCallerTransaction(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
 	rollback := errors.New("rollback caller transaction")
 	var (
@@ -185,7 +185,7 @@ func TestClosedDoesNotWrite(t *testing.T) {
 		Resources: []any{fault.Plugin()},
 	}
 	db := dbtest.Open(t, Module(Options{}), faultModule)
-	s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
 	row := insertClosedTestRow(t, db, closedTestRow(t, "closed", nil, closedTestTimePtr(now), nil))
 
@@ -210,7 +210,7 @@ func TestClosedReturnsQueryError(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := s.Closed(db.WithContext(ctx), []int64{1})
@@ -226,7 +226,7 @@ func TestClosedSeesLaterClosure(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
 	raised := closedTestTimePtr(now.Add(-time.Hour))
 	row := insertClosedTestRow(t, db, closedTestRow(t, "later", raised, nil, nil))

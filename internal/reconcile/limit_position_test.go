@@ -137,7 +137,7 @@ func TestLimitBaselineCheck(t *testing.T) {
 		}
 
 		later = later.Add(time.Minute)
-		restarted := newService(f.db, f.ext, f.led, Options{Clock: testclock.New(later), Interval: time.Minute, Grace: 0})
+		restarted := newService(f.db, f.ext, f.led, newFakeSessions(), Options{Clock: testclock.New(later), Interval: time.Minute, Grace: 0})
 		restarted.notifier = f.notifier
 		if err := restarted.check(t.Context(), checkRequest{Project: 1, Now: later, Rules: r}); err != nil {
 			t.Fatalf("check after restart: %v", err)

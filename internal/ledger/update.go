@@ -204,7 +204,7 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	ownerChanged := false
 	var newOwner session.SessionID
 	if in.Owner != nil {
-		target, byNameErr := s.sessions.ByName(w.tx, *in.Owner)
+		target, byNameErr := s.writableSession(w.tx, "owner", *in.Owner)
 		if byNameErr != nil {
 			return Item{}, byNameErr
 		}
@@ -522,4 +522,72 @@ func sortUpdateDepRows(rows []updateDepRow) {
 		}
 		return a.blocks < b.blocks
 	})
+}
+
+// writableSession looks up the session that field names for the ledger to write
+// and refuses a retired one with invalid-state.
+func (s *service) writableSession(tx *gorm.DB, field, name string) (session.Session, error) {
+	target, err := s.sessions.ByName(tx, name)
+	if err != nil {
+		return session.Session{}, err
+	}
+	if target.RetiredAt.IsZero() {
+		return target, nil
+	}
+	return session.Session{}, s.retiredSessionErr(tx, field, target)
+}
+
+// recheckWritable refuses, in the write transaction, a session that writableSession accepted in an
+// earlier read transaction and that has been retired since; a zero id passes.
+func (s *service) recheckWritable(tx *gorm.DB, field string, id session.SessionID) error {
+	if id == 0 {
+		return nil
+	}
+	current, err := s.sessions.CurrentOf(tx, []session.SessionID{id})
+	if err != nil {
+		return err
+	}
+	if to, ok := current[id]; !ok || to == id {
+		return nil
+	}
+	names, err := s.sessions.Names(tx, []session.SessionID{id})
+	if err != nil {
+		return err
+	}
+	if _, err := s.writableSession(tx, field, names[id]); err != nil {
+		return err
+	}
+	return apperr.New(apperr.Internal, "%s: session %d no longer carries its own work but is not retired", field, id)
+}
+
+func (s *service) retiredSessionErr(tx *gorm.DB, field string, target session.Session) error {
+	if target.HandedOverTo == 0 {
+		return apperr.New(apperr.InvalidState,
+			"%s: session %q has been retired without a hand-over and no session took over its work; write another session's name",
+			field, target.Name)
+	}
+	current, err := s.sessions.CurrentOf(tx, []session.SessionID{target.ID})
+	if err != nil {
+		return err
+	}
+	successorID, ok := current[target.ID]
+	if !ok {
+		successorID = target.HandedOverTo
+	}
+	if successorID == 0 {
+		return apperr.New(apperr.InvalidState,
+			"%s: session %q has been retired and no session carries its work now, as the last session on its hand-over chain was retired without a hand-over; write another session's name",
+			field, target.Name)
+	}
+	names, err := s.sessions.Names(tx, []session.SessionID{successorID})
+	if err != nil {
+		return err
+	}
+	successor := fmt.Sprintf("session %d", successorID)
+	if successorName, ok := names[successorID]; ok {
+		successor = fmt.Sprintf("the session now named %q", successorName)
+	}
+	return apperr.New(apperr.InvalidState,
+		"%s: session %q has been retired and its work was handed over to %s; write that session's name instead",
+		field, target.Name, successor)
 }

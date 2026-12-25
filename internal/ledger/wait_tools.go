@@ -224,7 +224,7 @@ func (s *service) prepareStartWait(
 
 		var waitedSessionID session.SessionID
 		if waitedSessionName != "" {
-			target, byNameErr := s.sessions.ByName(tx, waitedSessionName)
+			target, byNameErr := s.writableSession(tx, "waited_session", waitedSessionName)
 			if byNameErr != nil {
 				return byNameErr
 			}
@@ -278,6 +278,9 @@ func (s *service) startWait(ctx context.Context, in ledgerStartWaitInput) (ledge
 	err = s.write(ctx, at, func(w *writer) error {
 		if requireErr := w.require(ctx); requireErr != nil {
 			return requireErr
+		}
+		if recheckErr := s.recheckWritable(w.tx, "waited_session", prep.waitedSession); recheckErr != nil {
+			return recheckErr
 		}
 		if prep.item != 0 {
 			item, getErr := s.Get(w.tx, prep.item)

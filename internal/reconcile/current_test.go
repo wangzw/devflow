@@ -73,7 +73,7 @@ func TestCurrentStates(t *testing.T) {
 	led := newFakeLedger()
 	led.putItem(ledger.Item{ID: 10, Project: 1, Owner: 1, Assignee: 2})
 	led.putOwners(1, 1)
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 
 	base := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	raised := base.Add(30 * time.Second)
@@ -188,7 +188,7 @@ func TestCurrentProjectsRecipientsOrder(t *testing.T) {
 	led.putItem(ledger.Item{ID: 20, Project: 2, Owner: 7, Assignee: 8})
 	led.putOwners(1, 9, 2, 9, 0, 5)
 	led.putOwners(2, 4)
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	raised := base
@@ -286,7 +286,7 @@ func TestCurrentItemQuery(t *testing.T) {
 	led.putItem(ledger.Item{ID: 200, Project: 2, Kind: ledger.KindTask, Owner: 4})
 	led.putOwners(1, 1)
 	led.putOwners(2, 4)
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 
 	base := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
 	raised := base
@@ -392,7 +392,7 @@ func TestCurrentQueryCount(t *testing.T) {
 	led := newFakeLedger()
 	led.putItem(ledger.Item{ID: 10, Project: 1, Owner: 5, Assignee: 8})
 	led.putOwners(1, 2, 5)
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 
 	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	raised := base
@@ -472,7 +472,7 @@ func TestCurrentCallerTransaction(t *testing.T) {
 	led := newFakeLedger()
 	led.putItem(ledger.Item{ID: 10, Project: 1, Owner: 5, Assignee: 8})
 	led.putOwners(1, 2)
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	base := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
 	raised := base
 
@@ -519,7 +519,7 @@ func TestCurrentErrors(t *testing.T) {
 		led.getFn = func(*gorm.DB, ledger.ItemID) (ledger.Item, error) {
 			return ledger.Item{}, sentinel
 		}
-		s := newService(db, newFakeExternal(), led, Options{})
+		s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 		currentInsertRow(t, db, anomalyRow{
 			ProjectID: 1, Kind: KindOverdue, Key: "item-error",
 			ItemID: itemIDPointer(10), Since: base, Text: "item query failed",
@@ -542,7 +542,7 @@ func TestCurrentErrors(t *testing.T) {
 		led.ownersFn = func(*gorm.DB, external.ProjectID) ([]session.SessionID, error) {
 			return nil, sentinel
 		}
-		s := newService(db, newFakeExternal(), led, Options{})
+		s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 		currentInsertRow(t, db, anomalyRow{
 			ProjectID: 1, Kind: KindRulesInvalid, Key: "owners-error",
 			Since: base, Text: "project query failed",
@@ -560,7 +560,7 @@ func TestCurrentErrors(t *testing.T) {
 	t.Run("malformed tell", func(t *testing.T) {
 		t.Parallel()
 		db := dbtest.Open(t, Module(Options{}))
-		s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+		s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 		currentInsertRow(t, db, anomalyRow{
 			ProjectID: 1, Kind: KindIssueLeftOpen, Key: "bad-tell",
 			Since: base, Text: "tell is not JSON",
@@ -577,7 +577,7 @@ func TestCurrentErrors(t *testing.T) {
 		if err := db.Migrator().DropTable("anomalies"); err != nil {
 			t.Fatalf("drop anomalies table: %v", err)
 		}
-		s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+		s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 		if _, err := s.Current(db, []external.ProjectID{1}, nil); err == nil {
 			t.Error("Current on missing anomalies table returned nil error")
 		}

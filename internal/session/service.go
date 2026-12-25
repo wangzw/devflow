@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -21,11 +22,14 @@ const (
 	keyFresh keyState = iota
 	keyCurrent
 	keyDisplaced
+	// keyRetired is a retired record's placeholder key, which can never become a current key again.
+	keyRetired
 )
 
 type identity struct {
-	State   keyState
-	Session Session
+	State     keyState
+	Session   Session
+	Successor string
 }
 
 // topicSource is the private seam for the optional peers service's Topic.
@@ -66,13 +70,18 @@ func newService(db *gorm.DB, ext external.Service, c clock.Clock) *service {
 }
 
 type sessionRow struct {
-	ID           SessionID `gorm:"column:id;primaryKey;autoIncrement"`
-	Name         string    `gorm:"column:name"`
-	Key          string    `gorm:"column:key"`
-	ProjectID    *int64    `gorm:"column:project_id"`
-	Directory    *string   `gorm:"column:directory"`
-	RegisteredAt time.Time `gorm:"column:registered_at"`
-	PeersAddress *string   `gorm:"column:peers_address"`
+	ID           SessionID  `gorm:"column:id;primaryKey;autoIncrement"`
+	Name         string     `gorm:"column:name"`
+	Key          string     `gorm:"column:key"`
+	ProjectID    *int64     `gorm:"column:project_id"`
+	Directory    *string    `gorm:"column:directory"`
+	RegisteredAt time.Time  `gorm:"column:registered_at"`
+	PeersAddress *string    `gorm:"column:peers_address"`
+	RetiredAt    *time.Time `gorm:"column:retired_at"`
+	RetiredBy    *int64     `gorm:"column:retired_by"`
+	HandedOverTo *int64     `gorm:"column:handed_over_to"`
+	LastCallAt   *time.Time `gorm:"column:last_call_at"`
+	OfflineSince *time.Time `gorm:"column:offline_since"`
 }
 
 func (r sessionRow) session() Session {
@@ -80,6 +89,11 @@ func (r sessionRow) session() Session {
 		ID:           r.ID,
 		Name:         r.Name,
 		RegisteredAt: r.RegisteredAt.UTC(),
+		RetiredAt:    utcOrZero(r.RetiredAt),
+		RetiredBy:    sessionIDOrZero(r.RetiredBy),
+		HandedOverTo: sessionIDOrZero(r.HandedOverTo),
+		LastCallAt:   utcOrZero(r.LastCallAt),
+		OfflineSince: utcOrZero(r.OfflineSince),
 	}
 	if r.ProjectID != nil {
 		s.Project = external.ProjectID(*r.ProjectID)
@@ -93,6 +107,20 @@ func (r sessionRow) session() Session {
 	return s
 }
 
+func utcOrZero(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
+func sessionIDOrZero(id *int64) SessionID {
+	if id == nil {
+		return 0
+	}
+	return SessionID(*id)
+}
+
 func errNoKey() error {
 	return apperr.New(apperr.NoSessionKey, "session has no identifier; start it with the startup script")
 }
@@ -101,11 +129,31 @@ func (i identity) err() error {
 	switch i.State {
 	case keyCurrent:
 		return nil
-	case keyDisplaced:
+	case keyDisplaced, keyRetired:
+		if !i.Session.RetiredAt.IsZero() {
+			return i.retiredErr()
+		}
 		return apperr.New(apperr.TakenOver, "the name was registered by another session; the session that took it over is now named %q. If the other session used the name by mistake, shut it down first without renaming it, then have this session explicitly take over (takeover true) and register again. If the name given differs from this session's original name, the other session has been renamed; after shutting it down, switch back with session.rename using from and takeover, with from set to this name.", i.Session.Name)
 	default:
 		return apperr.New(apperr.NotRegistered, "register first")
 	}
+}
+
+// retired reports whether the key belongs to a retired record: its placeholder key or any key it had before.
+func (i identity) retired() bool {
+	return i.State == keyRetired || (i.State == keyDisplaced && !i.Session.RetiredAt.IsZero())
+}
+
+func (i identity) retiredErr() error {
+	at := clock.Local(i.Session.RetiredAt).Format(time.RFC3339)
+	if i.Session.HandedOverTo == 0 {
+		return apperr.New(apperr.TakenOver, "this session's record %q was retired at %s without a hand-over; no session took over its work. Stop and tell the user.", i.Session.Name, at)
+	}
+	successor := fmt.Sprintf("the session now named %q", i.Successor)
+	if i.Successor == "" {
+		successor = fmt.Sprintf("session %d", i.Session.HandedOverTo)
+	}
+	return apperr.New(apperr.TakenOver, "this session's record %q was retired at %s and its work was handed over to %s. Stop and tell the user.", i.Session.Name, at, successor)
 }
 
 func (s *service) identify(tx *gorm.DB, key string) (identity, error) {
@@ -114,6 +162,9 @@ func (s *service) identify(tx *gorm.DB, key string) (identity, error) {
 		return identity{}, apperr.Wrap(apperr.Internal, err, "")
 	}
 	if len(rows) > 0 {
+		if rows[0].RetiredAt != nil {
+			return s.retiredIdentity(tx, keyRetired, rows[0].session())
+		}
 		return identity{State: keyCurrent, Session: rows[0].session()}, nil
 	}
 
@@ -127,9 +178,25 @@ func (s *service) identify(tx *gorm.DB, key string) (identity, error) {
 		return identity{}, apperr.Wrap(apperr.Internal, err, "")
 	}
 	if len(displaced) > 0 {
+		if displaced[0].RetiredAt != nil {
+			return s.retiredIdentity(tx, keyDisplaced, displaced[0].session())
+		}
 		return identity{State: keyDisplaced, Session: displaced[0].session()}, nil
 	}
 	return identity{State: keyFresh}, nil
+}
+
+func (s *service) retiredIdentity(tx *gorm.DB, state keyState, retired Session) (identity, error) {
+	id := identity{State: state, Session: retired}
+	if retired.HandedOverTo == 0 {
+		return id, nil
+	}
+	names, err := s.Names(tx, []SessionID{retired.HandedOverTo})
+	if err != nil {
+		return identity{}, err
+	}
+	id.Successor = names[retired.HandedOverTo]
+	return id, nil
 }
 
 // peersTopic reads the optional peers service's dedicated topic once after a
@@ -260,6 +327,22 @@ func (s *service) ByName(tx *gorm.DB, name string) (Session, error) {
 
 // Names returns the current names for the existing nonzero session IDs.
 func (s *service) Names(tx *gorm.DB, ids []SessionID) (map[SessionID]string, error) {
+	unique := uniqueSessionIDs(ids)
+	out := make(map[SessionID]string, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+	rows := make([]sessionRow, 0, len(unique))
+	if err := tx.Table("sessions").Select("id, name").Where("id IN ?", rawSessionIDs(unique)).Find(&rows).Error; err != nil {
+		return nil, apperr.Wrap(apperr.Internal, err, "")
+	}
+	for _, row := range rows {
+		out[row.ID] = row.Name
+	}
+	return out, nil
+}
+
+func uniqueSessionIDs(ids []SessionID) []SessionID {
 	unique := make([]SessionID, 0, len(ids))
 	seen := make(map[SessionID]struct{}, len(ids))
 	for _, id := range ids {
@@ -272,22 +355,86 @@ func (s *service) Names(tx *gorm.DB, ids []SessionID) (map[SessionID]string, err
 		seen[id] = struct{}{}
 		unique = append(unique, id)
 	}
-	out := make(map[SessionID]string, len(unique))
-	if len(unique) == 0 {
-		return out, nil
-	}
-	raw := make([]int64, len(unique))
-	for i, id := range unique {
+	return unique
+}
+
+func rawSessionIDs(ids []SessionID) []int64 {
+	raw := make([]int64, len(ids))
+	for i, id := range ids {
 		raw[i] = int64(id)
 	}
-	rows := make([]sessionRow, 0, len(unique))
-	if err := tx.Table("sessions").Select("id, name").Where("id IN ?", raw).Find(&rows).Error; err != nil {
-		return nil, apperr.Wrap(apperr.Internal, err, "")
-	}
-	for _, row := range rows {
-		out[row.ID] = row.Name
+	return raw
+}
+
+type retirement struct {
+	retired bool
+	next    SessionID
+}
+
+// CurrentOf maps every nonzero ID to the session now responsible for its work.
+func (s *service) CurrentOf(tx *gorm.DB, ids []SessionID) (map[SessionID]SessionID, error) {
+	starts := uniqueSessionIDs(ids)
+	out := make(map[SessionID]SessionID, len(starts))
+	known := make(map[SessionID]retirement, len(starts))
+	missing := starts
+	for len(missing) > 0 {
+		if err := s.loadRetirements(tx, missing, known); err != nil {
+			return nil, err
+		}
+		next := make([]SessionID, 0)
+		for _, id := range starts {
+			if _, done := out[id]; done {
+				continue
+			}
+			current, unloaded, err := followHandOvers(known, id)
+			if err != nil {
+				return nil, err
+			}
+			if unloaded != 0 {
+				next = append(next, unloaded)
+				continue
+			}
+			out[id] = current
+		}
+		missing = uniqueSessionIDs(next)
 	}
 	return out, nil
+}
+
+func (s *service) loadRetirements(tx *gorm.DB, ids []SessionID, known map[SessionID]retirement) error {
+	rows := make([]sessionRow, 0, len(ids))
+	if err := tx.Table("sessions").Select("id, retired_at, handed_over_to").Where("id IN ?", rawSessionIDs(ids)).Find(&rows).Error; err != nil {
+		return apperr.Wrap(apperr.Internal, err, "")
+	}
+	for _, id := range ids {
+		known[id] = retirement{}
+	}
+	for _, row := range rows {
+		known[row.ID] = retirement{retired: row.RetiredAt != nil, next: sessionIDOrZero(row.HandedOverTo)}
+	}
+	return nil
+}
+
+// followHandOvers walks the hand-over chain from id through the loaded records. It returns the
+// responsible session, or a nonzero unloaded ID when the chain reaches a record not loaded yet.
+func followHandOvers(known map[SessionID]retirement, id SessionID) (current, unloaded SessionID, err error) {
+	seen := make(map[SessionID]struct{})
+	for at := id; ; {
+		r, ok := known[at]
+		switch {
+		case !ok:
+			return 0, at, nil
+		case !r.retired:
+			return at, 0, nil
+		case r.next == 0:
+			return 0, 0, nil
+		}
+		if _, loop := seen[at]; loop {
+			return 0, 0, apperr.New(apperr.Internal, "the hand-over chain of session %d loops", id)
+		}
+		seen[at] = struct{}{}
+		at = r.next
+	}
 }
 
 // All returns every session ordered by name bytes.
@@ -311,7 +458,7 @@ func (s *service) ByKey(tx *gorm.DB, key string) (SessionID, bool, error) {
 		return 0, false, err
 	}
 	switch id.State {
-	case keyCurrent, keyDisplaced:
+	case keyCurrent, keyDisplaced, keyRetired:
 		return id.Session.ID, true, nil
 	default:
 		return 0, false, nil

@@ -26,6 +26,7 @@ type publishFixture struct {
 	clock    *testclock.Clock
 	ledger   *fakeLedger
 	external *fakeExternal
+	session  *fakeSession
 	svc      *module
 	assembly *notifyAssembly
 }
@@ -37,13 +38,14 @@ func newPublishFixture(t *testing.T, extra ...core.Module) *publishFixture {
 	handle := assembly.DB
 	led := &fakeLedger{}
 	ext := &fakeExternal{}
-	f := &publishFixture{db: handle, clock: clk, ledger: led, external: ext, assembly: assembly}
+	sess := &fakeSession{}
+	f := &publishFixture{db: handle, clock: clk, ledger: led, external: ext, session: sess, assembly: assembly}
 	f.svc = &module{
 		clock:            clk,
 		db:               handle,
 		ledger:           led,
 		external:         ext,
-		session:          &fakeSession{},
+		session:          sess,
 		changelogLog:     assembly.Log,
 		changelogStarter: assembly.Starter,
 	}
@@ -178,6 +180,134 @@ func TestPublishRecipients(t *testing.T) {
 	}
 	if got, want := f.recipientIDs(t, second), []session.SessionID{8}; !slices.Equal(got, want) {
 		t.Errorf("second recipients = %v, want %v", got, want)
+	}
+}
+
+// TestPublishRedirectsRetiredRecipients checks that recipients whose records were retired are
+// replaced by the sessions now responsible for their work before the notification is stored.
+func TestPublishRedirectsRetiredRecipients(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		current    map[session.SessionID]session.SessionID
+		recipients []session.SessionID
+		want       []session.SessionID
+		data       string
+	}{
+		{
+			name:       "handed over",
+			current:    map[session.SessionID]session.SessionID{7: 9},
+			recipients: []session.SessionID{7, 3},
+			want:       []session.SessionID{3, 9},
+			data:       `{"recipients":[3,9]}`,
+		},
+		{
+			name:       "handed over to another recipient",
+			current:    map[session.SessionID]session.SessionID{7: 9},
+			recipients: []session.SessionID{9, 7},
+			want:       []session.SessionID{9},
+			data:       `{"recipients":[9]}`,
+		},
+		{
+			name:       "handed over twice",
+			current:    map[session.SessionID]session.SessionID{7: 11, 9: 11},
+			recipients: []session.SessionID{7, 9, 3},
+			want:       []session.SessionID{3, 11},
+			data:       `{"recipients":[3,11]}`,
+		},
+		{
+			name:       "retired without a hand-over",
+			current:    map[session.SessionID]session.SessionID{7: 0},
+			recipients: []session.SessionID{7, 3},
+			want:       []session.SessionID{3},
+			data:       `{"recipients":[3]}`,
+		},
+		{
+			name:       "none retired",
+			recipients: []session.SessionID{0, 7, 7, 3},
+			want:       []session.SessionID{3, 7},
+			data:       `{"recipients":[3,7]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newPublishFixture(t)
+			for id, current := range tc.current {
+				f.session.setCurrent(id, current)
+			}
+			number, tx, err := f.publishTx(t, Notice{
+				Event:      recipients.EventDependencyMet,
+				Text:       tc.name,
+				Recipients: tc.recipients,
+			})
+			if err != nil {
+				t.Fatalf("Publish: %v", err)
+			}
+			if number != 1 {
+				t.Fatalf("Publish returned %d, want 1", number)
+			}
+			if got := f.session.lastCurrentOfHandle(); got != tx {
+				t.Errorf("CurrentOf ran on handle %p, want the publishing transaction %p", got, tx)
+			}
+			if got := f.recipientIDs(t, number); !slices.Equal(got, tc.want) {
+				t.Errorf("stored recipients = %v, want %v", got, tc.want)
+			}
+			entries := streamEntries(t, f.assembly.Log, f.db)
+			if len(entries) != 1 || string(entries[0].Data) != tc.data {
+				t.Errorf("stream entries = %+v, want one entry with data %s", entries, tc.data)
+			}
+		})
+	}
+}
+
+// TestPublishOnlyRetiredRecipients checks that a notice whose recipients were all retired without a
+// hand-over is not stored.
+func TestPublishOnlyRetiredRecipients(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+	f.session.setCurrent(7, 0)
+	f.session.setCurrent(9, 0)
+	before := dbtest.Dump(t, f.db)
+	number, err := f.publish(t, Notice{
+		Event:      recipients.EventPendingResolved,
+		Text:       "retired recipients",
+		Recipients: []session.SessionID{7, 9},
+	})
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if number != 0 {
+		t.Errorf("Publish returned %d, want 0", number)
+	}
+	if after := dbtest.Dump(t, f.db); after != before {
+		t.Errorf("Publish to retired recipients changed the database:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if entries := streamEntries(t, f.assembly.Log, f.db); len(entries) != 0 {
+		t.Errorf("stream entries = %+v, want none", entries)
+	}
+}
+
+// TestPublishCurrentOfError checks that an error from looking up the responsible sessions is
+// returned without saving anything.
+func TestPublishCurrentOfError(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+	sentinel := errors.New("current of failed")
+	f.session.setCurrentErr(sentinel)
+	before := dbtest.Dump(t, f.db)
+	number, err := f.publishAnyway(t, Notice{
+		Event:      recipients.EventDependencyMet,
+		Text:       "x",
+		Recipients: []session.SessionID{7},
+	})
+	if !errors.Is(err, sentinel) {
+		t.Errorf("Publish error = %v, want %v", err, sentinel)
+	}
+	if number != 0 {
+		t.Errorf("number = %d, want 0", number)
+	}
+	if after := dbtest.Dump(t, f.db); after != before {
+		t.Errorf("failed CurrentOf changed the database:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
 

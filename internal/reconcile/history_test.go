@@ -163,7 +163,7 @@ func TestHistoryWindowSelection(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	svc := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	svc := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	from := histBase
 	to := histBase.Add(20 * time.Minute)
 
@@ -287,7 +287,7 @@ func TestHistoryOrderingAndProjectFilter(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	svc := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	svc := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	from := histBase
 	to := from.Add(time.Hour)
 
@@ -331,7 +331,7 @@ func TestHistoryRecipientsAndNullableFields(t *testing.T) {
 	led := newFakeLedger()
 	led.putItem(ledger.Item{ID: 10, Project: 1, Owner: 5, Assignee: 6})
 	led.putOwners(1, 5, 6)
-	svc := newService(db, newFakeExternal(), led, Options{})
+	svc := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	from := histBase
 	to := from.Add(20 * time.Minute)
 
@@ -402,7 +402,7 @@ func TestGapsOverlapAndOrdering(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	svc := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	svc := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	from := histBase
 	to := from.Add(time.Hour)
 
@@ -434,7 +434,7 @@ func TestGapsEmpty(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	svc := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	svc := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	got := histReadGaps(t, db, svc, histBase, histBase.Add(time.Hour))
 	histAssertSpans(t, got, []ledger.Span{})
 }
@@ -462,7 +462,7 @@ func TestGapsFromBeat(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}))
 	clk := &histClock{now: histBase}
-	svc := newService(db, newFakeExternal(), newFakeLedger(), Options{
+	svc := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{
 		Clock: clk, Interval: time.Minute, Grace: time.Minute,
 	})
 	ctx := t.Context()

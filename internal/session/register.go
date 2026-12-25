@@ -71,6 +71,9 @@ func (s *service) register(tx *gorm.DB, name string, c claim) (out claimed, err 
 	if err != nil {
 		return claimed{}, err
 	}
+	if id.retired() {
+		return claimed{}, id.err()
+	}
 	if err := s.checkPreviousProject(tx, id, name, project); err != nil {
 		return claimed{}, err
 	}
@@ -118,6 +121,9 @@ func (s *service) register(tx *gorm.DB, name string, c claim) (out claimed, err 
 			}
 			s.noteCall(c.Key)
 			return claimed{Session: session, Project: project, Noted: c.Key}, nil
+		}
+		if existing.RetiredAt != nil {
+			return claimed{}, errNameRetired(name)
 		}
 
 		onlineAt, online := s.lastCall(existing.Key)
@@ -364,6 +370,10 @@ func errNameInUseOnline(name string, at time.Time) error {
 		"the name %q is in use; that session last made a successful call at %s; if it is the same session, set takeover true to take it over",
 		name, clock.Local(at).Format(time.RFC3339),
 	)
+}
+
+func errNameRetired(name string) error {
+	return apperr.New(apperr.NameInUse, "the name %q belongs to a session record that has been retired; it cannot be registered or taken back again, not even with takeover true", name)
 }
 
 func errNameHasRecord(name string) error {

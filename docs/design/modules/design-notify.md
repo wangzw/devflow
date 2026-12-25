@@ -104,7 +104,7 @@ type Service interface {
 
 | 方法 | 语义 |
 |---|---|
-| `Publish` | 在调用方的事务里向流 `notify.notifications` 追加一个日志项，以它的位置为编号保存一条通知和名单，返回编号，见[编号](#编号)。名单先去掉重复的和空缺的；剩下为空时不追加、不保存，返回 0（REQ-notice-012、REQ-notice-018）。调用方的事务须是 `internal/dbtx` 的写事务。事务提交之后，接收者查询就能得到；[提交之后的信号](#提交之后的信号)由 notify 从变更日志得知，调用方不另行通知 |
+| `Publish` | 在调用方的事务里向流 `notify.notifications` 追加一个日志项，以它的位置为编号保存一条通知和名单，返回编号，见[编号](#编号)。名单先把已经[注销](../../glossary.md)的会话经 `session.CurrentOf` 换成最终接手的会话，没有接手的去掉，再去掉重复的和空缺的；剩下为空时不追加、不保存，返回 0（REQ-notice-012、REQ-notice-018、REQ-notice-075）。`CurrentOf` 出错时返回错误，什么都不保存。调用方的事务须是 `internal/dbtx` 的写事务。事务提交之后，接收者查询就能得到；[提交之后的信号](#提交之后的信号)由 notify 从变更日志得知，调用方不另行通知 |
 | `SetAnomalyStates` | 设置 `AnomalyStates` 的实现。speed 先构造 notify、后构造 `reconcile`，所以 [host](design-host.md) 在 speed 的 Init 阶段调用它一次，这时两个模块的实例都已构造、都还没有启动；启动之后不再调用。没有设置时，通知对象省略 `closed_anomalies` |
 | `AnomalyStates.Closed` | 给出 `ids` 里已经说明原因或已经消失的异常编号，查不到的编号不返回，见[已经结束的异常](#已经结束的异常)。实现在 [reconcile](design-reconcile.md) |
 | `ReadStates` | 每条会话记录一行：已读位置（`acked`）、交出位置（`offered`）、未读条数、最早未读时间、最早未交出时间、最近一次调用 `notify.events` 的时间（`queried_at`）和唤醒状态。会话记录由 [session](design-session.md) 的 `All` 列出，没有 `notify_reads` 记录的会话 `Acked`、`Offered` 为 0，`LastQueriedAt` 为空。会话记录、`Wake` 以外的各项和保存的地址在调用方的事务里读出，算法见[未读和未交出](#未读和未交出)；`Wake` 由保存的地址和内存里的状态得出，取值见[唤醒状态](#唤醒状态) |
@@ -495,6 +495,7 @@ notify 的 Migrate 每次启动还做下面的步骤，都在 session 和 `chang
 11. 目标分支规则：这个项目全部条目的 owner（`ledger.Owners`），范围与 `target-ci-failed` 相同，再加上这个项目里未结束单元的 assignee（`ledger.OpenUnitAssignees`），去掉重复的（REQ-notice-032）。
 12. 目标分支被外部改动或者消失时，受连累的合并段各有一条 `segment-voided`，目标分支另有一条 `target-changed-externally` 或 `target-missing`。两条说的是不同的事，都发。
 13. 来自 train 的通知不带失败证据，带 `train` 字段，由会话用 `train.segment` 读合并段的详情（REQ-notice-034）。`segment-blocked` 针对合并段，带 `segment_id`；`target-capacity-available` 针对目标分支，不带。
+14. 按上面的规则得出接收者之后，`Publish` 把其中已经注销的会话换成最终接手的会话，只注销不移交的去掉，重复的合为一个。账的变化、外部变化、train 事件和 reconcile 的异常都经 `Publish`，所以都照此改投；已经保存的通知和名单不改写（REQ-notice-075）。
 
 ### 评论和条目的登记
 

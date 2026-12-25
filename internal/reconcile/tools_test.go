@@ -348,6 +348,7 @@ type toolsFixture struct {
 	ext    *toolsExternal
 	led    *toolsLedger
 	sess   *toolsSession
+	cur    *fakeSessions
 	tools  *reconcileTools
 	engine *gin.Engine
 
@@ -365,7 +366,8 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 	ext := newToolsExternal()
 	led := newToolsLedger()
 	sess := &toolsSession{}
-	svc := newService(db, ext, led, opts)
+	cur := newFakeSessions()
+	svc := newService(db, ext, led, cur, opts)
 	tools := &reconcileTools{s: svc, session: sess}
 	engine := gin.New()
 	engine.GET(reconcileListSpec.ResolvePath(reconcileListOperation.Path),
@@ -373,7 +375,7 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 	engine.POST(reconcileDismissSpec.ResolvePath(reconcileDismissOperation.Path),
 		reconcileDismissOperation.Handle(apperr.Handler(tools.dismiss)))
 	f := &toolsFixture{
-		t: t, db: db, clock: clk, svc: svc, ext: ext, led: led, sess: sess, tools: tools, engine: engine,
+		t: t, db: db, clock: clk, svc: svc, ext: ext, led: led, sess: sess, cur: cur, tools: tools, engine: engine,
 	}
 	if err := db.Callback().Query().After("gorm:query").Register(
 		"reconcile_tools_count_anomaly_queries", func(tx *gorm.DB) {
@@ -1426,7 +1428,7 @@ func TestToolsModuleDeclarationAndInit(t *testing.T) {
 	if mod.Init == nil {
 		t.Fatal("Module.Init is nil")
 	}
-	svc := newService(nil, nil, nil, Options{})
+	svc := newService(nil, nil, nil, newFakeSessions(), Options{})
 	if err := mod.Init(t.Context(), reg, svc); err != nil {
 		t.Fatalf("Module.Init: %v", err)
 	}

@@ -25,7 +25,7 @@ func newGatherService(t *testing.T, now time.Time) (*gorm.DB, *fakeLedger, *fake
 	led := newFakeLedger()
 	ext := newFakeExternal()
 	clk := testclock.New(now)
-	svc := newService(db, ext, led, Options{Clock: clk, Interval: 7 * time.Minute})
+	svc := newService(db, ext, led, newFakeSessions(), Options{Clock: clk, Interval: 7 * time.Minute})
 	return db, led, ext, svc
 }
 
@@ -1271,7 +1271,7 @@ func TestGatherLowerMethodErrors(t *testing.T) {
 		db := dbtest.Open(t)
 		led := newFakeLedger()
 		ext := newFakeExternal()
-		svc := newService(db, ext, led, Options{Clock: testclock.New(now), Interval: time.Minute})
+		svc := newService(db, ext, led, newFakeSessions(), Options{Clock: testclock.New(now), Interval: time.Minute})
 		_, _, err := gatherTry(t, db, svc, gatherRequest{Project: external.Project{ID: 1}, Now: now})
 		if err == nil {
 			t.Fatal("gather succeeded without reconcile tables")

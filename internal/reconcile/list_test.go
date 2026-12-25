@@ -837,7 +837,7 @@ func listTestDefaultLedger() *fakeLedger {
 }
 
 func listTestService(db *gorm.DB, ext external.Service, led ledger.Service, grace time.Duration) *service {
-	return newService(db, ext, led, Options{Grace: grace, Interval: time.Minute})
+	return newService(db, ext, led, newFakeSessions(), Options{Grace: grace, Interval: time.Minute})
 }
 
 func listTestApply(t *testing.T, db *gorm.DB, svc *service, c checked) []Anomaly {

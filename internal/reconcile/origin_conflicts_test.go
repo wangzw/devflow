@@ -16,7 +16,7 @@ func TestOriginConflictsReturnsLiveRaisedRows(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}))
-	var svc Service = newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	var svc Service = newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	raised := base.Add(time.Minute)
 	dismissedAt := base.Add(2 * time.Minute)
@@ -121,7 +121,7 @@ func TestOriginConflictsErrors(t *testing.T) {
 	t.Run("malformed dismissed basis", func(t *testing.T) {
 		t.Parallel()
 		db := dbtest.Open(t, Module(Options{}))
-		s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+		s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 		base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 		raised := base.Add(time.Minute)
 		dismissedAt := base.Add(2 * time.Minute)
@@ -152,7 +152,7 @@ func TestOriginConflictsErrors(t *testing.T) {
 		if err := db.Migrator().DropTable("anomalies"); err != nil {
 			t.Fatalf("drop anomalies table: %v", err)
 		}
-		s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+		s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 		got, err := s.OriginConflicts(db, []ledger.ItemID{1})
 		if err == nil {
 			t.Fatal("OriginConflicts on missing anomalies table returned nil error")
@@ -169,7 +169,7 @@ func TestOriginConflictsBasisMatchesOriginBasis(t *testing.T) {
 	t.Parallel()
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
-	s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
+	s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
 	base := listBase
 	originAt := time.Date(2026, 4, 5, 6, 7, 8, 123456789, time.UTC)
 	tracedAt := time.Date(2026, 4, 6, 7, 8, 9, 987654321, time.UTC)

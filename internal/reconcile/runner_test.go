@@ -185,6 +185,7 @@ type runnerFixture struct {
 	led       *fakeLedger
 	ext       *fakeExternal
 	notifier  *fakeNotifier
+	sessions  *fakeSessions
 	clk       *runnerClock
 	opts      Options
 	now       time.Time
@@ -233,6 +234,7 @@ func newRunnerFixture(t *testing.T, now time.Time, interval, grace time.Duration
 		led:       newFakeLedger(),
 		ext:       newFakeExternal(),
 		notifier:  &fakeNotifier{},
+		sessions:  newFakeSessions(),
 		clk:       newRunnerClock(now),
 		opts:      Options{Clock: nil, Rules: rulesPath, Interval: interval, Grace: grace},
 		now:       now,
@@ -244,7 +246,7 @@ func newRunnerFixture(t *testing.T, now time.Time, interval, grace time.Duration
 }
 
 func (f *runnerFixture) newService() *service {
-	svc := newService(f.db, f.ext, f.led, f.opts)
+	svc := newService(f.db, f.ext, f.led, f.sessions, f.opts)
 	svc.notifier = f.notifier
 	f.t.Cleanup(func() {
 		svc.Stop()

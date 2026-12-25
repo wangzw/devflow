@@ -81,7 +81,7 @@ func TestModuleDeclaration(t *testing.T) {
 	}
 
 	o := Options{Rules: "/etc/devflow/rules.yaml", Interval: 2 * time.Minute, Grace: 10 * time.Minute}
-	s := newService(nil, nil, nil, o)
+	s := newService(nil, nil, nil, newFakeSessions(), o)
 	if s.rules != o.Rules || s.interval != o.Interval || s.grace != o.Grace {
 		t.Errorf("newService stored rules=%q interval=%v grace=%v, want %q %v %v",
 			s.rules, s.interval, s.grace, o.Rules, o.Interval, o.Grace)
@@ -133,6 +133,7 @@ func TestModuleNew(t *testing.T) {
 	ext := newFakeExternal()
 	led := newFakeLedger()
 	notifier := &fakeNotifier{}
+	sess := newFakeSessions()
 	clk := &moduleTestClock{now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
 	o := Options{Clock: clk, Rules: "/etc/devflow/rules.yaml", Interval: 2 * time.Minute, Grace: 10 * time.Minute}
 
@@ -153,10 +154,15 @@ func TestModuleNew(t *testing.T) {
 		Name:     "test-module-notify",
 		Provides: []core.Provision{{Token: (*notify.Service)(nil)}},
 	})
+	reg.Register(core.Module{
+		Name:     "test-module-session",
+		Provides: []core.Provision{{Token: (*session.Service)(nil)}},
+	})
 	reg.Supply(moduleTestDatabase{handle: handle}, "test-module-db")
 	reg.Supply(ext, "test-module-external")
 	reg.Supply(led, "test-module-ledger")
 	reg.Supply(notifier, "test-module-notify")
+	reg.Supply(sess, "test-module-session")
 
 	result, err := Module(o).New(t.Context(), reg)
 	if err != nil {
@@ -183,6 +189,9 @@ func TestModuleNew(t *testing.T) {
 	}
 	if s.notifier != notifier {
 		t.Errorf("constructed notifier = %v, want %v", s.notifier, notifier)
+	}
+	if s.sessions != sess {
+		t.Errorf("constructed sessions = %v, want %v", s.sessions, sess)
 	}
 	if s.targetUnavailable != nil {
 		t.Errorf("constructed targetUnavailable = %v, want nil without a provider", s.targetUnavailable)
@@ -363,7 +372,7 @@ func TestModuleRecipients(t *testing.T) {
 				led.putItem(it)
 			}
 			led.putOwners(1, 9, 2, 9, 0, 4)
-			s := newService(nil, newFakeExternal(), led, Options{})
+			s := newService(nil, newFakeExternal(), led, newFakeSessions(), Options{})
 			tx := &gorm.DB{}
 
 			got, err := s.recipients(tx, tc.project, tc.item, tc.tell)
@@ -388,7 +397,7 @@ func TestModuleRecipients(t *testing.T) {
 	t.Run("missing item", func(t *testing.T) {
 		t.Parallel()
 		led := newFakeLedger()
-		s := newService(nil, newFakeExternal(), led, Options{})
+		s := newService(nil, newFakeExternal(), led, newFakeSessions(), Options{})
 		tx := &gorm.DB{}
 		_, err := s.recipients(tx, 1, 999, []rules.Role{rules.RoleOwner})
 		code, ok := apperr.CodeOf(err)
@@ -410,7 +419,7 @@ func TestModuleRecipients(t *testing.T) {
 		led.getFn = func(*gorm.DB, ledger.ItemID) (ledger.Item, error) {
 			return ledger.Item{}, sentinel
 		}
-		s := newService(nil, newFakeExternal(), led, Options{})
+		s := newService(nil, newFakeExternal(), led, newFakeSessions(), Options{})
 		_, err := s.recipients(nil, 1, 100, []rules.Role{rules.RoleOwner})
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("recipients error = %v, want %v", err, sentinel)
@@ -424,7 +433,7 @@ func TestModuleRecipients(t *testing.T) {
 		led.ownersFn = func(*gorm.DB, external.ProjectID) ([]session.SessionID, error) {
 			return nil, sentinel
 		}
-		s := newService(nil, newFakeExternal(), led, Options{})
+		s := newService(nil, newFakeExternal(), led, newFakeSessions(), Options{})
 		_, err := s.recipients(nil, 1, 0, []rules.Role{rules.RoleOwner})
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("recipients error = %v, want %v", err, sentinel)
@@ -1339,10 +1348,15 @@ func moduleTestRegistry(t *testing.T, handle *gorm.DB, ext external.Service, led
 		Name:     "test-module-notify",
 		Provides: []core.Provision{{Token: (*notify.Service)(nil)}},
 	})
+	reg.Register(core.Module{
+		Name:     "test-module-session",
+		Provides: []core.Provision{{Token: (*session.Service)(nil)}},
+	})
 	reg.Supply(moduleTestDatabase{handle: handle}, "test-module-db")
 	reg.Supply(ext, "test-module-external")
 	reg.Supply(led, "test-module-ledger")
 	reg.Supply(notifier, "test-module-notify")
+	reg.Supply(newFakeSessions(), "test-module-session")
 	if logger != nil {
 		reg.Register(core.Module{
 			Name:     "test-module-log",

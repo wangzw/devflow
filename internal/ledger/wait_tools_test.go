@@ -14,6 +14,8 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func wtStartOK(t *testing.T, e *showEnv, as string, args map[string]any) (ledgerStartWaitOutput, json.RawMessage) {
@@ -1402,5 +1404,57 @@ func TestWaitStartEndLastRecordedAndNoChanges(t *testing.T) {
 	}
 	if got := wtChangeCount(t, e); got != changes {
 		t.Errorf("end wait added ledger changes: %d -> %d", changes, got)
+	}
+}
+
+// TestStartWaitRetiredWaitedSession checks that ledger.start_wait refuses a
+// retired session as the waited session, also one retired between the read and
+// the write, names the session that took over its work and writes nothing.
+func TestStartWaitRetiredWaitedSession(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		handOver  bool
+		afterRead bool
+		detailHas []string
+	}{
+		{name: "handed over", handOver: true, detailHas: []string{"waited_session", "reviewer-old", "retired", "reviewer-new"}},
+		{name: "retired without hand-over", detailHas: []string{"waited_session", "reviewer-old", "retired", "without a hand-over"}},
+		{
+			name: "retired between read and write", handOver: true, afterRead: true,
+			detailHas: []string{"waited_session", "reviewer-old", "retired", "reviewer-new"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newShowEnv(t)
+			unit := wtUnit(t, e, "engineer-1", "Unit")
+			e.f.sessions.add("reviewer-old", e.app)
+			successor := e.f.sessions.add("reviewer-new", e.app)
+			var handedOverTo session.SessionID
+			if tc.handOver {
+				handedOverTo = successor
+			}
+			retire := func() {
+				retireFakeSession(t, e.f.sessions, "reviewer-old", e.f.clock.Now(), e.architect, handedOverTo)
+			}
+			if tc.afterRead {
+				e.f.sessions.onceAfterByName("reviewer-old", retire)
+			} else {
+				retire()
+			}
+			before := dbtest.Dump(t, e.f.db)
+
+			detail := wtFail(t, e, "engineer-1", "ledger.start_wait", map[string]any{
+				"item": fmt.Sprint(unit), "kind": "answer", "waited_session": "reviewer-old", "reason": "needs a review",
+			}, apperr.InvalidState, tc.detailHas...)
+			if !tc.handOver && strings.Contains(detail, "reviewer-new") {
+				t.Errorf("detail %q names reviewer-new for a retirement without a hand-over", detail)
+			}
+			if after := dbtest.Dump(t, e.f.db); after != before {
+				t.Fatalf("refused start_wait changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
 	}
 }

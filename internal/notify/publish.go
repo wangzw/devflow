@@ -43,7 +43,10 @@ func (m *module) publishWithMetadata(tx *gorm.DB, n Notice, meta storedMetadata)
 		}
 		item = &got
 	}
-	recipientIDs := normalizeRecipients(n.Recipients)
+	recipientIDs, err := m.currentRecipients(tx, n.Recipients)
+	if err != nil {
+		return 0, err
+	}
 	if len(recipientIDs) == 0 {
 		return 0, nil
 	}
@@ -192,6 +195,21 @@ func parseAnomalies(raw json.RawMessage) ([]int64, error) {
 		}
 	}
 	return payload.Anomalies, nil
+}
+
+func (m *module) currentRecipients(tx *gorm.DB, ids []session.SessionID) ([]session.SessionID, error) {
+	current, err := m.session.CurrentOf(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	redirected := make([]session.SessionID, 0, len(ids))
+	for _, id := range ids {
+		if to, ok := current[id]; ok {
+			id = to
+		}
+		redirected = append(redirected, id)
+	}
+	return normalizeRecipients(redirected), nil
 }
 
 func normalizeRecipients(ids []session.SessionID) []session.SessionID {

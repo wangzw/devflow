@@ -344,7 +344,7 @@ func TestAnomalyRecordRaisedToOnApply(t *testing.T) {
 		t.Parallel()
 		db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 		led := listTestDefaultLedger()
-		svc := newService(db, newFakeExternal(), led, Options{Grace: 10 * time.Minute})
+		svc := newService(db, newFakeExternal(), led, newFakeSessions(), Options{Grace: 10 * time.Minute})
 		now := listBase.Add(time.Minute)
 		cand := listTestCand(KindIssueClosedEarly, "item/1", 1, "first", "b1", false, []rules.Role{rules.RoleOwner, rules.RoleAssignee}, nil)
 		got := listTestApply(t, db, svc, checked{Project: 1, Now: now, Result: judgement{Found: []candidate{cand}}})
@@ -369,7 +369,7 @@ func TestAnomalyRecordRaisedToOnApply(t *testing.T) {
 		db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 		led := newFakeLedger()
 		led.putItem(ledger.Item{ID: 5})
-		svc := newService(db, newFakeExternal(), led, Options{Grace: 10 * time.Minute})
+		svc := newService(db, newFakeExternal(), led, newFakeSessions(), Options{Grace: 10 * time.Minute})
 		t0 := listBase
 		cand := listTestCand(KindOverdue, "item/5", 5, "text", "basis", false, []rules.Role{rules.RoleOwner}, nil)
 		got := listTestApply(t, db, svc, checked{Project: 1, Now: t0, Result: judgement{Found: []candidate{cand}}})
@@ -410,7 +410,7 @@ func TestAnomalyRecordDismissDecisionColumns(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(9)
 	reason := "known issue, do not handle for now"
@@ -498,7 +498,7 @@ func TestAnomalyRecordDismissAtomic(t *testing.T) {
 	}
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t), faultModule)
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	by := session.SessionID(11)
 	now := dismissTestBaseTime.Add(time.Hour)
 	reason := "known issue"

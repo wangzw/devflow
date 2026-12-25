@@ -37,6 +37,7 @@ type service struct {
 	external          external.Service
 	ledger            ledger.Service
 	notifier          notify.Service
+	sessions          session.Service
 	targetUnavailable train.TargetUnavailableReader
 
 	checkMu sync.Mutex
@@ -66,7 +67,7 @@ type service struct {
 	immTasks          map[ledger.ItemID]*immediateTask
 }
 
-func newService(db *gorm.DB, ext external.Service, led ledger.Service, o Options) *service {
+func newService(db *gorm.DB, ext external.Service, led ledger.Service, sessions session.Service, o Options) *service {
 	s := &service{
 		db:       db,
 		clock:    o.Clock,
@@ -75,6 +76,7 @@ func newService(db *gorm.DB, ext external.Service, led ledger.Service, o Options
 		grace:    o.Grace,
 		external: ext,
 		ledger:   led,
+		sessions: sessions,
 		logger:   slog.Default().With("module", ModuleName),
 		immTasks: make(map[ledger.ItemID]*immediateTask),
 	}
@@ -146,6 +148,35 @@ func (s *service) recipients(tx *gorm.DB, project external.ProjectID, item ledge
 }
 
 func (s *service) recipientsForRow(tx *gorm.DB, row anomalyRow, tell []rules.Role, events map[ledger.ItemID][]ledger.EventRecord, waits map[external.ProjectID][]ledger.Wait) ([]session.SessionID, error) {
+	recips, err := s.rowRecipients(tx, row, tell, events, waits)
+	if err != nil {
+		return nil, err
+	}
+	return s.currentRecipients(tx, recips)
+}
+
+func (s *service) currentRecipients(tx *gorm.DB, ids []session.SessionID) ([]session.SessionID, error) {
+	if len(ids) == 0 {
+		return ids, nil
+	}
+	current, err := s.sessions.CurrentOf(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]session.SessionID, 0, len(ids))
+	for _, id := range ids {
+		if to, ok := current[id]; ok {
+			id = to
+		}
+		if id != 0 && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func (s *service) rowRecipients(tx *gorm.DB, row anomalyRow, tell []rules.Role, events map[ledger.ItemID][]ledger.EventRecord, waits map[external.ProjectID][]ledger.Wait) ([]session.SessionID, error) {
 	if row.Kind == KindLongDependencyChain {
 		return s.dependencyChainRecipients(tx, row)
 	}

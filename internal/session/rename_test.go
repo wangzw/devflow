@@ -1044,3 +1044,60 @@ func TestPeersAddressWriteRenameRules(t *testing.T) {
 		assertDisplacedRows(t, f.db)
 	})
 }
+
+// TestRenameRetiredName checks that a retired record's name cannot be taken back with from, that renaming
+// to it is refused like renaming to any name with a record, and that no key of a retired record can rename
+// with from.
+func TestRenameRetiredName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		to       string
+		takeover bool
+	}{
+		{name: "fresh key without takeover", to: "engineer-5"},
+		{name: "fresh key with takeover", to: "engineer-5", takeover: true},
+		{name: "fresh key back to the same name", to: "engineer-1", takeover: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRetiredClaimFixture(t)
+			beforeDump := dbtest.Dump(t, f.db)
+			beforeCalls := snapshotCalls(f.svc, retiredClaimKeys...)
+			_, err := commitRename(context.Background(), f.svc, tc.to, "engineer-1", claim{Key: "k-new", Takeover: tc.takeover})
+			assertRejected(t, f, beforeDump, beforeCalls, err, apperr.NameInUse, retiredNameParts,
+				[]string{"last made a successful call"})
+		})
+	}
+
+	t.Run("rename to the retired name", func(t *testing.T) {
+		t.Parallel()
+		f := newRetiredClaimFixture(t)
+		beforeDump := dbtest.Dump(t, f.db)
+		beforeCalls := snapshotCalls(f.svc, retiredClaimKeys...)
+		_, err := commitRename(context.Background(), f.svc, "engineer-1", "", claim{Key: "key-2"})
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.NameInUse,
+			[]string{`"engineer-1"`, "already has a record"}, []string{"retired"})
+	})
+
+	for _, tc := range []struct {
+		name string
+		from string
+		key  string
+	}{
+		{name: "retired record's own former key with takeover", from: "engineer-1", key: "key-1"},
+		{name: "retired record's former key", from: "engineer-2", key: "key-1"},
+		{name: "retired record's older key", from: "engineer-2", key: "older-key-1"},
+		{name: "placeholder key with from", from: "engineer-2", key: "retired:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRetiredClaimFixture(t)
+			beforeDump := dbtest.Dump(t, f.db)
+			beforeCalls := snapshotCalls(f.svc, retiredClaimKeys...)
+			_, err := commitRename(context.Background(), f.svc, "engineer-5", tc.from, claim{Key: tc.key, Takeover: true})
+			assertRejected(t, f, beforeDump, beforeCalls, err, apperr.TakenOver, retiredKeyParts,
+				[]string{"has been retired"})
+		})
+	}
+}

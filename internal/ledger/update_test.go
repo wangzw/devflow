@@ -1372,3 +1372,88 @@ func TestUpdateResponseShape(t *testing.T) {
 		}
 	}
 }
+
+// retireFakeSession writes name's record in the fake session store the way a
+// retirement leaves it; a zero handedOverTo retires it without a hand-over.
+func retireFakeSession(t *testing.T, sessions *fakeSessions, name string, at time.Time, by, handedOverTo session.SessionID) {
+	t.Helper()
+	sessions.mu.Lock()
+	defer sessions.mu.Unlock()
+	s, ok := sessions.byName[name]
+	if !ok {
+		t.Fatalf("session %q is not registered", name)
+	}
+	s.RetiredAt = at
+	s.RetiredBy = by
+	s.HandedOverTo = handedOverTo
+	s.PeersAddress = ""
+	sessions.byName[name] = s
+	sessions.byID[s.ID] = s
+}
+
+// TestUpdateRetiredOwner checks that ledger.update refuses a retired session as
+// owner, names the last session down its hand-over chain or that no session
+// carries its work, and writes nothing.
+func TestUpdateRetiredOwner(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		chain     []string
+		detailHas []string
+		detailNot []string
+	}{
+		{
+			name: "handed over", chain: []string{"architect-old", "architect-new"},
+			detailHas: []string{"owner", "architect-old", "retired", `handed over to the session now named "architect-new"`},
+		},
+		{
+			name: "retired without hand-over", chain: []string{"architect-old", ""},
+			detailHas: []string{"owner", "architect-old", "retired", "without a hand-over"}, detailNot: []string{"architect-new"},
+		},
+		{
+			name: "handed over twice", chain: []string{"architect-old", "architect-mid", "architect-new"},
+			detailHas: []string{"owner", "architect-old", "retired", `handed over to the session now named "architect-new"`},
+			detailNot: []string{"architect-mid"},
+		},
+		{
+			name: "handed over to a session retired without hand-over", chain: []string{"architect-old", "architect-mid", ""},
+			detailHas: []string{"owner", "architect-old", "retired", "no session carries its work now", "the last session on its hand-over chain was retired without a hand-over"},
+			detailNot: []string{"architect-mid", "architect-new", "without a hand-over and no session took over"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newUTEnv(t)
+			caller := e.session("architect-a")
+			ids := map[string]session.SessionID{}
+			for _, name := range []string{"architect-old", "architect-mid", "architect-new"} {
+				ids[name] = e.session(name)
+			}
+			unit := e.item(KindUnit, 0, "unit", 0)
+			if err := e.f.db.Model(&itemRow{}).Where("id = ?", unit).Update("owner", caller).Error; err != nil {
+				t.Fatalf("setting item owner: %v", err)
+			}
+			for i := 0; i+1 < len(tc.chain); i++ {
+				retireFakeSession(t, e.f.sessions, tc.chain[i], e.f.clock.Now(), caller, ids[tc.chain[i+1]])
+			}
+			before := dbtest.Dump(t, e.f.db)
+
+			res := e.update("architect-a", map[string]any{"item": strconv.Itoa(int(unit)), "owner": "architect-old"})
+			detail := utRequireError(t, res, apperr.InvalidState)
+			for _, want := range tc.detailHas {
+				if !strings.Contains(detail, want) {
+					t.Errorf("detail %q does not contain %q", detail, want)
+				}
+			}
+			for _, unwanted := range tc.detailNot {
+				if strings.Contains(detail, unwanted) {
+					t.Errorf("detail %q unexpectedly contains %q", detail, unwanted)
+				}
+			}
+			if after := dbtest.Dump(t, e.f.db); after != before {
+				t.Fatalf("refused update changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}

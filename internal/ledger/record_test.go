@@ -2957,3 +2957,59 @@ func TestRecordDrainAndCancel(t *testing.T) {
 		recRequireUnchanged(t, e, before)
 	})
 }
+
+// TestRecordRetiredAssignee checks that a dispatch refuses a retired session as
+// assignee, also one retired between the read and the write, names the session
+// that took over its work and writes nothing.
+func TestRecordRetiredAssignee(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		handOver  bool
+		afterRead bool
+		detailHas []string
+	}{
+		{name: "handed over", handOver: true, detailHas: []string{"assignee", "engineer-old", "retired", "engineer-new"}},
+		{name: "retired without hand-over", detailHas: []string{"assignee", "engineer-old", "retired", "without a hand-over"}},
+		{
+			name: "retired between read and write", handOver: true, afterRead: true,
+			detailHas: []string{"assignee", "engineer-old", "retired", "engineer-new"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newRecEnv(t)
+			caller, err := e.f.sessions.ByName(nil, "architect-a")
+			recMust(t, err, "looking up architect-a")
+			e.session("engineer-old")
+			successor := e.session("engineer-new")
+			unit := e.item(KindUnit, 0, "unit", 0)
+			var handedOverTo session.SessionID
+			if tc.handOver {
+				handedOverTo = successor
+			}
+			retire := func() {
+				retireFakeSession(t, e.f.sessions, "engineer-old", e.f.clock.Now(), caller.ID, handedOverTo)
+			}
+			if tc.afterRead {
+				e.f.sessions.onceAfterByName("engineer-old", retire)
+			} else {
+				retire()
+			}
+			before := dbtest.Dump(t, e.f.db)
+
+			in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventDispatched, Assignee: "engineer-old"}
+			detail := recRequireError(t, e.record("architect-a", in), apperr.InvalidState)
+			for _, want := range tc.detailHas {
+				if !strings.Contains(detail, want) {
+					t.Errorf("detail %q does not contain %q", detail, want)
+				}
+			}
+			if !tc.handOver && strings.Contains(detail, "engineer-new") {
+				t.Errorf("detail %q names engineer-new for a retirement without a hand-over", detail)
+			}
+			recRequireUnchanged(t, e, before)
+		})
+	}
+}

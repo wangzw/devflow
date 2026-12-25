@@ -30,7 +30,7 @@ func TestWaitRecipientsCurrent(t *testing.T) {
 		ledger.Wait{ID: 4, Project: 1, Item: 10, Kind: ledger.WaitLoad, StartedBy: 6, WaitedSession: 9, StartedAt: listBase.Add(-time.Hour)},
 		ledger.Wait{ID: 5, Project: 1, Item: 20, Kind: ledger.WaitLoad, StartedBy: 1, StartedAt: listBase.Add(-time.Hour)},
 	)
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	raised := base
@@ -86,7 +86,7 @@ func TestWaitRecipientsCurrentErrors(t *testing.T) {
 	sentinel := errors.New("waits unavailable")
 	led := newFakeLedger()
 	led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindUnit, Owner: 5, Assignee: 6})
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindWaitLoadIdle, Key: "wait/1", ItemID: itemIDPointer(10),

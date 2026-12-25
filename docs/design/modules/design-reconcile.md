@@ -534,6 +534,8 @@ flowchart TB
 
 ### 接收者
 
+下文得出的接收者在 `recipientsForRow` 返回之前经 `session.CurrentOf` 换掉：已经[注销](../../glossary.md)的会话换成最终接手的会话，只注销不移交的去掉，`CurrentOf` 的结果里没有的编号保留原样，重复的合为一个。`reconcile.list` 的 `recipients`、异常的通知和提出时记下的 `raised_to` 都由 `recipientsForRow` 得出，所以一致。一个接收者都不剩的，照 REQ-notice-012 留在清单里，不通知（REQ-reconcile-087）。
+
 条目作用域的异常按规则的 `tell`、`by` 或内置种类解析接收者。要求 `assignee` 的条目作用域异常，条目有 assignee 时加入 assignee，没有 assignee 时改由条目 owner 接手；同时要求 owner 或两者相同的只算一次；owner 也为空时结果为空。项目作用域的异常只按项目所有条目的 owner 解析，`tell: [assignee]` 不展开成项目 owner，项目没有 owner 时结果为空。
 
 所有条目作用域路径共用这一解析：规则文件的 `within`、`previous`、`issue-state` 和 `content`，内置的 `issue-*`、`ref-*`、`commits-after-submit`、`branch-missing`、`landed-commit-missing`、`dependency-never-met`，以及自报内容、等待记录、缺陷来源和规模上限的异常；内容检查合并事件登记人和等待记录合并额外接收者时，也先调用同一解析，再合并、去重和排序。

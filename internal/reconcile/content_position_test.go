@@ -238,7 +238,7 @@ func TestContentBaselineCheck(t *testing.T) {
 		}
 
 		later = later.Add(time.Minute)
-		restarted := newService(f.db, f.ext, f.led, Options{Clock: testclock.New(later), Interval: time.Minute, Grace: 0})
+		restarted := newService(f.db, f.ext, f.led, newFakeSessions(), Options{Clock: testclock.New(later), Interval: time.Minute, Grace: 0})
 		restarted.notifier = f.notifier
 		cpAppendEvents(f.led, 10, ledger.EventRecord{
 			ID: 70, Item: 10, Event: ledger.EventSubmitted, By: 1, At: later.Add(-time.Second),
@@ -1687,7 +1687,7 @@ func TestContentRulesSnapshot(t *testing.T) {
 	validContentB := rulesReloadValidB + "content:\n  - {event: returned, require: [returned-items], tell: [owner]}\n"
 	path := t.TempDir() + "/rules.yaml"
 	writeRules(t, path, validContentA)
-	svc := newService(nil, nil, nil, Options{Rules: path})
+	svc := newService(nil, nil, nil, newFakeSessions(), Options{Rules: path})
 	if svc.activeRulesSnapshot() != nil {
 		t.Fatal("initial rules snapshot is non-nil")
 	}
@@ -1744,7 +1744,7 @@ func TestContentRulesSnapshot(t *testing.T) {
 	}
 
 	missingPath := path + ".absent"
-	missing := newService(nil, nil, nil, Options{Rules: missingPath})
+	missing := newService(nil, nil, nil, newFakeSessions(), Options{Rules: missingPath})
 	if missing.activeRulesSnapshot() != nil {
 		t.Fatal("snapshot before any load is non-nil")
 	}

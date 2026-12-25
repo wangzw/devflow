@@ -151,6 +151,7 @@ func (t *reconcileTools) list(ctx context.Context, in reconcileListInput) (recon
 			db:       t.s.db,
 			external: t.s.external,
 			ledger:   cached,
+			sessions: t.s.sessions,
 		},
 		session: t.session,
 	}

@@ -30,7 +30,7 @@ func TestDismissGroups(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(9)
 	reason := "known issue, do not handle for now"
@@ -102,7 +102,7 @@ func TestDismissIdempotent(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	by := session.SessionID(4)
 	now1 := dismissTestBaseTime.Add(time.Hour)
 	now2 := dismissTestBaseTime.Add(2 * time.Hour)
@@ -194,7 +194,7 @@ func TestDismissInvalidArguments(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	r := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "overdue", "basis"))
 	now := dismissTestBaseTime.Add(time.Hour)
 
@@ -238,7 +238,7 @@ func TestDismissNotFound(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(2)
 
@@ -288,7 +288,7 @@ func TestDismissNotDismissible(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(3)
 
@@ -326,7 +326,7 @@ func TestDismissGoneAndWatching(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(5)
 	earlierDismissedAt := dismissTestBaseTime.Add(5 * time.Minute)
@@ -437,7 +437,7 @@ func TestDismissFailEachWrite(t *testing.T) {
 	}
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t), faultModule)
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	by := session.SessionID(11)
 	now := dismissTestBaseTime.Add(time.Hour)
 	reason := "known issue"
@@ -482,7 +482,7 @@ func TestDismissCallerTransaction(t *testing.T) {
 
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
-	s := newService(db, newFakeExternal(), led, Options{})
+	s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(6)
 	row := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:10:overdue", 10, "overdue", "basis"))

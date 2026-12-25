@@ -21,6 +21,9 @@ func (s *service) rename(tx *gorm.DB, to, from string, c claim) (out claimed, er
 	if err != nil {
 		return claimed{}, err
 	}
+	if id.retired() {
+		return claimed{}, id.err()
+	}
 	if from != "" {
 		if err := s.checkPreviousProject(tx, id, from, project); err != nil {
 			return claimed{}, err
@@ -113,6 +116,9 @@ func (s *service) renameWithFromReconnect(tx *gorm.DB, to, from string, id ident
 			byNameErr = apperr.New(apperr.UnknownSession, "no such session")
 		}
 		return claimed{}, byNameErr
+	}
+	if fromRow.RetiredAt != nil {
+		return claimed{}, errNameRetired(from)
 	}
 
 	onlineAt, online := s.lastCall(fromRow.Key)

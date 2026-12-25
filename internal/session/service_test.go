@@ -25,6 +25,7 @@ import (
 	"github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/peers"
@@ -194,9 +195,8 @@ func TestModuleDescriptor(t *testing.T) {
 			migrationNames = append(migrationNames, entry.Name())
 		}
 	}
-	wantMigrations := []string{"0001_sessions.sql", "0002_sessions_peers_address.sql"}
-	if !slices.Equal(migrationNames, wantMigrations) {
-		t.Fatalf("migration files = %v, want %v", migrationNames, wantMigrations)
+	if !slices.Equal(migrationNames, wantSessionMigrations) {
+		t.Fatalf("migration files = %v, want %v", migrationNames, wantSessionMigrations)
 	}
 	if mod.New == nil {
 		t.Fatal("module has no New")
@@ -720,6 +720,23 @@ func TestPeersTopicFailures(t *testing.T) {
 	})
 }
 
+var wantSessionColumns = map[string]string{
+	"id":             "INTEGER",
+	"name":           "TEXT",
+	"key":            "TEXT",
+	"project_id":     "INTEGER",
+	"directory":      "TEXT",
+	"registered_at":  "DATETIME",
+	"peers_address":  "TEXT",
+	"retired_at":     "DATETIME",
+	"retired_by":     "INTEGER",
+	"handed_over_to": "INTEGER",
+	"last_call_at":   "DATETIME",
+	"offline_since":  "DATETIME",
+}
+
+var wantSessionMigrations = []string{"0001_sessions.sql", "0002_sessions_peers_address.sql", "0003_sessions_retire_presence.sql"}
+
 type pragmaColumn struct {
 	Name string `gorm:"column:name"`
 	Type string `gorm:"column:type"`
@@ -752,15 +769,6 @@ func TestModuleTables(t *testing.T) {
 		t.Fatalf("tables = %v, want displaced_keys and sessions", tables)
 	}
 
-	wantSessionColumns := map[string]string{
-		"id":            "INTEGER",
-		"name":          "TEXT",
-		"key":           "TEXT",
-		"project_id":    "INTEGER",
-		"directory":     "TEXT",
-		"registered_at": "DATETIME",
-		"peers_address": "TEXT",
-	}
 	if got := tableColumns(t, handle, "sessions"); !reflect.DeepEqual(got, wantSessionColumns) {
 		t.Fatalf("sessions columns = %v, want %v", got, wantSessionColumns)
 	}
@@ -893,16 +901,8 @@ func openSessionMigrationsAt(t *testing.T, path string, mod core.Module) (*gorm.
 // and when upgrading a database that only has 0001_sessions.sql.
 func TestSessionPeersMigration(t *testing.T) {
 	t.Parallel()
-	wantMigrations := []string{"0001_sessions.sql", "0002_sessions_peers_address.sql"}
-	wantColumns := map[string]string{
-		"id":            "INTEGER",
-		"name":          "TEXT",
-		"key":           "TEXT",
-		"project_id":    "INTEGER",
-		"directory":     "TEXT",
-		"registered_at": "DATETIME",
-		"peers_address": "TEXT",
-	}
+	wantMigrations := wantSessionMigrations
+	wantColumns := wantSessionColumns
 
 	t.Run("fresh database", func(t *testing.T) {
 		t.Parallel()
@@ -1043,6 +1043,144 @@ func TestSessionPeersMigration(t *testing.T) {
 			ID: id, Name: "engineer-1", Project: 7, Directory: "/work/app", RegisteredAt: at, PeersAddress: storedAddress,
 		})
 	})
+}
+
+// TestSessionRetirePresenceMigration checks the retirement and presence columns on a fresh database
+// and that upgrading a database leaves the five fields zero on existing records.
+func TestSessionRetirePresenceMigration(t *testing.T) {
+	t.Parallel()
+	added := []string{"retired_at", "retired_by", "handed_over_to", "last_call_at", "offline_since"}
+	checkAdded := func(t *testing.T, handle *gorm.DB) {
+		t.Helper()
+		columns := make(map[string]sessionColumnInfo)
+		for _, column := range sessionTableColumnInfo(t, handle, "sessions") {
+			columns[column.Name] = column
+		}
+		for _, name := range added {
+			column, ok := columns[name]
+			if !ok || column.Type != wantSessionColumns[name] || column.NotNull != 0 {
+				t.Fatalf("column %s = %+v (present %v), want nullable %s", name, column, ok, wantSessionColumns[name])
+			}
+		}
+	}
+
+	t.Run("fresh database", func(t *testing.T) {
+		t.Parallel()
+		handle, _ := openSessionMigrationsAt(t, filepath.Join(t.TempDir(), "state.db"), Module(Options{}))
+		if got := sessionAppliedMigrations(t, handle); !slices.Equal(got, wantSessionMigrations) {
+			t.Fatalf("applied migrations = %v, want %v", got, wantSessionMigrations)
+		}
+		checkAdded(t, handle)
+	})
+
+	t.Run("upgrade from 0002", func(t *testing.T) {
+		t.Parallel()
+		files := fstest.MapFS{}
+		for _, name := range wantSessionMigrations[:2] {
+			body, err := fs.ReadFile(sessionMigrations(), "sqlite/"+name)
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			files["sqlite/"+name] = &fstest.MapFile{Data: body}
+		}
+		oldModule := core.Module{Name: ModuleName, Resources: []any{db.Migrations{FS: files}}}
+		path := filepath.Join(t.TempDir(), "state.db")
+		old, closeOld := openSessionMigrationsAt(t, path, oldModule)
+		if _, ok := tableColumns(t, old, "sessions")["retired_at"]; ok {
+			t.Fatal("pre-upgrade sessions already has retired_at")
+		}
+		ext := newFakeExternal()
+		project := ext.addProject("acme/app")
+		at := time.Date(2026, 12, 17, 9, 15, 0, 0, time.UTC)
+		id := insertSession(t, old, sessionSeed{
+			name: "engineer-1", key: "key-1", project: project.ID, directory: "/work/app", registeredAt: at,
+		})
+		updateSessionPeersAddress(t, old, id, "self@alias#frame")
+		closeOld()
+
+		upgraded, _ := openSessionMigrationsAt(t, path, Module(Options{}))
+		if got := sessionAppliedMigrations(t, upgraded); !slices.Equal(got, wantSessionMigrations) {
+			t.Fatalf("upgraded migrations = %v, want %v", got, wantSessionMigrations)
+		}
+		if got := tableColumns(t, upgraded, "sessions"); !reflect.DeepEqual(got, wantSessionColumns) {
+			t.Fatalf("upgraded sessions columns = %v, want %v", got, wantSessionColumns)
+		}
+		checkAdded(t, upgraded)
+		var nulls int
+		if err := upgraded.Raw(`SELECT COUNT(*) FROM sessions WHERE id = ? AND retired_at IS NULL AND retired_by IS NULL
+			AND handed_over_to IS NULL AND last_call_at IS NULL AND offline_since IS NULL`, int64(id)).Scan(&nulls).Error; err != nil {
+			t.Fatalf("read upgraded columns: %v", err)
+		}
+		if nulls != 1 {
+			t.Fatal("upgraded record has a non-NULL retirement or presence column")
+		}
+
+		want := Session{
+			ID: id, Name: "engineer-1", Project: project.ID, Directory: "/work/app", RegisteredAt: at, PeersAddress: "self@alias#frame",
+		}
+		svc := newService(upgraded, ext, testclock.New(at))
+		all, err := svc.All(upgraded)
+		if err != nil || len(all) != 1 {
+			t.Fatalf("All after upgrade = %+v, %v; want one session", all, err)
+		}
+		byName, err := svc.ByName(upgraded, "engineer-1")
+		if err != nil {
+			t.Fatalf("ByName after upgrade: %v", err)
+		}
+		ctx, _ := withCall(context.Background(), "key-1")
+		caller, err := svc.Require(ctx, upgraded)
+		if err != nil {
+			t.Fatalf("Require after upgrade: %v", err)
+		}
+		for _, got := range []Session{all[0], byName, caller.Session} {
+			assertSession(t, got, want)
+			assertRetireFields(t, got, want)
+		}
+	})
+}
+
+func assertRetireFields(t *testing.T, got, want Session) {
+	t.Helper()
+	if !got.RetiredAt.Equal(want.RetiredAt) || got.RetiredBy != want.RetiredBy || got.HandedOverTo != want.HandedOverTo ||
+		!got.LastCallAt.Equal(want.LastCallAt) || !got.OfflineSince.Equal(want.OfflineSince) {
+		t.Fatalf("retirement and presence of %q = (%v, %d, %d, %v, %v), want (%v, %d, %d, %v, %v)", got.Name,
+			got.RetiredAt, got.RetiredBy, got.HandedOverTo, got.LastCallAt, got.OfflineSince,
+			want.RetiredAt, want.RetiredBy, want.HandedOverTo, want.LastCallAt, want.OfflineSince)
+	}
+	for _, at := range []time.Time{got.RetiredAt, got.LastCallAt, got.OfflineSince} {
+		if !at.IsZero() && at.Location() != time.UTC {
+			t.Fatalf("time %v of %q is not in UTC", at, got.Name)
+		}
+	}
+}
+
+type retireSeed struct {
+	id          SessionID
+	by          SessionID
+	to          SessionID
+	at          time.Time
+	placeholder string
+}
+
+func retireSessionRow(t *testing.T, handle *gorm.DB, seed retireSeed) {
+	t.Helper()
+	var key string
+	if err := handle.Raw(`SELECT "key" FROM sessions WHERE id = ?`, int64(seed.id)).Scan(&key).Error; err != nil || key == "" {
+		t.Fatalf("read key of session %d = %q, %v", seed.id, key, err)
+	}
+	insertDisplacedKey(t, handle, key, seed.id, seed.at)
+	nullable := func(id SessionID) any {
+		if id == 0 {
+			return nil
+		}
+		return int64(id)
+	}
+	if err := handle.Exec(
+		`UPDATE sessions SET "key" = ?, retired_at = ?, retired_by = ?, handed_over_to = ?, peers_address = NULL WHERE id = ?`,
+		seed.placeholder, seed.at.UTC(), nullable(seed.by), nullable(seed.to), int64(seed.id),
+	).Error; err != nil {
+		t.Fatalf("retire session %d: %v", seed.id, err)
+	}
 }
 
 func updateSessionPeersAddress(t *testing.T, handle *gorm.DB, id SessionID, value any) {
@@ -2113,4 +2251,209 @@ func TestServiceCallRecord(t *testing.T) {
 	if name, project := fallback.noted(); name != "only" || project != "proj/default" {
 		t.Fatalf("fallback noted = (%q, %q), want (only, proj/default)", name, project)
 	}
+}
+
+// TestServiceRetiredRecordTakenOver checks that every key of a retired record gets taken-over from the
+// tools that identify the caller, naming the successor's current name or the lack of a hand-over.
+func TestServiceRetiredRecordTakenOver(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	project := f.ext.addProject("acme/app")
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	retiredAt := time.Date(2026, 12, 17, 9, 45, 0, 0, time.UTC)
+	when := clock.Local(retiredAt).Format(time.RFC3339)
+	architect := insertSession(t, f.db, sessionSeed{name: "architect", key: "key-a", project: project.ID, registeredAt: at})
+	handed := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", project: project.ID, registeredAt: at})
+	successor := insertSession(t, f.db, sessionSeed{name: "engineer-2", key: "key-2", project: project.ID, registeredAt: at})
+	alone := insertSession(t, f.db, sessionSeed{name: "engineer-3", key: "key-3", project: project.ID, registeredAt: at})
+	insertDisplacedKey(t, f.db, "older-key-1", handed, at)
+	retireSessionRow(t, f.db, retireSeed{id: handed, by: architect, to: successor, at: retiredAt, placeholder: "retired:1"})
+	retireSessionRow(t, f.db, retireSeed{id: alone, by: architect, at: retiredAt, placeholder: "retired:3"})
+
+	previousText := []string{"the name was registered by another session", "takeover", "register again"}
+	check := func(t *testing.T, key string, parts []string, absent []string) {
+		t.Helper()
+		absent = append(slices.Clone(previousText), absent...)
+		before := dbtest.Dump(t, f.db)
+		calls := snapshotCalls(f.svc, key, "key-2")
+		ctx, c := withCall(context.Background(), key)
+		_, err := f.svc.Require(ctx, f.db)
+		assertRejected(t, f, before, calls, err, apperr.TakenOver, parts, absent)
+		if name, proj := c.noted(); name != "" || proj != "" {
+			t.Fatalf("call record after taken-over = (%q, %q), want empty", name, proj)
+		}
+		ctx, _ = withCall(context.Background(), key)
+		_, err = f.svc.ProjectOf(ctx, f.db, "")
+		assertRejected(t, f, before, calls, err, apperr.TakenOver, parts, absent)
+
+		_, err = commitRename(context.Background(), f.svc, "engineer-7", "", claim{Key: key})
+		assertRejected(t, f, before, calls, err, apperr.TakenOver, parts, absent)
+	}
+
+	handedParts := []string{`"engineer-1"`, "retired at " + when, `handed over to the session now named "engineer-2"`, "Stop and tell the user"}
+	for _, key := range []string{"key-1", "older-key-1", "retired:1"} {
+		t.Run("handed over "+key, func(t *testing.T) {
+			check(t, key, handedParts, []string{"without a hand-over"})
+		})
+	}
+	aloneParts := []string{`"engineer-3"`, "retired at " + when, "without a hand-over", "Stop and tell the user"}
+	for _, key := range []string{"key-3", "retired:3"} {
+		t.Run("retired alone "+key, func(t *testing.T) {
+			check(t, key, aloneParts, []string{"handed over to"})
+		})
+	}
+
+	t.Run("successor renamed", func(t *testing.T) {
+		if err := f.db.Exec(`UPDATE sessions SET name = ? WHERE id = ?`, "engineer-9", int64(successor)).Error; err != nil {
+			t.Fatalf("rename successor: %v", err)
+		}
+		check(t, "key-1", []string{`"engineer-1"`, `handed over to the session now named "engineer-9"`}, []string{"engineer-2"})
+	})
+
+	t.Run("live session and telemetry lookup unchanged", func(t *testing.T) {
+		ctx, _ := withCall(context.Background(), "key-2")
+		if _, err := f.svc.Require(ctx, f.db); err != nil {
+			t.Fatalf("Require successor: %v", err)
+		}
+		for _, key := range []string{"key-1", "older-key-1", "retired:1"} {
+			id, found, err := f.svc.ByKey(f.db, key)
+			if err != nil || !found || id != handed {
+				t.Fatalf("ByKey(%q) = (%d, %v, %v), want (%d, true, nil)", key, id, found, err, handed)
+			}
+		}
+	})
+}
+
+// TestServiceRetireFields checks that ByName, All and Require return the retirement and presence fields.
+func TestServiceRetireFields(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	lastCall := time.Date(2026, 12, 17, 9, 10, 0, 0, time.UTC)
+	offline := time.Date(2026, 12, 17, 9, 40, 0, 0, time.UTC)
+	retiredAt := time.Date(2026, 12, 17, 9, 50, 0, 0, time.UTC)
+	retired := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: at})
+	successor := insertSession(t, f.db, sessionSeed{name: "engineer-2", key: "key-2", registeredAt: at})
+	if err := f.db.Exec(`UPDATE sessions SET last_call_at = ?, offline_since = ? WHERE id = ?`, lastCall, offline, int64(retired)).Error; err != nil {
+		t.Fatalf("mark engineer-1 offline: %v", err)
+	}
+	if err := f.db.Exec(`UPDATE sessions SET last_call_at = ? WHERE id = ?`, retiredAt, int64(successor)).Error; err != nil {
+		t.Fatalf("save engineer-2 last call: %v", err)
+	}
+	retireSessionRow(t, f.db, retireSeed{id: retired, by: successor, to: successor, at: retiredAt, placeholder: "retired:1"})
+
+	want := []Session{
+		{
+			ID: retired, Name: "engineer-1", RegisteredAt: at,
+			RetiredAt: retiredAt, RetiredBy: successor, HandedOverTo: successor, LastCallAt: lastCall, OfflineSince: offline,
+		},
+		{ID: successor, Name: "engineer-2", RegisteredAt: at, LastCallAt: retiredAt},
+	}
+	all, err := f.svc.All(f.db)
+	if err != nil || len(all) != len(want) {
+		t.Fatalf("All = %+v, %v; want %d sessions", all, err, len(want))
+	}
+	for i, expected := range want {
+		assertSession(t, all[i], expected)
+		assertRetireFields(t, all[i], expected)
+		got, byNameErr := f.svc.ByName(f.db, expected.Name)
+		if byNameErr != nil {
+			t.Fatalf("ByName(%q): %v", expected.Name, byNameErr)
+		}
+		assertSession(t, got, expected)
+		assertRetireFields(t, got, expected)
+	}
+	ctx, _ := withCall(context.Background(), "key-2")
+	caller, err := f.svc.Require(ctx, f.db)
+	if err != nil {
+		t.Fatalf("Require engineer-2: %v", err)
+	}
+	assertRetireFields(t, caller.Session, want[1])
+}
+
+// TestServiceCurrentOf checks how session IDs map to the sessions now responsible for their work.
+func TestServiceCurrentOf(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	seed := func(t *testing.T, f *serviceFixture, names ...string) []SessionID {
+		t.Helper()
+		ids := make([]SessionID, len(names))
+		for i, name := range names {
+			ids[i] = insertSession(t, f.db, sessionSeed{name: name, key: "key-" + name, registeredAt: at})
+		}
+		return ids
+	}
+	currentOf := func(t *testing.T, f *serviceFixture, ids ...SessionID) map[SessionID]SessionID {
+		t.Helper()
+		got, err := f.svc.CurrentOf(f.db, ids)
+		if err != nil {
+			t.Fatalf("CurrentOf(%v): %v", ids, err)
+		}
+		if got == nil {
+			t.Fatalf("CurrentOf(%v) = nil map", ids)
+		}
+		return got
+	}
+	const unknown = SessionID(999)
+
+	t.Run("no retired records", func(t *testing.T) {
+		t.Parallel()
+		f := newServiceFixture(t)
+		ids := seed(t, f, "a", "b", "c")
+		got := currentOf(t, f, ids[0], ids[1], ids[2], 0, ids[0], unknown)
+		want := map[SessionID]SessionID{ids[0]: ids[0], ids[1]: ids[1], ids[2]: ids[2], unknown: unknown}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("CurrentOf = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("hand-over chains", func(t *testing.T) {
+		t.Parallel()
+		f := newServiceFixture(t)
+		ids := seed(t, f, "a", "b", "c", "d", "e", "g")
+		a, b, c, d, e, g := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]
+		retireSessionRow(t, f.db, retireSeed{id: a, by: c, to: b, at: at.Add(time.Hour), placeholder: "retired:a"})
+		retireSessionRow(t, f.db, retireSeed{id: b, by: c, to: c, at: at.Add(2 * time.Hour), placeholder: "retired:b"})
+		retireSessionRow(t, f.db, retireSeed{id: d, by: g, to: e, at: at.Add(time.Hour), placeholder: "retired:d"})
+		retireSessionRow(t, f.db, retireSeed{id: e, by: g, at: at.Add(2 * time.Hour), placeholder: "retired:e"})
+
+		got := currentOf(t, f, a, b, c, d, e, g, unknown, 0, a)
+		want := map[SessionID]SessionID{a: c, b: c, c: c, d: 0, e: 0, g: g, unknown: unknown}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("CurrentOf = %v, want %v", got, want)
+		}
+
+		var inTx map[SessionID]SessionID
+		if err := dbtx.Read(context.Background(), f.db, func(tx *gorm.DB) error {
+			var err error
+			inTx, err = f.svc.CurrentOf(tx, []SessionID{a, d})
+			return err
+		}); err != nil {
+			t.Fatalf("CurrentOf in read transaction: %v", err)
+		}
+		if want := (map[SessionID]SessionID{a: c, d: 0}); !reflect.DeepEqual(inTx, want) {
+			t.Fatalf("CurrentOf in read transaction = %v, want %v", inTx, want)
+		}
+	})
+
+	t.Run("empty input", func(t *testing.T) {
+		t.Parallel()
+		f := newServiceFixture(t)
+		seed(t, f, "a")
+		for _, ids := range [][]SessionID{nil, {}, {0, 0}} {
+			if got := currentOf(t, f, ids...); len(got) != 0 {
+				t.Fatalf("CurrentOf(%v) = %v, want empty", ids, got)
+			}
+		}
+	})
+
+	t.Run("looping chain", func(t *testing.T) {
+		t.Parallel()
+		f := newServiceFixture(t)
+		ids := seed(t, f, "x", "y")
+		retireSessionRow(t, f.db, retireSeed{id: ids[0], to: ids[1], at: at.Add(time.Hour), placeholder: "retired:x"})
+		retireSessionRow(t, f.db, retireSeed{id: ids[1], to: ids[0], at: at.Add(2 * time.Hour), placeholder: "retired:y"})
+		_, err := f.svc.CurrentOf(f.db, []SessionID{ids[0]})
+		requireAppError(t, err, apperr.Internal, "loops")
+	})
 }

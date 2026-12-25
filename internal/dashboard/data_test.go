@@ -3492,6 +3492,48 @@ func TestDataSessions(t *testing.T) {
 	})
 }
 
+// TestDataRetiredSessionNotListed checks that a retired session record is
+// left out of the session list even when it registered recently, recorded
+// events and holds an old unoffered notification, while its successor stays
+// listed and history still shows its name.
+func TestDataRetiredSessionNotListed(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "successor", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+		{
+			ID: 2, Name: "gone", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour),
+			RetiredAt: dataNow.Add(-30 * time.Minute), RetiredBy: 1, HandedOverTo: 1,
+		},
+	}
+	f.led.lastRecorded = map[session.SessionID]time.Time{2: dataNow.Add(-2 * time.Hour)}
+	unoffered := dataNow.Add(-45 * time.Minute)
+	f.notif.readStates = []notify.ReadState{{
+		Session: 2, Unread: 1, OldestUnreadAt: &unoffered, OldestUnofferedAt: &unoffered,
+	}}
+	f.led.pendings = []ledger.Pending{{
+		ID: 1, Project: app.ID, Kind: ledger.PendingDecision, Question: "Ship it?",
+		RaisedBy: 2, RaisedAt: dataNow.Add(-3 * time.Hour),
+	}}
+
+	for _, scope := range []string{"", "example/app"} {
+		resp := f.readOK(t, scope)
+		if got, want := dataSessionNames(resp.Sessions), []string{"successor"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("scope %q sessions = %v, want %v", scope, got, want)
+		}
+		for _, entry := range resp.Sessions {
+			if entry.OldestUnofferedAt != nil {
+				t.Errorf("scope %q: %s oldest_unoffered_at = %v, want nil", scope, entry.Name, entry.OldestUnofferedAt)
+			}
+		}
+		if len(resp.Waiting) != 1 || resp.Waiting[0].RaisedBy != "gone" {
+			t.Errorf("scope %q waiting = %+v, want one raised by gone", scope, resp.Waiting)
+		}
+	}
+}
+
 // TestDataSessionTelemetry checks project-scoped session inclusion by recent
 // name, the ten-minute no-telemetry rule, boundary times, LastReceived output,
 // and that markers leave other session fields unchanged.

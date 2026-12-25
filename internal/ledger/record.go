@@ -177,6 +177,9 @@ func (s *service) recordEvents(ctx context.Context, in ledgerRecordInput) (ledge
 		if err := w.require(ctx); err != nil {
 			return err
 		}
+		if err := s.recheckWritable(w.tx, "assignee", prep.assignee); err != nil {
+			return err
+		}
 		records, err := s.writeRecord(w, prep, plans)
 		if err != nil {
 			return err
@@ -260,7 +263,7 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 
 	var assigneeID session.SessionID
 	if name := normalizedText(raw.Assignee); name != "" {
-		target, lookupErr := s.sessions.ByName(tx, name)
+		target, lookupErr := s.writableSession(tx, "assignee", name)
 		if lookupErr != nil {
 			return nil, lookupErr
 		}

@@ -20,6 +20,11 @@ type Session struct {
 	Directory    string             // directory of registration; empty when none.
 	RegisteredAt time.Time          // most recent registration of the name.
 	PeersAddress string             // peer address reported by the session; empty when none.
+	RetiredAt    time.Time          // when the record was retired; zero when it is not retired.
+	RetiredBy    SessionID          // session that retired the record; zero when none.
+	HandedOverTo SessionID          // session the record's work was handed over to; zero when none.
+	LastCallAt   time.Time          // most recent successful call saved for the record; zero when none.
+	OfflineSince time.Time          // when the record was marked offline; zero when it is not offline.
 }
 
 // Caller is the session making the current request and its session key.
@@ -48,6 +53,10 @@ type Service interface {
 	PeersAddress(tx *gorm.DB, id SessionID) (string, error)
 	// PeersAddresses returns every saved non-empty peers address keyed by session ID.
 	PeersAddresses(tx *gorm.DB) (map[SessionID]string, error)
+	// CurrentOf maps every nonzero ID in ids to the session now responsible for its work: itself when it is not
+	// retired or does not exist, the last session down its hand-over chain that is not retired, or zero when the
+	// chain ends in a retirement without a hand-over. It only reads and may run in the caller's transaction.
+	CurrentOf(tx *gorm.DB, ids []SessionID) (map[SessionID]SessionID, error)
 	// Displaced returns the takeover channel for the caller's session key and a release function.
 	// With no session key it returns a closed channel and a no-op release; calls for the same key share a channel while its entry remains, each adds a holder, and the last holder removes the entry. Release is idempotent per call and affects only the channel it obtained; the channel closes when session.register or session.rename replaces the key. Displaced does not access the database.
 	Displaced(ctx context.Context) (<-chan struct{}, func())

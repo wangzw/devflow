@@ -82,11 +82,12 @@ func sessionNameFromContext(ctx context.Context) string {
 }
 
 type fakeSessions struct {
-	ext    *fakeExternal
-	mu     sync.Mutex
-	nextID session.SessionID
-	byName map[string]session.Session
-	byID   map[session.SessionID]session.Session
+	ext         *fakeExternal
+	mu          sync.Mutex
+	nextID      session.SessionID
+	byName      map[string]session.Session
+	byID        map[session.SessionID]session.Session
+	afterByName map[string]func()
 }
 
 var _ session.Service = (*fakeSessions)(nil)
@@ -158,10 +159,25 @@ func (f *fakeSessions) ProjectOf(ctx context.Context, tx *gorm.DB, explicit stri
 	return project, nil
 }
 
+// onceAfterByName runs fn once, right after the next ByName for name has read the session it returns.
+func (f *fakeSessions) onceAfterByName(name string, fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.afterByName == nil {
+		f.afterByName = make(map[string]func())
+	}
+	f.afterByName[name] = fn
+}
+
 func (f *fakeSessions) ByName(tx *gorm.DB, name string) (session.Session, error) {
 	f.mu.Lock()
 	s, ok := f.byName[name]
+	after := f.afterByName[name]
+	delete(f.afterByName, name)
 	f.mu.Unlock()
+	if after != nil {
+		after()
+	}
 	if !ok {
 		return session.Session{}, apperr.New(apperr.UnknownSession, "no session named %q", name)
 	}
@@ -233,6 +249,30 @@ func (f *fakeSessions) PeersAddresses(tx *gorm.DB) (map[session.SessionID]string
 		}
 	}
 	f.mu.Unlock()
+	return out, nil
+}
+
+func (f *fakeSessions) CurrentOf(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]session.SessionID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[session.SessionID]session.SessionID, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		at := id
+		for steps := 0; at != 0; steps++ {
+			s, ok := f.byID[at]
+			if !ok || s.RetiredAt.IsZero() {
+				break
+			}
+			if steps > len(f.byID) {
+				return nil, apperr.New(apperr.Internal, "the hand-over chain of session %d loops", id)
+			}
+			at = s.HandedOverTo
+		}
+		out[id] = at
+	}
 	return out, nil
 }
 

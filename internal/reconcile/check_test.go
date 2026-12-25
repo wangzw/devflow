@@ -45,6 +45,7 @@ type checkFixture struct {
 	led      *fakeLedger
 	ext      *fakeExternal
 	notifier *fakeNotifier
+	sessions *fakeSessions
 	svc      *service
 	now      time.Time
 }
@@ -62,7 +63,8 @@ func newCheckFixtureOnDB(t *testing.T, db *gorm.DB, now time.Time, opts Options)
 	if opts.Clock == nil {
 		opts.Clock = testclock.New(now)
 	}
-	svc := newService(db, ext, led, opts)
+	sessions := newFakeSessions()
+	svc := newService(db, ext, led, sessions, opts)
 	notifier := &fakeNotifier{}
 	svc.notifier = notifier
 	return &checkFixture{
@@ -70,6 +72,7 @@ func newCheckFixtureOnDB(t *testing.T, db *gorm.DB, now time.Time, opts Options)
 		led:      led,
 		ext:      ext,
 		notifier: notifier,
+		sessions: sessions,
 		svc:      svc,
 		now:      now,
 	}

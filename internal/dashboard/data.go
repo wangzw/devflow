@@ -1430,6 +1430,9 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 	included := make([]session.Session, 0, len(sessions))
 	lastRecorded := make(map[session.SessionID]time.Time, len(sessions))
 	for _, s := range sessions {
+		if !s.RetiredAt.IsZero() {
+			continue
+		}
 		responsible := taskSessions[s.ID] || len(ownerUnits[s.ID]) > 0 || len(assigneeUnits[s.ID]) > 0
 		hasItemlessWait := len(d.waitsByStart[s.ID]) > 0
 		candidate := responsible || hasItemlessWait

@@ -88,13 +88,17 @@ func Module(o Options) core.Module {
 			if err != nil {
 				return nil, err
 			}
+			sess, err := core.Resolve[session.Service](reg)
+			if err != nil {
+				return nil, err
+			}
 			var targetUnavailable train.TargetUnavailableReader
 			if reader, readerErr := core.Resolve[train.TargetUnavailableReader](reg); readerErr == nil {
 				targetUnavailable = reader
 			} else if !errors.Is(readerErr, core.ErrMissingProvider) {
 				return nil, readerErr
 			}
-			svc := newService(database.DB(), ext, led, o)
+			svc := newService(database.DB(), ext, led, sess, o)
 			svc.logger = logger
 			svc.notifier = notifier
 			svc.targetUnavailable = targetUnavailable

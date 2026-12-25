@@ -127,6 +127,8 @@
 
 加上的依赖按 `ledger.create` 的规则检查，任务同样不能加。改一条依赖，是在同一次调用里去掉旧的、加上新的。`on`、`until` 和 `blocks` 都相同的依赖只存一条，再次加上只更新理由。去掉不存在的依赖不算错误。assignee 只能由 `dispatched` 改变。
 
+`owner` 写的会话已经[注销](../../glossary.md)的，返回 `invalid-state`，`detail` 写明它已经注销、移交给了哪个会话（又移交出去的写最后接手的会话，链末尾只注销的写现在没有会话接手，没有移交的写没有），什么都不写（REQ-ledger-101）。
+
 返回更新后的条目，字段与 `ledger.show` 列表里的一项相同。内容没有变化时不追加变化记录。
 
 ### `ledger.record`
@@ -149,6 +151,8 @@
 | `before` | 否 | 补登时写，它发生在哪件事之前，填事件编号（REQ-ledger-016） |
 
 带 `before` 或 `metrics` 时，`items` 只能有一个。
+
+派发时 `assignee` 写的会话已经注销的，返回 `invalid-state`，`detail` 写明它已经注销、移交给了哪个会话（又移交出去的写最后接手的会话，链末尾只注销的写现在没有会话接手，没有移交的写没有），什么都不写（REQ-ledger-101）。
 
 下表是全部事件（REQ-ledger-008）：
 
@@ -317,6 +321,7 @@
 | 条目已经结束，或者是所属单元已经结束的工作项，四种都一样（REQ-ledger-067） | `invalid-argument`，`detail` 写明条目已经结束 |
 | 被问的会话就是调用者，冲突的条目就是所属的条目 | `invalid-argument` |
 | 被问的会话没有登记过 | `unknown-session` |
+| 被问的会话已经注销（REQ-ledger-101） | `invalid-state`，`detail` 写明它已经注销、移交给了哪个会话；又移交出去的写最后接手的会话，链末尾只注销的写现在没有会话接手，没有移交的写没有 |
 | 条目或冲突的条目不存在，issue 没有登记 | `not-found`、`not-recorded` |
 | `occurred_at` 晚于登记的时刻（REQ-ledger-073） | `invalid-argument` |
 
@@ -1302,6 +1307,7 @@ sequenceDiagram
 | `dependency-cycle` | 建立或修改之后会互相等待 |
 | `not-found` | 条目、事件、决策、待定事项、等待记录或 agent 归属的编号不存在 |
 | `already-resolved` | 待定事项已经有另一个结果 |
+| `invalid-state` | `owner`、`assignee` 或被问的会话写的是已经注销的会话（REQ-ledger-101）；`detail` 写明它已经注销、移交给了哪个会话，没有移交的写没有。移交出去的写 `session.CurrentOf` 给出的最后接手的会话，移交链上最后一个会话只注销、没有移交的，写现在没有会话接手它的工作。`ledger.record` 和 `ledger.start_wait` 在只读事务里查会话，写入的事务里再用 `CurrentOf` 核对一次，两次之间注销的同样拒绝 |
 
 - 失败的调用不留下任何内容。没有得到应答的，用同样的参数重试。
 - 读不到 GitHub 和 git 时，登记和查询都照常，不返回 `external-unavailable`。落地的登记推迟到恢复之后。

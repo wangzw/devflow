@@ -130,7 +130,7 @@ type Anomaly struct {
 	Item       *ledger.ItemID      // nil when the anomaly is not about an item.
 	Text       string              // facts only; no session names.
 	Since      time.Time           // first time the mismatch was observed.
-	Recipients []session.SessionID // derived at read time from the affected item's current owner and assignee, or all item owners in the project for project-wide kinds.
+	Recipients []session.SessionID // derived at read time from the affected item's current owner and assignee, or all item owners in the project for project-wide kinds; a retired session is replaced by the session now carrying its work, or left out when none does.
 }
 
 // AnomalyRecord is a raised anomaly recorded in history.
@@ -175,7 +175,8 @@ type Service interface {
 	// Current returns the current anomalies ordered by Since, earliest first.
 	// When item is non-nil it returns only that item's anomalies and ignores
 	// projects; when item is nil it returns all anomalies of projects, or none
-	// when projects is empty.
+	// when projects is empty. Recipients are redirected through
+	// session.CurrentOf in tx, and its error is returned.
 	Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]Anomaly, error)
 	// ContentQuality returns the quality figures for events recorded at or after since and after the content baseline.
 	ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error)

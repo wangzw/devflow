@@ -31,7 +31,7 @@ func TestContentRecipientsCurrent(t *testing.T) {
 			ledger.EventRecord{ID: 104, Item: 10, Event: ledger.EventApproved, By: 0},
 		)
 		led.putEvents(20, ledger.EventRecord{ID: 200, Item: 20, Event: ledger.EventSubmitted, By: 5})
-		s := newService(db, newFakeExternal(), led, Options{})
+		s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 
 		base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 		raised := base
@@ -123,7 +123,7 @@ func TestContentRecipientsCurrent(t *testing.T) {
 		led := newFakeLedger()
 		led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindUnit, Owner: 1, Assignee: 2})
 		led.putEvents(10, ledger.EventRecord{ID: 100, Item: 10, By: 3})
-		s := newService(db, newFakeExternal(), led, Options{})
+		s := newService(db, newFakeExternal(), led, newFakeSessions(), Options{})
 		base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 		currentInsertRow(t, db, anomalyRow{
 			ProjectID: 1, Kind: KindContentIncorrect, Key: "event/100", ItemID: itemIDPointer(10),

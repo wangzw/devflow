@@ -193,7 +193,7 @@ devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库�
 | `external` | 立即观察 | `reconcile` | 不等下一轮，马上重新读取一个项目 |
 | `external` | 写入的提交 | `ledger` | 一个提交改掉和删掉的行在它之前由哪些提交写入，供代码追溯 |
 | `session` | 识别调用者 | 全部提供工具的模块 | 一次请求来自哪个会话、默认指哪个项目；observe 的 JSON 路由不使用会话默认项目 |
-| `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard`、`stats` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻 |
+| `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard`、`stats` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻；`CurrentOf`：编号当前由哪个会话负责，`notify` 和 `reconcile` 用它把已经注销的会话的接收者改投给接手的会话，`ledger` 用它在拒绝写入已经注销的会话时写明最终接手的会话 |
 | `session` | 会话记录和 peers 地址 | `notify` | 列出全部会话记录，供每个会话的查询记录和唤醒状态逐条给出；一个会话保存的 peers 地址，以及全部会话的地址；`Displaced`：请求上下文里的标识的接替通道，这个标识被接替的事务提交之后关闭，订阅据此不再匹配并立即结束 |
 | `session` | 由标识查会话 | `telemetry` | 标识属于哪个会话，已被接替的标识也算 |
 | `telemetry` | 最近收到遥测的时刻 | `dashboard` | 每个会话最近一次收到并写入的遥测是什么时候到达的 |

@@ -21,6 +21,7 @@
 - 判断重名：先登记的会话在线，而后来的没有写明接替，就拒绝后来的；否则由后来的接替。
 - 给出一次调用默认指哪个项目，并把会话所在的克隆交给 `external` 记入项目（REQ-operations-012）。
 - 在编号和名字之间转换，供其他模块保存和显示。
+- 认出[注销](../../glossary.md)的记录：拒绝用它的标识调用、用它的名字登记和改名；给出编号对应的接手会话（`CurrentOf`），供其他模块改投（REQ-session-029）。
 - 由标识找到会话，已被接替的标识也算，供 [telemetry](design-telemetry.md) 把遥测归到会话名下（REQ-telemetry-002）。
 - 为每个标识提供接替通道，标识被替换的那次登记或改名提交之后立即关闭它，供 [notify](design-notify.md) 结束被接替的标识上的订阅（REQ-notice-071）。
 - 为每次工具调用写一条日志，含会话名、项目、工具名（speed 的 operation ID）、状态码和错误码；订阅的守卫重放不写日志，也不算调用。
@@ -108,6 +109,11 @@ type Session struct {
     Directory    string             // 登记时所在的目录，没有时为空
     RegisteredAt time.Time          // 最近一次登记名字的时刻
     PeersAddress string             // 会话上报的 peers 地址，没有时为空
+    RetiredAt    time.Time          // 注销的时刻，没有注销时为零
+    RetiredBy    SessionID          // 执行注销的会话，没有时为零
+    HandedOverTo SessionID          // 接手它的工作的会话，没有移交时为零
+    LastCallAt   time.Time          // 最近一次成功调用的时刻，没有时为零
+    OfflineSince time.Time          // 标为离线的时刻，没有时为零
 }
 
 type Caller struct {
@@ -125,6 +131,7 @@ type Service interface {
     PeersAddress(tx *gorm.DB, id SessionID) (string, error)
     PeersAddresses(tx *gorm.DB) (map[SessionID]string, error)
     Displaced(ctx context.Context) (<-chan struct{}, func())
+    CurrentOf(tx *gorm.DB, ids []SessionID) (map[SessionID]SessionID, error)
 }
 ```
 
@@ -138,9 +145,10 @@ type Service interface {
 | `ByKey` | 标识是某个会话现在的标识，或者在 `displaced_keys` 里，返回那个会话；没有登记过的返回没有找到，不是错误。它不改变最近一次成功调用的时刻，所以遥测不使会话变为在线 |
 | `PeersAddress` | 一个会话保存的 peers 地址，没有保存时为空字符串；编号不存在返回 `unknown-session`。`notify` 用它得出唤醒消息发往哪里 |
 | `PeersAddresses` | 全部保存了 peers 地址的会话和各自的地址，没有地址的会话不在结果里。`notify` 用它判断专用话题里哪些地址没有绑定到会话记录 |
+| `CurrentOf` | 每个非零编号当前由哪个会话负责。没有注销的映射到自己；移交出去的沿接手的会话一路找到最后接手的、没有注销的会话；只注销不移交的映射到零；不存在的编号映射到自己。零编号不在结果里，空输入返回空映射。`notify` 和 `reconcile` 用它改投（REQ-notice-075、REQ-reconcile-087），`ledger` 用它拒绝写入注销的会话并写明最终接手的会话（REQ-ledger-101） |
 | `Displaced` | 请求上下文里的标识的接替通道和一个释放函数，规则见[接替通道](#接替通道)。通道关闭表示这个标识已被替换。`notify` 在打开订阅时取得它，在这个订阅的 `Close` 里释放；打开失败的由打开时自己释放 |
 
-`PeersAddress`、`PeersAddresses` 和 `All` 是本模块给 `notify` 的约定，只读，可以在调用方的事务里调用。地址按[写入规则](#peers-地址)保存的原样返回，本模块不判断它是否失效。`Displaced` 不访问数据库，不在事务里调用；调用方先取通道、后调用 `Require` 认定调用者，接替在哪一刻提交都由其中一步发现。
+`PeersAddress`、`PeersAddresses`、`All` 和 `CurrentOf` 是本模块给 `notify`、`reconcile` 和 `ledger` 的约定，只读，可以在调用方的事务里调用。`ByName`、`All` 和 `Require` 返回的会话带着注销和离线的字段，注销的记录照常返回，由调用方决定怎样用。地址按[写入规则](#peers-地址)保存的原样返回，本模块不判断它是否失效。`Displaced` 不访问数据库，不在事务里调用；调用方先取通道、后调用 `Require` 认定调用者，接替在哪一刻提交都由其中一步发现。
 
 会话编号在数据库里永不复用，会话记录不删除，其他模块可以长期保存编号。
 
@@ -176,12 +184,16 @@ stateDiagram-v2
 
 | 表 | 一行是什么 | 字段 |
 |---|---|---|
-| `sessions` | 一个会话 | `id`、`name`、`key`、`project_id`、`directory`、`registered_at`、`peers_address`。`name` 和 `key` 各自唯一，`peers_address` 可空 |
+| `sessions` | 一个会话 | `id`、`name`、`key`、`project_id`、`directory`、`registered_at`、`peers_address`、`retired_at`、`retired_by`、`handed_over_to`、`last_call_at`、`offline_since`。`name` 和 `key` 各自唯一，`peers_address` 和后五列可空 |
 | `displaced_keys` | 一个被接替的标识 | `key`、`session_id`、`at` |
 
 `registered_at` 在 `session.register` 成功和带 `from` 的 `session.rename` 完成登记时更新，用原来的名字再登记也更新。
 
 已经发布的 `0001_sessions.sql` 没有 `peers_address`，也不修改。新增一个迁移文件给 `sessions` 加上可空的 `peers_address` 列，不改动已有的行：升级之后已有的会话记录这一列为空，会话下一次登记或改名时上报；在这之前服务不经 peers 唤醒它们。
+
+迁移文件 `0003_sessions_retire_presence.sql` 给 `sessions` 加上后五列，都可空，不改动已有的行：升级之后已有的会话记录这五列为空。`retired_at`、`retired_by`、`handed_over_to` 由注销写入，`last_call_at` 是会话最近一次成功调用的时刻，`offline_since` 是会话被标为离线的时刻，这两列由标记离线的功能写入，本模块只读。
+
+注销的记录仍是一条会话记录，不删除：`retired_at` 记下注销的时刻，`retired_by` 记下执行的会话，移交的在 `handed_over_to` 记下接手的会话；它原来的标识进入 `displaced_keys`，`key` 换成占位值，`peers_address` 清空。名字不变，也不能再登记或作为改名的目标，所以账里它登记过的事照旧显示这个名字。
 
 `displaced_keys` 用来区分 `taken-over` 和 `not-registered`：前者说明名字已由别的会话使用，会话应当停下；后者说明还没有登记，登记就行。两张表都不清理。
 
@@ -207,18 +219,21 @@ stateDiagram-v2
 
 ### 登记和改名的全部情况
 
-标识有三种情况：“没有登记”是数据库里没有它，“当前”是它属于某条会话记录，“已被接替”是它在 `displaced_keys` 里。没有标识的调用在查表之前就返回 `no-session-key`（REQ-session-003）。下表说的是目录、项目和名字都已核对通过之后的结果，对不上的在此之前拒绝，什么都不变。表中的“可以接替”指这个会话不在线，或者这次调用的 `takeover` 为 `true`；“不能接替”指它在线，而这次调用没有写 `takeover` 或写了 `false`。
+标识有四种情况：“没有登记”是数据库里没有它，“当前”是它属于某条没有注销的会话记录，“已被接替”是它在 `displaced_keys` 里、那条记录没有注销，“属于注销的记录”是它等于注销的记录的占位 `key`，或者在 `displaced_keys` 里、那条记录已经注销，即那条记录原来的标识和更早被接替的标识。没有标识的调用在查表之前就返回 `no-session-key`（REQ-session-003）。标识属于注销的记录的，目录和项目仍先核对：目录和项目对不上的得到 `project-mismatch`，项目没有登记的得到 `unknown-project`；这两项通过之后，不再核对名字以前登记的项目与这次是否相同，直接得到 `taken-over`。表中其余各行说的是目录、项目和名字都已核对通过之后的结果，对不上的在此之前拒绝，什么都不变。表中的“可以接替”指这个会话不在线，或者这次调用的 `takeover` 为 `true`；“不能接替”指它在线，而这次调用没有写 `takeover` 或写了 `false`。
 
 | 调用 | 标识 | 名字 | 结果 |
 |---|---|---|---|
+| `register(N)`，或 `rename(T)`，带不带 `from` 都一样 | 属于注销的记录 | 任意，N 或 F 是那条记录自己的名字也一样 | `taken-over`，写不写 `takeover` 都一样，什么都不变（REQ-session-029） |
 | `register(N)` | 没有登记，或已被接替 | 没有名为 N 的会话 | 建立会话，名字是 N |
 | `register(N)` | 没有登记，或已被接替 | 有名为 N 的会话，可以接替 | 接回这个会话，它原来的标识改为已被接替（REQ-session-005、REQ-session-007、REQ-session-021） |
 | `register(N)` | 没有登记，或已被接替 | 有名为 N 的会话，不能接替 | `name-in-use`，什么都不变（REQ-session-006） |
+| `register(N)` | 没有登记，或已被接替 | 名为 N 的会话已经注销 | `name-in-use`，写不写 `takeover` 都一样，什么都不变（REQ-session-029） |
 | `register(N)` | 当前 | 自己的名字就是 N | 成功，更新目录、项目和登记名字的时刻 |
 | `register(N)` | 当前 | 自己的名字不是 N | `already-registered`，提示改用 `session.rename`（REQ-session-008） |
 | `rename(T)` | 没有登记 | 任意 | `not-registered` |
 | `rename(T)` | 已被接替 | 任意 | `taken-over` |
 | `rename(T, from: F)` | 没有登记，或已被接替 | 没有名为 F 的会话 | `unknown-session` |
+| `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话已经注销 | `name-in-use`，写不写 `takeover` 都一样，什么都不变（REQ-session-029） |
 | `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话不能接替 | `name-in-use` |
 | `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话可以接替，T 是另一个会话的名字 | `name-in-use` |
 | `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话可以接替，T 就是 F 或者没有会话使用 | 接回名为 F 的会话并改名为 T |
@@ -228,7 +243,7 @@ stateDiagram-v2
 | `rename`，没有 `from`，或 `from` 是自己的名字 | 当前 | 没有会话使用 T | 改名 |
 | `rename(T, from: F)` | 当前 | 自己的名字既不是 F 也不是 T | `already-registered` |
 
-改名的新名字只要有会话记录就拒绝，不论那个会话在不在线，也不论有没有写 `takeover`。接受的话，两条记录就要合并，以前登记的事会算到另一个会话名下。
+改名的新名字只要有会话记录就拒绝，不论那个会话在不在线、有没有注销，也不论有没有写 `takeover`。接受的话，两条记录就要合并，以前登记的事会算到另一个会话名下。
 
 自己的名字已经等于 `to`，而 `from` 已经不存在的，算已经完成，所以接回成功、应答却没有送到时，重试得到成功。
 
@@ -284,8 +299,8 @@ stateDiagram-v2
 |---|---|---|
 | `no-session-key` | 没有 `Devflow-Session`，或者按缺少处理 | `session has no identifier; start it with the startup script` |
 | `not-registered` | 标识没有登记，调用了登记和改名以外的工具（REQ-session-004），或者改名时没有写 `from` | `register first` |
-| `taken-over` | 标识已被接替 | 名字已被别的会话登记，写明接替的那条会话记录现在的名字；如果是对方误用了名字，先关掉对方，不要给它改名，再让本会话写明接替、重新登记；写明的名字与本会话原来的不同，说明对方已经改名，关掉之后用带 `from` 和 `takeover` 的 `session.rename` 接回，`from` 写这个名字 |
-| `name-in-use` | 见上一节的表 | 写明名字，以及是正在使用还是已有记录。正在使用的，写明那个会话最近一次成功调用的时刻，以及确认是同一个会话时用 `takeover` 接替 |
+| `taken-over` | 标识已被接替，或者标识属于已经注销的记录，包括等于注销的记录的占位 `key` | 标识属于注销的记录的，写明它已经注销、移交给了哪个会话（接手的会话现在的名字，没有移交的写没有）和注销的时刻，要它停下并告诉用户；其余的：名字已被别的会话登记，写明接替的那条会话记录现在的名字；如果是对方误用了名字，先关掉对方，不要给它改名，再让本会话写明接替、重新登记；写明的名字与本会话原来的不同，说明对方已经改名，关掉之后用带 `from` 和 `takeover` 的 `session.rename` 接回，`from` 写这个名字 |
+| `name-in-use` | 见上一节的表，包括名字的记录已经注销 | 写明名字，以及是正在使用、已有记录还是已经注销。改名的新名字有记录的写已有记录，那条记录注销了也一样；登记的名字或改名的 `from` 的记录已经注销的，写已经注销，并写明写 `takeover` 也不能用它。正在使用的，写明那个会话最近一次成功调用的时刻，以及确认是同一个会话时用 `takeover` 接替 |
 | `already-registered` | 见上一节的表 | 现在登记的名字。用另一个名字登记的，提示改用 `session.rename`；写了 `from` 的，写明名为 `from` 的仍是另一个会话，没有接回 |
 | `unknown-session` | `from`、owner 或 assignee 写的名字不存在 | 已有的名字 |
 | `project-mismatch` | 目录、项目和名字互相对不上 | 写明哪两项对不上，以及实际的值 |
@@ -317,4 +332,5 @@ stateDiagram-v2
 | `PeersAddress` 和 `PeersAddresses` | 已实现 | `internal/session/service.go` |
 | 守卫重放不写日志、不记成功调用 | 已实现 | `internal/session/middleware.go` |
 | `Displaced` 和接替通道 | 已实现 | `internal/session/displaced.go`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/types.go`、`internal/session/service.go` |
+| 注销的记录的认定和拒绝，`CurrentOf`，`sessions` 的注销和离线字段 | 已实现 | `internal/session/migrations/sqlite/0003_sessions_retire_presence.sql`、`internal/session/service.go`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/types.go` |
 | `taken-over` 答 410，各操作声明 410 | 已实现 | `internal/apperr/apperr.go`、`internal/session/service.go`、`internal/session/middleware.go`、`internal/observe/handlers.go`、`internal/host/openapi_responses_test.go`、`internal/observe/response_declarations_test.go`、`internal/testkit/l2/contract/openapi_responses_test.go` |

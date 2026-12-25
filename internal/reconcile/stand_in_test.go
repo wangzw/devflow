@@ -944,6 +944,70 @@ func loadStandInDecisions(tx *gorm.DB) ([]ledger.Decision, error) {
 	return out, nil
 }
 
+type fakeSessions struct {
+	session.Service
+
+	mu        sync.Mutex
+	current   map[session.SessionID]session.SessionID
+	missing   map[session.SessionID]bool
+	currentTx []*gorm.DB
+	err       error
+}
+
+func newFakeSessions() *fakeSessions {
+	return &fakeSessions{
+		current: make(map[session.SessionID]session.SessionID),
+		missing: make(map[session.SessionID]bool),
+	}
+}
+
+// leaveOutOfCurrent makes CurrentOf return no entry for id.
+func (f *fakeSessions) leaveOutOfCurrent(id session.SessionID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.missing[id] = true
+}
+
+// putCurrent makes CurrentOf map from to to; a zero to stands for a retirement without a hand-over.
+func (f *fakeSessions) putCurrent(from, to session.SessionID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.current[from] = to
+}
+
+func (f *fakeSessions) failCurrentOf(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakeSessions) currentOfTxs() []*gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.currentTx)
+}
+
+func (f *fakeSessions) CurrentOf(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]session.SessionID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.currentTx = append(f.currentTx, tx)
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make(map[session.SessionID]session.SessionID, len(ids))
+	for _, id := range ids {
+		if id == 0 || f.missing[id] {
+			continue
+		}
+		if to, ok := f.current[id]; ok {
+			out[id] = to
+			continue
+		}
+		out[id] = id
+	}
+	return out, nil
+}
+
 type outageCall struct {
 	Project external.ProjectID
 	Since   time.Time

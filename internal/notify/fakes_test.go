@@ -334,6 +334,10 @@ type fakeSession struct {
 	peersAddressesCalls  int
 	peersAddressesHandle *gorm.DB
 	peersAddressesHook   func(*gorm.DB)
+
+	current       map[session.SessionID]session.SessionID
+	currentErr    error
+	currentHandle *gorm.DB
 }
 
 func (f *fakeSession) setCaller(c session.Caller) {
@@ -609,6 +613,48 @@ func (f *fakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.S
 		if name, ok := f.names[id]; ok {
 			out[id] = name
 		}
+	}
+	return out, nil
+}
+
+func (f *fakeSession) setCurrent(id, current session.SessionID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.current == nil {
+		f.current = make(map[session.SessionID]session.SessionID)
+	}
+	f.current[id] = current
+}
+
+func (f *fakeSession) setCurrentErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.currentErr = err
+}
+
+func (f *fakeSession) lastCurrentOfHandle() *gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.currentHandle
+}
+
+func (f *fakeSession) CurrentOf(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]session.SessionID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.currentHandle = tx
+	if f.currentErr != nil {
+		return nil, f.currentErr
+	}
+	out := make(map[session.SessionID]session.SessionID, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if current, ok := f.current[id]; ok {
+			out[id] = current
+			continue
+		}
+		out[id] = id
 	}
 	return out, nil
 }

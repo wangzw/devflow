@@ -947,3 +947,72 @@ func TestPeersAddressWriteRegisterRules(t *testing.T) {
 		})
 	})
 }
+
+var (
+	retiredClaimAt   = claimSeedAt.Add(30 * time.Minute)
+	retiredNameParts = []string{`"engineer-1"`, "has been retired", "not even with takeover true"}
+	retiredKeyParts  = []string{
+		`"engineer-1"`, "retired at " + clock.Local(retiredClaimAt).Format(time.RFC3339),
+		`handed over to the session now named "engineer-2"`,
+	}
+	retiredClaimKeys = []string{"k-new", "older-key-1", "key-1", "key-2", "retired:1"}
+)
+
+func newRetiredClaimFixture(t *testing.T) *serviceFixture {
+	t.Helper()
+	f := newClaimFixture(t, claimTestStart)
+	retired := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", registeredAt: claimSeedAt})
+	successor := insertSession(t, f.db, sessionSeed{name: "engineer-2", key: "key-2", registeredAt: claimSeedAt})
+	insertDisplacedKey(t, f.db, "older-key-1", retired, claimSeedAt)
+	retireSessionRow(t, f.db, retireSeed{
+		id: retired, by: successor, to: successor, at: retiredClaimAt, placeholder: "retired:1",
+	})
+	f.svc.noteCall("key-1")
+	f.svc.noteCall("key-2")
+	return f
+}
+
+// TestRegisterRetiredName checks that a retired record's name cannot be registered again with or without
+// takeover, and that no key of a retired record can register any name.
+func TestRegisterRetiredName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		key      string
+		takeover bool
+	}{
+		{name: "fresh key without takeover", key: "k-new"},
+		{name: "fresh key with takeover", key: "k-new", takeover: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRetiredClaimFixture(t)
+			beforeDump := dbtest.Dump(t, f.db)
+			beforeCalls := snapshotCalls(f.svc, retiredClaimKeys...)
+			_, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{Key: tc.key, Takeover: tc.takeover})
+			assertRejected(t, f, beforeDump, beforeCalls, err, apperr.NameInUse, retiredNameParts,
+				[]string{"last made a successful call"})
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		register string
+		key      string
+	}{
+		{name: "retired record's own former key with takeover", register: "engineer-1", key: "key-1"},
+		{name: "retired record's former key", register: "engineer-5", key: "key-1"},
+		{name: "retired record's older key", register: "engineer-5", key: "older-key-1"},
+		{name: "placeholder key", register: "engineer-5", key: "retired:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRetiredClaimFixture(t)
+			beforeDump := dbtest.Dump(t, f.db)
+			beforeCalls := snapshotCalls(f.svc, retiredClaimKeys...)
+			_, err := commitRegister(context.Background(), f.svc, tc.register, claim{Key: tc.key, Takeover: true})
+			assertRejected(t, f, beforeDump, beforeCalls, err, apperr.TakenOver, retiredKeyParts,
+				[]string{"has been retired"})
+		})
+	}
+}
