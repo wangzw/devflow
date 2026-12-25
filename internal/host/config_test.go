@@ -100,6 +100,7 @@ func TestConfigDefaultsOnlyRules(t *testing.T) {
 	want.Reconcile.Interval = time.Minute
 	want.Reconcile.Grace = 20 * time.Minute
 	want.Notify.Retention = 720 * time.Hour
+	want.Session.OfflineAfter = 30 * time.Minute
 	want.Telemetry.Retention = 2160 * time.Hour
 	want.Observe.Enabled = true
 	want.Observe.PageSize = 200
@@ -167,6 +168,8 @@ reconcile:
   grace: 25m
 notify:
   retention: 48h
+session:
+  offline-after: 45m
 telemetry:
   retention: 30h
 observe:
@@ -206,6 +209,7 @@ log:
 	want.Reconcile.Interval = 2 * time.Minute
 	want.Reconcile.Grace = 25 * time.Minute
 	want.Notify.Retention = 48 * time.Hour
+	want.Session.OfflineAfter = 45 * time.Minute
 	want.Telemetry.Retention = 30 * time.Hour
 	want.Observe.Enabled = true
 	want.Observe.PageSize = 500
@@ -219,6 +223,70 @@ log:
 	}
 	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 		t.Errorf("LoadConfig created data directory %s: %v", dataDir, err)
+	}
+}
+
+// TestConfigSessionOfflineAfter checks the offline limit: the default, a value
+// above the minimum, and the rejection of a value of 10m or less or one that
+// is not a duration.
+func TestConfigSessionOfflineAfter(t *testing.T) {
+	dir := t.TempDir()
+	rules := configTestRules(t, dir)
+	load := func(t *testing.T, section string) (host.Config, error) {
+		t.Helper()
+		path := configTestWriteFile(t, filepath.Join(dir, "session.yaml"),
+			fmt.Sprintf("reconcile:\n  rules: %s\n%s", configTestQuote(rules), section))
+		got, err := host.LoadConfig(path)
+		if err != nil {
+			configTestAssertError(t, err, path)
+		}
+		return got, err
+	}
+
+	t.Run("default", func(t *testing.T) {
+		got, err := load(t, "")
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if got.Session.OfflineAfter != 30*time.Minute {
+			t.Errorf("session offline limit = %s, want 30m", got.Session.OfflineAfter)
+		}
+	})
+	for _, value := range []string{"45m", "10m1s", "24h"} {
+		t.Run("accepts "+value, func(t *testing.T) {
+			got, err := load(t, "session:\n  offline-after: "+value+"\n")
+			if err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			want, _ := time.ParseDuration(value)
+			if got.Session.OfflineAfter != want {
+				t.Errorf("session offline limit = %s, want %s", got.Session.OfflineAfter, want)
+			}
+		})
+	}
+	for _, value := range []string{"10m", "9m59s", "1m", "0s", "-45m"} {
+		t.Run("rejects "+value, func(t *testing.T) {
+			_, err := load(t, "session:\n  offline-after: "+value+"\n")
+			if err == nil {
+				t.Fatalf("LoadConfig accepted session.offline-after %s", value)
+			}
+			for _, want := range []string{"session.offline-after", value, "greater than 10m"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
+	for _, value := range []string{`"45"`, "abc", "30d"} {
+		t.Run("rejects format "+value, func(t *testing.T) {
+			_, err := load(t, "session:\n  offline-after: "+value+"\n")
+			if err == nil {
+				t.Fatalf("LoadConfig accepted session.offline-after %s", value)
+			}
+			if !strings.Contains(err.Error(), "session.offline-after") {
+				t.Errorf("error %q does not name session.offline-after", err)
+			}
+		})
 	}
 }
 
@@ -285,6 +353,8 @@ reconcile:
   grace: null
 notify:
   retention: null
+session:
+  offline-after: null
 telemetry:
   retention: null
 observe:
@@ -320,6 +390,7 @@ log:
 	want.Reconcile.Interval = time.Minute
 	want.Reconcile.Grace = 20 * time.Minute
 	want.Notify.Retention = 720 * time.Hour
+	want.Session.OfflineAfter = 30 * time.Minute
 	want.Telemetry.Retention = 2160 * time.Hour
 	want.Observe.Enabled = true
 	want.Observe.PageSize = 200
@@ -1069,7 +1140,7 @@ func TestConfigNullSections(t *testing.T) {
 	t.Setenv("HOME", home)
 	dir := t.TempDir()
 	rules := configTestRules(t, dir)
-	for _, section := range []string{"host", "train", "external", "notify", "telemetry", "observe", "observability", "peers", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "notify", "session", "telemetry", "observe", "observability", "peers", "http", "log"} {
 		t.Run(section, func(t *testing.T) {
 			configPath := configTestWriteFile(t, filepath.Join(dir, "null-"+section+".yaml"),
 				fmt.Sprintf("%s: null\nreconcile:\n  rules: %s\n", section, configTestQuote(rules)))
@@ -1092,6 +1163,7 @@ func TestConfigNullSections(t *testing.T) {
 			want.Reconcile.Interval = time.Minute
 			want.Reconcile.Grace = 20 * time.Minute
 			want.Notify.Retention = 720 * time.Hour
+			want.Session.OfflineAfter = 30 * time.Minute
 			want.Telemetry.Retention = 2160 * time.Hour
 			want.Observe.Enabled = true
 			want.Observe.PageSize = 200
@@ -1113,7 +1185,7 @@ func TestConfigNullSections(t *testing.T) {
 
 // TestConfigSectionMappings checks that a scalar or list at a section is reported as a mapping error.
 func TestConfigSectionMappings(t *testing.T) {
-	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "observability", "peers", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "session", "telemetry", "observe", "observability", "peers", "http", "log"} {
 		for _, form := range []struct {
 			name  string
 			value string

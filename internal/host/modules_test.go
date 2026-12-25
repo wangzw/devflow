@@ -361,6 +361,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 	wantGrace := 29 * time.Minute
 	wantRetention := 31 * time.Hour
 	wantTelemetryRetention := 43 * time.Hour
+	wantOfflineAfter := 47 * time.Minute
 	wantObservePageSize := 123
 	wantObserveReportWindow := 56 * time.Hour
 	wantObserveMetricsTimeout := 4 * time.Second
@@ -402,6 +403,15 @@ func TestDefaultModulesOptions(t *testing.T) {
 		}
 	})
 
+	t.Run("zero config leaves the offline limit unset", func(t *testing.T) {
+		captured := installDefaultModulesOptionsCapture(t)
+		DefaultModules(Config{}, clk)
+		if captured.session.OfflineAfter != 0 || captured.notify.OfflineAfter != 0 {
+			t.Errorf("offline limit = session %s, notify %s, want zero for both",
+				captured.session.OfflineAfter, captured.notify.OfflineAfter)
+		}
+	})
+
 	t.Run("enabled maps all options", func(t *testing.T) {
 		wantDataDir := filepath.Join(t.TempDir(), "data")
 		c := Config{TrainEnabled: true}
@@ -413,6 +423,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 		c.Reconcile.Interval = wantInterval
 		c.Reconcile.Grace = wantGrace
 		c.Notify.Retention = wantRetention
+		c.Session.OfflineAfter = wantOfflineAfter
 		c.Telemetry.Retention = wantTelemetryRetention
 		c.Observe.Enabled = true
 		c.Observe.PageSize = wantObservePageSize
@@ -507,6 +518,12 @@ func TestDefaultModulesOptions(t *testing.T) {
 		}
 		if captured.notify.Retention != wantRetention {
 			t.Errorf("notify.Retention = %s, want %s", captured.notify.Retention, wantRetention)
+		}
+		if captured.session.OfflineAfter != wantOfflineAfter {
+			t.Errorf("session.OfflineAfter = %s, want %s", captured.session.OfflineAfter, wantOfflineAfter)
+		}
+		if captured.notify.OfflineAfter != wantOfflineAfter {
+			t.Errorf("notify.OfflineAfter = %s, want %s", captured.notify.OfflineAfter, wantOfflineAfter)
 		}
 		if captured.reconcile.Clock != clock.Clock(clk) {
 			t.Errorf("reconcile.Clock is not the supplied clock")

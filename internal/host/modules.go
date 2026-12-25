@@ -82,7 +82,9 @@ var defaultModuleConstructors = moduleConstructors{
 // directory and clock; when it is false, the peers constructor is not called
 // and an existing peers.topic file is left untouched. A zero Config leaves
 // peers, train and observe false; only LoadConfig applies the production
-// defaults.
+// defaults. session.offline-after goes to both the session and the notify
+// module; a zero value leaves the session module without offline marking and
+// the notify module without its offline-question work.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }
@@ -102,7 +104,8 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 			GitHubAPI:    c.External.GitHubAPI,
 		}),
 		ctors.session(session.Options{
-			Clock: clk,
+			Clock:        clk,
+			OfflineAfter: c.Session.OfflineAfter,
 		}),
 	)
 	if c.TrainEnabled {
@@ -118,8 +121,9 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 		}),
 		ctors.changelogDB(),
 		ctors.notify(notify.Options{
-			Clock:     clk,
-			Retention: c.Notify.Retention,
+			Clock:        clk,
+			Retention:    c.Notify.Retention,
+			OfflineAfter: c.Session.OfflineAfter,
 		}),
 		ctors.reconcile(reconcile.Options{
 			Clock:    clk,

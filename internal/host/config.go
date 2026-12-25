@@ -32,6 +32,9 @@ const (
 	configDefaultInterval     = time.Minute
 	configDefaultGrace        = 20 * time.Minute
 	configDefaultRetention    = 720 * time.Hour
+	configDefaultOfflineAfter = 30 * time.Minute
+	configMinOfflineAfter     = 10 * time.Minute
+	configMinOfflineAfterText = "10m"
 	configDefaultTelemetry    = 2160 * time.Hour
 	configMinTelemetry        = 24 * time.Hour
 	configMinTelemetryText    = "24h"
@@ -86,6 +89,9 @@ type Config struct {
 	}
 	Notify struct {
 		Retention time.Duration // notify.retention
+	}
+	Session struct {
+		OfflineAfter time.Duration // session.offline-after
 	}
 	Telemetry struct {
 		Retention time.Duration // telemetry.retention
@@ -275,6 +281,9 @@ type configCarrier struct {
 	Notify struct {
 		Retention time.Duration `config:"retention"`
 	} `config:"notify"`
+	Session struct {
+		OfflineAfter time.Duration `config:"offline-after"`
+	} `config:"session"`
 	Telemetry struct {
 		Retention time.Duration `config:"retention"`
 	} `config:"telemetry"`
@@ -305,6 +314,7 @@ func defaultConfigCarrier() configCarrier {
 	c.Reconcile.Interval = configDefaultInterval
 	c.Reconcile.Grace = configDefaultGrace
 	c.Notify.Retention = configDefaultRetention
+	c.Session.OfflineAfter = configDefaultOfflineAfter
 	c.Telemetry.Retention = configDefaultTelemetry
 	c.Observe.Enabled = true
 	c.Observe.PageSize = configDefaultObservePageSize
@@ -327,6 +337,7 @@ func configSchema() config.Schema {
 		"reconcile.interval",
 		"reconcile.grace",
 		"notify.retention",
+		"session.offline-after",
 		"telemetry.retention",
 		"observe.enabled",
 		"observe.page-size",
@@ -409,7 +420,7 @@ func configInvalidError(filePath, line string) error {
 	return fmt.Errorf("invalid configuration file %s:\n%s", filePath, line)
 }
 
-var configSections = []string{"host", "train", "external", "reconcile", "notify", "telemetry", "observe", "observability", "peers", "http", "log"}
+var configSections = []string{"host", "train", "external", "reconcile", "notify", "session", "telemetry", "observe", "observability", "peers", "http", "log"}
 
 var configListenerDottedKeys = []string{
 	"http.listeners.main",
@@ -657,6 +668,7 @@ func configTypeMismatchDetail(tree map[string]any) string {
 		{path: "reconcile.interval", kind: expectDuration},
 		{path: "reconcile.grace", kind: expectDuration},
 		{path: "notify.retention", kind: expectDuration},
+		{path: "session.offline-after", kind: expectDuration},
 		{path: "telemetry.retention", kind: expectDuration},
 		{path: "observe.enabled", kind: expectBool},
 		{path: "observe.page-size", kind: expectInt, requirement: "must be an integer between 1 and 1000"},
@@ -844,6 +856,7 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 	out.Reconcile.Interval = c.Reconcile.Interval
 	out.Reconcile.Grace = c.Reconcile.Grace
 	out.Notify.Retention = c.Notify.Retention
+	out.Session.OfflineAfter = c.Session.OfflineAfter
 	out.Telemetry.Retention = c.Telemetry.Retention
 	out.Observe.PageSize = c.Observe.PageSize
 	out.Observe.ReportWindow = c.Observe.ReportWindow
@@ -916,6 +929,9 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 	}
 	if !normalized.invalid["notify"] && c.Notify.Retention <= 0 {
 		add("notify.retention: invalid value %s, must be greater than zero", configRawOr(tree, "notify.retention", c.Notify.Retention.String()))
+	}
+	if !normalized.invalid["session"] && c.Session.OfflineAfter <= configMinOfflineAfter {
+		add("session.offline-after: invalid value %s, must be greater than %s", configRawOr(tree, "session.offline-after", c.Session.OfflineAfter.String()), configMinOfflineAfterText)
 	}
 	if !normalized.invalid["telemetry"] && c.Telemetry.Retention < configMinTelemetry {
 		add("telemetry.retention: invalid value %s, must be at least %s", configRawOr(tree, "telemetry.retention", c.Telemetry.Retention.String()), configMinTelemetryText)
