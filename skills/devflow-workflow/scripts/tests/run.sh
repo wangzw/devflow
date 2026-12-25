@@ -37,11 +37,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-# Stand-in: write each DEVFLOW_ environment variable, each telemetry environment variable and each argument on its own line. That record assumes arguments without newlines; a value that can contain them, such as the merged system prompt, is read from the NUL-delimited record in $CR_TEST_OUT.args.
+# Stand-in: write each DEVFLOW_ environment variable, each telemetry environment variable, each Claude Code switch the script exports and each argument on its own line. That record assumes arguments without newlines; a value that can contain them, such as the merged system prompt, is read from the NUL-delimited record in $CR_TEST_OUT.args.
 cat >"$work/claude" <<'EOF'
 #!/usr/bin/env bash
 {
-  env | grep -E '^(DEVFLOW_[A-Z]+|CLAUDE_CODE_ENABLE_TELEMETRY|CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG|OTEL_[A-Z0-9_]+)='
+  env | grep -E '^(DEVFLOW_[A-Z]+|CLAUDE_CODE_ENABLE_TELEMETRY|CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG|CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS|OTEL_[A-Z0-9_]+)='
   for arg in "$@"; do printf 'arg:%s\n' "$arg"; done
 } >"$CR_TEST_OUT"
 printf '%s\0' "$@" >"$CR_TEST_OUT.args"
@@ -188,7 +188,7 @@ telemetry_expected() {
     OTEL_RESOURCE_ATTRIBUTES "$resource_attributes"
 }
 
-# Check the same telemetry environment in both the launch environment and the --settings env.
+# Check the same telemetry environment in both the launch environment and the --settings env, and the Claude Code switches the script exports to the launch environment only.
 check_telemetry_env() {
   local label=$1 session=$2 existing_attributes=${3:-} expected key value settings
   expected=$(telemetry_expected "$url" "$session" "$existing_attributes")
@@ -196,6 +196,7 @@ check_telemetry_env() {
     env_is "$label launch env" "$key" "$value"
   done <<<"$expected"
   env_is "$label launch env" CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG 1
+  env_is "$label launch env" CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS 1
   settings=$(settings_of)
   if python3 -I - "$settings" "$expected" "$allow_json" <<'PY'
 import json, sys
@@ -348,9 +349,20 @@ done
 env_absent "telemetry off" DEVFLOW_TELEMETRY
 env_is "telemetry off" DEVFLOW_URL "$url"
 env_is "telemetry off" CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG 1
+env_is "telemetry off" CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS 1
 if [[ $(session_of) =~ ^[0-9a-f]{32}$ ]]; then ok; else bad "telemetry off session key: $(session_of)"; fi
 check_settings_without_env "telemetry off"
 env_names_are "telemetry off" "$(printf '%s\n' DEVFLOW_SESSION DEVFLOW_URL | sort)"
+
+# MCP events are on whatever value the caller's environment has.
+for value in 0 ""; do
+  label=${value:-empty}
+  env_extra=(CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS="$value")
+  run "$dir" engineer --name engineer-3
+  env_extra=()
+  if [ "$status" -eq 0 ] && [ -e "$out" ]; then ok; else bad "caller MCP events $label: exit code ${status}, $err"; fi
+  env_is "caller MCP events $label" CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS 1
+done
 
 # Session names can be any format and are passed to claude unchanged.
 for name in architect-a Engineer_1 "my session" backend; do

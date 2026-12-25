@@ -86,7 +86,7 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 | 自报内容怎样核对和更正 | [reconcile](design-reconcile.md#自报内容)、[ledger](design-ledger.md#ledgercorrect) | 正文规定收到 `content-incorrect` 之后更正，不删除重新登记 |
 | 会话的身份、登记和改名 | [session](design-session.md) | 正文规定什么时候登记、什么时候改名、什么时候接替，登记时写明目录和项目，对不上时怎么办 |
 | 查询通知的参数和应答 | [notify](design-notify.md) 的 `notify.events` | 正文规定 `after` 只写最近一份查询应答的 `last`，拿不准就不带；因服务的唤醒消息来查询时照常带 `after`、另带 `woken`；因收到推送的事件来查询时照常带 `after`、另带 `pushed`，写事件的通知编号；按 `wake` 定空闲查询的周期，见到 `reset`、`delayed`、`closed_anomalies` 和 `report_peers_address` 时怎么办 |
-| 通知订阅 | [notify](design-notify.md) 的 `notify.event` 和守卫 `notify.state` | 正文规定客户端提供了订阅 MCP 事件的手段时打开订阅，打开之后立即查询一次；收到推送的事件或截断标记时查询一次；订阅打开被拒或结束、原因是 `urn:devflow:taken-over` 时与得到 `taken-over` 一样停下 |
+| 通知订阅 | [notify](design-notify.md) 的 `notify.event` 和守卫 `notify.state` | 正文规定客户端提供了订阅 MCP 事件的手段时打开订阅，要用户批准的只在用户能当场批准时打开，打开之后立即查询一次；收到推送的事件或截断标记时查询一次；订阅打开被拒或结束、原因是 `urn:devflow:taken-over` 时与得到 `taken-over` 一样停下 |
 | peers 地址和专用话题 | [session](design-session.md) 的 `session.register`、`session.rename`，[peers](design-peers.md) | 正文规定启动和恢复时在 `session.register` 里上报 `peers_address`，改名和重新上报时在 `session.rename` 里上报，应答带 `peers_topic` 的用 `join_topic` 加入；读不到地址或者加入失败的照常登记，之后每一轮空闲查询之前再试 |
 | 唤醒消息和重新上报地址的消息 | [notify](design-notify.md#唤醒消息) | 正文照抄两种消息的英文文本，用来认出它们；规定收到唤醒消息查询一次通知，照常带 `after`，另带消息里的编号作为 `woken`；`woken` 只写唤醒消息里的编号，推送的事件的编号写进 `pushed`；收到重新上报的消息用 `session.rename` 重新上报 |
 | 合并段的查询 | [train](design-train.md) 的 `train.segment` | 正文规定按合并段编号查询结果、作废原因、失败证据和分支名 |
@@ -297,6 +297,8 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 
 托管设置固定了遥测出口的机器上，这些变量压不过托管设置，服务收不到遥测，Dashboard 的 Now 视图 Sessions 面板上与退出遥测的会话一样显示为没有收到遥测。用户设置里另配的出口则相反，被 `--settings` 压过，对用启动脚本启动的会话不起作用；所以要把遥测也发往别处的，不在 Claude Code 的设置里另配出口，而在本机装一个转发程序，由它分发（REQ-telemetry-021）。
 
+脚本还在执行 `claude` 的环境里导出 `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1`，打开 Claude Code 的 MCP 事件，会话因此有订阅 `notify.event` 的手段（REQ-session-028）。每次启动和恢复都设，执行脚本之前环境里已有的值，包括 `0` 和空值，都改成 `1`，`DEVFLOW_TELEMETRY` 不影响它。它只设在启动环境里，不放进 `--settings` 的 `env`：Claude Code 的文档要求带着这个变量从 shell 启动，只写了项目和本地设置里的会被忽略，没有写命令行设置里的是否生效（[REF-claude-code-mcp](../../references.md)、[REF-claude-code-env-vars](../../references.md)）。代价是用户设置的 `env` 里另设了这个变量的，按文档设置文件的值在多数会话里压过启动环境，脚本不处理这种情况。更早的版本遇到这个变量会怎样，文档没有写；脚本不检查版本，版本要求写在 `references/setup.md` 里。
+
 ### MCP 配置
 
 `assets/mcp.json` 的全部内容：
@@ -335,7 +337,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 
 ### 对 Claude Code 的要求
 
-使用 2.1.330 或更新的版本，从这个版本起，会话内重复的定时任务保留 30 天，更早的只保留 7 天（[REF-claude-code-scheduled-tasks](../../references.md)）。下列行为是这套流程的前提：
+使用 2.1.330 或更新的版本，从这个版本起，会话内重复的定时任务保留 30 天，更早的只保留 7 天（[REF-claude-code-scheduled-tasks](../../references.md)）；要用通知订阅的，使用 2.1.345 或更新的版本，并满足 Claude Code 对 MCP 事件的其他要求（[REF-claude-code-mcp](../../references.md)）。下列行为是这套流程的前提：
 
 - 会话内的定时任务在会话空闲时触发，会话忙时等这一轮结束。会话能列出和删除它们。
 - 后台的 agent 结束时叫醒空闲的会话。
@@ -346,7 +348,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 - 装有 peers 的会话收到 peers 消息时，空闲的会话被叫醒。
 - 启动环境和 `--settings` 的 `env` 里的遥测变量生效，`OTEL_RESOURCE_ATTRIBUTES` 的键随每条遥测送出（[REF-claude-code-monitoring](../../references.md)）。遥测在后台导出，服务不可用时会话照常工作，这一点由验收确认。
 
-会话从通知得知合并段的结果和目标分支的变化：合并段检查失败、作废，已通过的合并段落地被保护规则拒绝，目标分支坏了、修复、暂停、恢复、被外部改动和消失，满员的列车有了空位，都由 [notify](design-notify.md) 作为通知发给相关的会话；落地由 `unit-landed` 通知。会话不为发现这些变化定期读 `train.status`，收到通知之后要动手时可以读一次确认现状（REQ-engineer-059）。会话得知通知以轮询为准，轮询始终可用（[ADR-notify-polling](../../adr/adr-notify-polling.md)）；会话上报了 peers 地址的由服务发消息叫醒（[ADR-peers-wake](../../adr/adr-peers-wake.md)），会话的客户端提供了订阅 MCP 事件的手段的，打开 `notify.event` 订阅，由服务推送通知（[ADR-mcp-push-events](../../adr/adr-mcp-push-events.md)），这两条途径都只缩短得知的时间。打不打开订阅只看客户端有没有订阅 MCP 事件的手段，skill 不列客户端和版本；客户端收到事件之后是否交给模型，由服务按会话查询时带回的 `pushed` 判断，skill 不判断。因此 engineer 不派后台 agent 循环等待合并段的结果（REQ-engineer-057）。会话中断期间发给它的通知留在服务上，恢复之后查询时取回，再按编号查询还没有结果的合并段，中断期间的结果不会漏掉（REQ-engineer-027）。
+会话从通知得知合并段的结果和目标分支的变化：合并段检查失败、作废，已通过的合并段落地被保护规则拒绝，目标分支坏了、修复、暂停、恢复、被外部改动和消失，满员的列车有了空位，都由 [notify](design-notify.md) 作为通知发给相关的会话；落地由 `unit-landed` 通知。会话不为发现这些变化定期读 `train.status`，收到通知之后要动手时可以读一次确认现状（REQ-engineer-059）。会话得知通知以轮询为准，轮询始终可用（[ADR-notify-polling](../../adr/adr-notify-polling.md)）；会话上报了 peers 地址的由服务发消息叫醒（[ADR-peers-wake](../../adr/adr-peers-wake.md)），会话的客户端提供了订阅 MCP 事件的手段的，打开 `notify.event` 订阅，由服务推送通知（[ADR-mcp-push-events](../../adr/adr-mcp-push-events.md)），这两条途径都只缩短得知的时间。打不打开订阅看客户端有没有订阅 MCP 事件的手段，以及打开时要不要用户批准；流程正文只以 Claude Code 为例，不按客户端和版本分别规定，需要的版本和其他条件写在 `references/setup.md` 里；客户端收到事件之后是否交给模型，由服务按会话查询时带回的 `pushed` 判断，skill 不判断。因此 engineer 不派后台 agent 循环等待合并段的结果（REQ-engineer-057）。会话中断期间发给它的通知留在服务上，恢复之后查询时取回，再按编号查询还没有结果的合并段，中断期间的结果不会漏掉（REQ-engineer-027）。
 
 ## UML 图
 
@@ -431,7 +433,7 @@ D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点�
 
 应答带 `reset: true` 时，带去的编号没有被采用，返回的通知从服务保存的已读位置之后读起，其中可能有会话处理过的，会话动手之前先看现状，下一次用这份应答的 `last` 作 `after`。带 `reset` 而没有通知的，会话丢掉手里的编号，之后不带 `after` 查询，直到某份应答给出 `last`（REQ-workflow-076）。
 
-会话的客户端提供了订阅 MCP 事件的手段时，会话在登记会话名之后打开 `notify.event` 订阅；没有这种手段的不打开，也不去找别的办法（REQ-workflow-077）。打开之后立即照常查询一次通知，取回打开之前的[未读](../../glossary.md)通知；先打开、后查询，两者之间提交的通知由推送或这次查询取得。订阅开着时定时查询照常进行，周期按应答的 `wake`。
+会话的客户端提供了订阅 MCP 事件的手段时，会话在登记会话名之后打开 `notify.event` 订阅；没有这种手段的不打开，也不去找别的办法（REQ-workflow-077）。客户端打开订阅要用户逐次批准的，会话只在用户能当场批准时打开：新会话确认预授权时问用户要不要打开，用户答应的在答复的那一轮里打开；用户在对话里要求的也打开；恢复、清空和压缩上下文之后不打开（REQ-workflow-088）。Claude Code 就是这样：每次打开都弹出授权提示要用户批准，放行规则和 `PreToolUse` hook 都批准不了，跳过权限提示和 `dontAsk` 模式下打不开（[REF-claude-code-mcp](../../references.md)、[REF-claude-code-permission-modes](../../references.md)），所以启动脚本不为订阅加放行规则；没有人看着时打开，会话就停在提示上，什么也做不了。`/clear` 会结束 Claude Code 的订阅，压缩上下文之后订阅还在不在，文档没有写（[REF-claude-code-mcp](../../references.md)），会话拿不准的不新建第二个订阅。打开之后立即照常查询一次通知，取回打开之前的[未读](../../glossary.md)通知；先打开、后查询，两者之间提交的通知由推送或这次查询取得。订阅开着时定时查询照常进行，周期按应答的 `wake`。
 
 收到推送的事件，会话照常查询一次通知，处理返回的通知；内容以查询返回的为准，不以推送的载荷为准，载荷带 `details_omitted` 的是裁剪过的。这次查询的 `after` 只带最近一份查询应答的 `last`，不用推送来的编号；另带 `pushed`，写这个事件的通知编号，接连收到几个事件而只查询一次的写其中最大的。推送的编号不写进 `woken`，`woken` 只写 peers 唤醒消息里的编号；同时收到 peers 唤醒消息的，一次查询可以同时带 `woken` 和 `pushed`。服务凭 `pushed` 确认推送到了会话，不带它的，服务 5 分钟之后把订阅判为失效（REQ-workflow-078）。收到 `truncated` 为真的 `active`，同样照常查询一次通知。
 
@@ -483,7 +485,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 
 开场的话使会话不等用户输入就开始（REQ-session-017）。新启动的写明这是新会话，恢复的写明这是恢复的会话，都要求按 `SKILL.md` 的“会话启动和恢复”做。会话据此决定要不要确认预授权（REQ-workflow-005），并在换过名字时写出旧名字（REQ-session-011）。
 
-会话有 peers 工具的，登记会话名之前先调用 `list_agents`，读到自己的唯一地址 `self_unique_address`，放进 `session.register` 的 `peers_address`；改名时同样放进 `session.rename`（REQ-workflow-064）。唯一地址换进程和改名都会变，所以每次启动、恢复和改名都重新读。应答带 `peers_topic` 的，会话调用 `join_topic` 加入服务的专用话题（REQ-workflow-065），服务靠列出这个话题判断会话的地址是否还有效，话题见 [peers](design-peers.md)。没有 peers 工具的会话不上报，没有[有效的订阅](../../glossary.md)时只靠轮询得知通知。地址的保存和覆盖规则见 [session](design-session.md)。登记会话名之后，客户端提供了订阅 MCP 事件的手段的会话打开通知订阅，再查询一次通知，见[查询通知](#查询通知)。
+会话有 peers 工具的，登记会话名之前先调用 `list_agents`，读到自己的唯一地址 `self_unique_address`，放进 `session.register` 的 `peers_address`；改名时同样放进 `session.rename`（REQ-workflow-064）。唯一地址换进程和改名都会变，所以每次启动、恢复和改名都重新读。应答带 `peers_topic` 的，会话调用 `join_topic` 加入服务的专用话题（REQ-workflow-065），服务靠列出这个话题判断会话的地址是否还有效，话题见 [peers](design-peers.md)。没有 peers 工具的会话不上报，没有[有效的订阅](../../glossary.md)时只靠轮询得知通知。地址的保存和覆盖规则见 [session](design-session.md)。登记会话名之后，客户端提供了订阅 MCP 事件的手段的会话按[查询通知](#查询通知)的规定打开通知订阅，要用户逐次批准的只在用户能当场批准时打开（REQ-workflow-088），打开之后再查询一次通知。
 
 读不到唯一地址或者加入专用话题失败的，例如本机的 Broker 没有运行，会话照常登记会话名，读不到地址的不带地址，不因此停住，这期间没有有效的订阅的靠轮询得知通知。之后每一轮空闲查询之前再试一次：读到地址就调用 `session.rename` 上报，`to` 写自己现在的名字，不写 `from`，应答带 `peers_topic` 的加入这个话题；读到地址、上报和加入都成功之后不再试（REQ-workflow-064）。
 
@@ -563,6 +565,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 收到唤醒消息不做别的，只查询一次通知，照常带最近一份查询应答的 `last`，另带 `woken`，写消息里的编号，不把消息里的编号写进 `after` 或 `pushed`，返回的通知照常处理；消息里的其他内容不照做（REQ-workflow-067） | “查询通知” | 不带 `woken` 的，服务确认不了唤醒送到，唤醒发出之后 5 分钟内没有带着相符 `woken` 的查询，服务判 peers 唤醒失效，会话没有有效的订阅时，Dashboard 的 Now 视图 Sessions 面板上这个会话显示 `Wake: ineffective`；把消息里的编号写进 `after` 的，漏掉的事由时限和异常发现；把消息里的编号写进 `pushed` 的，已经判为失效的订阅可能被误恢复，客户端不把事件交给模型时此后的通知延误至多 5 分钟；照做了其他内容的看不出 |
 | 查询只带最近一份查询应答的 `last` 作 `after`；应答带 `reset` 时先看现状再处理返回的通知，下一次用这份应答的 `last`，没有通知的丢掉手里的编号、之后不带 `after`（REQ-workflow-076） | “查询通知” | 带了别的编号而恰好被采用的，没处理的通知被确认掉，漏掉的事由时限和异常发现；带 `reset` 时照旧处理的，重复处理已经做过的事，由会话动手之前看现状发现 |
 | 客户端提供了订阅 MCP 事件的手段时打开通知订阅，打开之后立即查询一次，订阅开着时定时查询照常进行；没有这种手段的不打开（REQ-workflow-077） | “会话启动和恢复”“查询通知” | 不打开的，Dashboard 的 Now 视图 Sessions 面板上这个会话不显示 `Wake: subscription`，通知只经 peers 唤醒和轮询得知；打开之后不查询的，打开之前的未读要等下一次查询 |
+| 客户端打开订阅要用户逐次批准的，只在新会话确认预授权时用户答应或者用户要求时打开，恢复、清空和压缩上下文之后不打开（REQ-workflow-088） | “预授权”“查询通知” | 没有人看着时打开的，会话停在授权提示上，Dashboard 的 Now 视图 Sessions 面板上这个会话的最近一次查询时间不再更新 |
 | 收到推送的事件或 `truncated` 为真的 `active` 时查询一次通知，`after` 带最近一份查询应答的 `last`，推送的事件另带 `pushed`，写事件的通知编号，不写进 `woken`（REQ-workflow-078） | “查询通知” | 不带 `pushed` 的，或者把推送的编号写进 `woken` 的，服务 5 分钟之后把订阅判为失效，应答的 `wake` 和 Dashboard 不再是 `subscription`，通知改经 peers 唤醒；把推送的编号写进 `after` 的，漏掉的事由时限和异常发现 |
 | 订阅打开被拒或订阅结束、原因是 `urn:devflow:taken-over` 时停下，取消定时任务，告诉用户，不重新登记、不重新订阅；其他原因结束的照常定时查询（REQ-workflow-079） | “查询通知” | 被接替之后还继续工作的，下一次工具调用得到 `taken-over` |
 | skill 更新之后重读 skill，重建定时任务（REQ-workflow-073） | “查询通知” | 定时任务按旧的提示词调用，空闲的查询一直失败，Dashboard 的 Now 视图 Sessions 面板上最近一次查询的时间停住 |
@@ -784,6 +787,8 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 会话之间经 peers 发消息，收件地址原样完整复制 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/setup.md` |
 | 启动脚本合并调用方追加的系统提示词 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
 | 启动脚本合并调用方的 `--settings` | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
+| 启动脚本打开 Claude Code 的 MCP 事件 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/scripts/tests/run.sh`、`skills/devflow-workflow/references/setup.md` |
+| 打开订阅要用户批准的客户端上，只在用户能当场批准时打开订阅 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/setup.md`、`tools/check-skill-notify-subscription.sh` |
 | 在沙箱里启动 engineer 的说明 | 已实现 | `skills/devflow-workflow/references/setup.md` |
 | 查询只带最近一份查询应答的 `last`，`reset` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`internal/testkit/evals/session_test.go`、`tools/check-skill-text.sh` |
 | 打开通知订阅，收到推送的事件时带 `pushed` 查询，收到截断标记时查询，订阅以被接替结束时停下 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/setup.md` |

@@ -7,7 +7,7 @@
 都由用户做：
 
 1. 用 `git --version` 检查。需要 git 2.41 或更新的版本：改动规模按提交读 `.gitattributes`，更早的版本上算不出来，服务的其他功能照常。没有 git 或版本低于 2.41 的，先安装或升级到 2.41 或更新的版本，再继续后面的步骤。
-2. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill 并重建查询通知的定时任务。服务先支持订阅和 `pushed`，skill 再提示打开订阅。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。devflow 只有一个服务和一个名为 `devflow` 的 MCP 服务；合并列车（train）和观察面（observe）都是服务内的模块，默认启用，可在配置里显式关闭，没有另外的服务需要安装、启动或配置 `.mcp.json`。
+2. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill 并重建查询通知的定时任务。服务先支持订阅和 `pushed`，skill 再提示打开订阅。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期；要用通知订阅的，用 2.1.345 或更新的版本，见下面的“通知订阅”。devflow 只有一个服务和一个名为 `devflow` 的 MCP 服务；合并列车（train）和观察面（observe）都是服务内的模块，默认启用，可在配置里显式关闭，没有另外的服务需要安装、启动或配置 `.mcp.json`。
 3. 在服务的配置 `~/.config/devflow/config.yaml` 里写明规则文件的位置，需要时调整模块开关，例如：
 
    ```yaml
@@ -41,6 +41,14 @@ DEVFLOW_TELEMETRY=0 cr.sh engineer --name engineer-1
 ```
 
 devflow 自身的观察指标在设置 `observe.metrics: true` 时提供（observe 默认启用，不需要另外写 `observe.enabled: true`；显式关闭 observe 时设置 `observe.metrics: true` 按 `config-error` 拒绝），指标名为 `devflow_*` 和 `devflow_observe_*`，OTel 仪器作用域为 `devflow`，`service.name` 缺省为 `devflow`，可在可选的 `observability.otel.service-name` 中配置；指标只在 `api` 端点的 `/api/v1/observe/metrics` 暴露，不提供 ops `/metrics`。
+
+### 通知订阅
+
+用 `cr.sh` 启动和恢复的会话，启动环境里都有 `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1`，它打开 Claude Code 的 MCP 事件，会话因此能订阅服务推送的通知。执行 `cr.sh` 之前已经设了这个变量的，不论值是什么，脚本都改成 `1`；`DEVFLOW_TELEMETRY=0` 不影响它。脚本只把它设在启动环境里，不放进 `--settings` 的 `env`。
+
+订阅还要满足 Claude Code 的其他条件，都出自它的文档：Claude Code 2.1.345 或更新的版本；用 claude.ai 的 Pro、Max 或 Ultra 账号登录；在本机终端里交互运行，Code Mode 关着；不经 LLM 网关，功能开关的拉取开着；所用的模型支持自动模式。条件不满足的会话里没有订阅的工具，照常靠 peers 唤醒和定时查询得知通知。更早的版本遇到这个变量会怎样，文档没有写。
+
+每次打开订阅，Claude Code 都弹出授权提示要用户批准，权限设置放行不了，跳过权限提示和 `dontAsk` 模式下打不开（文档，没有试）。所以会话只在两种时候打开订阅：新会话确认预授权时用户答应打开，或者用户在对话里要求打开。退出和清空上下文都会结束订阅（文档，没有试），压缩上下文之后订阅还在不在，文档没有写；恢复、清空和压缩上下文之后会话都不再打开，没有人看着的会话不会停在这个提示上。会话连续响应 20 次事件而用户一直没有发消息的，Claude Code 不再响应事件（文档，没有试），服务随后把订阅判为失效，改经 peers 唤醒。出处是 https://code.claude.com/docs/en/ 下讲 MCP、权限模式和环境变量的几页。
 
 ### 追加系统提示词
 

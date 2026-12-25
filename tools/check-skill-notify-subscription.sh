@@ -93,9 +93,11 @@ labels=(
   "other end: resubscription handled by client"
   "no peers: session without peers tools or reported address"
   "no peers: valid subscription is still a wake channel"
-  "clear or compaction: retain existing valid subscription"
-  "clear or compaction: do not reopen"
-  "clear or compaction: reopen only when client confirms no valid subscription"
+  "clear: the Claude Code subscription ends with /clear"
+  "compaction: no second subscription when unsure"
+  "clear or compaction: reopen only after the subscription ended or the client confirms none"
+  "approval: open only when the user can approve on the spot"
+  "approval: do not open after resume, clear or compaction"
 )
 anchors=(
   "\`notify.event\`"
@@ -131,9 +133,11 @@ anchors=(
   "重新订阅交给客户端"
   "没有 peers 工具、没有上报 peers 地址的会话"
   "打开有效的订阅仍然是唤醒通道"
-  "\`/clear\` 或压缩上下文之后，保留已有且有效的订阅"
-  "不重复打开"
-  "只有客户端明确确认当前没有有效订阅时才重新打开"
+  "\`/clear\` 会结束 Claude Code 的订阅"
+  "拿不准订阅还在不在的，不新建第二个订阅"
+  "订阅已经结束，或者客户端明确确认当前没有有效订阅的，才重新打开"
+  "只在用户能当场批准时打开"
+  "其他时候都不打开，包括恢复、\`/clear\` 和压缩上下文之后"
 )
 
 if [ ! -f "$skill_md" ]; then

@@ -7,7 +7,7 @@
 | REF-mcp | Model Context Protocol | 把工具和上下文提供给模型的开放协议，定义工具的声明与调用、进度通知、MCP events 扩展，以及可流式 HTTP 传输 | https://modelcontextprotocol.io | 2026-07-28 |
 | REF-mcp-events | MCP Events extension | MCP 的官方扩展 `io.modelcontextprotocol/events`，规定事件类型发现、`events/stream` 订阅与事件送达 | https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx | 537c03d |
 | REF-peers | peers | 在本机和已配对的主机之间为 agent 会话转发消息的服务，由每台主机的 Broker、各客户端的 MCP 适配器和 Go SDK 组成，会话可以按话题分组和列出；文档另外说明了 Claude Code 对经 peers 进来的消息的限流 | https://peers.zhanwei.wang | 0.16.1 |
-| REF-claude-code-mcp | Connect Claude Code to tools via MCP | Claude Code 的官方文档，说明 MCP 服务的配置、请求头里的环境变量、调用的时限，以及长时间的调用怎样转到后台 | https://code.claude.com/docs/en/mcp | 2026-12-16 查阅 |
+| REF-claude-code-mcp | Connect Claude Code to tools via MCP | Claude Code 的官方文档，说明 MCP 服务的配置、请求头里的环境变量、调用的时限、长时间的调用怎样转到后台，以及订阅 MCP 事件的条件和开关 | https://code.claude.com/docs/en/mcp | 2026-12-25 查阅 |
 | REF-claude-code-cli | CLI reference | Claude Code 的官方文档，说明启动和恢复会话的命令行参数，包括 `--name` 和 `--resume` | https://code.claude.com/docs/en/cli-reference | 2026-12-16 查阅 |
 | REF-claude-code-sessions | Manage sessions | Claude Code 的官方文档，说明怎样命名、恢复和清空会话，以及重名和隔了很久再恢复时的表现 | https://code.claude.com/docs/en/sessions | 2026-12-16 查阅 |
 | REF-claude-code-scheduled-tasks | Run prompts on a schedule | Claude Code 的官方文档，说明会话内的定时任务怎样建立和触发、恢复会话时怎样还原，以及多久到期 | https://code.claude.com/docs/en/scheduled-tasks | 2026-12-17 查阅 |
@@ -15,6 +15,7 @@
 | REF-claude-code-monitoring | Monitoring | Claude Code 的官方文档，说明怎样用 OpenTelemetry 导出指标和事件，打开和关闭的环境变量，各指标和事件的名字与属性，哪些内容默认不导出，以及各处设置的优先级 | https://code.claude.com/docs/en/monitoring-usage | 2026-12-18 查阅 |
 | REF-claude-code-settings | Settings files and precedence | Claude Code 的官方文档，说明各个设置文件的范围、`--settings` 的用法，以及同一个键写在几处时用哪一处的值 | https://code.claude.com/docs/en/settings | 2026-12-18 查阅 |
 | REF-claude-code-env-vars | Environment variables | Claude Code 的官方文档，列出它读取的环境变量各自能设在哪里，以及设置文件的 `env` 与启动环境的同名变量谁优先 | https://code.claude.com/docs/en/env-vars | 2026-12-18 查阅 |
+| REF-claude-code-permission-modes | Choose a permission mode | Claude Code 的官方文档，说明各权限模式下哪些操作不经询问就执行，以及订阅 MCP 事件这类在任何模式下都不自动批准、放行规则也批准不了的操作 | https://code.claude.com/docs/en/permission-modes | 2026-12-25 查阅 |
 | REF-otlp | OTLP Specification | OpenTelemetry 的传输协议规范，规定指标和日志经 HTTP 发送时的路径、编码、压缩、部分成功的应答和重试 | https://opentelemetry.io/docs/specs/otlp/ | 1.12.0 |
 | REF-claude-code-headless | Run Claude Code programmatically | Claude Code 的官方文档，说明无头运行的命令行参数、输入输出流，以及标准输入关闭之前一直可以送入用户消息 | https://code.claude.com/docs/en/headless | 2026-12-17 查阅 |
 | REF-claude-code-slash-commands | Slash commands in the Agent SDK | Claude Code 的官方文档，说明通过用户消息送入 `/compact`、`/clear` 和 `/rename` 等斜杠命令 | https://code.claude.com/docs/en/agent-sdk/slash-commands | 2026-12-17 查阅 |

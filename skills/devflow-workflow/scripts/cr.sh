@@ -303,6 +303,7 @@ for part in ${extra_prompts[@]+"${extra_prompts[@]}"}; do
 done
 
 export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
+export CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1
 
 # --mcp-config accepts multiple values and must be followed by another option; put the opening message last, separated by --
 exec "${CR_CLAUDE:-claude}" \

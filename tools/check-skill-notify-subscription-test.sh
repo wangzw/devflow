@@ -137,9 +137,11 @@ expect_broken other-end-client-resubscribe "重新订阅交给客户端" "自己
 expect_broken no-peers-session "没有 peers 工具、没有上报 peers 地址的会话" "有 peers 工具、有上报 peers 地址的会话" "没有 peers 工具、没有上报 peers 地址的会话"
 expect_broken no-peers-valid-subscription-wake "打开有效的订阅仍然是唤醒通道" "打开有效的订阅不是唤醒通道" "打开有效的订阅仍然是唤醒通道"
 
-expect_broken clear-compact-retain "\`/clear\` 或压缩上下文之后，保留已有且有效的订阅" "\`/clear\` 或压缩上下文之后，不保留已有的订阅" "\`/clear\` 或压缩上下文之后，保留已有且有效的订阅"
-expect_broken clear-compact-no-reopen "不重复打开" "重复打开" "不重复打开"
-expect_broken clear-compact-reopen-condition "只有客户端明确确认当前没有有效订阅时才重新打开" "随时重新打开" "只有客户端明确确认当前没有有效订阅时才重新打开"
+expect_broken clear-ends-subscription "\`/clear\` 会结束 Claude Code 的订阅" "\`/clear\` 之后保留 Claude Code 的订阅" "\`/clear\` 会结束 Claude Code 的订阅"
+expect_broken compact-no-second-subscription "拿不准订阅还在不在的，不新建第二个订阅" "拿不准订阅还在不在的，也新建一个订阅" "拿不准订阅还在不在的，不新建第二个订阅"
+expect_broken clear-compact-reopen-condition "订阅已经结束，或者客户端明确确认当前没有有效订阅的，才重新打开" "随时重新打开" "订阅已经结束，或者客户端明确确认当前没有有效订阅的，才重新打开"
+expect_broken approval-on-the-spot "只在用户能当场批准时打开" "随时打开" "只在用户能当场批准时打开"
+expect_broken approval-not-after-resume "其他时候都不打开，包括恢复、\`/clear\` 和压缩上下文之后" "其他时候也打开，包括恢复、\`/clear\` 和压缩上下文之后" "其他时候都不打开，包括恢复、\`/clear\` 和压缩上下文之后"
 
 new_case missing-notify-heading
 replace_literal "$case_dir/SKILL.md" '## 查询通知' '## 查询通知规则'
