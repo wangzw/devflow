@@ -53,15 +53,17 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 | `rules.yaml` | 流程的预期 | 服务 |
 | `assets/mcp.json` | 会话连接服务的 MCP 配置 | Claude Code，由启动脚本传入 |
 | `scripts/cr.sh` | 启动和恢复会话 | 用户执行 |
-| `scripts/tests/run.sh` | 启动脚本的测试 | 修改启动脚本之后执行 |
+| `scripts/tests/run.sh` | 启动脚本的测试，临时目录建在所在检出的 `.workflow/tmp/` 下 | 修改启动脚本之后执行 |
 | `scripts/plan-history.sh` | 留存每一版计划 | architect 在派发和计划变更后执行 |
-| `scripts/tests/plan-history.sh` | 计划归档脚本的测试 | 修改计划归档脚本之后执行 |
+| `scripts/tests/plan-history.sh` | 计划归档脚本的测试，临时目录建在所在检出的 `.workflow/tmp/` 下 | 修改计划归档脚本之后执行 |
 
 两个角色共用的规则只写在 `SKILL.md` 里，角色文件引用它。会话不读对方的角色文件，因此一步需要对方配合的，两份文件各写自己的一半。
 
 skill 安装之后读不到本仓库的设计文档，所以正文不链接 `docs/`，用到的约定直接写出字面值，例如工具的名称和错误码。约定改变时，正文与规定它的文档一起改。
 
 仓库里的 `skills/devflow-workflow` 是 skill 的唯一源文件，宿主安装位置只是副本，不是源文件。修改 skill 时以仓库文件为准；改动合并之后由宿主用现有的安装或同步流程把最终仓库目录同步到安装位置，使用前必须与仓库同步。服务不写仓库外的文件。安装副本可能含有尚未合回仓库的更新：当前安装副本比仓库副本新时，必须先把安装副本中更新的内容合入仓库源文件，再在仓库文件上修改，不能用仓库旧文件直接覆盖安装位置；同步前必须保留安装副本已有的更新，同步和验收由宿主完成。
+
+会话和它派出的 subagent 不往 `/tmp` 写文件，`TMPDIR` 指向 `/tmp` 之下时也不用它，产生的文件尽量写在项目目录里（REQ-workflow-081）：`/tmp` 有多大不确定，放在那里的东西还可能被别人读到，而项目目录一定写得进去。临时文件、试验副本和导出的旧版本放在所在检出根目录的 `.workflow/tmp/<用途>/` 下，在项目根目录里是项目根目录的，在 worktree 里是那个 worktree 的，所以几个 worktree 同时工作时互不冲突；用完必须删掉，不留下。计划和会话的状态文件只在项目根目录的 `.workflow/` 里。skill 自己的两个脚本测试同样把临时目录建在所在检出的 `.workflow/tmp/` 下，不认 `TMPDIR`，不在本仓库的检出里运行时报错停下；退出时删掉自己的临时目录，成功失败都一样，别的运行建的目录不碰。
 
 `rules.yaml` 放在 skill 的目录里，与正文一起安装和更新（REQ-workflow-038）。服务的配置指向安装之后的这个文件（REQ-operations-013），配置项见 [host](design-host.md)。
 

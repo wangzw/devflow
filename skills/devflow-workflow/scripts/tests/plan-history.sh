@@ -1,18 +1,41 @@
 #!/usr/bin/env bash
-# Tests for plan-history.sh: a fake date sets the UTC time; temporary directories are created under TMPDIR (default /tmp) and kept.
+# Tests for plan-history.sh: a fake date sets the UTC time. Needs a git checkout of the repository; the temporary directory is created under .workflow/tmp/ of the checkout that contains this script, ignoring TMPDIR, and removed on every exit.
 set -uo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 scripts_dir=$(CDPATH='' cd -- "$here/.." && pwd -P)
 script=$scripts_dir/plan-history.sh
-work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-plan-history-test.XXXXXX") || {
-  echo "cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+if ! root=$(git -C "$here" rev-parse --show-toplevel) ||
+  ! git -C "$here" ls-files --error-unmatch -- "$(basename -- "$0")" >/dev/null; then
+  echo "$here is not in a git checkout that tracks this script: run it from a git checkout of the repository" >&2
   exit 1
-}
-work=$(CDPATH='' cd -- "$work" && pwd -P)
+fi
+root=$(CDPATH='' cd -- "$root" && pwd -P)
+tmp_base=$root/.workflow/tmp
+if ! mkdir -p -- "$tmp_base" || ! tmp_base=$(CDPATH='' cd -- "$tmp_base" && pwd -P) ||
+  ! work=$(mktemp -d "$tmp_base/devflow-plan-history-test.XXXXXX"); then
+  echo "cannot create a temporary directory under $tmp_base" >&2
+  exit 1
+fi
 
 passed=0
 failed=0
+
+# Removes only the directory this script created, on every exit.
+cleanup() {
+  local status=$?
+  if [ -z "$work" ] || [[ $work != "$tmp_base"/?* || $work == */../* ]]; then
+    echo "Not removing the temporary directory '$work': it is not under $tmp_base/" >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf -- "$work"; then
+    echo "Cannot remove the temporary directory '$work'" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 ok() {
   passed=$((passed + 1))
@@ -273,5 +296,5 @@ fi
 install_archive="$install_project/.workflow/plan-history/44/20261218T050000-$install_short.md"
 check_file "documented install archive" "$install_archive" "$install_plan"
 
-echo "passed ${passed}, failed ${failed}, temporary directory $work"
+echo "passed ${passed}, failed ${failed}"
 [ "$failed" -eq 0 ]

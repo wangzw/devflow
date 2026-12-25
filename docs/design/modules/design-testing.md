@@ -205,6 +205,8 @@ flowchart TB
 | 评测 | 会话在一种开局下做了什么，次序对不对，有没有做不该做的 |
 | 验收 | 各个旅程，以及只有真实的 Claude Code、train 和 GitHub 才能说明的行为 |
 
+脚本测试和 `make check-skill` 运行的 `tools/` 下的三个检查测试，把临时目录建在所在检出根目录的 `.workflow/tmp/` 下，不认 `TMPDIR`；建不了目录，或者两个 skill 测试脚本不在本仓库的检出里运行时，立即停下。退出时删掉自己的临时目录，成功失败都一样，别的运行建的目录不碰，所以几个 worktree 同时运行互不冲突，也不留下东西。`tools/check-skill-tmpdir-test.sh` 核对这些行为，并随 `make check-skill` 运行。
+
 ## 核心算法与流程
 
 ### 走查
@@ -641,6 +643,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 安装和更新 skill | 验收 | REQ-workflow-038、REQ-telemetry-021 |
 | 计划的验证范围与本地测试边界（skill 正文的计划、工作项、subagent 提示词和送审条款） | 验收 | REQ-architect-065、REQ-engineer-056 |
 | 规模估计、规模偏差止损与探针单元（skill 正文的计划、派发、评审、工作项和送审条款） | 验收 | REQ-workflow-080、REQ-architect-066、REQ-engineer-060 |
+| 会话和 subagent 的临时文件留在检出的 `.workflow/tmp/` 下，脚本测试和 `make check-skill` 不往项目目录以外写（`tools/check-skill-tmpdir-test.sh`） | 脚本测试 | REQ-workflow-081 |
 | 合并列车检查来源、必需检查、保护与失败证据（`internal/testkit/l1/train/checks_sources_test.go` 的 `TestChecksSourcesPlanUnavailableProtection`、`TestChecksSourcesUnionAndSingleSources`、`TestChecksBindingAndCommitStatusIdentity`、`TestChecksQueryFilterUsesLatest`、`TestChecksSegmentAndTargetRules`，`internal/testkit/l1/train/protection_test.go` 的 `TestProtectionRejectsLanding`、`TestRequired422MapsBranchProtectedAndAcceptDoesNotBypass`，`internal/testkit/l1/train/failure_evidence_test.go` 的 `TestFailureEvidenceLogFormats`、`TestFailureEvidenceTailTruncatesToOneMiB`、`TestFailureEvidenceDedupAndLimit`、`TestFailureEvidenceDiffFilesCappedInEvent`、`TestFailureEvidenceNoMatchPreservesMetadata`、`TestFailureEvidenceMissingDiffFallback`） | L1 | REQ-checking-002、REQ-checking-003、REQ-checking-004、REQ-checking-005 |
 | 已接收合并段启动检查与轮询（`internal/testkit/l2/train/performance_timeout_test.go` 的 `TestPerformanceSubmitStartsCheck`、`TestPerformancePollInterval`，`internal/testkit/l1/train/resources_test.go` 的 `TestResourcesReservationRelease`、`TestResourcesRunLevelChecks`，`internal/host/l3/train_normal_journey_test.go` 的 `TestNormalJourney`） | L1、L2、L3 | REQ-checking-001 |
 | 失败段的重跑、接受与再次失败（`internal/testkit/l2/train/caller_actions_test.go` 的 `TestRetryFailedSegmentL2Path`、`TestAcceptFailedSegmentL2Path`，`internal/testkit/l2/train/given_up_actions_test.go` 的 `TestGivenUpCanceledRetryStillApplies`、`TestGivenUpCanceledAcceptStillApplies`，`internal/testkit/l2/train/failure_timeout_test.go` 的 `TestFailureTimeout`，`internal/testkit/l2/train/status_availability_test.go` 的 `TestCallerActionsWhileGitHubIsSlow`，`internal/host/l3/train_failure_resources_test.go` 的 `TestRetryFailure`、`TestAcceptFailure`，`internal/testkit/l1/train/protection_test.go` 的 `TestRequired422MapsBranchProtectedAndAcceptDoesNotBypass`） | L1、L2、L3 | REQ-checking-006、REQ-checking-007、REQ-checking-010 |

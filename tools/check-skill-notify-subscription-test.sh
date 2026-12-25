@@ -2,6 +2,8 @@
 # Counterexample tests for tools/check-skill-notify-subscription.sh: copy the skill
 # directory, break one subscription rule anchor at a time, and assert that the checker
 # fails with the expected file and missing anchor; the original directory should pass.
+# The temporary directory is created under .workflow/tmp/ of the checkout that contains this script, ignoring TMPDIR,
+# and removed on every exit.
 set -euo pipefail
 
 script_dir=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
@@ -10,19 +12,24 @@ check="$root/tools/check-skill-notify-subscription.sh"
 source_dir="$root/skills/devflow-workflow"
 
 failures=0
-work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-skill-notify-subscription.XXXXXX")
+tmp_base=$root/.workflow/tmp
+mkdir -p -- "$tmp_base"
+work=$(mktemp -d "$tmp_base/devflow-skill-notify-subscription.XXXXXX")
 echo "Temporary directory: $work"
 
 cleanup() {
   local status=$?
-  if [ "$status" -eq 0 ] && [ "$failures" -eq 0 ]; then
-    rm -rf -- "$work"
-    echo "Removed temporary directory: $work"
-  else
-    echo "Temporary directory kept for inspection: $work" >&2
+  if [ -z "$work" ] || [[ $work != "$tmp_base"/?* || $work == */../* ]]; then
+    echo "Not removing the temporary directory '$work': it is not under $tmp_base/" >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf -- "$work"; then
+    echo "Cannot remove the temporary directory '$work'" >&2
+    [ "$status" -ne 0 ] || status=1
   fi
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 if ! baseline_output=$("$check" "$source_dir" 2>&1); then
   echo "The original directory should pass, but failed:" >&2
@@ -139,7 +146,7 @@ replace_literal "$case_dir/SKILL.md" '## 查询通知' '## 查询通知规则'
 expect_failure missing-notify-heading 'heading not found: 查询通知'
 
 if [ "$failures" -ne 0 ]; then
-  echo "$failures counterexample(s) did not behave as expected. Temporary directory: $work" >&2
+  echo "$failures counterexample(s) did not behave as expected." >&2
   exit 1
 fi
 

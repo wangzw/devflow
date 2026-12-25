@@ -1,17 +1,41 @@
 #!/usr/bin/env bash
 # Tests for cr.sh: a stand-in replaces claude and records the environment variables and arguments it receives.
-# Usage: bash this-file. Needs curl and python3. Temporary directories are created under TMPDIR (default /tmp) and kept.
+# Usage: bash this-file. Needs curl and python3 and a git checkout of the repository. The temporary directory is created under .workflow/tmp/ of the checkout that contains this script, ignoring TMPDIR, and removed on every exit.
 set -uo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 cr=$here/../cr.sh
-work=$(mktemp -d "${TMPDIR:-/tmp}/devflow-cr-test.XXXXXX") || {
-  echo "cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+if ! root=$(git -C "$here" rev-parse --show-toplevel) ||
+  ! git -C "$here" ls-files --error-unmatch -- "$(basename -- "$0")" >/dev/null; then
+  echo "$here is not in a git checkout that tracks this script: run it from a git checkout of the repository" >&2
   exit 1
-}
-work=$(CDPATH='' cd -- "$work" && pwd -P)
+fi
+root=$(CDPATH='' cd -- "$root" && pwd -P)
+tmp_base=$root/.workflow/tmp
+if ! mkdir -p -- "$tmp_base" || ! tmp_base=$(CDPATH='' cd -- "$tmp_base" && pwd -P) ||
+  ! work=$(mktemp -d "$tmp_base/devflow-cr-test.XXXXXX"); then
+  echo "cannot create a temporary directory under $tmp_base" >&2
+  exit 1
+fi
 passed=0
 failed=0
+
+# Removes only the directory this script created, on every exit.
+cleanup() {
+  local status=$?
+  [ -z "${server:-}" ] || kill "$server" 2>/dev/null
+  if [ -z "$work" ] || [[ $work != "$tmp_base"/?* || $work == */../* ]]; then
+    echo "Not removing the temporary directory '$work': it is not under $tmp_base/" >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf -- "$work"; then
+    echo "Cannot remove the temporary directory '$work'" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # Stand-in: write each DEVFLOW_ environment variable, each telemetry environment variable and each argument on its own line. That record assumes arguments without newlines; a value that can contain them, such as the merged system prompt, is read from the NUL-delimited record in $CR_TEST_OUT.args.
 cat >"$work/claude" <<'EOF'
@@ -58,7 +82,6 @@ server.serve_forever()
 EOF
 python3 -I "$work/health.py" "$work/port" &
 server=$!
-trap 'kill "$server" 2>/dev/null' EXIT
 for _ in $(seq 50); do
   [ -s "$work/port" ] && break
   sleep 0.1
@@ -209,7 +232,7 @@ rejected() {
   fi
 }
 
-# A directory name with spaces, outside a git repository, still starts normally.
+# A directory name with spaces still starts normally.
 mkdir -p "$work/My Project"
 run "$work/My Project" architect --name architect-a
 if [ "$status" -eq 0 ] && [ -e "$out" ]; then ok; else bad "directory with spaces: exit code ${status}, $err"; fi
@@ -710,5 +733,5 @@ unset use_url
 run "$dir" --help
 if [ "$status" -eq 0 ] && [ ! -e "$out" ]; then ok; else bad "--help: exit code $status"; fi
 
-echo "passed ${passed}, failed ${failed}, temporary directory $work"
+echo "passed ${passed}, failed ${failed}"
 [ "$failed" -eq 0 ]
