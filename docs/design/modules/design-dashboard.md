@@ -193,7 +193,7 @@ Stats 视图按 `stats[]` 决定显示方式：没有 `stats[]` 时显示 `No st
 
 Needs you 与 Agent anomalies 的分开在前端完成，决策分类、异常说明批次和异常收敛汇总读取接口的 `decisions[].category`、`decisions[].dismiss_anomaly_ids` 和 `anomaly_summary`；页面不重新解析说明文字，也不请求新接口。`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 每一项原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变，新增字段只增不改（REQ-dashboard-039、REQ-dashboard-042）。`anomalies[]` 仍由 `reconcile.Current` 提供，只包含已提出、未说明原因、未清除的当前异常；已说明或用 `reconcile.dismiss` 消除的异常明细不在主页面，其历史和汇总来自 `anomaly_summary`，完整经过在回放页面里。Statistics 改版不改变 `/api/v1/stats`、接口的顶层字段、路由、CSP、`Host` 检查和只读模型；接口原有字段与旧页面兼容见 REQ-dashboard-039，统计口径见 REQ-dashboard-041。
 
-这份数据只供网页使用，字段随网页一起改变，不对其他程序保证稳定。
+这份数据只供网页使用，字段随网页一起改变，不对其他程序保证稳定。同一仓库里的 devflow-sessions 也读其中几个字段：[sessions-skill](design-sessions-skill.md) 的 `ds.py` 读 `projects[]` 和 `sessions[].name`，[看护会话](../../glossary.md)读 `sessions[].no_telemetry_received`；改这几个字段的名字、类型或含义时，同时修改 devflow-sessions。
 
 Merge train 面板不从 `/api/v1/dashboard` 读取合并列车数据，不为 `GET /api/v1/dashboard` 新增 train 字段，也不改变它的参数、计算和路由；`GET /api/v1/replay` 也不因 Merge train 面板改变。浏览器在 Now 的 Merge train 面板里直接调用 observe 的同源只读 HTTP API，dashboard 服务端不新增聚合接口或路由（REQ-dashboard-051、REQ-dashboard-052）。
 

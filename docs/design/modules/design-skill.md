@@ -37,6 +37,7 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 - 规则文件的格式、解析和计时的算法，由 [reconcile](design-reconcile.md) 规定。
 - issue 和评论怎样写，issue 的类型、状态标签和关闭原因的含义，以及工作分支的命名，由 develop-convention skill 规定。
 - 合并段的排队、检查和落地，由服务内的 [train](design-train.md) 负责。
+- 替用户在 tmux 里创建 architect 和 engineer 会话并看护它们，由 [sessions-skill](design-sessions-skill.md) 负责。
 - 项目自己的编码、测试、评审和文档规范，包括具体的测试入口、命令和静态检查项目。skill 不规定这些具体做法，只规定验证范围：计划按项目既有入口给每个工作项写定向验证，送审前写一次覆盖本次影响的检查清单，完整项目测试套件和目标分支的必需检查交给合并列车的 train 模块，不为未写明原因和最小范围的完整或重复检查增加本地运行（REQ-architect-065、REQ-engineer-056）。
 - 会话的权限设置、消息怎样接收、用什么工具派出 agent，由 Claude Code 和用户的设置决定。用户个人的沟通、写作和命令行习惯也不写进 skill。哪些工作要交给 Workflow 和 subagent、派出之后登记什么，由 skill 规定（REQ-engineer-046、REQ-workflow-057）。
 
@@ -302,6 +303,8 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 托管设置固定了遥测出口的机器上，这些变量压不过托管设置，服务收不到遥测，Dashboard 的 Now 视图 Sessions 面板上与退出遥测的会话一样显示为没有收到遥测。用户设置里另配的出口则相反，被 `--settings` 压过，对用启动脚本启动的会话不起作用；所以要把遥测也发往别处的，不在 Claude Code 的设置里另配出口，而在本机装一个转发程序，由它分发（REQ-telemetry-021）。
 
 脚本还在执行 `claude` 的环境里导出 `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1`，打开 Claude Code 的 MCP 事件，会话因此有订阅 `notify.event` 的手段（REQ-session-028）。每次启动和恢复都设，执行脚本之前环境里已有的值，包括 `0` 和空值，都改成 `1`，`DEVFLOW_TELEMETRY` 不影响它。它只设在启动环境里，不放进 `--settings` 的 `env`：Claude Code 的文档要求带着这个变量从 shell 启动，只写了项目和本地设置里的会被忽略，没有写命令行设置里的是否生效（[REF-claude-code-mcp](../../references.md)、[REF-claude-code-env-vars](../../references.md)）。代价是用户设置的 `env` 里另设了这个变量的，按文档设置文件的值在多数会话里压过启动环境，脚本不处理这种情况。更早的版本遇到这个变量会怎样，文档没有写；脚本不检查版本，版本要求写在 `references/setup.md` 里。
+
+[sessions-skill](design-sessions-skill.md) 的 `ds.py` 也调用这个脚本，在 tmux 的 pane 里用 `cr.sh <角色> [--resume <会话编号>] --name <会话名>` 启动或恢复会话，architect 加 `--permission-mode auto`，engineer 加 `--dangerously-skip-permissions` 和 `--settings <文件>`，两者都加 `--append-system-prompt-file <文件>`，并设 `CR_CLAUDE` 和 `DEVFLOW_URL`。`ds.py` 依赖脚本把补充提示词接在角色说明之后、把传入的设置与自己的合并成一个 `--settings`，这两处行为改变时，`ds.py` 同时修改。
 
 ### MCP 配置
 
