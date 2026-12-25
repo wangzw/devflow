@@ -451,6 +451,22 @@ check(Number.isNaN(engineer.lastRecorded) && engineer.lastReceived === nowMs - 6
 check(quiet.lastQueried === undefined && quiet.wake === undefined && quiet.flagged === false, "quiet optional fields missing");
 check(lazy.lastQueried === undefined && lazy.wake === "none" && lazy.flagged === false, "lazy invalid queried, valid wake");
 check(weird.lastQueried === null && weird.wake === undefined && weird.flagged === false, "weird null queried, invalid wake");
+eq(architect.lastActivity, { at: nowMs - 120000, source: "queried" }, "latest of the four times wins, with its source");
+eq(engineer.lastActivity, { at: nowMs - 60000, source: "telemetry" }, "null queried and recorded do not take part");
+eq(lazy.lastActivity, { at: nowMs - 60000, source: "telemetry" }, "unparsable queried does not take part");
+const activityRaw = clone(raw);
+const baseSession = { owner_units: [], assignee_units: [], waits: [], no_telemetry_received: false, unread: 0, oldest_unread_at: null, oldest_unoffered_at: null };
+activityRaw.sessions = [
+  { ...baseSession, name: "only-registered", last_recorded: null, registered_at: iso(-3600), last_received: null },
+  { ...baseSession, name: "recorded-latest", last_recorded: iso(-30), registered_at: iso(-3600), last_received: iso(-60) },
+  { ...baseSession, name: "nothing", last_recorded: null, registered_at: null, last_received: null },
+];
+const activitySessions = mod.buildModel(activityRaw, "", {}, { now: 1 }).sessions;
+eq(activitySessions.map((session) => session.lastActivity), [
+  { at: nowMs - 3600000, source: "registered" },
+  { at: nowMs - 30000, source: "recorded" },
+  null,
+], "registered only, recorded latest, no time at all");
 
 eq(model.anomalies.map((anomaly) => anomaly.id), [1, 2, 3, 4, 5, 6], "anomaly order");
 eq(model.anomalies[0].recipients, ["a", "z"], "recipients sorted and cleaned");

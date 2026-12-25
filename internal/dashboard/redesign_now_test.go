@@ -1665,8 +1665,8 @@ func TestRedesignNowUpNext(t *testing.T) {
 }
 
 // TestRedesignNowSessions covers the Sessions panel: flagged sessions first,
-// the content of a card, the Name registered detail and sessions that share a
-// name.
+// the content of a card, the times in the expanded detail and sessions that
+// share a name.
 func TestRedesignNowSessions(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignKernelTestPage(t)
@@ -1681,7 +1681,7 @@ func TestRedesignNowSessions(t *testing.T) {
   const sessions = [
     { ...mkSession("quiet", {
       owner_units: [unitRef(41, "In progress")],
-      last_recorded: at(-600), last_received: at(-120),
+      last_recorded: at(-600), last_received: at(-1800), last_queried_at: at(-180),
     }) },
     { ...mkSession("engineer", {
       owner_units: [unitRef(42, "Dispatched"), unitRef(43, "Dispatched")],
@@ -1728,7 +1728,13 @@ func TestRedesignNowSessions(t *testing.T) {
   const engineer = cards[0];
   const engineerHead = engineer.querySelector(".session-head");
   eq(engineer.querySelector(".session-name").getAttribute("title"), "engineer", "session name title");
-  check(engineerHead.textContent.includes("recorded 5m ago"), "recorded relative time");
+  check(engineerHead.textContent.includes("active 1m ago"), "head shows the latest of the four times");
+  check(!engineerHead.textContent.includes("recorded"), "recorded time left the head");
+  const engineerActive = engineerHead.querySelector("time");
+  check(engineerActive.getAttribute("title").includes("2026-12-20 11:59:00 UTC+00:00"),
+    "head time title has the full local time");
+  check(engineerActive.getAttribute("title").includes("last telemetry"),
+    "head time title names the source of the latest time");
   const engineerLoad = engineer.querySelector(".session-load");
   check(engineerLoad.textContent.includes("assignee of 3 · owner of 2"), "session load counts");
   eq(Array.from(engineerLoad.querySelectorAll(".session-status .nowrap")).map((node) => node.textContent),
@@ -1742,16 +1748,16 @@ func TestRedesignNowSessions(t *testing.T) {
   check(engineerWait.textContent.includes("10m"), "engineer wait elapsed");
 
   const architect = cards[1];
-  check(architect.querySelector(".session-head").textContent.includes("recorded Never"),
-    "architect recorded Never");
+  check(architect.querySelector(".session-head").textContent.includes("active Never"),
+    "architect active Never");
   eq(architect.querySelector(".session-load").textContent, "no open units", "architect load empty");
   eq(Array.from(architect.querySelectorAll(".session-flags .tag")).map((node) => node.textContent),
     ["No telemetry received"], "architect reason tag");
   eq(architect.querySelector(".session-waits"), null, "architect has no waits");
 
   const quiet = cards[2];
-  check(quiet.querySelector(".session-head").textContent.includes("recorded 10m ago"),
-    "quiet recorded");
+  check(quiet.querySelector(".session-head").textContent.includes("active 3m ago"),
+    "quiet shows the recent query, not the older record");
   check(quiet.querySelector(".session-load").textContent.includes("owner of 1"), "quiet load");
   eq(Array.from(quiet.querySelectorAll(".session-status .pill")).map((node) => node.textContent),
     ["In progress"], "quiet status pill");
@@ -1759,7 +1765,7 @@ func TestRedesignNowSessions(t *testing.T) {
   eq(quiet.querySelector(".session-waits"), null, "quiet has no waits");
 
   const lazy = cards[3];
-  check(lazy.querySelector(".session-head").textContent.includes("recorded Never"), "lazy recorded Never");
+  check(lazy.querySelector(".session-head").textContent.includes("active 2m ago"), "lazy active from telemetry");
   eq(lazy.querySelector(".session-load").textContent, "no open units", "lazy no open units");
 
   const engineerDetails = engineer.querySelector("details");
@@ -1772,6 +1778,9 @@ func TestRedesignNowSessions(t *testing.T) {
   eq(detailBody.querySelector("dt").textContent, "Name registered", "session detail label");
   eq(detailBody.querySelector("dd time").textContent, "2026-12-20 10:00:00 UTC+00:00",
     "Name registered full local time");
+  eq(detailBody.querySelectorAll("dt")[1].textContent, "Last recorded", "Last recorded detail label");
+  eq(detailBody.querySelectorAll("dd time")[1].textContent, "2026-12-20 11:55:00 UTC+00:00",
+    "Last recorded full local time");
   await h.cleanup();
 `)
 	})

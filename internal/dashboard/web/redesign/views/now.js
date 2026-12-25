@@ -1652,6 +1652,13 @@ function isoTime(ms) {
   }
 }
 
+const ACTIVITY_SOURCE_LABELS = {
+  queried: "last queried notifications",
+  telemetry: "last telemetry",
+  recorded: "last recorded",
+  registered: "registered",
+};
+
 function timeInfo(value, now, fallback) {
   const ms = typeof value === "number" ? value : parseTime(value);
   const formatted = absTime(ms);
@@ -1882,7 +1889,17 @@ function sessionItemSnapshot(session, key, now, labels) {
   const flags = reasons.map((reason) => messageText(reason));
   const waitsRaw = Array.isArray(entry.waits) ? entry.waits : [];
   const waits = waitsRaw.map((wait) => waitSnapshot(wait, now));
-  const recorded = timeInfo(entry.lastRecorded, now, labels.never);
+  const activityAt =
+    isObject(entry.lastActivity) && Number.isFinite(entry.lastActivity.at)
+      ? entry.lastActivity.at
+      : null;
+  const activity = timeInfo(activityAt, now, labels.never);
+  const activitySource = isObject(entry.lastActivity)
+    ? ACTIVITY_SOURCE_LABELS[entry.lastActivity.source]
+    : undefined;
+  if (activity.ms !== null && activitySource !== undefined) {
+    activity.title = t("{source}: {time}", { source: t(activitySource), time: activity.title });
+  }
   const telemetry = entry.noTelemetry === true
     ? null
     : timeInfo(entry.lastReceived, now, labels.never);
@@ -1937,7 +1954,7 @@ function sessionItemSnapshot(session, key, now, labels) {
     key,
     name,
     flagged,
-    recorded,
+    activity,
     telemetry,
     lastQueried,
     wake,
@@ -1948,6 +1965,7 @@ function sessionItemSnapshot(session, key, now, labels) {
     flags,
     waits,
     registered: absoluteInfo(entry.registeredAt, "—"),
+    recorded: absoluteInfo(entry.lastRecorded, labels.never),
   };
 }
 
@@ -1958,13 +1976,13 @@ function sessionsSnapshot(model, ctx) {
   const now = Number.isFinite(root.now) ? root.now : Date.now();
   const labels = {
     attention: t("Needs attention"),
-    recorded: t("recorded"),
     telemetry: t("telemetry"),
     lastQueried: t("Last queried"),
     wake: t("Wake"),
     never: t("Never"),
     noOpenUnits: t("no open units"),
     nameRegistered: t("Name registered"),
+    lastRecorded: t("Last recorded"),
   };
   const keys = sessionKeys(sessions);
   const open = {};
@@ -1991,13 +2009,13 @@ function sessionsSnapshot(model, ctx) {
 }
 
 function buildSessionHead(item, labels) {
-  const recorded = h("span", { class: "muted nowrap" });
+  const activity = h("span", { class: "muted nowrap" });
   appendMessageNode(
-    recorded,
-    "recorded {value}",
+    activity,
+    "active {value}",
     {},
     "value",
-    timeNode(item.recorded, labels.never),
+    timeNode(item.activity, labels.never),
   );
   return h(
     "div",
@@ -2006,7 +2024,7 @@ function buildSessionHead(item, labels) {
       ? icon("alert", labels.attention)
       : h("i", { class: "dot live", "aria-hidden": "true" }),
     h("strong", { class: "session-name", title: item.name }, raw(item.name)),
-    recorded,
+    activity,
   );
 }
 
@@ -2055,15 +2073,13 @@ function buildSessionMeta(item, labels) {
   return meta;
 }
 
+function sessionTimeValue(info) {
+  return info && info.ms !== null
+    ? h("time", { datetime: info.iso, title: info.title }, info.text)
+    : h("span", { class: "muted" }, info ? info.text : "—");
+}
+
 function buildSessionDetail(item, labels) {
-  const registered =
-    item.registered && item.registered.ms !== null
-      ? h(
-          "time",
-          { datetime: item.registered.iso, title: item.registered.title },
-          item.registered.text,
-        )
-      : h("span", { class: "muted" }, item.registered ? item.registered.text : "—");
   return h(
     "div",
     { class: "session-detail" },
@@ -2074,7 +2090,13 @@ function buildSessionDetail(item, labels) {
         "div",
         { class: "detail-row" },
         h("dt", null, labels.nameRegistered),
-        h("dd", null, registered),
+        h("dd", null, sessionTimeValue(item.registered)),
+      ),
+      h(
+        "div",
+        { class: "detail-row" },
+        h("dt", null, labels.lastRecorded),
+        h("dd", null, sessionTimeValue(item.recorded)),
       ),
     ),
   );

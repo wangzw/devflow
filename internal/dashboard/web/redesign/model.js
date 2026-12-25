@@ -388,6 +388,20 @@ function normSession(rawSession, matchesProject, now) {
       lastQueried = Number.isFinite(parsed) ? parsed : undefined;
     }
   }
+  const lastRecorded = cachedTime(rawSession.last_recorded);
+  const registeredAt = cachedTime(rawSession.registered_at);
+  const lastReceived = cachedTime(rawSession.last_received);
+  let lastActivity = null;
+  for (const [source, at] of [
+    ["queried", lastQueried],
+    ["telemetry", lastReceived],
+    ["recorded", lastRecorded],
+    ["registered", registeredAt],
+  ]) {
+    if (Number.isFinite(at) && (lastActivity === null || at > lastActivity.at)) {
+      lastActivity = { at, source };
+    }
+  }
   const wake = WAKE_STATES.has(rawSession.wake) ? rawSession.wake : undefined;
   const name =
     typeof rawSession.name === "string" && rawSession.name !== "" ? rawSession.name : "unnamed";
@@ -400,10 +414,11 @@ function normSession(rawSession, matchesProject, now) {
     assignee_units: assignee,
     statusCounts,
     waits,
-    lastRecorded: cachedTime(rawSession.last_recorded),
-    registeredAt: cachedTime(rawSession.registered_at),
-    lastReceived: cachedTime(rawSession.last_received),
+    lastRecorded,
+    registeredAt,
+    lastReceived,
     lastQueried,
+    lastActivity,
     wake,
     unread,
     oldestUnreadAt,
