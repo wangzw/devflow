@@ -36,7 +36,6 @@ engineer 以跳过权限确认的方式启动，shell 命令默认在沙箱内�
 |---|---|---|
 | 走 SSH 拉取和推送 | `filesystem.allowRead` 加私钥文件，`network.allowedDomains` 加 `github.com` | 两项一起加后可用，没有分开试过 |
 | 写缓存目录之外的构建缓存和模块缓存 | `filesystem.allowWrite` 加那个目录 | 可用。目录必须已经存在，`ds.py` 会略去不存在的 |
-| 项目的检查脚本把临时目录写死在 `/tmp` | `filesystem.allowWrite` 加 `/tmp` | 可用。这是为了让现有的检查能跑，更彻底的办法是改那些脚本 |
 | 启动 Chrome | `filesystem.allowWrite` 加它的配置目录，`network.allowAllUnixSockets: true` | 可用。不放套接字时 Chrome 崩溃 |
 
 `network.allowAllUnixSockets` 没有更细的档位：放开之后，沙箱内的命令能连本机任何套接字，包括 Docker 和 tmux 的。报给用户时要说明这一点。
@@ -57,9 +56,9 @@ engineer 以跳过权限确认的方式启动，shell 命令默认在沙箱内�
 
 候选设置先在一份临时克隆上试通，再去重启会话。做法：
 
-1. 在 `~/.local/state/devflow-sessions/` 下克隆项目，把候选设置写成一个设置文件，三项开关照 engineer 的写。
+1. 在要试的那个项目的 `.workflow/tmp/<用途>/` 下克隆项目，把候选设置写成一个设置文件，三项开关照 engineer 的写。
 2. 在克隆里运行 `claude -p --model haiku --dangerously-skip-permissions --settings <设置文件> -- "<让它原样运行哪些命令>"`，让它只运行你给的命令。
 3. 结果从沙箱外核对：文件有没有建出来，提交有没有进去，不只看它的回答。
-4. 试完删掉克隆。
+4. 试完删掉克隆，试到一半失败了也要删。
 
-临时克隆不要放在 `/tmp` 下，那里的会话临时目录本来就可写，会干扰结论。
+临时克隆只放在项目自己的 `.workflow/tmp/` 下，不放到项目之外。

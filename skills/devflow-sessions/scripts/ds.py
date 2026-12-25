@@ -22,13 +22,15 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import subprocess
 import sys
 import time
 import urllib.request
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LAUNCHER = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))),
+                        "devflow-workflow", "scripts", "cr.sh")
+LAUNCHER_MISSING = "devflow-workflow is not installed beside this skill: %s is missing or not executable"
 STATE_DIR = os.path.expanduser(os.environ.get("DS_STATE_DIR", "~/.local/state/devflow-sessions"))
 SOCKET = os.environ.get("DS_TMUX_SOCKET", "")  # tests use a private tmux server
 DEVFLOW_URL = os.environ.get("DEVFLOW_URL", "http://127.0.0.1:40700").rstrip("/")
@@ -50,7 +52,8 @@ def out(obj, code=0):
 
 
 def tmux(*args, check=True):
-    cmd = ["tmux"] + (["-L", SOCKET] if SOCKET else []) + list(args)
+    server = ["-S" if "/" in SOCKET else "-L", SOCKET] if SOCKET else []
+    cmd = ["tmux"] + server + list(args)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
     if check and r.returncode != 0:
         raise RuntimeError("tmux %s: %s" % (" ".join(args[:3]), r.stderr.strip()[:300]))
@@ -77,6 +80,15 @@ def project_of(project_dir):
     m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?$", url)
     repo = "%s/%s" % (m.group(1), m.group(2)) if m else ""
     return root, name, repo
+
+
+def launcher_ready():
+    return os.path.isfile(LAUNCHER) and os.access(LAUNCHER, os.X_OK)
+
+
+def require_launcher():
+    if not launcher_ready():
+        raise Refused(LAUNCHER_MISSING % LAUNCHER)
 
 
 def dashboard():
@@ -221,11 +233,9 @@ def cmd_check(a):
     res = {"project_dir": root, "tmux_session": project, "repository": repo, "problems": []}
     rc, v = tmux("-V", check=False)
     res["tmux"] = v.strip()
-    launcher = shutil.which("cr.sh")
-    real = os.path.realpath(launcher) if launcher else ""
-    res["launcher"] = real
-    if not real.endswith("/devflow-workflow/scripts/cr.sh"):
-        res["problems"].append("cr.sh on PATH is not the devflow-workflow launcher: %s" % (real or "not found"))
+    res["launcher"] = LAUNCHER
+    if not launcher_ready():
+        res["problems"].append(LAUNCHER_MISSING % LAUNCHER)
     try:
         d = dashboard()
         res["devflow"] = DEVFLOW_URL
@@ -337,7 +347,7 @@ def launch_command(w):
     record the exit status itself: tmux 3.4 sometimes marks a pane dead without
     ever reporting the status of the process that ran in it.
     """
-    parts = ["env", "CR_CLAUDE=" + w["claude"], "DEVFLOW_URL=" + DEVFLOW_URL, "cr.sh", w["role"]]
+    parts = ["env", "CR_CLAUDE=" + w["claude"], "DEVFLOW_URL=" + DEVFLOW_URL, LAUNCHER, w["role"]]
     if w.get("resume_id"):
         parts += ["--resume", w["resume_id"]]
     parts += ["--name", w["name"]]
@@ -361,6 +371,7 @@ def cmd_start(a):
         raise Refused("the role is architect or engineer")
     if not NAME_RE.match(a.name):
         raise Refused("a session name is lower-case letters, digits and hyphens: %r" % a.name)
+    require_launcher()
     resume_id = ""
     if a.resume:
         # Bring back a session whose pane no longer exists (closed by hand, or
@@ -504,6 +515,7 @@ def cmd_resume(a):
     if crashes and not (a.again or a.planned):
         raise Refused("%s exited again %d s after it was last brought back from an unexpected exit; "
                       "report this instead of resuming" % (a.target, now - max(crashes)))
+    require_launcher()
     sid = session_titles(w["dir"]).get(w["name"])
     if not sid:
         raise Refused("no Claude Code session titled %s under %s" % (w["name"], transcripts_dir(w["dir"])))

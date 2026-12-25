@@ -226,7 +226,7 @@ EXPECTED_JOB_IDS = {
     "check",
 }
 EXPECTED_JOB_TIMEOUTS = {
-    "repo-checks": 5,
+    "repo-checks": 8,
     "go-static": 7,
     "go-test-external": 6,
     "go-test-ledger": LEDGER_JOB_TIMEOUT,

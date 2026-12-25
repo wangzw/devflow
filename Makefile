@@ -22,6 +22,7 @@ evals:
 check-skill:
 	skills/devflow-workflow/scripts/tests/run.sh
 	skills/devflow-workflow/scripts/tests/plan-history.sh
+	skills/devflow-sessions/scripts/tests/run.sh
 	yq eval '.' skills/devflow-workflow/rules.yaml >/dev/null
 	python3 -I -m json.tool skills/devflow-workflow/assets/mcp.json >/dev/null
 	tools/check-skill-text.sh
@@ -34,7 +35,7 @@ check-docs:
 	tools/check-mermaid.sh docs skills
 
 check-repo:
-	shellcheck skills/devflow-workflow/scripts/cr.sh skills/devflow-workflow/scripts/plan-history.sh skills/devflow-workflow/scripts/tests/run.sh skills/devflow-workflow/scripts/tests/plan-history.sh tools/*.sh
+	shellcheck skills/devflow-workflow/scripts/cr.sh skills/devflow-workflow/scripts/plan-history.sh skills/devflow-workflow/scripts/tests/run.sh skills/devflow-workflow/scripts/tests/plan-history.sh skills/devflow-sessions/scripts/tests/run.sh skills/devflow-sessions/scripts/tests/fake-claude.sh tools/*.sh
 	tools/build-release-test.sh
 	tools/release-test.sh
 	tools/check-tools-tmpdir-test.sh

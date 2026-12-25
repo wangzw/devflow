@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests that the skill and tools test scripts build their temporary directory under the
 # .workflow/tmp/ of the checkout that contains them whatever TMPDIR and the current
-# directory are, that the two skill scripts, which have no errexit, stop instead of writing
+# directory are, that the skill scripts, which have no errexit, stop instead of writing
 # anything when the directory cannot be created or they are not in a checkout of this
 # repository, and that every script removes its own temporary directory, and only that
 # one, on every exit, and does not pass when it could not.
@@ -83,16 +83,23 @@ scripts=(
   skills/devflow-workflow/scripts/tests/plan-history.sh
   tools/check-skill-text-test.sh
   tools/check-skill-notify-subscription-test.sh
+  skills/devflow-sessions/scripts/tests/run.sh
 )
-purposes=(cr-test plan-history-test skill-text skill-notify-subscription)
+templates=(
+  devflow-cr-test.XXXXXX
+  devflow-plan-history-test.XXXXXX
+  devflow-skill-text.XXXXXX
+  devflow-skill-notify-subscription.XXXXXX
+  ds.XXXXXX
+)
 
 for i in "${!scripts[@]}"; do
   rel=${scripts[$i]}
   name=${rel//\//_}
   run_failing_mktemp "$name" "$root/$rel"
 
-  if ! template_recorded "$name" "$tmp_base/devflow-${purposes[$i]}.XXXXXX"; then
-    fail "$rel: the mktemp template is not $tmp_base/devflow-${purposes[$i]}.XXXXXX; recorded: $(tr '\n' ' ' <"$work/$name.log")"
+  if ! template_recorded "$name" "$tmp_base/${templates[$i]}"; then
+    fail "$rel: the mktemp template is not $tmp_base/${templates[$i]}; recorded: $(tr '\n' ' ' <"$work/$name.log")"
   fi
 
   status=$(cat "$work/$name.status")
@@ -113,8 +120,8 @@ other=$work/other-checkout
 mkdir -p -- "$other"
 git -C "$other" init -q
 run_failing_mktemp other_cwd "$root/${scripts[1]}" "$other"
-if ! template_recorded other_cwd "$tmp_base/devflow-${purposes[1]}.XXXXXX"; then
-  fail "${scripts[1]}: run from another checkout, the mktemp template is not $tmp_base/devflow-${purposes[1]}.XXXXXX; recorded: $(tr '\n' ' ' <"$work/other_cwd.log")"
+if ! template_recorded other_cwd "$tmp_base/${templates[1]}"; then
+  fail "${scripts[1]}: run from another checkout, the mktemp template is not $tmp_base/${templates[1]}; recorded: $(tr '\n' ' ' <"$work/other_cwd.log")"
 fi
 if [ -e "$other/.workflow" ]; then
   fail "${scripts[1]}: run from another checkout, .workflow was created there"
@@ -186,9 +193,10 @@ run_in() {
   ) || status=$?
 }
 
-# One script without errexit and one with it, as small checkouts they can run in.
+# Two scripts without errexit and one with it, as small checkouts they can run in.
 ph=skills/devflow-workflow/scripts/tests/plan-history.sh
 ns=tools/check-skill-notify-subscription-test.sh
+ds=skills/devflow-sessions/scripts/tests/run.sh
 
 # quick_checkout <name> <script> <status> creates a checkout $work/<name> tracking a copy of
 # the script that exits with <status> as soon as it has installed its cleanup, so that only
@@ -199,7 +207,7 @@ quick_checkout() {
 }
 
 # The directory cannot be created because .workflow is a file.
-for rel in "$ph" "$ns"; do
+for rel in "$ph" "$ns" "$ds"; do
   name=blocked_${rel//\//_}
   make_checkout "$name" "$rel"
   : >"$work/$name/.workflow"
@@ -218,9 +226,10 @@ done
 
 # Every exit removes the script's own temporary directory and leaves the directory of
 # another run in the same .workflow/tmp/ alone.
-for name in exit_ok_ph exit_ok_ns exit_fail_ph exit_fail_ns; do
+for name in exit_ok_ph exit_ok_ns exit_ok_ds exit_fail_ph exit_fail_ns exit_fail_ds; do
   case $name in
     *_ph) script=$ph ;;
+    *_ds) script=$ds ;;
     *) script=$ns ;;
   esac
   case $name in
@@ -261,7 +270,7 @@ rm_bin="$work/rm-bin"
 mkdir -p -- "$rm_bin"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$rm_bin/rm"
 chmod +x -- "$rm_bin/rm"
-for kind in ph ns; do
+for kind in ph ns ds; do
   name=rmfail_$kind
   script=${!kind}
   quick_checkout "$name" "$script" 0
@@ -296,7 +305,7 @@ mkdir -p -- "$GUARD_TARGET"
 printf '%s\n' "$GUARD_TARGET"
 FAKE
 chmod +x -- "$guard_bin/mktemp"
-for case in ph:victim ns:.workflow/tmp; do
+for case in ph:victim ns:.workflow/tmp ds:victim; do
   kind=${case%%:*}
   target=${case#*:}
   name=guard_$kind
