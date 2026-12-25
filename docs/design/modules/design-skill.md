@@ -65,6 +65,8 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 
 会话和它派出的 subagent 不往 `/tmp` 写文件，`TMPDIR` 指向 `/tmp` 之下时也不用它，产生的文件尽量写在项目目录里（REQ-workflow-081）：`/tmp` 有多大不确定，放在那里的东西还可能被别人读到，而项目目录一定写得进去。临时文件、试验副本和导出的旧版本放在所在检出根目录的 `.workflow/tmp/<用途>/` 下，在项目根目录里是项目根目录的，在 worktree 里是那个 worktree 的，所以几个 worktree 同时工作时互不冲突；用完必须删掉，不留下。计划和会话的状态文件只在项目根目录的 `.workflow/` 里。skill 自己的两个脚本测试同样把临时目录建在所在检出的 `.workflow/tmp/` 下，不认 `TMPDIR`，不在本仓库的检出里运行时报错停下；退出时删掉自己的临时目录，成功失败都一样，别的运行建的目录不碰。`make check-skill` 运行的 `tools/` 下的三个检查测试，`make check-docs` 运行的 `tools/check-mermaid.sh`，`make check-repo` 运行的 `tools/build-release-test.sh`、`tools/release-test.sh` 和 `tools/build-release.sh` 同样如此。后三个把自己的临时目录交给它们启动的工具当 `TMPDIR`，构建用的 `go` 还有 `GOTMPDIR`。`tools/check-mermaid.sh` 在自己的临时目录里运行 `mmdc`，`TMPDIR` 写成相对路径：浏览器在 `TMPDIR` 下建的套接字路径有长度上限，绝对路径在 worktree 里会超过；浏览器的 profile 和别的文件也留在这个目录里。
 
+会话和 subagent 运行测试、构建这类会写临时文件的命令时也一样（REQ-workflow-081）：项目给了把临时文件放进 `.workflow/tmp/` 的入口的，经它运行；没有的，把 `TMPDIR` 和工具自己认的临时目录变量都指到 `.workflow/tmp/<用途>/` 下自己的目录。
+
 `rules.yaml` 放在 skill 的目录里，与正文一起安装和更新（REQ-workflow-038）。服务的配置指向安装之后的这个文件（REQ-operations-013），配置项见 [host](design-host.md)。
 
 ### 与服务的约定

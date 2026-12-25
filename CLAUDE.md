@@ -54,3 +54,7 @@ Supplements the boarding step of the `devflow-workflow` skill: these are the bas
 Rendering Mermaid diagrams (`tools/check-mermaid.sh`) is not a basic check. Run it only when resolving a conflict changed a file that contains a diagram, on the directory that holds that file.
 
 Temporary files of these checks stay under `.workflow/tmp/` of the checkout that runs them and are removed when the check ends.
+
+## Go Test Temporary Files
+
+Run Go tests through the `check-go*` targets of `make`. To run `go test` directly, write `tools/with-tmpdir.sh go test …`: it creates a directory under `.workflow/tmp/` of the checkout, points `TMPDIR` and `GOTMPDIR` at it, and removes it when the command ends. Do not run `go test` with the default `TMPDIR`, which is below `/tmp`.

@@ -40,12 +40,19 @@ check-repo:
 	tools/check-tools-tmpdir-test.sh
 	actionlint -ignore 'label "ubuntu-26.04" is unknown'
 	tools/check-go-groups.sh
+	tools/with-tmpdir-test.sh
 	@tracked="$$(git ls-files --cached -- .mcp.json .merge-train)" || exit 1; \
 	if [ -n "$$tracked" ]; then \
 	  printf '%s\n' "These local files must not be tracked by git:" "$$tracked" >&2; \
 	  exit 1; \
 	fi
 	tools/check-coverage.py
+
+# Every recipe line of the Go targets runs through tools/with-tmpdir.sh, so Go tests and builds
+# write temporary files under .workflow/tmp/ of the checkout and not under TMPDIR.
+GO_SHELL_TARGETS := check-go check-train-contract perf
+$(GO_SHELL_TARGETS): SHELL := tools/with-tmpdir.sh
+check-go-%: SHELL := tools/with-tmpdir.sh
 
 check-go: check-go-static
 	@pkgs="$$(go list ./... | grep -v '/internal/testkit/perf')" || exit 1; \

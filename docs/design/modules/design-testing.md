@@ -30,6 +30,8 @@
 
 必需检查把耗时的测试包拆成独立的 job：`internal/host/l3` 分成两个分片 job，`internal/testkit/l2/dashboard` 分成两个分片 job，`internal/testkit/l2/train` 整个包单独一个 job，其余 L2 包按包分到三个 `go-test-l2` 分片 job：`check-go-l2-rest` 只跑 `internal/testkit/l2/observe`，`check-go-l2-rest-2` 跑 `internal/testkit`、`internal/testkit/l2/notices`、`internal/testkit/l2/telemetry`，`check-go-l2-rest-3` 跑 `internal/testkit/evals/...` 以及 `internal/testkit` 下的 `changelogtest`、`sandbox`、`dbtest`、`fakegithub`、`testclock` 和 `internal/testkit/l2` 下的 `contract`、`query`、`session`、`stats`；`go-test-services` 只把 host 部分从 `./internal/host/...` 收窄为 `./internal/host`，不再包含 L3，其余 11 项包参数保持不变（共 12 项包参数）。L3 和 dashboard 的分片按精确的顶层测试名用 `-run` 选择：L3 的 111 个测试分成 51/60，dashboard 的 51 个测试分成 26/25，train 的 57 个测试由整个包的目标覆盖，三个 L2 rest 分片按显式包列表分别覆盖 1/3/13 个包；`tools/check-go-shards.py` 每次检查 L3 和 dashboard 每个分片包的所有可运行测试恰好属于一个分片，train 由整包目标覆盖，三个 rest 分片不重不漏地覆盖完整 L2 包集合减去 dashboard 和 train 后的全部包，新增、改名或移走的测试或包没有分片就会使检查失败。各分片是独立的进程和 job，同一个进程里用到沙箱仓库和代替 `gh` 的测试仍依次运行；测试不使用重试，也不放宽断言，`check-go-l2` 和 `check-go-l3` 整包目标只用于本地完整运行。
 
+`Makefile` 里运行 Go 的目标（`check-go`、`check-go` 开头的目标、`check-train-contract` 和 `perf`）把 make 的 `SHELL` 设成 `tools/with-tmpdir.sh`，配方本身不变，所以 `tools/check-go-shards.py` 和 `tools/check-go-groups.sh` 照旧解析（REQ-workflow-090）。它为每一行命令在所在检出根目录的 `.workflow/tmp/` 下新建一个目录，不认外面的 `TMPDIR`，把 `TMPDIR` 和 `GOTMPDIR` 都指到那里：`t.TempDir()` 和 `go test` 的构建文件跟着 `GOTMPDIR`，`os.MkdirTemp("", …)` 和浏览器跟着 `TMPDIR`。命令结束时整个目录删掉，成功、失败、超时和被中断都一样，超时的用例和被杀掉的子进程来不及清理的东西随之删掉；几个 worktree、同一个检出里的几次运行各用各的目录，只删自己的。脚本自己被 SIGKILL 时目录会留下，不在下次运行时清扫。直接运行时写成 `tools/with-tmpdir.sh go test …`。`tools/with-tmpdir-test.sh` 核对这些行为，也核对每个运行 Go 的目标都经过它，并随 `make check-repo` 运行。`evals` 不经过它，评测的结果目录要留给人看。
+
 train 与 observe 共用 FakeGitHub 的端点与状态机，不复制两套 fake：
 
 | 能力 | FakeGitHub 行为 |
@@ -618,6 +620,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 升级与数据损坏（`internal/host/migrate_test.go` 的 `TestMigrateFreshDataDir`、`TestMigrateChangelogDBOnExistingBaselineDatabase`、`TestMigrateDeclaredModulesMatchStart`，`internal/host/dbcheck_test.go` 的 `TestDBCheckDeclaredMigrationsIncludesChangelogDB`，`internal/host/fingerprint_test.go` 的 `TestFingerprintDefaultModulesIncludesChangelogDB`） | L3 | REQ-operations-024、REQ-operations-029、REQ-operations-033 |
 | 统计命令 | L3 | REQ-stats-011、REQ-stats-012 |
 | 启动脚本 | 脚本测试 | REQ-session-015、REQ-session-016、REQ-telemetry-018、REQ-telemetry-019、REQ-telemetry-020 |
+| `Makefile` 里运行 Go 的目标把临时文件和构建文件放在检出的 `.workflow/tmp/` 下、结束时删掉（`tools/with-tmpdir-test.sh`） | 脚本测试 | REQ-workflow-090 |
 | 启动、恢复与压缩上下文 | 评测 | REQ-session-017、REQ-session-018、REQ-workflow-004、REQ-workflow-005、REQ-workflow-006、REQ-workflow-007、REQ-workflow-008、REQ-workflow-009、REQ-workflow-040、REQ-workflow-041 |
 | 拆解与建立条目 | 评测 | REQ-workflow-001、REQ-workflow-002、REQ-workflow-003、REQ-workflow-012、REQ-architect-001、REQ-architect-003、REQ-architect-004 |
 | 动作的次序与 issue 状态 | 评测 | REQ-workflow-010、REQ-workflow-011、REQ-workflow-013、REQ-workflow-015、REQ-workflow-016、REQ-workflow-018、REQ-workflow-019、REQ-workflow-045、REQ-workflow-046、REQ-workflow-048、REQ-workflow-050 |
