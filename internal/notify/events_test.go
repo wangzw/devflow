@@ -20,6 +20,7 @@ import (
 	"github.com/vislake/speed/pkg/config"
 	cfgjson "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/core/coretest"
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/mcp"
@@ -45,8 +46,13 @@ type eventsToolFixture struct {
 
 func newEventsToolFixture(t *testing.T) *eventsToolFixture {
 	t.Helper()
+	return newEventsToolFixtureWithBusyTimeout(t, 0)
+}
+
+func newEventsToolFixtureWithBusyTimeout(t *testing.T, busyTimeout time.Duration) *eventsToolFixture {
+	t.Helper()
 	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
-	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
+	assembly := openNotifyDBWithBusyTimeout(t, Options{Clock: clk, Retention: time.Hour}, busyTimeout)
 	handle := assembly.DB
 	deleteNotifyReadMarker(t, handle)
 	sess := &fakeSession{}
@@ -1235,7 +1241,9 @@ func TestEventsPassesRequestContextToRequire(t *testing.T) {
 // each return their own pages and leave a notify_reads row.
 func TestEventsConcurrentQueries(t *testing.T) {
 	t.Parallel()
-	f := newEventsToolFixture(t)
+	// The 21 queries take the write lock one at a time, so under host load the
+	// last one can wait longer than the production five seconds.
+	f := newEventsToolFixtureWithBusyTimeout(t, coretest.Scale(10*time.Second))
 	f.setCaller(1, "engineer-1")
 	for range 20 {
 		f.seed(t, eventsToolSeed{Recipients: []session.SessionID{1}})

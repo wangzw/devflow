@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vislake/speed/pkg/changelog"
 	changelogdb "github.com/vislake/speed/pkg/changelog/db"
@@ -39,13 +40,20 @@ const (
 // Options adjusts the configuration of an assembly started by StartWith.
 type Options struct {
 	// DBItems is merged into the db.sqlite configuration section. The dsn
-	// item is always set by the assembly and cannot be overridden. Without a
-	// slow-statement-threshold item, the threshold is
-	// dbtest.SlowStatementThreshold.
+	// item is always set by the assembly and cannot be overridden; BusyTimeout
+	// is the only option that changes it. Without a slow-statement-threshold
+	// item, the threshold is dbtest.SlowStatementThreshold.
 	DBItems map[string]any
 	// ChangelogItems is placed under the changelog.db configuration section.
 	// An empty map uses speed's defaults.
 	ChangelogItems map[string]any
+	// BusyTimeout is how long the assembly's connections wait for a database
+	// lock, rounded up to a whole millisecond and written into the dsn by
+	// dbtx.DSNWithBusyTimeout. Zero uses dbtx.DSN and its five seconds; a
+	// negative value makes StartWith fail the test. The wait is nominal: the
+	// driver's busy handler, busyHandler in modernc.org/sqlite, counts it by
+	// attempts, so under load a connection waits longer.
+	BusyTimeout time.Duration
 }
 
 // Assembly holds the capabilities and database of a running changelog
@@ -106,8 +114,15 @@ func start(t testing.TB, opts Options, modules []core.Module) (*Assembly, func()
 	if err := validateModules(modules); err != nil {
 		return nil, nil, err
 	}
+	if opts.BusyTimeout < 0 {
+		return nil, nil, fmt.Errorf("changelogtest: negative busy timeout %v", opts.BusyTimeout)
+	}
 	path := filepath.Join(t.TempDir(), "state.db")
-	document, err := configDocument(opts, dbtx.DSN(path))
+	dsn := dbtx.DSN(path)
+	if opts.BusyTimeout > 0 {
+		dsn = dbtx.DSNWithBusyTimeout(path, (opts.BusyTimeout + time.Millisecond - 1).Truncate(time.Millisecond))
+	}
+	document, err := configDocument(opts, dsn)
 	if err != nil {
 		return nil, nil, err
 	}

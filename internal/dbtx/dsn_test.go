@@ -142,11 +142,48 @@ func TestDSNShorthandParameters(t *testing.T) {
 	}
 }
 
+// TestDSNWithBusyTimeoutParameters checks that DSN equals DSNWithBusyTimeout
+// with five seconds and that DSNWithBusyTimeout writes the given milliseconds.
+func TestDSNWithBusyTimeoutParameters(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "busy-timeout.db")
+	if got, want := dbtx.DSN(path), dbtx.DSNWithBusyTimeout(path, 5*time.Second); got != want {
+		t.Errorf("DSN(%q) = %q, want DSNWithBusyTimeout 5s %q", path, got, want)
+	}
+
+	dsn := dbtx.DSNWithBusyTimeout(path, 1500*time.Millisecond)
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", dsn, err)
+	}
+	const wantQuery = "_busy_timeout=1500&_journal_mode=WAL&_foreign_keys=1&_timezone=UTC"
+	if parsed.RawQuery != wantQuery {
+		t.Errorf("DSNWithBusyTimeout(%q, 1.5s) query = %q, want %q", path, parsed.RawQuery, wantQuery)
+	}
+}
+
+// TestDSNWithBusyTimeoutPanicsOnInvalidTimeout checks that DSNWithBusyTimeout
+// rejects a timeout that is not a positive whole number of milliseconds.
+func TestDSNWithBusyTimeoutPanicsOnInvalidTimeout(t *testing.T) {
+	t.Parallel()
+	for _, timeout := range []time.Duration{0, -time.Second, 1500 * time.Microsecond} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				if recovered := recover(); recovered == nil {
+					t.Errorf("DSNWithBusyTimeout(%v) did not panic", timeout)
+				}
+			}()
+			dbtx.DSNWithBusyTimeout("/devflow.db", timeout)
+		})
+	}
+}
+
 // TestDSNBusyTimeoutSettingTakesEffect checks that a busy_timeout set once in the DSN takes effect.
 func TestDSNBusyTimeoutSettingTakesEffect(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "busy-timeout.db")
-	dsn := strings.Replace(dbtx.DSN(path), "_busy_timeout=5000", "_busy_timeout=200", 1)
+	dsn := dbtx.DSNWithBusyTimeout(path, 200*time.Millisecond)
 	_, sqlDB := openDB(t, dsn)
 
 	var timeout int

@@ -31,6 +31,11 @@ type notifyAssembly struct {
 
 func openNotifyDB(t testing.TB, o Options, extra ...core.Module) *notifyAssembly {
 	t.Helper()
+	return openNotifyDBWithBusyTimeout(t, o, 0, extra...)
+}
+
+func openNotifyDBWithBusyTimeout(t testing.TB, o Options, busyTimeout time.Duration, extra ...core.Module) *notifyAssembly {
+	t.Helper()
 	schema := core.Module{
 		Name: ModuleName,
 		Resources: []any{
@@ -41,6 +46,7 @@ func openNotifyDB(t testing.TB, o Options, extra ...core.Module) *notifyAssembly
 	modules := append([]core.Module{schema}, extra...)
 	assembly := changelogtest.StartWith(t, changelogtest.Options{
 		ChangelogItems: map[string]any{"poll-interval": notifyTestPollInterval.String()},
+		BusyTimeout:    busyTimeout,
 	}, modules...)
 	return &notifyAssembly{DB: assembly.DB, Log: assembly.Log, Starter: assembly.Starter}
 }

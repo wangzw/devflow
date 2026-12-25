@@ -471,6 +471,33 @@ func TestStartWithKeepsAssemblyDSN(t *testing.T) {
 	})
 }
 
+// TestStartWithBusyTimeout checks that Options.BusyTimeout sets the lock wait
+// of the assembly's connections rounded up to a whole millisecond, that zero
+// keeps five seconds and that a negative value is refused.
+func TestStartWithBusyTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		want    int64
+	}{
+		{"zero", 0, 5000},
+		{"whole milliseconds", 2500 * time.Millisecond, 2500},
+		{"rounded up", 1499*time.Millisecond + 500*time.Microsecond, 1500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assembly := StartWith(t, Options{BusyTimeout: tc.timeout}, Streams(changelog.Stream{Name: "test.events"}))
+			if got := queryCount(t, assembly.DB, "PRAGMA busy_timeout"); got != tc.want {
+				t.Errorf("PRAGMA busy_timeout = %d, want %d", got, tc.want)
+			}
+		})
+	}
+	t.Run("negative", func(t *testing.T) {
+		if _, _, err := start(t, Options{BusyTimeout: -time.Second}, nil); err == nil {
+			t.Fatal("start with a negative busy timeout succeeded, want an error")
+		}
+	})
+}
+
 // TestSlowStatementConfigDocument checks that the configuration document gives
 // speed the test slow-statement threshold unless DBItems sets one.
 func TestSlowStatementConfigDocument(t *testing.T) {
