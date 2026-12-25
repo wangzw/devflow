@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for tools/with-tmpdir.sh: the temporary directory it creates for a command, its
-# removal on every exit, the signals it forwards, and that every Go target of the Makefile
-# runs through it.
+# removal on every exit, the signals it forwards, and that every rule of the Makefile whose
+# recipe names go, gofmt or golangci-lint directly runs through it, evals excepted.
 # The temporary directory of the test is created under .workflow/tmp/ of the checkout that
 # contains this script, ignoring TMPDIR, and removed on every exit.
 set -uo pipefail
@@ -20,11 +20,15 @@ fail() {
   failures=$((failures + 1))
 }
 
-# Process groups started by the test that must not outlive it.
+# The wrapper started by step 6 while it runs, and the process groups started by the test
+# that must not outlive it.
+wrapper_pid=""
 live_groups=""
 
 cleanup() {
   local status=$? group
+  trap '' INT TERM HUP
+  stop_wrapper
   for group in $live_groups; do
     kill -KILL -- "-$group" 2>/dev/null
   done
@@ -104,6 +108,24 @@ nonempty() {
   for file in "$@"; do
     [ -s "$file" ] || return 1
   done
+}
+
+# stop_wrapper ends the running wrapper and the command's process group. Find the wrapper's
+# children before killing it: once it is killed they are no longer its children.
+stop_wrapper() {
+  local child group
+  [ -n "$wrapper_pid" ] || return 0
+  kill -TERM "$wrapper_pid" 2>/dev/null
+  if ! wait_for 15 exited "$wrapper_pid"; then
+    for child in $(pgrep -P "$wrapper_pid" 2>/dev/null); do
+      kill -KILL -- "-$child" 2>/dev/null
+    done
+    for group in $live_groups "$wrapper_pid"; do
+      kill -KILL -- "-$group" 2>/dev/null
+    done
+  fi
+  wait "$wrapper_pid" 2>/dev/null
+  wrapper_pid=""
 }
 
 # 1. Direct use: TMPDIR and GOTMPDIR are the same new directory directly under .workflow/tmp/.
@@ -202,16 +224,19 @@ for sig in TERM INT HUP QUIT; do
   wrapper_pid=$!
   set +m
   live_groups=$wrapper_pid
-  if ! wait_for 10 nonempty "$work/cmd.pid" "$work/desc.pid"; then
+  started=0
+  if wait_for 10 nonempty "$work/cmd.pid"; then
+    read -r command_pid <"$work/cmd.pid"
+    live_groups="$wrapper_pid $command_pid"
+    wait_for 5 nonempty "$work/desc.pid" && started=1
+  fi
+  if [ "$started" -eq 0 ]; then
     fail "$sig: the command did not start"
-    kill -KILL -- "-$wrapper_pid" 2>/dev/null
-    wait "$wrapper_pid" 2>/dev/null
+    stop_wrapper
     live_groups=""
     break
   fi
-  read -r command_pid <"$work/cmd.pid"
   read -r descendant_pid sleeper_pid <"$work/desc.pid"
-  live_groups="$wrapper_pid $command_pid"
   expected=$sig
   if [ "$sig" = QUIT ]; then
     kill -QUIT "$wrapper_pid"
@@ -232,6 +257,7 @@ for sig in TERM INT HUP QUIT; do
   fi
   status=0
   wait "$wrapper_pid" || status=$?
+  wrapper_pid=""
   if [ "$status" -eq 0 ]; then
     fail "$sig: the exit status is 0"
   fi
@@ -367,31 +393,120 @@ done
 
 # 13. Every rule of the Makefile whose recipe runs go, gofmt or golangci-lint is wired in
 # the previous step or exempt.
+# scan_makefile <makefile> prints the targets with such a recipe. It reads the command
+# name written in the recipe, after the @, - and + prefixes, and in a recipe after a ;
+# on the rule line; lines continued with a backslash are joined, comments, blank lines and
+# conditional directives between a rule and its recipe are skipped, and grouped (&:) and
+# dot targets and a space before the colon are accepted. It does not see a command given
+# through a variable or another program ($(GO) test, a script, $(MAKE) in another
+# makefile), with a quoted or backslashed name, in a define or $(eval ...), in a rule
+# whose target is a variable, after a changed .RECIPEPREFIX, or in an included makefile;
+# nor a rule line indented with spaces, a target name with characters outside
+# [A-Za-z0-9_.%/-] (c++lint), a tab-led comment line ending in a backslash (make passes
+# it and the next line to the shell together, so the next line runs), or a line ending in
+# an even number of backslashes (not a continuation, but joined here).
+scan_makefile() {
+  awk '
+  function runs_go(s) {
+    return s ~ /(^|[[:space:];&|(`])(go|gofmt|golangci-lint)[[:space:]]/
+  }
+  function recipe_runs_go(s,   bare) {
+    bare = s
+    sub(/^[[:space:]@+-]+/, "", bare)
+    return runs_go(s) || runs_go(bare)
+  }
+  {
+    line = $0
+    while (line ~ /\\$/ && (getline next_line) > 0) line = line " " next_line
+  }
+  line ~ /^[[:blank:]]*#/ || line ~ /^[[:space:]]*$/ { next }
+  line ~ /^ *(ifeq|ifneq|ifdef|ifndef|else|endif)([[:blank:]]|$)/ { next }
+  line ~ /^[A-Za-z0-9_.%\/-][A-Za-z0-9_.%\/-]*([[:blank:]]+[A-Za-z0-9_.%\/-]+)*[[:blank:]]*&?:([^=]|$)/ {
+    colon = index(line, ":")
+    head = substr(line, 1, colon - 1)
+    rest = substr(line, colon + 1)
+    gsub(/&/, "", head)
+    count = split(head, names, " ")
+    for (i = 1; i <= count; i++) current[i] = names[i]
+    current_count = count
+    semicolon = index(rest, ";")
+    if (semicolon > 0 && recipe_runs_go(substr(rest, semicolon + 1)))
+      for (i = 1; i <= current_count; i++) print current[i]
+    next
+  }
+  line ~ /^\t/ {
+    if (recipe_runs_go(line)) for (i = 1; i <= current_count; i++) print current[i]
+    next
+  }
+  { current_count = 0 }
+' "$1" | sort -u
+}
+
+cat >"$work/sample.mk" <<'SAMPLE'
+sample-at:
+	@go vet ./...
+sample-dash:
+	-gofmt -l .
+sample-plus:
+	+golangci-lint run
+sample-prereq: a \
+  b
+	go vet ./...
+sample-recipe:
+	@echo hi \
+  && go vet ./...
+sample-comment:
+# note
+
+	go vet ./...
+sample-indented:
+  # note
+	go vet ./...
+sample-cond:
+ifeq ($(X),1)
+	go vet ./...
+endif
+sample-space : a
+	go vet ./...
+sample-ga sample-gb &: a
+	go vet ./...
+sample-semi: ; @go vet ./...
+.build/sample:
+	go build ./...
+sample-make:
+	$(MAKE) check-go -j4
+sample-echo:
+	echo foo-go bar
+sample-var:
+	$(GO) vet ./...
+SAMPLE
+want_sample="sample-at sample-comment sample-cond sample-dash sample-ga sample-gb sample-indented sample-plus sample-prereq sample-recipe sample-semi sample-space .build/sample"
+got_sample=$(scan_makefile "$work/sample.mk" | tr '\n' ' ')
+missing_sample=""
+missing_count=0
+extra_sample=""
+for target in $want_sample; do
+  case " $got_sample" in *" $target "*) ;; *) missing_sample+="$target " missing_count=$((missing_count + 1)) ;; esac
+done
+for target in $got_sample; do
+  case " $want_sample " in *" $target "*) ;; *) extra_sample+="$target " ;; esac
+done
+if [ -n "$missing_sample" ] || [ -n "$extra_sample" ]; then
+  fail "makefile scan: on the sample makefile it missed ($missing_count): ${missing_sample% }; it also found: ${extra_sample% }"
+fi
+
 exempt=(evals)
 go_rules=()
 while IFS= read -r target; do
   go_rules+=("$target")
-done < <(awk '
-  /^[A-Za-z0-9_%\/-][A-Za-z0-9_.%\/-]*( [A-Za-z0-9_.%\/-]+)*:([^=]|$)/ {
-    split($0, parts, ":")
-    count = split(parts[1], names, " ")
-    for (i = 1; i <= count; i++) current[i] = names[i]
-    current_count = count
-    next
-  }
-  /^\t/ && $0 ~ /(^|[[:space:];&|(`])(go|gofmt|golangci-lint)[[:space:]]/ {
-    for (i = 1; i <= current_count; i++) print current[i]
-    next
-  }
-  /^[^\t]/ { current_count = 0 }
-' "$root/Makefile" | sort -u)
+done < <(scan_makefile "$root/Makefile")
 for target in "${go_rules[@]}"; do
   listed=0
   for known in "${targets[@]}" "${exempt[@]}"; do
     [ "$known" != "$target" ] || listed=1
   done
   if [ "$listed" -eq 0 ]; then
-    fail "makefile: $target runs go, gofmt or golangci-lint but is neither wired to tools/with-tmpdir.sh nor exempt"
+    fail "makefile: $target runs go, gofmt or golangci-lint: wire it to tools/with-tmpdir.sh through GO_SHELL_TARGETS in the Makefile and add it to the sed pattern that reads the target names in step 12 of this test, or exempt it"
   fi
 done
 
