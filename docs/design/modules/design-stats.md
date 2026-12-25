@@ -52,7 +52,7 @@
 |---|---|
 | `item` | 单元 |
 | `ended`、`ended_at` | 怎样结束，`landed`、`completed` 或 `withdrawn`，以及结束的时刻 |
-| `plan` | `{work_items, longest_chain, first_batch, declared_items, code_lines, files}`，取自最近一次派发或计划变更，没有的项为 `null`（REQ-stats-003） |
+| `plan` | `{work_items, longest_chain, first_batch, declared_items, code_lines, files}`，取自当前生命周期里最近一件带计划数的派发或计划变更，没有的项为 `null`（REQ-stats-003） |
 | `submitted`、`landed` | 最后一次送审和落地的改动规模，写法与 `ledger.show` 的 `size` 相同；没有这件事时为 `null`（REQ-stats-004） |
 | `review` | `{rounds, returned_items, handled_items}`（REQ-stats-005） |
 | `phases[]` | `{name, seconds, count}`，`name` 是 `<前一件事>..<这件事>`（REQ-stats-006） |
@@ -193,7 +193,7 @@ type OriginsReport struct {
 
 | 字段 | 怎样得出 |
 |---|---|
-| `plan` | 按次序最近一件 `dispatched` 或 `replanned` 的统计信息：`plan-work-items`、`plan-longest-chain`、`plan-first-batch` 由服务写入，`plan-declared-items`、`plan-code-lines`、`plan-files` 由会话上报 |
+| `plan` | 当前生命周期（最近一次 `created` 或 `reopened` 之后）里最近一件带计划数的 `dispatched` 或 `replanned` 的统计信息：`plan-work-items`、`plan-longest-chain`、`plan-first-batch` 由服务写入，`plan-declared-items`、`plan-code-lines`、`plan-files` 由会话上报。带计划数指有 `plan-code-lines`、`plan-review-lines`、`plan-files`、`plan-declared-items` 中至少一项（按有没有这个键判断，值为零也算）；六项都出自这一件事，换 engineer 的再派发不报计划数，因为计划没有变；重新开始之后没有再报的为 `null`，这一点与 `phases` 包括重新开始之前不同 |
 | `submitted`、`landed` | 按次序最近一件 `submitted` 和 `landed`，用 `SizeOfMany` 一次取这两件事件的规模。状态不是 `ready` 的照写状态，不写数 |
 | `review` | `returned` 的件数，全部 `returned` 上 `returned-items` 的和，全部 `submitted` 上 `handled-items` 的和 |
 | `phases` | 单元自己的事件上名字是 `<前一件事>..<这件事>` 的统计信息，按名字求和、计数，包括重新开始之前的 |

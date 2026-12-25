@@ -727,7 +727,7 @@ func TestReportUnitSelectionRequirement(t *testing.T) {
 	}
 }
 
-// TestReportUnitPlan checks the latest dispatched or replanned metrics, null missing fields and no fallback.
+// TestReportUnitPlan checks the plan figures of the latest dispatched or replanned event that carries session-reported figures, and null for missing fields.
 func TestReportUnitPlan(t *testing.T) {
 	loc := time.UTC
 	reportSetLocal(t, loc)
@@ -763,7 +763,7 @@ func TestReportUnitPlan(t *testing.T) {
 					reportPlanDeclaredItems: 5, reportPlanCodeLines: 500, reportPlanFiles: 5,
 				}),
 				reportEvent(12, 202, 3, ledger.EventReplanned, endedAt, map[string]float64{
-					reportPlanWorkItems: 2,
+					reportPlanDeclaredItems: 2,
 				}),
 				reportEvent(13, 202, 4, ledger.EventReturned, endedAt, map[string]float64{
 					reportPlanLongestChain: 9, reportPlanDeclaredItems: 9,
@@ -800,10 +800,10 @@ func TestReportUnitPlan(t *testing.T) {
 	reportWantInt(t, "201 plan.files", row.Plan.Files, 15)
 
 	row = byID[202]
-	reportWantInt(t, "202 plan.work_items", row.Plan.WorkItems, 2)
+	reportWantNilInt(t, "202 plan.work_items", row.Plan.WorkItems)
 	reportWantNilInt(t, "202 plan.longest_chain", row.Plan.LongestChain)
 	reportWantNilInt(t, "202 plan.first_batch", row.Plan.FirstBatch)
-	reportWantNilInt(t, "202 plan.declared_items", row.Plan.DeclaredItems)
+	reportWantInt(t, "202 plan.declared_items", row.Plan.DeclaredItems, 2)
 	reportWantNilInt(t, "202 plan.code_lines", row.Plan.CodeLines)
 	reportWantNilInt(t, "202 plan.files", row.Plan.Files)
 
@@ -823,6 +823,95 @@ func TestReportUnitPlan(t *testing.T) {
 	reportWantInt(t, "204 plan.declared_items", row.Plan.DeclaredItems, 1)
 	reportWantInt(t, "204 plan.code_lines", row.Plan.CodeLines, 0)
 	reportWantInt(t, "204 plan.files", row.Plan.Files, 0)
+}
+
+func reportPlanRow(t *testing.T, id ledger.ItemID, events []ledger.EventRecord) UnitRow {
+	t.Helper()
+	loc := time.UTC
+	reportSetLocal(t, loc)
+	rng := reportDateRange(t, "2026-12-01", "2026-12-07", loc)
+	project := external.Project{ID: 1, Name: "example/app"}
+	endedAt := time.Date(2026, 12, 5, 10, 0, 0, 0, loc)
+	led := &reportFakeLedger{
+		units:  []ledger.Item{reportUnitItem(id, ledger.EventLanded, endedAt, "Plan", 1, 0, 0)},
+		events: map[ledger.ItemID][]ledger.EventRecord{id: events},
+	}
+	report, err := computeReport(nil, readerDeps{ledger: led, session: &reportFakeSession{}, telemetry: &reportFakeTelemetry{}}, project, rng)
+	if err != nil {
+		t.Fatalf("computeReport error = %v", err)
+	}
+	for _, row := range report.Units {
+		if row.Item.ID == id {
+			return row
+		}
+	}
+	t.Fatalf("unit %d missing from report", id)
+	return UnitRow{}
+}
+
+// TestReportUnitPlanSkipsDispatchWithoutPlanFigures checks that a re-dispatch without session-reported figures keeps the earlier plan.
+func TestReportUnitPlanSkipsDispatchWithoutPlanFigures(t *testing.T) {
+	at := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	row := reportPlanRow(t, 301, []ledger.EventRecord{
+		reportEvent(1, 301, 1, ledger.EventCreated, at, nil),
+		reportEvent(2, 301, 2, ledger.EventDispatched, at, map[string]float64{
+			reportPlanWorkItems: 6, reportPlanLongestChain: 3, reportPlanFirstBatch: 3,
+			reportPlanDeclaredItems: 6, reportPlanCodeLines: 900, reportPlanFiles: 14,
+		}),
+		reportEvent(3, 301, 3, ledger.EventDispatched, at, map[string]float64{
+			reportPlanWorkItems: 8, reportPlanLongestChain: 4, reportPlanFirstBatch: 5,
+		}),
+	})
+	reportWantInt(t, "plan.work_items", row.Plan.WorkItems, 6)
+	reportWantInt(t, "plan.longest_chain", row.Plan.LongestChain, 3)
+	reportWantInt(t, "plan.first_batch", row.Plan.FirstBatch, 3)
+	reportWantInt(t, "plan.declared_items", row.Plan.DeclaredItems, 6)
+	reportWantInt(t, "plan.code_lines", row.Plan.CodeLines, 900)
+	reportWantInt(t, "plan.files", row.Plan.Files, 14)
+}
+
+// TestReportUnitPlanZeroFigureCountsAsReported checks that a re-dispatch reporting only a zero plan figure replaces the earlier plan.
+func TestReportUnitPlanZeroFigureCountsAsReported(t *testing.T) {
+	at := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	row := reportPlanRow(t, 303, []ledger.EventRecord{
+		reportEvent(1, 303, 1, ledger.EventCreated, at, nil),
+		reportEvent(2, 303, 2, ledger.EventDispatched, at, map[string]float64{
+			reportPlanWorkItems: 6, reportPlanLongestChain: 3, reportPlanFirstBatch: 3,
+			reportPlanDeclaredItems: 6, reportPlanCodeLines: 900, reportPlanFiles: 14,
+		}),
+		reportEvent(3, 303, 3, ledger.EventDispatched, at, map[string]float64{
+			reportPlanWorkItems: 8, reportPlanLongestChain: 4, reportPlanFirstBatch: 5,
+			reportPlanCodeLines: 0,
+		}),
+	})
+	reportWantInt(t, "plan.work_items", row.Plan.WorkItems, 8)
+	reportWantInt(t, "plan.longest_chain", row.Plan.LongestChain, 4)
+	reportWantInt(t, "plan.first_batch", row.Plan.FirstBatch, 5)
+	reportWantInt(t, "plan.code_lines", row.Plan.CodeLines, 0)
+	reportWantNilInt(t, "plan.declared_items", row.Plan.DeclaredItems)
+	reportWantNilInt(t, "plan.files", row.Plan.Files)
+}
+
+// TestReportUnitPlanStopsAtReopened checks that plan figures of an earlier lifecycle are not shown after a reopen.
+func TestReportUnitPlanStopsAtReopened(t *testing.T) {
+	at := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	row := reportPlanRow(t, 302, []ledger.EventRecord{
+		reportEvent(1, 302, 1, ledger.EventCreated, at, nil),
+		reportEvent(2, 302, 2, ledger.EventDispatched, at, map[string]float64{
+			reportPlanWorkItems: 6, reportPlanLongestChain: 3, reportPlanFirstBatch: 3,
+			reportPlanDeclaredItems: 6, reportPlanCodeLines: 900, reportPlanFiles: 14,
+		}),
+		reportEvent(3, 302, 3, ledger.EventReopened, at, nil),
+		reportEvent(4, 302, 4, ledger.EventDispatched, at, map[string]float64{
+			reportPlanWorkItems: 8, reportPlanLongestChain: 4, reportPlanFirstBatch: 5,
+		}),
+	})
+	reportWantNilInt(t, "plan.work_items", row.Plan.WorkItems)
+	reportWantNilInt(t, "plan.longest_chain", row.Plan.LongestChain)
+	reportWantNilInt(t, "plan.first_batch", row.Plan.FirstBatch)
+	reportWantNilInt(t, "plan.declared_items", row.Plan.DeclaredItems)
+	reportWantNilInt(t, "plan.code_lines", row.Plan.CodeLines)
+	reportWantNilInt(t, "plan.files", row.Plan.Files)
 }
 
 // TestReportUnitSizes checks latest submitted and landed sizes, non-ready states and null missing sizes.
@@ -979,12 +1068,12 @@ func TestReportEventPositionOrdering(t *testing.T) {
 		events: map[ledger.ItemID][]ledger.EventRecord{
 			205: {
 				reportEvent(15, 205, 4, ledger.EventReplanned, at(2), map[string]float64{
-					reportPlanWorkItems: 4, reportPlanFirstBatch: 4,
+					reportPlanWorkItems: 4, reportPlanFirstBatch: 4, reportPlanDeclaredItems: 4,
 				}),
 				reportEvent(16, 205, 5, ledger.EventSubmitted, at(3), nil),
 				reportEvent(17, 205, 6, ledger.EventLanded, at(4), nil),
 				reportEvent(45, 205, 1, ledger.EventDispatched, at(6), map[string]float64{
-					reportPlanWorkItems: 1, reportPlanFirstBatch: 1,
+					reportPlanWorkItems: 1, reportPlanFirstBatch: 1, reportPlanDeclaredItems: 1,
 				}),
 				reportEvent(46, 205, 2, ledger.EventSubmitted, at(7), nil),
 				reportEvent(47, 205, 3, ledger.EventLanded, at(8), nil),
@@ -1007,6 +1096,7 @@ func TestReportEventPositionOrdering(t *testing.T) {
 	row := report.Units[0]
 	reportWantInt(t, "plan.work_items", row.Plan.WorkItems, 4)
 	reportWantInt(t, "plan.first_batch", row.Plan.FirstBatch, 4)
+	reportWantInt(t, "plan.declared_items", row.Plan.DeclaredItems, 4)
 	reportWantString(t, "submitted.base", row.Submitted.Base, "submitted-new")
 	reportWantString(t, "landed.base", row.Landed.Base, "landed-new")
 }

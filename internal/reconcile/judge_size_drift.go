@@ -84,7 +84,7 @@ func sizeDriftAnchor(events []ledger.EventRecord) (ledger.EventRecord, int, bool
 	}
 	index := -1
 	for i := start; i < len(events); i++ {
-		if events[i].Event == ledger.EventDispatched || events[i].Event == ledger.EventReplanned {
+		if sizeDriftCarriesPlan(events[i]) {
 			index = i
 		}
 	}
@@ -92,6 +92,18 @@ func sizeDriftAnchor(events []ledger.EventRecord) (ledger.EventRecord, int, bool
 		return ledger.EventRecord{}, -1, false
 	}
 	return events[index], index, true
+}
+
+func sizeDriftCarriesPlan(event ledger.EventRecord) bool {
+	if event.Event != ledger.EventDispatched && event.Event != ledger.EventReplanned {
+		return false
+	}
+	for _, metric := range []string{"plan-declared-items", "plan-code-lines", "plan-review-lines", "plan-files"} {
+		if _, ok := event.Metrics[metric]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func sizeDriftSubmitted(events []ledger.EventRecord, anchorIndex int) (ledger.EventRecord, bool) {

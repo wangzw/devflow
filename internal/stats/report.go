@@ -21,6 +21,7 @@ const (
 	reportPlanFirstBatch    = "plan-first-batch"
 	reportPlanDeclaredItems = "plan-declared-items"
 	reportPlanCodeLines     = "plan-code-lines"
+	reportPlanReviewLines   = "plan-review-lines"
 	reportPlanFiles         = "plan-files"
 	reportReturnedItems     = "returned-items"
 	reportHandledItems      = "handled-items"
@@ -162,12 +163,7 @@ func reportOrderedEvents(events []ledger.EventRecord) []ledger.EventRecord {
 }
 
 func reportPlan(events []ledger.EventRecord) Plan {
-	var chosen *ledger.EventRecord
-	for i := range events {
-		if events[i].Event == ledger.EventDispatched || events[i].Event == ledger.EventReplanned {
-			chosen = &events[i]
-		}
-	}
+	chosen := reportPlanEvent(events)
 	if chosen == nil {
 		return Plan{}
 	}
@@ -180,6 +176,22 @@ func reportPlan(events []ledger.EventRecord) Plan {
 		CodeLines:     reportMetricPtr(metrics, reportPlanCodeLines),
 		Files:         reportMetricPtr(metrics, reportPlanFiles),
 	}
+}
+
+func reportPlanEvent(events []ledger.EventRecord) *ledger.EventRecord {
+	for i := len(events) - 1; i >= 0; i-- {
+		switch events[i].Event {
+		case ledger.EventCreated, ledger.EventReopened:
+			return nil
+		case ledger.EventDispatched, ledger.EventReplanned:
+			for _, name := range []string{reportPlanDeclaredItems, reportPlanCodeLines, reportPlanReviewLines, reportPlanFiles} {
+				if _, ok := events[i].Metrics[name]; ok {
+					return &events[i]
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func reportMetricPtr(metrics map[string]float64, name string) *int {

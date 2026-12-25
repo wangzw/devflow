@@ -440,6 +440,92 @@ func TestJudgeSizeDriftPlanAnchor(t *testing.T) {
 		}
 	})
 
+	t.Run("redispatch without plan figures keeps the earlier anchor", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(judgeSharedNow())
+		f.in.Rules = advisoryRules(advSizeDriftDefault)
+		unit := f.item(ledger.KindUnit, 0, 0, "Handed over unit")
+		first := f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(100, 0, 0)})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-work-items": 3}})
+		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
+		sdSetSize(f, submitted, ready(600, 0, 0))
+		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
+		if want := "life:0;code:100"; cand.Basis != want {
+			t.Errorf("Basis = %q, want %q", cand.Basis, want)
+		}
+		if want := "plan event " + fmt.Sprint(first) + ","; !strings.Contains(cand.Text, want) {
+			t.Errorf("Text = %q, want it to contain %q", cand.Text, want)
+		}
+	})
+
+	t.Run("redispatch with only plan-declared-items moves the anchor", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(judgeSharedNow())
+		f.in.Rules = advisoryRules(advSizeDriftDefault)
+		unit := f.item(ledger.KindUnit, 0, 0, "Declared items only")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(100, 0, 0)})
+		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
+		sdSetSize(f, submitted, ready(600, 0, 0))
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{
+			"plan-work-items": 3, "plan-declared-items": 3,
+		}})
+		if got := advCountKind(advJudge(f), KindSizeDrift); got != 0 {
+			t.Errorf("redispatch carrying plan-declared-items produced %d candidates, want 0", got)
+		}
+	})
+
+	t.Run("submission before a redispatch without plan figures still counts", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(judgeSharedNow())
+		f.in.Rules = advisoryRules(advSizeDriftDefault)
+		unit := f.item(ledger.KindUnit, 0, 0, "Handed over after submit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(100, 0, 0)})
+		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
+		sdSetSize(f, submitted, ready(600, 0, 0))
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-work-items": 3}})
+		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
+		if want := "submitted event " + fmt.Sprint(submitted) + ")"; !strings.Contains(cand.Text, want) {
+			t.Errorf("Text = %q, want it to contain %q", cand.Text, want)
+		}
+		if want := "life:0;code:100"; cand.Basis != want {
+			t.Errorf("Basis = %q, want %q", cand.Basis, want)
+		}
+	})
+
+	t.Run("first dispatch after reopened without plan figures has no candidate", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(judgeSharedNow())
+		f.in.Rules = advisoryRules(advSizeDriftDefault)
+		unit := f.item(ledger.KindUnit, 0, 0, "Restarted without figures")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(100, 0, 0)})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReopened})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-work-items": 3}})
+		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
+		sdSetSize(f, submitted, ready(600, 0, 0))
+		if got := advCountKind(advJudge(f), KindSizeDrift); got != 0 {
+			t.Errorf("reopened unit without plan figures produced %d candidates, want 0", got)
+		}
+	})
+
+	t.Run("replanned after a dispatch without plan figures becomes the anchor", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(judgeSharedNow())
+		f.in.Rules = advisoryRules(advSizeDriftDefault)
+		unit := f.item(ledger.KindUnit, 0, 0, "Replanned after handover")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: sdPlanMetrics(100, 0, 0)})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-work-items": 3}})
+		replanned := f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Metrics: sdPlanMetrics(200, 0, 0)})
+		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
+		sdSetSize(f, submitted, ready(900, 0, 0))
+		cand := advCandidateByKey(t, advJudge(f), KindSizeDrift, "item/"+fmt.Sprint(unit)+"/size-drift")
+		if want := "life:0;code:200"; cand.Basis != want {
+			t.Errorf("Basis = %q, want %q", cand.Basis, want)
+		}
+		if want := "plan event " + fmt.Sprint(replanned) + ","; !strings.Contains(cand.Text, want) {
+			t.Errorf("Text = %q, want it to contain %q", cand.Text, want)
+		}
+	})
+
 	t.Run("latest submission replaces evidence", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(judgeSharedNow())
