@@ -21,6 +21,7 @@ import (
 	"github.com/vislake/speed/pkg/config"
 	jsonformat "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/core/coretest"
 	speeddb "github.com/vislake/speed/pkg/db"
 	"github.com/vislake/speed/pkg/db/sqlite"
 	"gorm.io/gorm"
@@ -254,8 +255,8 @@ func TestStartFailsOnStreamErrors(t *testing.T) {
 		if stop != nil {
 			t.Error("start returned a stop function alongside an error")
 		}
-		waitForDriveExit(t)
-		waitForGoroutinesAtMost(t, baseline)
+		waitForDriveExit(t, coretest.Scale(5*time.Second))
+		waitForGoroutinesAtMost(t, baseline, coretest.Scale(5*time.Second))
 	})
 
 	for _, tc := range cases {
@@ -284,26 +285,97 @@ func TestStartFailsOnStreamErrors(t *testing.T) {
 
 const driveGoroutineMarker = "changelogtest.start.func1"
 
-func waitForDriveExit(t *testing.T) {
-	t.Helper()
-	for range 10000 {
-		if !bytes.Contains(goroutineStacks(), []byte(driveGoroutineMarker)) {
-			return
-		}
-		runtime.Gosched()
-	}
-	t.Fatalf("goroutine %s remained after start returned", driveGoroutineMarker)
+// reporter is the part of testing.TB the goroutine waits use to fail, so a
+// test can observe the failure.
+type reporter interface {
+	Helper()
+	Fatalf(format string, args ...any)
 }
 
-func waitForGoroutinesAtMost(t *testing.T, want int) {
-	t.Helper()
-	for range 10000 {
-		if got := runtime.NumGoroutine(); got <= want {
+func waitForDriveExit(r reporter, limit time.Duration) {
+	r.Helper()
+	waitUntil(r, limit, func() bool {
+		return !bytes.Contains(goroutineStacks(), []byte(driveGoroutineMarker))
+	}, func() string {
+		return fmt.Sprintf("goroutine %s remained after start returned", driveGoroutineMarker)
+	})
+}
+
+func waitForGoroutinesAtMost(r reporter, want int, limit time.Duration) {
+	r.Helper()
+	waitUntil(r, limit, func() bool {
+		return runtime.NumGoroutine() <= want
+	}, func() string {
+		return fmt.Sprintf("goroutines = %d, want at most %d", runtime.NumGoroutine(), want)
+	})
+}
+
+// waitUntil polls done until it holds or limit has passed. Exiting goroutines
+// need a scheduler turn on a loaded machine, so the limit is a time, not a
+// count of yields.
+func waitUntil(r reporter, limit time.Duration, done func() bool, failure func() string) {
+	r.Helper()
+	deadline := time.Now().Add(limit)
+	for !done() {
+		if !time.Now().Before(deadline) {
+			r.Fatalf("%s\n\ngoroutine stacks:\n%s", failure(), goroutineStacks())
 			return
 		}
-		runtime.Gosched()
+		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("goroutines = %d, want at most %d", runtime.NumGoroutine(), want)
+}
+
+// recorder is a reporter that records the failure instead of stopping the test.
+type recorder struct{ failures []string }
+
+func (*recorder) Helper() {}
+
+func (r *recorder) Fatalf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+
+// TestWaitForGoroutinesAtMostAcceptsLateExit checks that a goroutine which
+// exits well after the wait begins is still accepted.
+func TestWaitForGoroutinesAtMostAcceptsLateExit(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		time.Sleep(100 * time.Millisecond)
+	}()
+	t.Cleanup(func() { <-exited })
+
+	var r recorder
+	waitForGoroutinesAtMost(&r, baseline, coretest.Scale(5*time.Second))
+	if len(r.failures) != 0 {
+		t.Errorf("the wait failed on a goroutine that exits after 100ms: %v", r.failures)
+	}
+}
+
+// TestWaitForGoroutinesAtMostFailsOnStuckGoroutine checks that a goroutine
+// which never exits within the limit fails the wait and the failure carries
+// the goroutine stacks.
+func TestWaitForGoroutinesAtMostFailsOnStuckGoroutine(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	release := make(chan struct{})
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		<-release
+	}()
+	t.Cleanup(func() {
+		close(release)
+		<-exited
+	})
+
+	var r recorder
+	waitForGoroutinesAtMost(&r, baseline, 50*time.Millisecond)
+	if len(r.failures) != 1 {
+		t.Fatalf("failures = %v, want exactly one", r.failures)
+	}
+	if !strings.Contains(r.failures[0], "TestWaitForGoroutinesAtMostFailsOnStuckGoroutine") {
+		t.Errorf("failure does not carry the goroutine stacks: %s", r.failures[0])
+	}
 }
 
 func goroutineStacks() []byte {
