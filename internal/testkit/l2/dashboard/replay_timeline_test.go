@@ -45,10 +45,31 @@ type replayStateWire struct {
 }
 
 type replayCauseWire struct {
-	Kind    string `json:"kind"`
-	ID      int64  `json:"id"`
-	Text    string `json:"text"`
-	Deleted bool   `json:"deleted"`
+	Kind     string              `json:"kind"`
+	ID       int64               `json:"id"`
+	Text     string              `json:"text"`
+	Deleted  bool                `json:"deleted"`
+	Item     *replayItemViewWire `json:"item"`
+	Event    *string             `json:"event"`
+	Question *string             `json:"question"`
+	WaitKind *string             `json:"wait_kind"`
+	Reason   *string             `json:"reason"`
+}
+
+func (c replayCauseWire) showFields() replayCauseWire {
+	return replayCauseWire{Kind: c.Kind, ID: c.ID, Text: c.Text, Deleted: c.Deleted}
+}
+
+func replayShowFields(causes []replayCauseWire) []replayCauseWire {
+	out := make([]replayCauseWire, 0, len(causes))
+	for _, cause := range causes {
+		out = append(out, cause.showFields())
+	}
+	return out
+}
+
+func replayStringPointerEqual(got *string, want string) bool {
+	return got != nil && *got == want
 }
 
 type replayEventWire struct {
@@ -421,7 +442,7 @@ func replayRequireCausesMatchShow(t *testing.T, what string, got []replayCauseWi
 	if want == nil {
 		want = []replayCauseWire{}
 	}
-	if !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(replayShowFields(got), replayShowFields(want)) {
 		t.Errorf("replay: %s causes = %+v, ledger.show causes = %+v", what, got, want)
 	}
 }
@@ -622,6 +643,10 @@ func TestReplayTimelineEventCauses(t *testing.T) {
 		landed.Causes[0].Deleted {
 		t.Errorf("unit 17 landed causes = %+v, want boarded event %d", landed.Causes, boardedID)
 	}
+	if cause := landed.Causes[0]; cause.Item == nil || cause.Item.ID != unit17 || cause.Item.Title != "Unit 17 landed by service" || cause.Item.Status != "Landed" ||
+		!replayStringPointerEqual(cause.Event, "boarded") || cause.Question != nil || cause.WaitKind != nil || cause.Reason != nil {
+		t.Errorf("unit 17 landed cause = %+v, want item %d and event boarded", cause, unit17)
+	}
 	showLanded := replayShowEvent(t, show17, landed.ID)
 	replayRequireCausesMatchShow(t, "unit 17 landed", landed.Causes, showLanded)
 	if showLanded.By != "service" {
@@ -636,6 +661,9 @@ func TestReplayTimelineEventCauses(t *testing.T) {
 	wantDeletedCauseText := fmt.Sprintf("Unit %d (%s) In progress", targetUnit, dataApp)
 	if len(started20.Causes) != 1 || started20.Causes[0].Text != wantDeletedCauseText {
 		t.Errorf("unit 20 cause text = %+v, want %q", started20.Causes, wantDeletedCauseText)
+	}
+	if cause := started20.Causes[0]; cause.Item == nil || cause.Item.ID != targetUnit || cause.Item.Title != "Deleted cause target" || !replayStringPointerEqual(cause.Event, "started") {
+		t.Errorf("unit 20 cause = %+v, want item %d and event started", cause, targetUnit)
 	}
 	replayRequireCausesMatchShow(t, "unit 20 started", started20.Causes, replayShowEvent(t, show20, unit20Started.EventID))
 	if targetStarted.EventID == 0 || !targetStarted.At.Before(from) {
@@ -654,6 +682,22 @@ func TestReplayTimelineEventCauses(t *testing.T) {
 	checkCausedStart("unit 23 started", unit23Started, "decision", decisionID, show23)
 	checkCausedStart("unit 24 started", unit24Started, "pending", pendingID, show24)
 	checkCausedStart("unit 15 started", unit15Started, "wait", waitID, show15)
+	checkCauseFields := func(name string, event replayRecordResultWire, check func(cause replayCauseWire) bool) {
+		t.Helper()
+		cause := replayFindEvent(t, resp.Events, event.EventID).Causes[0]
+		if !check(cause) {
+			t.Errorf("%s cause = %+v", name, cause)
+		}
+	}
+	checkCauseFields("unit 23 started", unit23Started, func(c replayCauseWire) bool {
+		return replayStringPointerEqual(c.Question, "Replay user decision for unit 23?") && c.Item == nil && c.Event == nil && c.WaitKind == nil && c.Reason == nil
+	})
+	checkCauseFields("unit 24 started", unit24Started, func(c replayCauseWire) bool {
+		return replayStringPointerEqual(c.Question, "Replay pending for unit 24?") && c.Item == nil && c.Event == nil && c.WaitKind == nil && c.Reason == nil
+	})
+	checkCauseFields("unit 15 started", unit15Started, func(c replayCauseWire) bool {
+		return replayStringPointerEqual(c.WaitKind, "load") && replayStringPointerEqual(c.Reason, "waiting for machine load in timeline") && c.Item == nil && c.Event == nil && c.Question == nil
+	})
 
 	wait := replayFindWait(t, resp.Waits, waitID)
 	if wait.Kind != "load" || wait.StartedBy != "engineer-1" || !wait.StartedAt.Equal(waitStartedAt) ||

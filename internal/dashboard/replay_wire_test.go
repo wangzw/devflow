@@ -258,6 +258,14 @@ func TestReplayWireEventJSON(t *testing.T) {
 	if cause["kind"] != "event" || cause["deleted"] != true || cause["text"] != "cause" {
 		t.Errorf("cause = %v", cause)
 	}
+	for _, key := range []string{"item", "event", "question", "wait_kind", "reason"} {
+		value, present := cause[key]
+		if !present {
+			t.Errorf("cause JSON is missing %s key", key)
+		} else if value != nil {
+			t.Errorf("cause %s = %v, want null", key, value)
+		}
+	}
 }
 
 // TestReplayWireDecisionCorrectionsJSON checks decision corrections serialize

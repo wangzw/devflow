@@ -1350,6 +1350,7 @@ func TestReplayEventFields(t *testing.T) {
 	f.addSession(1, "engineer-1")
 	f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit one", Issue: 5, Status: ledger.EventStarted})
 	f.addItem(ledger.Item{ID: 2, Project: 1, Kind: ledger.KindUnit, Title: "Unit two", Issue: 0, Status: ledger.EventSubmitted})
+	f.addItem(ledger.Item{ID: 3, Project: 1, Kind: ledger.KindUnit, Title: "Unit three", Issue: 7, Status: ledger.EventApproved})
 	base := replayTestNow.Add(-3 * time.Hour)
 	occurred := base.Add(-10 * time.Minute)
 	corrected := base.Add(20 * time.Minute)
@@ -1367,8 +1368,8 @@ func TestReplayEventFields(t *testing.T) {
 		Backfilled:  true,
 		CorrectedAt: corrected,
 		Causes: []ledger.Cause{
-			{Kind: "event", ID: 3, Text: "event 3", Deleted: true},
-			{Kind: "decision", ID: 4, Text: "decision 4", Deleted: false},
+			{Kind: "event", ID: 3, Text: "event 3", Deleted: true, Item: 3, Event: ledger.EventReturned},
+			{Kind: "decision", ID: 4, Text: "decision 4", Deleted: false, Question: "Which way?"},
 		},
 	})
 	f.addEvent(1, ledger.EventRecord{
@@ -1402,6 +1403,16 @@ func TestReplayEventFields(t *testing.T) {
 	}
 	if len(first.Causes) != 2 || !first.Causes[0].Deleted || first.Causes[0].Kind != "event" || first.Causes[0].ID != 3 || first.Causes[0].Text != "event 3" || first.Causes[1].Deleted {
 		t.Errorf("causes = %+v", first.Causes)
+	}
+	eventCause, decisionCause := first.Causes[0], first.Causes[1]
+	if eventCause.Item == nil || eventCause.Item.ID != 3 || eventCause.Item.Title != "Unit three" || eventCause.Item.Issue == nil || *eventCause.Item.Issue != "example/app#7" || eventCause.Item.Status != "Approved" {
+		t.Errorf("event cause item = %+v, want the full item view of item 3", eventCause.Item)
+	}
+	if eventCause.Event == nil || *eventCause.Event != string(ledger.EventReturned) || eventCause.Question != nil || eventCause.WaitKind != nil || eventCause.Reason != nil {
+		t.Errorf("event cause = %+v, want only item and event", eventCause)
+	}
+	if decisionCause.Question == nil || *decisionCause.Question != "Which way?" || decisionCause.Item != nil || decisionCause.Event != nil || decisionCause.WaitKind != nil || decisionCause.Reason != nil {
+		t.Errorf("decision cause = %+v, want only question", decisionCause)
 	}
 	second := resp.Events[1]
 	if second.ID != 11 || second.By != "service" {

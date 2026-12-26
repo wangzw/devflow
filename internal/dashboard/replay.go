@@ -300,7 +300,7 @@ func (r *replayReadState) readEventPage(after *ledger.Cursor) (any, error) {
 		return nil, err
 	}
 	skeletonRows, err := replaySizePrefix(rows, func(row ledger.EventRecord) (int, error) {
-		return replayEventJSONSize(replayEventView(row, itemView{}, ""))
+		return replayEventJSONSize(replayEventView(row, itemView{}, nil, ""))
 	})
 	if err != nil {
 		return nil, err
@@ -308,6 +308,7 @@ func (r *replayReadState) readEventPage(after *ledger.Cursor) (any, error) {
 	itemIDs := make([]ledger.ItemID, 0, len(skeletonRows))
 	for _, row := range skeletonRows {
 		itemIDs = append(itemIDs, row.Item)
+		itemIDs = append(itemIDs, replayCauseItemIDs(row)...)
 	}
 	items, err := r.loadItemsAvailable(itemIDs)
 	if err != nil {
@@ -322,7 +323,11 @@ func (r *replayReadState) readEventPage(after *ledger.Cursor) (any, error) {
 			}
 			view = itemWire
 		}
-		return replayEventJSONSize(replayEventView(row, view, ""))
+		causeItems, causeErr := r.causeItemViews(row, items)
+		if causeErr != nil {
+			return 0, causeErr
+		}
+		return replayEventJSONSize(replayEventView(row, view, causeItems, ""))
 	})
 	if err != nil {
 		return nil, err
@@ -430,7 +435,7 @@ func (r *replayReadState) preparePage(loadGaps, loadParents, fullOutput bool) (*
 	baseIDs := replayItemIDs(nil, states, waits, pendings, decisions, anomalies)
 
 	skeletonRows, err := replaySizePrefix(rows, func(row ledger.EventRecord) (int, error) {
-		return replayEventJSONSize(replayEventView(row, itemView{}, ""))
+		return replayEventJSONSize(replayEventView(row, itemView{}, nil, ""))
 	})
 	if err != nil {
 		return nil, err
@@ -439,6 +444,7 @@ func (r *replayReadState) preparePage(loadGaps, loadParents, fullOutput bool) (*
 	itemIDs = append(itemIDs, baseIDs...)
 	for _, row := range skeletonRows {
 		itemIDs = append(itemIDs, row.Item)
+		itemIDs = append(itemIDs, replayCauseItemIDs(row)...)
 	}
 	items, err := r.loadItemsAvailable(itemIDs)
 	if err != nil {
@@ -453,7 +459,11 @@ func (r *replayReadState) preparePage(loadGaps, loadParents, fullOutput bool) (*
 			}
 			view = itemWire
 		}
-		return replayEventJSONSize(replayEventView(row, view, ""))
+		causeItems, causeErr := r.causeItemViews(row, items)
+		if causeErr != nil {
+			return 0, causeErr
+		}
+		return replayEventJSONSize(replayEventView(row, view, causeItems, ""))
 	})
 	if err != nil {
 		return nil, err
@@ -532,15 +542,30 @@ func replayParseEventDisplay(record ledger.EventRecord) time.Time {
 	return record.At
 }
 
-func replayEventView(record ledger.EventRecord, item itemView, by string) replayEvent {
+func replayEventView(record ledger.EventRecord, item itemView, causeItems map[ledger.ItemID]itemView, by string) replayEvent {
 	causes := make(wireSlice[replayCause], 0, len(record.Causes))
 	for _, cause := range record.Causes {
-		causes = append(causes, replayCause{
+		view := replayCause{
 			Kind:    cause.Kind,
 			ID:      cause.ID,
 			Text:    cause.Text,
 			Deleted: cause.Deleted,
-		})
+		}
+		event, question, waitKind, reason := string(cause.Event), cause.Question, cause.WaitKind, cause.Reason
+		if cause.Kind == "event" {
+			if causeItem, ok := causeItems[cause.Item]; ok {
+				view.Item = &causeItem
+			}
+			view.Event = &event
+		}
+		if cause.Kind == "decision" || cause.Kind == "pending" {
+			view.Question = &question
+		}
+		if cause.Kind == "wait" {
+			view.WaitKind = &waitKind
+			view.Reason = &reason
+		}
+		causes = append(causes, view)
 	}
 	return replayEvent{
 		ID:          record.ID,
@@ -557,6 +582,35 @@ func replayEventView(record ledger.EventRecord, item itemView, by string) replay
 		CorrectedAt: replayOptionalTime(record.CorrectedAt),
 		Backfilled:  record.Backfilled,
 	}
+}
+
+func replayCauseItemIDs(record ledger.EventRecord) []ledger.ItemID {
+	var ids []ledger.ItemID
+	for _, cause := range record.Causes {
+		if cause.Kind == "event" && cause.Item != 0 {
+			ids = append(ids, cause.Item)
+		}
+	}
+	return ids
+}
+
+func (r *replayReadState) causeItemViews(record ledger.EventRecord, items map[ledger.ItemID]ledger.Item) (map[ledger.ItemID]itemView, error) {
+	var views map[ledger.ItemID]itemView
+	for _, id := range replayCauseItemIDs(record) {
+		item, ok := items[id]
+		if !ok {
+			continue
+		}
+		view, err := r.itemView(item)
+		if err != nil {
+			return nil, err
+		}
+		if views == nil {
+			views = make(map[ledger.ItemID]itemView)
+		}
+		views[id] = view
+	}
+	return views, nil
 }
 
 func replayEventJSONSize(view replayEvent) (int, error) {
@@ -624,7 +678,11 @@ func (r *replayReadState) paginateResolvedEvents(
 			by = name
 			byOK = true
 		}
-		view := replayEventView(row, itemWire, by)
+		causeItems, err := r.causeItemViews(row, items)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		view := replayEventView(row, itemWire, causeItems, by)
 		raw, err := json.Marshal(view)
 		if err != nil {
 			return nil, nil, nil, err

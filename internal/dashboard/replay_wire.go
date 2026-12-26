@@ -80,10 +80,15 @@ type replayEvent struct {
 }
 
 type replayCause struct {
-	Kind    string `json:"kind"`
-	ID      int64  `json:"id"`
-	Text    string `json:"text"`
-	Deleted bool   `json:"deleted"`
+	Kind     string    `json:"kind"`
+	ID       int64     `json:"id"`
+	Text     string    `json:"text"`
+	Deleted  bool      `json:"deleted"`
+	Item     *itemView `json:"item"`
+	Event    *string   `json:"event"`
+	Question *string   `json:"question"`
+	WaitKind *string   `json:"wait_kind"`
+	Reason   *string   `json:"reason"`
 }
 
 type replayEventCursor struct {
