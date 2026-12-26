@@ -350,6 +350,8 @@ def launch_command(w):
     parts = ["env", "CR_CLAUDE=" + w["claude"], "DEVFLOW_URL=" + DEVFLOW_URL, LAUNCHER, w["role"]]
     if w.get("resume_id"):
         parts += ["--resume", w["resume_id"]]
+    else:
+        parts += ["--model", "default"]
     parts += ["--name", w["name"]]
     if w["mode"] == "bypass":
         parts += ["--dangerously-skip-permissions"]

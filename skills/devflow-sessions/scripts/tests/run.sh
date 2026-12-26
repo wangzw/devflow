@@ -168,11 +168,13 @@ g=$(geo demo-proj-engineer-default)
 case "$g" in "$W 0 0" | "") bad "the engineer's pane is beside it" "got: $g" ;; "$W "*" 0") ok "the engineer's pane is beside it" ;; *) bad "the engineer's pane is beside it" "got: $g" ;; esac
 
 o=$(ds screen "$A"); has "$o" 'auto mode on' "architect runs in auto mode"
+has "$o" 'model=default' "a new architect starts with the default model"
 p=$(cat "$DS_STATE_DIR/demo-proj/demo-proj-architect-default.prompt.md")
 t=$(cat "$CLAUDE_CONFIG_DIR"/projects/*/demo-proj-architect-default.prompt.txt)
 has "$t" "$p" "the architect's claude command carries the supplementary prompt text"
 has "$o" 'prompt-inline' "the launcher's own role prompt is still passed"
 o=$(ds screen "$E"); has "$o" 'bypass permissions on' "engineer runs with prompts bypassed"
+has "$o" 'model=default' "a new engineer starts with the default model"
 has "$o" 'settings' "engineer got a settings file"
 has "$p" 'tester@host#abcdef' "prompt names the trusted address"
 has "$p" 'demo-proj-1a2b' "prompt names the topic"
@@ -218,6 +220,7 @@ has "$o" '"resumed"' "resume reports what it did"
 sleep 5
 o=$(ds screen "$E"); has "$o" 'resumed ' "the resumed window runs the same session id"
 has "$o" 'title demo-proj-engineer-default' "the resumed session keeps its name"
+case "$o" in *model=*) bad "a session resumed in place keeps its own model" ;; *) ok "a session resumed in place keeps its own model" ;; esac
 ds say "$E" --text 'exit 1' >/dev/null; sleep 2
 
 # A copy of ds.py with no devflow-workflow beside it: the launcher is found
@@ -336,6 +339,7 @@ has "$o" "\"started\": \"demo-proj:$S2\"" "a session whose pane is gone is broug
 sleep 5
 o=$(ds screen "demo-proj:$S2"); has "$o" 'resumed ' "the new pane runs the same Claude Code session"
 has "$o" "title $S2" "and keeps its name"
+case "$o" in *model=*) bad "a session taken back keeps its own model" ;; *) ok "a session taken back keeps its own model" ;; esac
 
 other="$root/other-proj"
 git init -q "$other"

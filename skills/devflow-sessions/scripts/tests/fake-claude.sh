@@ -22,6 +22,7 @@ for arg in "$@"; do
   case "$prev" in
     --name | -n) name=$arg ;;
     --resume | -r) resume=$arg ;;
+    --model) flags="$flags model=$arg" ;;
     --append-system-prompt) prompt=$prompt$arg$'\n' ;;
     --append-system-prompt-file) prompt=$prompt$(cat -- "$arg")$'\n' ;;
   esac
