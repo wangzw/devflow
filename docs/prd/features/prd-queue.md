@@ -173,11 +173,27 @@
 - **状态**：已实现
 - **端到端测试**：`internal/testkit/l2/train/submit_window_test.go` `TestSubmitWindowClaimReleaseL2`
 
+### REQ-queue-019
+
+别的会话持有一个 target 的提交窗口时，系统必须拒绝其他会话以普通方式提交到这个 target，写明持有者和当前下一基点；持有者的提交被接收时，系统必须计入窗口，数够申请的段数时结束窗口并交给下一个排队的会话；紧急提交不受窗口影响。
+
+- **验收**：engineer-1 持有窗口，engineer-2 以普通方式提交被拒，应答带 engineer-1 的 `tag`、`requested_by`、到期时刻和 `next_base`；没有会话的提交同样被拒；engineer-1 申请 2 段，第一段被接收之后窗口仍归它、到期时刻不变，第二段被接收之后窗口结束、原因为 `submitted`，排队的 engineer-2 同时得到窗口；engineer-1 以过时的基点提交被拒时窗口不变；engineer-3 的紧急提交在 engineer-1 持有期间照常接收；没有人持有窗口时提交照旧先到先接收。
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l2/train/submit_window_test.go` `TestSubmitWindowSubmitL2`
+
+### REQ-queue-020
+
+持有的窗口到了到期时刻，系统必须结束它并交给下一个排队的会话。
+
+- **验收**：时限 5 分钟，engineer-1 得到窗口后提交了 2 段中的 1 段、之后没有动作，下一个轮询周期内窗口以 `expired` 结束，事件写明已接收 1 段和那一段的编号，排队的 engineer-2 得到窗口，到期时刻从得到时算起；engineer-1 之后再提交得到 `submit window is held`。
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l1/train/submit_window_test.go` `TestSubmitWindowExpiresOnTick`
+
 ## 外部接口需求
 
 - train 的提交、取消、按编号查询、状态、配置、同步以及申请和释放提交窗口的 operation 都位于服务唯一的 HTTP 监听上，HTTP 路径前缀为 `/api/v1/trains`，同时经名为 `devflow` 的 MCP 服务（`/mcp`）以 `mcp__devflow__train_*` 工具提供。
 - 每个 train operation 都接受可选查询参数 `project=owner/repo`；省略时使用当前会话的默认项目，HTTP 调用没有会话时必须显式提供。项目无效返回 `invalid-argument`，不存在返回 `not-found`。
-- 错误统一使用 `internal/apperr.Error`，`type` 为 `urn:devflow:<code>`，错误码来自最终 29-code 目录；参数错误或 target 不在允许模式内返回 `invalid-argument`（400），项目或 target 不存在返回 `not-found`（404），队列已满返回带 `capacity` 扩展的 409 `conflict`，落点过期返回带 `next_base` 的 409 `conflict`，状态冲突返回 `invalid-state`（409）；申请和释放提交窗口要求能认出的会话，缺会话键或会话标识未登记返回 401，会话标识已被接替或已注销返回 410，错误原样沿用 `no-session-key`、`not-registered` 与 `taken-over`，不返回旧错误包或旧前缀。GitHub 客户端的错误只在 train 边界映射为 `apperr.Error`。
+- 错误统一使用 `internal/apperr.Error`，`type` 为 `urn:devflow:<code>`，错误码来自最终 29-code 目录；参数错误或 target 不在允许模式内返回 `invalid-argument`（400），项目或 target 不存在返回 `not-found`（404），队列已满返回带 `capacity` 扩展的 409 `conflict`，落点过期返回带 `next_base` 的 409 `conflict`，别的会话持有提交窗口返回带 `window_holder` 与 `next_base` 的 409 `conflict`，标题 `submit window is held`，状态冲突返回 `invalid-state`（409）；申请和释放提交窗口要求能认出的会话，缺会话键或会话标识未登记返回 401，会话标识已被接替或已注销返回 410，错误原样沿用 `no-session-key`、`not-registered` 与 `taken-over`，不返回旧错误包或旧前缀。GitHub 客户端的错误只在 train 边界映射为 `apperr.Error`。
 
 ## 约束
 
