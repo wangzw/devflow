@@ -221,6 +221,16 @@ ds say "$A" --text normal >/dev/null; sleep 1
 ds say "$A" --text tasks-more >/dev/null; sleep 1
 watch --interval 1 --max-seconds 5 --dialog-seconds 1 --startup-seconds 1 >"$root/w2f.out" 2>&1; code $? 0 "a task list with a folded more row is not a missing footer"
 ds say "$A" --text normal >/dev/null; sleep 1
+# A usage limit is not an error the watcher raises, nor is an old limit notice
+# above a working session; an expired login is still an error.
+ds say "$A" --text limit >/dev/null; sleep 1
+watch --interval 1 --max-seconds 5 --stuck-seconds 2 --startup-seconds 1 >"$root/w2g.out" 2>&1; code $? 0 "a usage limit on screen is not an alarm"
+ds say "$A" --text limit-old >/dev/null; sleep 1
+watch --interval 1 --max-seconds 5 --stuck-seconds 2 --startup-seconds 1 >"$root/w2h.out" 2>&1; code $? 0 "an old limit notice is not a limit while the session works"
+ds say "$A" --text login >/dev/null; sleep 1
+watch --interval 1 --max-seconds 30 --stuck-seconds 2 --startup-seconds 1 >"$root/w2i.out" 2>&1; code $? 3 "an expired login still raises an alarm"
+has "$(cat "$root/w2i.out")" "ALERT console-error target=$A" "the alarm for an expired login names the window"
+ds say "$A" --text normal >/dev/null; sleep 1
 
 ds say "$E" --text 'exit 7' >/dev/null; sleep 2
 watch --interval 1 --max-seconds 20 >"$root/w3.out" 2>&1; code $? 3 "watch raises an alarm when a session exits"

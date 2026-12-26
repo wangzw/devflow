@@ -7,6 +7,9 @@
 #   tasks     show a long list of background tasks below the footer, no "main" row
 #   tasks-dialog  the same list with the text of a dialog below it
 #   tasks-more    the same list with a folded "↓ 1 more" row in the middle, and a "main" row
+#   limit     show a usage limit notice with the input box and the usual footer
+#   limit-old show the limit notice above the input box while the session works
+#   login     show an expired login notice above the input box
 #   exit N    exit with status N
 # It also leaves a transcript with the session title, as claude does, so that
 # resuming by title can be tested. It never talks to a model. The system prompt
@@ -84,6 +87,38 @@ draw_tasks_more() {
   for i in $(seq 1 20); do printf '  ◯ unit-work-items-%d  running   %dm\n' "$i" "$i"; done
 }
 
+draw_limit() {
+  clear
+  printf 'fake claude: %s, title %s\n\n' "$state" "$name"
+  printf "You've hit your 5-hour limit · resets 5:50pm (Asia/Shanghai)\n"
+  printf '∷ Usage limit reached · set to continue automatically at 5:50pm\n\n'
+  printf '────────────────────────────────────────────────\n'
+  printf '❯ \n'
+  printf '────────────────────────────────────────────────\n'
+  printf '⚠ Usage limit reached · limit resets 5:50pm · clau.de/wrap-up\n'
+  printf 'Continuing automatically at 5:50pm · esc to cancel\n\n'
+  printf '  ⏵⏵ %s (shift+tab to cycle)\n' "$mode"
+}
+draw_limit_old() {
+  clear
+  printf 'fake claude: %s, title %s\n\n' "$state" "$name"
+  printf "You've hit your 5-hour limit · resets 5:50pm (Asia/Shanghai)\n"
+  printf '∷ Usage limit reached · set to continue automatically at 5:50pm\n\n'
+  printf '────────────────────────────────────────────────\n'
+  printf '❯ \n'
+  printf '────────────────────────────────────────────────\n'
+  printf '  ⏵⏵ %s · esc to interrupt (shift+tab to cycle)\n' "$mode"
+}
+draw_login() {
+  clear
+  printf 'fake claude: %s, title %s\n\n' "$state" "$name"
+  printf 'Please run /login to sign in again.\n\n'
+  printf '────────────────────────────────────────────────\n'
+  printf '❯ \n'
+  printf '────────────────────────────────────────────────\n\n'
+  printf '  ⏵⏵ %s (shift+tab to cycle)\n' "$mode"
+}
+
 draw_normal
 while IFS= read -r line; do
   case "$line" in
@@ -93,6 +128,9 @@ while IFS= read -r line; do
     tasks) draw_tasks ;;
     tasks-dialog) draw_tasks_dialog ;;
     tasks-more) draw_tasks_more ;;
+    limit) draw_limit ;;
+    limit-old) draw_limit_old ;;
+    login) draw_login ;;
     exit\ *) exit "${line#exit }" ;;
     *) draw_normal ;;
   esac

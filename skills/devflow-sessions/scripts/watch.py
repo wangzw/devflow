@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Watch the pane of every managed session and exit with a report as soon as
 one needs attention: it is showing a dialog, it has an unanswered question, its
-session exited, an error stays on screen, or its screen stopped changing while
-it claims to be working. Run it in the background; its exit is the alarm. It
-only reads: it never types into a pane.
+session exited, a login, credit, API, context or spend limit message stays on
+screen, or its screen stopped changing while it claims to be working. A usage
+limit on screen is not an alarm. Run it in the background; its exit is the
+alarm. It only reads: it never types into a pane.
 
 Panes are found through the tmux markers that ds.py sets, at every sample, so
 a session started later is watched without restarting this script.
@@ -36,8 +37,12 @@ DIALOG_PAT = re.compile(
     r"|Tab to amend|enter to continue|Enter to confirm"
 )
 STUCK_PAT = re.compile(
-    r"usage limit|limit reached|hit your limit|Please run /login|API Error|Credit balance|Overloaded", re.I
+    r"Please run /login|API Error|Credit balance|Overloaded"
+    r"|context limit reached|spend limit|monthly usage limit|contact your admin|out of usage", re.I
 )
+# The weekly limit screen was not seen; it follows the same template as the
+# five-hour one.
+LIMIT_PAT = re.compile(r"hit your [\w-]* ?limit|usage limit|(?<!context )limit reached|limit resets", re.I)
 ACTIVE_PAT = re.compile(r"esc to interrupt")
 # The footer of a session that is working or waiting at its input box. A
 # screen without it is showing something else: a dialog, a menu, a notice.
@@ -78,11 +83,34 @@ def window_above_task_list(lines):
     return None
 
 
+def input_box(lines):
+    """Index of the input line: the last line starting with the prompt under a rule."""
+    for i in range(len(lines) - 1, 0, -1):
+        if lines[i].lstrip().startswith("❯") and lines[i - 1].startswith("─"):
+            return i
+    return None
+
+
+def limit_on_screen(screen):
+    """The usage-limit wording a stopped session shows, or None."""
+    lines = [l.rstrip() for l in screen.split("\n")]
+    at = input_box(lines)
+    if at is None:
+        return None
+    above = [l for l in lines[:at - 1] if l.strip()][-4:]
+    below = [l for l in lines[at + 1:] if l.strip() and not l.startswith("─")]
+    recent = "\n".join(above + below)
+    if ACTIVE_PAT.search(recent) or STUCK_PAT.search(recent):
+        return None
+    found = LIMIT_PAT.search(recent)
+    return found.group(0) if found else None
+
+
 def probe(session, w, now):
     target = w["target"]
     info = {"target": target, "role": w["role"], "dead": w["dead"], "exit_status": w["exit_status"],
             "started": int(w["started"] or 0), "resumes": [int(x) for x in w["resumes"] if x.isdigit()],
-            "crashes": [int(x) for x in w.get("crashes", []) if x.isdigit()]}
+            "crashes": [int(x) for x in w.get("crashes", []) if x.isdigit()], "limit": None}
     rc, screen = ds.tmux("capture-pane", "-p", "-t", w["pane_id"], check=False)
     if rc != 0:
         info["error"] = "capture-pane failed"
@@ -103,9 +131,11 @@ def probe(session, w, now):
         if anchored is not None:
             normal = True
             active = bool(ACTIVE_PAT.search("\n".join(anchored)))
+    limit = None if dialog else limit_on_screen(screen)
     info.update({
         "dialog": dialog,
-        "stuck": bool(STUCK_PAT.search("\n".join(lines[-8:]))),
+        "limit": limit,
+        "stuck": not limit and bool(STUCK_PAT.search("\n".join(lines[-8:]))),
         "active": active,
         "normal": normal,
         "client_idle": (now - max(acts)) if acts else None,
@@ -212,7 +242,7 @@ def report(kind, target, detail, info=None, ask=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--max-seconds", type=int, default=10800)
+    ap.add_argument("--max-seconds", type=int, default=604800)
     ap.add_argument("--interval", type=int, default=15)
     ap.add_argument("--ignore", action="append", default=[])
     ap.add_argument("--absent-after", type=int, default=120,
