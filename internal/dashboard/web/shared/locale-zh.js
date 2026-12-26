@@ -67,7 +67,6 @@ export const ZH = {
   "In review": "评审中",
   "Ready to land": "待落地",
   "Done": "已结束",
-  "Done, last 7 days": "近 7 天结束",
   "Done, last {n} days": "近 {n} 天结束",
   "{n} days": "{n} 天",
   "Days shown in the Done column": "已结束列显示的天数",

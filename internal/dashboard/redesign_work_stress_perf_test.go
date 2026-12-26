@@ -25,6 +25,10 @@ func assertRedesignWorkStressBudget(t *testing.T, label string, got redesignWork
 func TestRedesignWorkStressPerf(t *testing.T) {
 	t.Run("Board", func(t *testing.T) {
 		ctx, _ := openRedesignWorkStressPage(t, "/?view=work", 1440)
+		if days := clickRedesignWorkStress(t, ctx, `#work [data-focus-key="done-days:7"]`,
+			`() => document.querySelector('#work [data-focus-key="done-days:7"]').getAttribute("aria-pressed")`); !days.Found || !days.Hit || days.After != "true" {
+			t.Fatalf("7 days click = %+v, want the Done column to cover 7 days", days)
+		}
 		got := observeRedesignWorkStress(t, ctx)
 		assertRedesignWorkStressBudget(t, "Board", got)
 	})

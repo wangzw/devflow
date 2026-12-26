@@ -5,6 +5,8 @@ import { locale, t, tn } from "/shared/i18n.js";
 import {
   absTime,
   breakdownText,
+  daysPicker,
+  daysValue,
   dur,
   elapsedMeter,
   empty,
@@ -16,6 +18,7 @@ import {
   panel,
   parseTime,
   pill,
+  plural,
   progressBar,
   raw,
   ref,
@@ -34,12 +37,16 @@ const PLAN_TASK_INITIAL = 10;
 const PLAN_TASK_STEP = 10;
 const PLAN_NODE_INITIAL = 10;
 const PLAN_NODE_STEP = 20;
+const DONE_DAYS_KEY = "done-days";
+const DONE_DAYS_OPTIONS = [1, 3, 7];
+const DONE_DAYS_DEFAULT = 1;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const BOARD_COLUMNS = [
   { key: "queued", label: "Queued" },
   { key: "in-progress", label: "In progress" },
   { key: "in-review", label: "In review" },
   { key: "ready", label: "Ready to land" },
-  { key: "done", label: "Done, last 7 days" },
+  { key: "done" },
 ];
 
 function isObject(value) {
@@ -137,9 +144,25 @@ function blockedCount(unit) {
   return blockedList(unit).length;
 }
 
-function boardColumns(model) {
+function doneDays(ctx) {
+  return daysValue(ctx && ctx.ui, DONE_DAYS_KEY, DONE_DAYS_OPTIONS, DONE_DAYS_DEFAULT);
+}
+
+function finishedWithin(model, days) {
+  const start = Number(model.now) - days * DAY_MS;
+  return arrayValue(model.finished).filter((entry) =>
+    isObject(entry) && Number.isFinite(entry.at) && entry.at >= start);
+}
+
+function columnLabel(col) {
+  return col.key === "done"
+    ? tn(col.days, "Done, last day", "Done, last {n} days")
+    : t(col.label);
+}
+
+function boardColumns(model, days) {
   const units = arrayValue(model.units);
-  const finished = arrayValue(model.finished).filter(isObject);
+  const finished = finishedWithin(model, days);
   const grouped = new Map();
   for (const def of BOARD_COLUMNS) {
     if (def.key !== "done") {
@@ -165,6 +188,7 @@ function boardColumns(model) {
     if (def.key === "done") {
       columns.push({
         ...def,
+        days,
         items: finished,
         statusOf: (entry) => textValue(entry && entry.item && entry.item.status),
         blockedTotal: 0,
@@ -591,7 +615,7 @@ function columnSignature(col, model, ctx, dctx) {
   const remainingText = remaining > 0
     ? remainingStatusText(col.items, shown, col.statusOf)
     : "";
-  const label = t(col.label);
+  const label = columnLabel(col);
   const countText = num(col.items.length);
   return {
     key: col.key,
@@ -1201,6 +1225,11 @@ function viewSignature(model, ctx, prepared) {
   }
   return {
     ...signature,
+    doneDays: {
+      label: t("Days shown in the Done column"),
+      days: prepared.doneDays,
+      buttons: DONE_DAYS_OPTIONS.map((days) => plural(days, "day")),
+    },
     columns: prepared.columns.map((col) => columnSignature(col, model, ctx, dctx)),
   };
 }
@@ -1921,7 +1950,7 @@ function buildPlan(model, ctx, prepared) {
 }
 
 function buildColumn(col, model, ctx, dctx) {
-  const label = t(col.label);
+  const label = columnLabel(col);
   const countText = num(col.items.length);
   const header = h(
     "header",
@@ -1973,6 +2002,15 @@ function buildView(model, ctx, prepared) {
     modeButton("board", "Board", mode, ctx),
     modeButton("plan", "Plan", mode, ctx),
   );
+  const days = mode === "plan"
+    ? null
+    : daysPicker(
+        ctx && ctx.ui,
+        DONE_DAYS_KEY,
+        DONE_DAYS_OPTIONS,
+        DONE_DAYS_DEFAULT,
+        t("Days shown in the Done column"),
+      );
   const body = mode === "plan"
     ? buildPlan(model, ctx, prepared)
     : h(
@@ -1990,7 +2028,7 @@ function buildView(model, ctx, prepared) {
       );
   const node = panel(
     t(mode === "plan" ? "Plan" : "Board"),
-    { id: "work", class: "panel-wide", aside: [counts, toggle] },
+    { id: "work", class: "panel-wide", aside: [counts, days, toggle] },
     body,
   );
   node.setAttribute("data-key", "work");
@@ -2018,9 +2056,10 @@ export const workView = {
       return [];
     }
     const mode = ctx && ctx.layout === "plan" ? "plan" : "board";
+    const days = doneDays(ctx);
     const prepared = mode === "plan"
       ? { mode, columns: [], plan: preparePlan(model, ctx) }
-      : { mode, columns: boardColumns(model) };
+      : { mode, doneDays: days, columns: boardColumns(model, days) };
     const signature = stableSignature(viewSignature(model, ctx, prepared));
     return [
       {

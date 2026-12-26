@@ -252,7 +252,7 @@ func evaluateRedesignWorkChecks(t *testing.T, ctx context.Context, body string) 
 	}
 }
 
-// TestRedesignWorkBoard checks the Board columns, their order and paging, the Work badge and the unit and done cards.
+// TestRedesignWorkBoard checks the Board columns, their order and paging, the days the Done column covers, the Work badge and the unit and done cards.
 func TestRedesignWorkBoard(t *testing.T) {
 	t.Parallel()
 	t.Run("board columns sorting paging and view module", func(t *testing.T) {
@@ -346,17 +346,17 @@ func TestRedesignWorkBoard(t *testing.T) {
   );
   eq(
     columns.map((c) => c.querySelector(".board-head h3").textContent),
-    ["Queued", "In progress", "In review", "Ready to land", "Done, last 7 days", "Other"],
+    ["Queued", "In progress", "In review", "Ready to land", "Done, last day", "Other"],
     "column labels",
   );
   eq(
     columns.map((c) => c.querySelector(".board-head .count").textContent),
-    ["14", "5", "36", "0", "6", "2"],
+    ["14", "5", "36", "0", "3", "2"],
     "column counts",
   );
   eq(
     columns.map((c) => c.getAttribute("aria-label")),
-    ["Queued, 14", "In progress, 5", "In review, 36", "Ready to land, 0", "Done, last 7 days, 6", "Other, 2"],
+    ["Queued, 14", "In progress, 5", "In review, 36", "Ready to land, 0", "Done, last day, 3", "Other, 2"],
     "column aria labels",
   );
   eq(
@@ -465,18 +465,17 @@ func TestRedesignWorkBoard(t *testing.T) {
   const doneCards = Array.from(columns[4].querySelectorAll(".card"));
   eq(
     doneCards.map((c) => c.getAttribute("data-unit")),
-    ["example/app:801", "example/web:802", "example/web:806", "example/app:803", "example/app:804", "example/app:805"],
-    "done column is finished[] in model order without a second 7-day filter",
+    ["example/app:801", "example/web:802", "example/web:806"],
+    "done column is the finished[] of the last day in model order",
   );
-  eq(doneCards.map((c) => c.getAttribute("data-done")), ["true", "true", "true", "true", "true", "true"], "done marker");
+  eq(doneCards.map((c) => c.getAttribute("data-done")), ["true", "true", "true"], "done marker");
   eq(
     doneCards.map((c) => c.querySelector(".pill").textContent),
-    ["Landed", "Completed", "Withdrawn", "Landed", "Landed", "Landed"],
+    ["Landed", "Completed", "Withdrawn"],
     "done statuses",
   );
   eq(doneCards[0].getAttribute("data-task-key"), "task:example/app:900", "done task key");
   eq(doneCards[1].getAttribute("data-root-unit"), "true", "done root unit marker");
-  eq(doneCards[5].querySelector(".card-time").textContent, "—", "invalid ended_at shows a dash");
 
   eq(
     cardUnits(columns[5]),
@@ -534,6 +533,44 @@ func TestRedesignWorkBoard(t *testing.T) {
     .find((card) => card.getAttribute("data-unit") === "example/app:12");
   check(Boolean(refreshedCard), "changed card present after refresh");
   check(refreshedCard.textContent.includes("Changed Title"), "changed title rendered after refresh");
+`)
+	})
+
+	t.Run("done column covers the chosen number of days", func(t *testing.T) {
+		t.Parallel()
+		evaluateRedesignWorkLayout(t, redesignWorkControllerHelpers+`
+  i18n.setLocale("en");
+  const app = "example/app";
+  const ended = (id, agoMs) => ({ project: app, item: mkItem(id, "unit", "Landed", app), ended_at: iso(NOW_MS - agoMs), task: null, session: null });
+  const harness = startWorkController({
+    raw: () => workRaw([], { finished: [
+      ended(201, 20 * 3600000),
+      ended(202, 3 * 24 * 3600000),
+      ended(803, 7 * 24 * 3600000),
+      ended(804, 7 * 24 * 3600000 + 1),
+      { ...ended(805, 0), ended_at: "bad" },
+    ] }),
+  });
+  harness.controller.start();
+  await flush();
+  const column = () => document.querySelector('#content #work .board-column[data-stage="done"]');
+  const shown = () => Array.from(column().querySelectorAll(".card")).map((card) => card.getAttribute("data-unit"));
+  const title = () => textOfNode(column().querySelector(".board-head h3"));
+  const dayButton = (days) => document.querySelector('#content #work [data-focus-key="done-days:' + days + '"]');
+  const pressed = () => [1, 3, 7].map((days) => attrOfNode(dayButton(days), "aria-pressed"));
+  eq(shown(), ["example/app:201"], "by default the Done column lists only what ended in the last day");
+  eq(title(), "Done, last day", "the Done column title names one day");
+  eq(pressed(), ["true", "false", "false"], "1 day is pressed by default");
+  eq(attrOfNode(dayButton(1) && dayButton(1).closest('[role="group"]'), "aria-label"), "Days shown in the Done column", "the day buttons name what they limit");
+  const before = harness.dashboardCalls();
+  if (dayButton(7)) dayButton(7).click();
+  await flush();
+  eq(shown(), ["example/app:201", "example/app:202", "example/app:803"], "7 days lists the unit that ended exactly 7 days ago and skips the one 1ms earlier and the one with an unreadable ended_at");
+  eq(title(), "Done, last 7 days", "the Done column title follows the days");
+  eq(pressed(), ["false", "false", "true"], "7 days is pressed");
+  eq(harness.dashboardCalls(), before, "choosing the days sends no request");
+  harness.controller.stop();
+  await flush();
 `)
 	})
 
@@ -884,8 +921,8 @@ func TestRedesignWorkBoard(t *testing.T) {
   const doneColumn = root.querySelector('.board-column[data-stage="done"]');
   eq(
     Array.from(doneColumn.querySelectorAll(".card")).map((card) => card.getAttribute("data-key")),
-    ["card:example/app:201", "card:example/web:202", "card:example/app:203", "card:example/app:204"],
-    "done cards list finished[] without a second 7-day filter",
+    ["card:example/app:201", "card:example/web:202", "card:example/app:203"],
+    "done cards list the finished[] of the last day",
   );
   const d1 = cardByKey(root, "card:example/app:201");
   check(d1.classList.contains("card-done"), "done card class");
@@ -2511,7 +2548,7 @@ func TestRedesignWorkPlan(t *testing.T) {
 	})
 }
 
-// TestRedesignWorkState checks that Work keeps nodes and state across unchanged refreshes and read or render failures.
+// TestRedesignWorkState checks that Work keeps nodes and state across unchanged refreshes and read or render failures, and the Done column days across refreshes and language and layout switches.
 func TestRedesignWorkState(t *testing.T) {
 	t.Parallel()
 	t.Run("unchanged refresh reuses nodes and a change updates in place", func(t *testing.T) {
@@ -3035,6 +3072,43 @@ func TestRedesignWorkState(t *testing.T) {
   await flush();
 `)
 	})
+
+	t.Run("done days survive refresh language and layout switches", func(t *testing.T) {
+		t.Parallel()
+		evaluateRedesignWorkLayout(t, redesignWorkControllerHelpers+`
+  i18n.setLocale("en");
+  const app = "example/app";
+  const harness = startWorkController({
+    raw: () => workRaw([], { finished: [{ project: app, item: mkItem(201, "unit", "Landed", app), ended_at: iso(NOW_MS - 3600000), task: null, session: null }] }),
+  });
+  harness.controller.start();
+  await flush();
+  const daysButtons = () => Array.from(document.querySelectorAll('#content #work [data-focus-key^="done-days:"]'));
+  const chosen = () => [
+    daysButtons().filter((button) => button.getAttribute("aria-pressed") === "true").map((button) => button.getAttribute("data-focus-key")),
+    textOfNode(document.querySelector('#content #work .board-column[data-stage="done"] .board-head h3')),
+  ];
+  const three = document.querySelector('#content #work [data-focus-key="done-days:3"]');
+  if (three) three.click();
+  await flush();
+  eq(chosen(), [["done-days:3"], "Done, last 3 days"], "3 days chosen");
+  await harness.advance(5000);
+  eq(chosen(), [["done-days:3"], "Done, last 3 days"], "the days survive a refresh");
+  document.querySelector('#language [data-focus-key="language:zh"]').click();
+  await flush();
+  eq(chosen(), [["done-days:3"], "近 3 天结束"], "the days survive a language switch");
+  document.querySelector('#language [data-focus-key="language:en"]').click();
+  await flush();
+  document.querySelector('[data-focus-key="work-mode:plan"]').click();
+  await flush();
+  eq(daysButtons().length, 0, "Plan shows no day buttons");
+  document.querySelector('[data-focus-key="work-mode:board"]').click();
+  await flush();
+  eq(chosen(), [["done-days:3"], "Done, last 3 days"], "the days survive a round trip through Plan");
+  harness.controller.stop();
+  await flush();
+`)
+	})
 }
 
 // TestRedesignWorkI18n checks that every Work message has a Chinese translation and that a language switch keeps the page state without requests.
@@ -3220,7 +3294,7 @@ func TestRedesignWorkI18n(t *testing.T) {
   );
   eq(
     Array.from(document.querySelectorAll("#content #work .board-column .board-head h3")).map((node) => node.textContent),
-    ["排队", "进行中", "评审中", "待落地", "近 7 天结束", "其他"],
+    ["排队", "进行中", "评审中", "待落地", "近 1 天结束", "其他"],
     "board columns translated",
   );
   eq(readyColumn.querySelector(".empty").textContent, "无", "empty state translated");

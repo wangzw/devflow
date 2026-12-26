@@ -791,6 +791,10 @@ const redesignWorkStressBoardColumns = `Array.from(document.querySelectorAll("#w
 func TestRedesignWorkStress(t *testing.T) {
 	t.Parallel()
 	ctx, requests := openRedesignWorkStressPage(t, "/?view=work", 1440)
+	if days := clickRedesignWorkStress(t, ctx, `#work [data-focus-key="done-days:7"]`,
+		`() => document.querySelector('#work [data-focus-key="done-days:7"]').getAttribute("aria-pressed")`); !days.Found || !days.Hit || days.After != "true" {
+		t.Fatalf("7 days click = %+v, want the Done column to cover 7 days", days)
+	}
 	counts := homepageEval[[]int](t, ctx, `Array.from(document.querySelectorAll("#work .board-column")).map((column) => Number(column.querySelector(".board-head .count").textContent.replace(/,/g, "")))`)
 	if fmt.Sprint(counts) != fmt.Sprint([]int{951, 387, 158, 388, 5000}) {
 		t.Fatalf("stress Board column counts = %v, want the demo stress data's 951, 387, 158, 388 and 5000", counts)
