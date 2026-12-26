@@ -15,6 +15,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
@@ -91,6 +92,36 @@ func TestDismissGroups(t *testing.T) {
 	}
 	if current := dismissTestCurrent(t, db); len(current) != 0 {
 		t.Errorf("current anomalies after dismiss = %v, want none", current)
+	}
+}
+
+// TestDismissQuestionRendersOneLinePerAnomaly checks that dismissing three
+// anomalies of one item gives a decision question that renders as three lines.
+func TestDismissQuestionRendersOneLinePerAnomaly(t *testing.T) {
+	t.Parallel()
+
+	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
+	s := newService(db, newFakeExternal(), newFakeLedger(), newFakeSessions(), Options{})
+	r1 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:10:overdue", 10, "overdue A", "basis A"))
+	r2 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindPreviousMismatch, "item:10:previous", 10, "order B", "basis B"))
+	r3 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:10:overdue-again", 10, "overdue <base>..<head> C", "basis C"))
+
+	if _, _, err := runDismissTest(t, db, s, 9, []AnomalyID{r3.ID, r1.ID, r2.ID}, "known issue", dismissTestBaseTime.Add(time.Hour)); err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+
+	decisions := dismissTestDecisions(t, db)
+	if len(decisions) != 1 {
+		t.Fatalf("got %d decisions, want 1: %+v", len(decisions), decisions)
+	}
+	lines := strings.Split(mdtext.RenderInline(decisions[0].Question), "<br>\n")
+	if len(lines) != 3 {
+		t.Fatalf("rendered question has %d lines, want 3: %q", len(lines), mdtext.RenderInline(decisions[0].Question))
+	}
+	for i, row := range []anomalyRow{r1, r2, r3} {
+		if want := fmt.Sprintf("anomaly %d:", row.ID); !strings.HasPrefix(lines[i], want) {
+			t.Errorf("line %d = %q, want prefix %q", i+1, lines[i], want)
+		}
 	}
 }
 

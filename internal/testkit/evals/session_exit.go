@@ -191,21 +191,23 @@ func (f offlineQuestionFacts) question(asked session.Session, candidates []sessi
 	if !asked.LastCallAt.IsZero() {
 		lastCall = offlineQuestionTime(asked.LastCallAt)
 	}
-	fmt.Fprintf(&b, "Last successful call: %s\n", lastCall)
-	fmt.Fprintf(&b, "Marked offline at: %s\n", offlineQuestionTime(asked.OfflineSince))
-	fmt.Fprintf(&b, "Open items it owns: %s\n", offlineQuestionItems(f.owned[asked.ID]))
-	fmt.Fprintf(&b, "Open units assigned to it: %s\n", offlineQuestionItems(f.assigned[asked.ID]))
-	fmt.Fprintf(&b, "Open waits it recorded: %d\n", f.waits[asked.ID])
-	fmt.Fprintf(&b, "Open waits for its answer: %d\n", f.waitedOn[asked.ID])
-	fmt.Fprintf(&b, "Unread notifications: %d\n", f.unread[asked.ID])
+	fmt.Fprintf(&b, "- Last successful call: %s\n", lastCall)
+	fmt.Fprintf(&b, "- Marked offline at: %s\n", offlineQuestionTime(asked.OfflineSince))
+	fmt.Fprintf(&b, "- Open items it owns: %s\n", offlineQuestionItems(f.owned[asked.ID]))
+	fmt.Fprintf(&b, "- Open units assigned to it: %s\n", offlineQuestionItems(f.assigned[asked.ID]))
+	fmt.Fprintf(&b, "- Open waits it recorded: %d\n", f.waits[asked.ID])
+	fmt.Fprintf(&b, "- Open waits for its answer: %d\n", f.waitedOn[asked.ID])
+	fmt.Fprintf(&b, "- Unread notifications: %d\n", f.unread[asked.ID])
 	peers := "unreachable: it has no saved peers address"
 	if asked.PeersAddress != "" {
 		peers = "unknown: peers is not enabled for the service"
 	}
-	fmt.Fprintf(&b, "Peers address: %s\n", peers)
+	fmt.Fprintf(&b, "- Peers address: %s\n\n", peers)
 	b.WriteString("Sessions that can take over its work (same default project, not retired, not offline):")
 	if len(candidates) == 0 {
 		b.WriteString(" none")
+	} else {
+		b.WriteString("\n")
 	}
 	options := []string{offlineQuestionComeBack}
 	for _, c := range candidates {
