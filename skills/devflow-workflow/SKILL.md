@@ -43,7 +43,7 @@ devflow 是在本机一直运行的一个服务，为几个 Claude Code 会话�
 | architect | 与用户讨论，拆解工作，写计划，派发，需要时换 engineer，答复提问，评审，收尾 |
 | engineer | 按计划并发实施，送审，把批准的单元送上合并列车，落地之后清理 |
 
-同一个项目里可以有几个 architect，engineer 同时只有一个：项目的单元都派给它，由它对照各 architect 的在途计划，找出冲突。换 engineer 时，新旧两个会话只在交接期间同时接这个项目的单元。一个条目只由一个 architect 和一个 engineer 处理，分别记在条目的 `owner` 和 `assignee` 上。会话是哪个角色由启动脚本给出；不知道自己是哪个角色的，先问用户。
+同一个项目里，两种角色都可以有几个会话。一个单元任何时候只由一个 architect 和一个 engineer 负责，分别记在条目的 `owner` 和 `assignee` 上：单元整个交给一个 engineer，它的工作项只由这个 engineer 和它派出的 subagent 实施，不拆给几个 engineer。下文和角色文件说到某个单元或工作项的 architect、engineer，指它现在的 `owner`、`assignee`：architect 发消息给单元的 `assignee`，engineer 提问找单元的 `owner`。冲突由每个 engineer 在收到派发时对照项目里全部在途单元找出，见 [engineer](references/engineer.md#计划之间的冲突) 的“计划之间的冲突”；换 engineer 只换被换下的那个会话名下的单元。会话是哪个角色由启动脚本给出；不知道自己是哪个角色的，先问用户。
 
 ## 主会话和后台工作
 
@@ -594,7 +594,7 @@ architect 负责调查和 issue 的整个生命周期：对照合并段的改动
 | 临时文件、试验副本、导出的旧版本 | 所在检出根目录的 `.workflow/tmp/<用途>/`：在项目根目录里是项目根目录的，在 worktree 里是那个 worktree 的；用完删掉 |
 | 送审附的证据，例如检查和测试的输出、日志、渲染结果 | 项目根目录的 `.workflow/tmp/evidence-<issue 号>/`，在 worktree 里产生的也放这里，因为 worktree 清理时会一起删掉；单元结束之后，engineer 清理时删掉 |
 
-worktree 的名字以单元的 issue 号开头，只用字母、数字和 `-`，不超过 32 个字符：单元的 worktree 用 `<issue 号>-<单元的简短描述>`，描述取自单元的名字；同时进行的工作项各用 `<issue 号>-<工作项的简短描述>`；合并段用 `<issue 号>-train-<UTC 时间>`，时间照合并段分支名 `train/<目标分支>/<UTC 时间>` 里的原样写，例如 `1037-train-20261217T073822`，其中有大写的 `T`；探查和只跑不提交的用 `<issue 号>-probe-<用途>`。除了合并段名字里的时间，名字全用小写。要建的目录已经存在的，不重用也不删，换一个名字，例如加上 `-2`，并把已有的目录报告出来。`git worktree list` 里路径在 `.workflow/worktrees/` 下、名字以 `<issue 号>-` 开头的各项，就是这个单元的全部 worktree：清理、核对清理，以及恢复或清空上下文之后核对进展，都照这个找，不凭记忆。建 worktree 的会话负责删掉它，工作完成、失败或放弃都一样，不留给用户。subagent 建的，由它在交回之前删掉；删不掉的，由派出它的会话另派 subagent 删。单元的 worktree 例外：它在开工时建，跨 subagent 留着，建它的 subagent 不删，到落地之后照 [engineer](references/engineer.md#清理的办法) 的“清理的办法”清理、单元撤回或返工换分支时才删。删法见 [engineer](references/engineer.md#删除-worktree) 的“删除 worktree”。
+worktree 的名字以单元的 issue 号开头，只用字母、数字和 `-`，不超过 32 个字符：单元的 worktree 用 `<issue 号>-<单元的简短描述>`，描述取自单元的名字；同时进行的工作项各用 `<issue 号>-<工作项的简短描述>`；合并段用 `<issue 号>-train-<UTC 时间>`，时间照合并段分支名 `train/<目标分支>/<UTC 时间>` 里的原样写，例如 `1037-train-20261217T073822`，其中有大写的 `T`；探查和只跑不提交的用 `<issue 号>-probe-<用途>`。除了合并段名字里的时间，名字全用小写。要建的目录已经存在的，不重用也不删，换一个名字，例如加上 `-2`，并把已有的目录报告出来。`git worktree list` 里路径在 `.workflow/worktrees/` 下、名字以 `<issue 号>-` 开头的各项，就是这个单元的全部 worktree：清理、核对清理，以及恢复或清空上下文之后核对进展，都照这个找，不凭记忆。建 worktree 的会话负责删掉它，工作完成、失败或放弃都一样，不留给用户。subagent 建的，由它在交回之前删掉；删不掉的，由派出它的会话再派一个 subagent 删。单元的 worktree 例外：它在开工时建，跨 subagent 留着，建它的 subagent 不删，到落地之后照 [engineer](references/engineer.md#清理的办法) 的“清理的办法”清理、单元撤回或返工换分支时才删。删法见 [engineer](references/engineer.md#删除-worktree) 的“删除 worktree”。
 
 会话和它派出的 subagent 不往 `/tmp` 写文件，`TMPDIR` 指向 `/tmp` 之下时也不用它；产生的文件尽量写在项目目录里。临时文件、试验副本和导出的旧版本放在所在检出根目录的 `.workflow/tmp/<用途>/` 下，各用各的目录，几个 worktree 同时工作时互不相干。用完必须删掉，不留下，做失败了也一样。
 
