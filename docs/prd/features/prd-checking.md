@@ -32,7 +32,7 @@
 
 系统必须为每个接收的合并段触发项目 CI 检查。
 
-- **验收**：每个开始检查的合并段都有一个对应的检查请求，该请求在合并段接收后、获得资源准入时创建；资源不足、暂停或断枝等待中的已接收合并段可以没有检查请求。正常和紧急提交在接收后立即开始检查，不等待下一次轮询；轮询间隔按配置推进检查。检查请求的标题以合并段的 `tag` 开头（工作流约定 `tag` 写 issue 号，如 `#41`），合并段没有 `tag` 时标题不带；标题不超过 GitHub 的长度上限。
+- **验收**：每个开始检查的合并段都有一个对应的检查请求，该请求在合并段接收后、获得资源准入时创建；资源不足、暂停或断枝等待中的已接收合并段可以没有检查请求。正常和紧急提交在接收后立即开始检查，不等待下一次轮询；轮询间隔按配置推进检查。检查请求的标题以合并段的 `tag` 开头（工作流约定 `tag` 写 issue 号，如 `#41`），合并段没有 `tag` 时标题不带；标题不超过 GitHub 的长度上限。`tag` 逐字为 `#N` 时，检查请求的正文另起一行链到该 issue。
 - **状态**：已实现
 - **端到端测试**：`internal/host/l3/train_normal_journey_test.go` `TestNormalJourney`、`internal/testkit/l2/train/performance_timeout_test.go` `TestPerformanceSubmitStartsCheck`、`internal/testkit/l2/train/performance_timeout_test.go` `TestPerformancePollInterval`、`internal/testkit/l1/train/checks_sources_test.go` `TestChecksSourcesUnionAndSingleSources`、`internal/testkit/l1/train/resources_test.go` `TestResourcesReservationRelease`、`internal/testkit/l1/train/resources_test.go` `TestResourcesRunLevelChecks`
 
