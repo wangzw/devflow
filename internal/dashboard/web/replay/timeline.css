@@ -1,27 +1,10 @@
 /* Timeline region and the time range and playback bars: lanes, axis,
    playhead, activity levels and their colors, marks, and the controls of
    the two bars. Depends on the shared tokens and replay.css.
-   Activity on a session lane is one blue ramp in five steps, darker for
-   busier in light mode and lighter in dark mode; both ramps pass the
-   dataviz ordinal check on the panel surface and on the lane's surface-2.
+   Activity on a session lane is one blue ramp in five steps, --busy-1 to
+   --busy-5 from the shared tokens, darker for busier in light mode and
+   lighter in dark mode.
    Rework is the warning color with a hatch, so it never depends on hue. */
-:root {
-  --busy-1: #6aabf1;
-  --busy-2: #338ced;
-  --busy-3: #2370cd;
-  --busy-4: #1757ac;
-  --busy-5: #0e3d7e;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --busy-1: #1757ac;
-    --busy-2: #257de0;
-    --busy-3: #519ced;
-    --busy-4: #9dc8f7;
-    --busy-5: #cce3fd;
-  }
-}
 
 /* ---- playback bar ------------------------------------------------------------ */
 
