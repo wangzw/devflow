@@ -249,7 +249,7 @@ func redesignKernelSingleMarker(t *testing.T, ctx context.Context) {
 func redesignKernelObserveRenders(t *testing.T, ctx context.Context) {
 	const pendingObserve = `
   const raw = baseRaw({ projects: ["example/app", "example/web"] });
-  const h = makeHarness();
+  const h = makeHarness({ search: "?view=work" });
   h.setResponder((call) => {
     if (call.url.startsWith("/api/v1/dashboard")) return jsonResponse(200, raw);
     return pendingResponse(call);

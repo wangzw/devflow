@@ -512,6 +512,13 @@ function buildTrainGroups(projects, selectedProject, observeState) {
     const details = isObject(entry.details) ? entry.details : {};
     const detailErrors = isObject(entry.detailErrors) ? entry.detailErrors : {};
     const loading = isObject(entry.loading) ? entry.loading : {};
+    const reportTargets = new Map();
+    for (const targetReport of list(report && report.targets)) {
+      const name = text(targetReport.target);
+      if (name !== "" && !reportTargets.has(name)) {
+        reportTargets.set(name, targetReport);
+      }
+    }
     const targets = list(fleet && fleet.targets).map((target) => {
       const base = fleetStatus(target);
       const name = text(target.target);
@@ -524,6 +531,20 @@ function buildTrainGroups(projects, selectedProject, observeState) {
           ? detailErrors[name]
           : "";
       const busy = Number(target.open_segments) > 0 || Number(target.failed_segments) > 0;
+      let lastLandedAt = "";
+      const targetReport = reportTargets.get(name);
+      if (targetReport !== undefined) {
+        let lastLandedMs = -Infinity;
+        for (const landing of list(targetReport.landed)) {
+          const landedAt = text(landing.landed_at);
+          const parsedAt = landedAt === "" ? Number.NaN : cachedTime(landedAt);
+          if (!Number.isFinite(parsedAt) || parsedAt <= lastLandedMs) {
+            continue;
+          }
+          lastLandedMs = parsedAt;
+          lastLandedAt = landedAt;
+        }
+      }
       return {
         ...target,
         status: {
@@ -535,6 +556,7 @@ function buildTrainGroups(projects, selectedProject, observeState) {
         detail,
         detailError,
         loading: loading[name] === true,
+        lastLandedAt,
       };
     });
     const landings =
