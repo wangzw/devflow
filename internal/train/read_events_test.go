@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/metrics"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func readEventsInt64Ptr(value int64) *int64 {
@@ -69,7 +70,7 @@ func newReadEventsReadTxHold(t *testing.T, db *gorm.DB) *readEventsReadTxHold {
 		release: make(chan struct{}),
 	}
 	const callbackName = "test:readevents-hold-read-transaction"
-	if err := db.Callback().Query().After("gorm:query").Register(callbackName, func(queryDB *gorm.DB) {
+	dbtest.TemporaryCallback(t, db.Callback().Query().After("gorm:query"), callbackName, func(queryDB *gorm.DB) {
 		if _, ok := queryDB.Statement.ConnPool.(gorm.TxCommitter); !ok {
 			return
 		}
@@ -89,13 +90,8 @@ func newReadEventsReadTxHold(t *testing.T, db *gorm.DB) *readEventsReadTxHold {
 		hold.mu.Unlock()
 		close(hold.entered)
 		<-hold.release
-	}); err != nil {
-		t.Fatalf("registering read transaction hold callback: %v", err)
-	}
-	t.Cleanup(func() {
-		hold.releaseRead()
-		_ = db.Callback().Query().Remove(callbackName)
 	})
+	t.Cleanup(hold.releaseRead)
 	return hold
 }
 
@@ -306,7 +302,7 @@ func readEventsArmCancelAfterRead(t *testing.T, db *gorm.DB, ctx *eventsTestCanc
 		canceled     bool
 	)
 	const callbackName = "test:readevents-cancel-after-read"
-	if err := db.Callback().Row().After("gorm:row").Register(callbackName, func(queryDB *gorm.DB) {
+	dbtest.TemporaryCallback(t, db.Callback().Row().After("gorm:row"), callbackName, func(queryDB *gorm.DB) {
 		statement := strings.ToLower(queryDB.Statement.SQL.String())
 		mu.Lock()
 		defer mu.Unlock()
@@ -321,10 +317,7 @@ func readEventsArmCancelAfterRead(t *testing.T, db *gorm.DB, ctx *eventsTestCanc
 			canceled = true
 			ctx.cancel()
 		}
-	}); err != nil {
-		t.Fatalf("registering read completion callback: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Callback().Row().Remove(callbackName) })
+	})
 	return func() {
 		mu.Lock()
 		armed = true
@@ -1448,7 +1441,6 @@ func TestReadEventsReadOnlyTransaction(t *testing.T) {
 			insideTarget, insideEvent int
 			outsideEvent              int
 			writes                    []string
-			removeOnce                sync.Once
 		)
 		recordQuery := func(queryDB *gorm.DB) {
 			statement := queryDB.Statement.SQL.String()
@@ -1481,19 +1473,16 @@ func TestReadEventsReadOnlyTransaction(t *testing.T) {
 			updateCallback = "test:readevents-readonly-update"
 			deleteCallback = "test:readevents-readonly-delete"
 		)
-		env.db.Callback().Query().After("gorm:query").Register(queryCallback, recordQuery)
-		env.db.Callback().Create().Before("gorm:create").Register(createCallback, recordWrite)
-		env.db.Callback().Update().Before("gorm:update").Register(updateCallback, recordWrite)
-		env.db.Callback().Delete().Before("gorm:delete").Register(deleteCallback, recordWrite)
-		remove := func() {
-			removeOnce.Do(func() {
-				env.db.Callback().Query().Remove(queryCallback)
-				env.db.Callback().Create().Remove(createCallback)
-				env.db.Callback().Update().Remove(updateCallback)
-				env.db.Callback().Delete().Remove(deleteCallback)
-			})
+		offQuery := dbtest.TemporaryCallback(t, env.db.Callback().Query().After("gorm:query"), queryCallback, recordQuery)
+		offCreate := dbtest.TemporaryCallback(t, env.db.Callback().Create().Before("gorm:create"), createCallback, recordWrite)
+		offUpdate := dbtest.TemporaryCallback(t, env.db.Callback().Update().Before("gorm:update"), updateCallback, recordWrite)
+		offDelete := dbtest.TemporaryCallback(t, env.db.Callback().Delete().Before("gorm:delete"), deleteCallback, recordWrite)
+		offCallbacks := func() {
+			offQuery()
+			offCreate()
+			offUpdate()
+			offDelete()
 		}
-		t.Cleanup(remove)
 
 		page, err := env.svc.ReadEvents(context.Background(), EventsQuery{
 			Target: "main",
@@ -1505,7 +1494,7 @@ func TestReadEventsReadOnlyTransaction(t *testing.T) {
 		if got, want := eventsTestIDs(page.Events), eventsTestIDs(seeded); !slices.Equal(got, want) {
 			t.Errorf("event ids = %v, want %v", got, want)
 		}
-		remove()
+		offCallbacks()
 
 		mu.Lock()
 		gotInsideTarget, gotInsideEvent := insideTarget, insideEvent

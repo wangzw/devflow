@@ -411,16 +411,10 @@ func TestCurrentQueryCount(t *testing.T) {
 	run := func(callbackName string) (anomalies []Anomaly, queries, ledgerCalls int) {
 		t.Helper()
 		queries = 0
-		if err := db.Callback().Query().Before("gorm:query").Register(callbackName, func(*gorm.DB) {
+		off := dbtest.TemporaryCallback(t, db.Callback().Query().Before("gorm:query"), callbackName, func(*gorm.DB) {
 			queries++
-		}); err != nil {
-			t.Fatalf("register query callback: %v", err)
-		}
-		defer func() {
-			if err := db.Callback().Query().Remove(callbackName); err != nil {
-				t.Fatalf("remove query callback: %v", err)
-			}
-		}()
+		})
+		defer off()
 		led.mu.Lock()
 		beforeGet, beforeOwners := led.getCalls, led.ownersCalls
 		led.mu.Unlock()

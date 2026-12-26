@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func readOnlyHoldWALWriteLock(t *testing.T, db *gorm.DB, repo, target string) {
@@ -146,13 +148,12 @@ func TestReadOnlySegmentDoesNotHoldWriteLockDuringReads(t *testing.T) {
 
 	probe := &readOnlyTestProbe{conn: probeConn}
 	const callbackName = "test:segment_read_only_write_lock_probe"
-	db.Callback().Query().After("gorm:query").Register(callbackName, func(queryDB *gorm.DB) {
+	dbtest.TemporaryCallback(t, db.Callback().Query().After("gorm:query"), callbackName, func(queryDB *gorm.DB) {
 		if _, ok := queryDB.Statement.ConnPool.(gorm.TxCommitter); !ok {
 			return
 		}
 		probe.observe()
 	})
-	t.Cleanup(func() { db.Callback().Query().Remove(callbackName) })
 
 	probe.arm()
 	resp, err := svc.Segment(context.Background(), SegmentRequest{ID: seg.ID})
@@ -261,13 +262,12 @@ func TestReportAndEventsDoNotHoldWriteLockDuringReads(t *testing.T) {
 
 	probe := &readOnlyTestProbe{conn: probeConn}
 	const callbackName = "test:read_only_write_lock_probe"
-	db.Callback().Query().After("gorm:query").Register(callbackName, func(queryDB *gorm.DB) {
+	dbtest.TemporaryCallback(t, db.Callback().Query().After("gorm:query"), callbackName, func(queryDB *gorm.DB) {
 		if _, ok := queryDB.Statement.ConnPool.(gorm.TxCommitter); !ok {
 			return
 		}
 		probe.observe()
 	})
-	t.Cleanup(func() { db.Callback().Query().Remove(callbackName) })
 
 	probe.arm()
 	if _, reportErr := svc.Report(context.Background(), ReportRequest{Target: "main", Limit: "10"}); reportErr != nil {
@@ -314,7 +314,7 @@ func readOnlyInstallFirstTransactionQueryHook(t *testing.T, db *gorm.DB, trigger
 	entered := make(chan struct{})
 	var once sync.Once
 	const callbackName = "test:read_only_transaction_context_trigger"
-	db.Callback().Query().Before("gorm:query").Register(callbackName, func(queryDB *gorm.DB) {
+	dbtest.TemporaryCallback(t, db.Callback().Query().Before("gorm:query"), callbackName, func(queryDB *gorm.DB) {
 		if _, ok := queryDB.Statement.ConnPool.(gorm.TxCommitter); !ok {
 			return
 		}
@@ -323,7 +323,6 @@ func readOnlyInstallFirstTransactionQueryHook(t *testing.T, db *gorm.DB, trigger
 			trigger(queryDB)
 		})
 	})
-	t.Cleanup(func() { db.Callback().Query().Remove(callbackName) })
 	return entered
 }
 

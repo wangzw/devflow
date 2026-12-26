@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 const landingPushOperationLimit = 2 * time.Second
@@ -951,14 +952,11 @@ func TestLandingRecordCommitFailureRetries(t *testing.T) {
 
 	var fired atomic.Bool
 	const callback = "test:fail_landing_record_once"
-	if err := env.db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, env.db.Callback().Update().Before("gorm:update"), callback, func(tx *gorm.DB) {
 		if tx.Statement.Table == "train_segments" && !fired.Swap(true) {
 			tx.AddError(errors.New("injected record commit failure"))
 		}
-	}); err != nil {
-		t.Fatalf("registering callback: %v", err)
-	}
-	t.Cleanup(func() { env.db.Callback().Update().Remove(callback) })
+	})
 
 	if err := env.svc.TickNow(context.Background(), "main"); err == nil {
 		t.Fatal("first TickNow = nil, want record commit error")

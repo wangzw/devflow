@@ -22,6 +22,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 const actorNetworkWait = 2 * time.Second
@@ -1199,14 +1200,11 @@ func TestGitHubCallsOffActorGoroutine(t *testing.T) {
 
 		var failed atomic.Bool
 		const callback = "test:fail_actor_network_followup_commit_once"
-		if err := env.db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		dbtest.TemporaryCallback(t, env.db.Callback().Update().Before("gorm:update"), callback, func(tx *gorm.DB) {
 			if tx.Statement.Table == "train_runs" && failed.CompareAndSwap(false, true) {
 				_ = tx.AddError(errors.New("injected follow-up commit failure"))
 			}
-		}); err != nil {
-			t.Fatalf("registering update callback: %v", err)
-		}
-		t.Cleanup(func() { env.db.Callback().Update().Remove(callback) })
+		})
 		if err := newRunFollower(env.svc).runRound(context.Background()); err == nil {
 			t.Fatal("first runRound() error = nil, want injected commit failure")
 		}

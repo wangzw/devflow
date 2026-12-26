@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	github "github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 type landingClaimOutcome struct {
@@ -221,17 +222,16 @@ func TestRecordLandingRows(t *testing.T) {
 		var writes atomic.Int32
 		const callback = "test:count_landing_unknown_writes"
 		recordWrite := func(*gorm.DB) { writes.Add(1) }
-		_ = env.db.Callback().Query().Before("gorm:query").Register(callback, recordWrite)
-		_ = env.db.Callback().Create().Before("gorm:create").Register(callback, recordWrite)
-		_ = env.db.Callback().Update().Before("gorm:update").Register(callback, recordWrite)
-		_ = env.db.Callback().Delete().Before("gorm:delete").Register(callback, recordWrite)
-		removeCallbacks := func() {
-			env.db.Callback().Query().Remove(callback)
-			env.db.Callback().Create().Remove(callback)
-			env.db.Callback().Update().Remove(callback)
-			env.db.Callback().Delete().Remove(callback)
+		offQuery := dbtest.TemporaryCallback(t, env.db.Callback().Query().Before("gorm:query"), callback, recordWrite)
+		offCreate := dbtest.TemporaryCallback(t, env.db.Callback().Create().Before("gorm:create"), callback, recordWrite)
+		offUpdate := dbtest.TemporaryCallback(t, env.db.Callback().Update().Before("gorm:update"), callback, recordWrite)
+		offDelete := dbtest.TemporaryCallback(t, env.db.Callback().Delete().Before("gorm:delete"), callback, recordWrite)
+		offCallbacks := func() {
+			offQuery()
+			offCreate()
+			offUpdate()
+			offDelete()
 		}
-		t.Cleanup(removeCallbacks)
 		env.clk.Advance(10 * time.Second)
 		pushErr := &github.Error{Kind: github.GitHub, Status: 502, Message: "bad gateway", MayHaveSucceeded: true}
 		if err := landingRecordWithLock(t, actor, claim, pushErr); err != nil {
@@ -240,7 +240,7 @@ func TestRecordLandingRows(t *testing.T) {
 		if writes.Load() != 0 {
 			t.Errorf("database writes during unknown result = %d, want 0", writes.Load())
 		}
-		removeCallbacks()
+		offCallbacks()
 		row := env.loadAction(claim.ActionID)
 		if row.Status != string(actionPending) || row.Finished != nil {
 			t.Fatalf("intent = status %q finished %v, want pending", row.Status, row.Finished)
