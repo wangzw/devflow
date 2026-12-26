@@ -1820,6 +1820,77 @@ func TestRedesignNowSessions(t *testing.T) {
 `)
 	})
 
+	t.Run("assignee oldest wait times", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const unitRef = (id, status) => ({
+    project: "example/app",
+    item: { id, kind: "unit", title: "Unit " + id, issue: "example/app#" + id, status },
+  });
+  const units = [
+    mkUnit("example/app", 61, "Dispatched", { status_at: at(-10800) }),
+    mkUnit("example/app", 62, "Dispatched", { status_at: at(-600) }),
+    mkUnit("example/app", 63, "In progress", { status_at: at(-1200) }),
+    mkUnit("example/app", 64, "Approved", { status_at: at(-2400) }),
+    mkUnit("example/app", 71, "Dispatched", { session: "architect", role: "owner", status_at: at(-18000) }),
+    mkUnit("example/app", 72, "Approved", { session: "architect", role: "owner", status_at: at(-18000) }),
+  ];
+  const sessions = [
+    mkSession("engineer", {
+      assignee_units: [
+        unitRef(61, "Dispatched"), unitRef(62, "Dispatched"),
+        unitRef(63, "In progress"), unitRef(64, "Approved"),
+      ],
+      last_recorded: at(-60), last_received: at(-60),
+    }),
+    mkSession("architect", {
+      owner_units: [unitRef(71, "Dispatched"), unitRef(72, "Approved")],
+      last_recorded: at(-60), last_received: at(-60),
+    }),
+  ];
+  const raw = baseRaw({ projects: ["example/app"], active: { tasks: [], units }, sessions });
+  const h = makeHarness({ responder: baseResponder({ raw }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const panel = document.getElementById("sessions");
+  const card = (name) => Array.from(panel.querySelectorAll("article.session"))
+    .find((entry) => entry.querySelector(".session-name").textContent === name);
+  const engineer = card("engineer");
+  check(Boolean(engineer), "engineer card exists");
+  const statusEntries = Array.from(engineer.querySelectorAll(".session-load .session-status .nowrap"));
+  eq(statusEntries.map((entry) => entry.querySelector(".pill").textContent),
+    ["Dispatched", "In progress", "Approved"], "engineer status pills keep their order");
+  eq(statusEntries.map((entry) => entry.textContent),
+    ["Dispatched2, oldest 3h ago", "In progress1", "Approved1, oldest 40m ago"],
+    "engineer status counts with the oldest wait time");
+  const dispatchedTime = statusEntries[0].querySelector("time");
+  check(Boolean(dispatchedTime), "Dispatched draws a time element");
+  eq(dispatchedTime && dispatchedTime.textContent, "3h ago", "Dispatched oldest relative text");
+  eq(dispatchedTime && dispatchedTime.getAttribute("datetime"), "2026-12-20T09:00:00.000Z",
+    "Dispatched oldest datetime");
+  check(Boolean(dispatchedTime) && dispatchedTime.getAttribute("title").includes("2026-12-20 09:00:00 UTC+00:00"),
+    "Dispatched oldest title holds the full local time");
+  eq(statusEntries[1].querySelector("time"), null, "In progress writes no oldest time");
+  const approvedTime = statusEntries[2].querySelector("time");
+  check(Boolean(approvedTime), "Approved draws a time element");
+  eq(approvedTime && approvedTime.textContent, "40m ago", "Approved oldest relative text");
+  eq(approvedTime && approvedTime.getAttribute("datetime"), "2026-12-20T11:20:00.000Z",
+    "Approved oldest datetime");
+  check(Boolean(approvedTime) && approvedTime.getAttribute("title").includes("2026-12-20 11:20:00 UTC+00:00"),
+    "Approved oldest title holds the full local time");
+
+  const architect = card("architect");
+  check(Boolean(architect), "architect card exists");
+  const architectLoad = architect.querySelector(".session-load");
+  check(architectLoad.textContent.includes("owner of 2"), "architect counts its owner units");
+  eq(Array.from(architectLoad.querySelectorAll(".session-status .nowrap")).map((entry) => entry.textContent),
+    ["Dispatched1", "Approved1"], "owner-counted statuses write counts only");
+  eq(architectLoad.querySelectorAll("time").length, 0, "owner-counted card draws no time element");
+  check(!architectLoad.textContent.includes("oldest"), "owner-counted card writes no oldest text");
+  await h.cleanup();
+`)
+	})
+
 	t.Run("offline sessions are grouped after running ones", func(t *testing.T) {
 		evaluateRedesignNowKernelChecks(t, ctx, `
   const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();

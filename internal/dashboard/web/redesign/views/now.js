@@ -1940,6 +1940,7 @@ function sessionItemSnapshot(session, key, now, labels) {
   if (owner > 0) {
     loadParts.push(t("owner of {n}", { n: num(owner) }));
   }
+  const oldestStatusAt = isObject(entry.oldestStatusAt) ? entry.oldestStatusAt : {};
   const statusCounts = [];
   if (Array.isArray(entry.statusCounts)) {
     for (const pair of entry.statusCounts) {
@@ -1949,12 +1950,22 @@ function sessionItemSnapshot(session, key, now, labels) {
       const status = text(pair[0]) || "Unknown";
       const rawCount = Number(pair[1]);
       const count = Number.isFinite(rawCount) ? rawCount : 0;
-      statusCounts.push({
+      const item = {
         status,
         label: statusText(status),
         count,
         countText: num(count),
-      });
+      };
+      if (
+        (status === "Dispatched" || status === "Approved") &&
+        Object.prototype.hasOwnProperty.call(oldestStatusAt, status)
+      ) {
+        const oldest = timeInfo(oldestStatusAt[status], now, "");
+        if (oldest.ms !== null) {
+          item.time = oldest;
+        }
+      }
+      statusCounts.push(item);
     }
   }
   const reasons = Array.isArray(entry.reasons) ? entry.reasons : [];
@@ -2137,9 +2148,23 @@ function buildSessionLoad(item, labels) {
   if (item.statusCounts.length > 0) {
     const tally = h("span", { class: "session-status" });
     for (const entry of item.statusCounts) {
-      tally.appendChild(
-        h("span", { class: "nowrap" }, pill(entry.status, "pill-bare"), entry.countText),
+      const statusEntry = h(
+        "span",
+        { class: "nowrap" },
+        pill(entry.status, "pill-bare"),
       );
+      if (entry.time && entry.time.ms !== null) {
+        appendMessageNode(
+          statusEntry,
+          "{n}, oldest {value}",
+          { n: entry.countText },
+          "value",
+          timeNode(entry.time, labels.never),
+        );
+      } else {
+        appendText(statusEntry, entry.countText);
+      }
+      tally.appendChild(statusEntry);
     }
     load.appendChild(tally);
   }

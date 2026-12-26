@@ -16,6 +16,7 @@ const LANDED_DAY_MS = 24 * LANDED_HOUR_MS;
 const WAKE_STATES = new Set(["subscription", "peers", "ineffective", "none"]);
 const DECISION_CATEGORIES = new Set(["user", "agent", "anomaly_dismissal"]);
 const QUEUED_STATUSES = new Set(["Dispatched", "Returned", "Unboarded"]);
+const OLDEST_STATUSES = new Set(["Dispatched", "Approved"]);
 const QUEUED_WAIT_KINDS = ["load", "conflict", "external"];
 const QUEUED_WAIT_TITLE_KEYS = {
   load: "{n} waiting for machine load",
@@ -358,7 +359,7 @@ function finiteTimeOrNull(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function normSession(rawSession, matchesProject, now) {
+function normSession(rawSession, matchesProject, now, units) {
   const owner = list(rawSession.owner_units).filter(matchesProject);
   const assignee = list(rawSession.assignee_units).filter(matchesProject);
   const waits = list(rawSession.waits).filter(matchesProject);
@@ -373,6 +374,28 @@ function normSession(rawSession, matchesProject, now) {
   const statusCounts = [...statusTally.entries()].sort(
     (left, right) => sessionStatusOrder(left[0]) - sessionStatusOrder(right[0]),
   );
+  const name =
+    typeof rawSession.name === "string" && rawSession.name !== "" ? rawSession.name : "unnamed";
+  const oldestStatusAt = {};
+  if (assignee.length > 0) {
+    for (const unit of Array.isArray(units) ? units : []) {
+      if (
+        !isObject(unit) ||
+        unit.role !== "assignee" ||
+        unit.session !== name ||
+        !OLDEST_STATUSES.has(unit.status) ||
+        !Number.isFinite(unit.at)
+      ) {
+        continue;
+      }
+      if (
+        !hasOwn(oldestStatusAt, unit.status) ||
+        unit.at < oldestStatusAt[unit.status]
+      ) {
+        oldestStatusAt[unit.status] = unit.at;
+      }
+    }
+  }
   const offlineSince = finiteTimeOrNull(rawSession.offline_since);
   const offline = offlineSince !== null;
   const reasons = [];
@@ -422,8 +445,6 @@ function normSession(rawSession, matchesProject, now) {
     }
   }
   const wake = WAKE_STATES.has(rawSession.wake) ? rawSession.wake : undefined;
-  const name =
-    typeof rawSession.name === "string" && rawSession.name !== "" ? rawSession.name : "unnamed";
   return {
     ...rawSession,
     name,
@@ -432,6 +453,7 @@ function normSession(rawSession, matchesProject, now) {
     owner_units: owner,
     assignee_units: assignee,
     statusCounts,
+    oldestStatusAt,
     waits,
     lastRecorded,
     registeredAt,
@@ -948,7 +970,7 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
     .sort(compareNeeds);
 
   const sessions = list(root.sessions)
-    .map((session, index) => ({ session: normSession(session, matchesProject, now), index }))
+    .map((session, index) => ({ session: normSession(session, matchesProject, now, units), index }))
     .sort(
       (left, right) =>
         Number(left.session.offlineSince !== null) - Number(right.session.offlineSince !== null) ||
