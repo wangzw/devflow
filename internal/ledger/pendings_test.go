@@ -25,8 +25,9 @@ import (
 var ledgerTestDBTemplateDir string
 
 // TestMain sets a fixed non-UTC local zone so response timezone conversion is observable on any host,
-// puts gin in test mode before any test builds an engine, and owns the directory of the shared
-// database template.
+// puts gin in test mode before any test builds an engine, lowers sqlIDChunkSize to
+// chunkTestChunkSize once before any test runs, and owns the directory of the shared database
+// template.
 func TestMain(m *testing.M) {
 	time.Local = time.FixedZone("UTC+8", 8*60*60)
 	gin.SetMode(gin.TestMode)
@@ -36,6 +37,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	ledgerTestDBTemplateDir = dir
+	sqlIDChunkSize = chunkTestChunkSize
 	code := m.Run()
 	if err := os.RemoveAll(dir); err != nil && code == 0 {
 		fmt.Fprintf(os.Stderr, "ledger tests: removing database template directory: %v\n", err)

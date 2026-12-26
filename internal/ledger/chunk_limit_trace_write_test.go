@@ -13,19 +13,20 @@ import (
 )
 
 // TestChunkWriteEndServiceWaitsOverVariableLimit checks ending service waits
-// when the item ID list exceeds SQLite's bound-variable limit.
+// when the item ID list exceeds the bound-variable limit.
 func TestChunkWriteEndServiceWaitsOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
-	const count = 33000
+	const count = chunkCount
 	at := f.clock.Now()
 	started := at.Add(-time.Minute)
 	ids := make([]ItemID, count)
 	for i := range ids {
 		ids[i] = ItemID(i + 1)
 	}
-	waitItems := []ItemID{1, 10000, 10001, count}
+	boundary := ItemID(sqlIDChunkSize)
+	waitItems := []ItemID{1, boundary, boundary + 1, count}
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
 		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, len(waitItems), func(i int) []any {
 			return []any{int64(waitItems[i]), int64(project), string(KindUnit), fmt.Sprintf("item-%d", waitItems[i])}
@@ -65,12 +66,12 @@ func TestChunkWriteEndServiceWaitsOverVariableLimit(t *testing.T) {
 }
 
 // TestChunkWriteTouchOverVariableLimit checks touch loads items and waiters
-// across chunks above SQLite's bound-variable limit.
+// across chunks above the bound-variable limit.
 func TestChunkWriteTouchOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
-	const count = 33000
+	const count = chunkCount
 	const waiterID = ItemID(count + 1)
 	at := f.clock.Now()
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
@@ -114,13 +115,14 @@ func TestChunkWriteTouchOverVariableLimit(t *testing.T) {
 }
 
 // TestChunkWriteBoundaryMerge checks touch and wait closing merge results on
-// both sides of the 10000/10001 chunk boundary.
+// both sides of the chunk boundary.
 func TestChunkWriteBoundaryMerge(t *testing.T) {
 	t.Parallel()
 	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
-	const count = 10001
-	const waiterID = ItemID(count + 1)
+	count := sqlIDChunkSize + 1
+	waiterID := ItemID(count + 1)
+	boundary := ItemID(sqlIDChunkSize)
 	at := f.clock.Now()
 	started := at.Add(-time.Minute)
 	ids := make([]ItemID, count)
@@ -139,7 +141,7 @@ func TestChunkWriteBoundaryMerge(t *testing.T) {
 		}).Error; err != nil {
 			return err
 		}
-		waitItems := []ItemID{10000, 10001}
+		waitItems := []ItemID{boundary, boundary + 1}
 		rows := make([]waitRow, len(waitItems))
 		for i, item := range waitItems {
 			rows[i] = waitRow{
@@ -153,7 +155,7 @@ func TestChunkWriteBoundaryMerge(t *testing.T) {
 	}
 
 	ws := newWriteState()
-	for _, id := range ids[:9999] {
+	for _, id := range ids[:sqlIDChunkSize-1] {
 		ws.affected[id] = true
 	}
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
@@ -165,7 +167,7 @@ func TestChunkWriteBoundaryMerge(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("boundary write helpers: %v", err)
 	}
-	for _, id := range []ItemID{10000, 10001, waiterID} {
+	for _, id := range []ItemID{boundary, boundary + 1, waiterID} {
 		if !ws.affected[id] {
 			t.Fatalf("touch affected item %d = false, want true", id)
 		}
@@ -188,12 +190,12 @@ func TestChunkWriteBoundaryMerge(t *testing.T) {
 }
 
 // TestChunkCheckCycleExpansionOverVariableLimit checks checkCycle expands and
-// detects a cycle when the changed item list exceeds SQLite's variable limit.
+// detects a cycle when the changed item list exceeds the variable limit.
 func TestChunkCheckCycleExpansionOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
-	const count = 33000
+	const count = chunkCount
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
 		if err := chunkInsertSeries(tx, "items", "id, project_id, kind, title",
 			"? + i, ?, ?, 'item-' || (? + i)", count,
@@ -232,12 +234,12 @@ func TestChunkCheckCycleExpansionOverVariableLimit(t *testing.T) {
 }
 
 // TestChunkTracesReadOverVariableLimit checks Traces reads traces, latest
-// landings, fixes and lines across chunks above SQLite's variable limit.
+// landings, fixes and lines across chunks above the variable limit.
 func TestChunkTracesReadOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
-	const count = 33000
+	const count = chunkCount
 	const firstID = 100000
 	const landBase = 200000
 	at := f.clock.Now()
@@ -245,8 +247,9 @@ func TestChunkTracesReadOverVariableLimit(t *testing.T) {
 	for i := range ids {
 		ids[i] = ItemID(i + 1)
 	}
-	landItems := []ItemID{1, 10000, 10001, count}
-	sparseItems := []ItemID{1, 2, 10000, 10001, count}
+	boundary := ItemID(sqlIDChunkSize)
+	landItems := []ItemID{1, boundary, boundary + 1, count}
+	sparseItems := []ItemID{1, 2, boundary, boundary + 1, count}
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
 		if err := chunkInsertRows(tx, "items", "id, project_id, kind, title", 4, len(sparseItems), func(i int) []any {
 			return []any{int64(sparseItems[i]), int64(project), string(KindUnit), fmt.Sprintf("item-%d", sparseItems[i])}
@@ -282,8 +285,8 @@ func TestChunkTracesReadOverVariableLimit(t *testing.T) {
 		fixes := []originTraceFixRow{
 			{EventID: firstID, FixCommit: "bbb", State: TraceFixUntried},
 			{EventID: firstID, FixCommit: "aaa", State: TraceFixUntried},
-			{EventID: firstID + 9999, FixCommit: "fix1", State: TraceFixUntried},
-			{EventID: firstID + 10000, FixCommit: "fix2", State: TraceFixUntried},
+			{EventID: firstID + EventID(boundary) - 1, FixCommit: "fix1", State: TraceFixUntried},
+			{EventID: firstID + EventID(boundary), FixCommit: "fix2", State: TraceFixUntried},
 			{EventID: firstID + count - 1, FixCommit: "fix3", State: TraceFixUntried},
 		}
 		for i := range fixes {
@@ -341,7 +344,7 @@ func TestChunkTracesReadOverVariableLimit(t *testing.T) {
 			t.Fatalf("first trace line[%d] = %+v, want %+v", i, first.Lines[i], want)
 		}
 	}
-	for _, item := range []ItemID{10000, 10001, count} {
+	for _, item := range []ItemID{boundary, boundary + 1, count} {
 		list := got[item]
 		wantEvent := EventID(landBase + indexOfItem(landItems, item))
 		if len(list) != 1 || list[0].Event != wantEvent || !list[0].Current {
@@ -365,12 +368,12 @@ func indexOfItem(items []ItemID, item ItemID) int {
 }
 
 // TestChunkTraceWorkerPendingFixesOverVariableLimit checks the trace worker
-// loads pending fixes across chunks above SQLite's bound-variable limit.
+// loads pending fixes across chunks above the bound-variable limit.
 func TestChunkTraceWorkerPendingFixesOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	env := newTraceWorkerEnv(t)
-	chunkPrepareDB(env.f)
-	const count = 33000
+	chunkPrepareDB(t, env.f)
+	const count = chunkCount
 	const firstID = 100000
 	issue := env.issue
 	item := queryAddItem(t, env.f, itemRow{
@@ -416,7 +419,7 @@ func TestChunkTraceWorkerPendingFixesOverVariableLimit(t *testing.T) {
 	if fixes := snapshots[0].Fixes; len(fixes) != 2 || fixes[0].Commit != "a" || fixes[1].Commit != "b" {
 		t.Fatalf("first snapshot fixes = %+v, want a then b", snapshots[0].Fixes)
 	}
-	for _, i := range []int{10000, 10001, count - 1} {
+	for _, i := range []int{sqlIDChunkSize, sqlIDChunkSize + 1, count - 1} {
 		if snapshots[i].EventID != firstID+EventID(i) || len(snapshots[i].Fixes) != 1 {
 			t.Fatalf("snapshot[%d] = %+v, want event %d with one fix", i, snapshots[i], firstID+i)
 		}

@@ -27,9 +27,58 @@ func chunkInsertSeries(tx *gorm.DB, table, columns, selectList string, count int
 	return nil
 }
 
-// chunkPrepareDB reuses prepared statements for repeated chunk queries of the
-// same shape in large fixtures without changing query semantics.
-func chunkPrepareDB(f *fixture) *fixture {
+const (
+	chunkTestChunkSize = 250
+	// chunkVarLimit stands in for SQLite's bound-variable limit in chunk fixtures.
+	chunkVarLimit = 999
+	chunkCount    = 1001
+)
+
+// TestDefaultSQLIDChunkSizeFitsSQLiteVariableLimit checks that a production
+// chunk plus the most non-ID variables a chunk statement may bind under
+// chunkVarLimit stays below SQLite's bound-variable limit.
+func TestDefaultSQLIDChunkSizeFitsSQLiteVariableLimit(t *testing.T) {
+	t.Parallel()
+	const sqliteMaxVariables = 32766
+	nonID := chunkVarLimit - chunkTestChunkSize
+	if total := defaultSQLIDChunkSize + nonID; total >= sqliteMaxVariables {
+		t.Fatalf("defaultSQLIDChunkSize %d + %d non-ID variables = %d, want below %d",
+			defaultSQLIDChunkSize, nonID, total, sqliteMaxVariables)
+	}
+}
+
+// chunkLimitVars fails t whenever a statement on db binds more than
+// chunkVarLimit variables.
+func chunkLimitVars(t testing.TB, db *gorm.DB) {
+	t.Helper()
+	const name = "ledger-test:variable-limit"
+	check := func(tx *gorm.DB) {
+		if n := len(tx.Statement.Vars); n > chunkVarLimit {
+			t.Errorf("statement binds %d variables, over the limit of %d: %s",
+				n, chunkVarLimit, tx.Statement.SQL.String())
+		}
+	}
+	callbacks := db.Callback()
+	for _, err := range []error{
+		callbacks.Query().After("gorm:query").Register(name, check),
+		callbacks.Row().After("gorm:row").Register(name, check),
+		callbacks.Raw().After("gorm:raw").Register(name, check),
+		callbacks.Create().After("gorm:create").Register(name, check),
+		callbacks.Update().After("gorm:update").Register(name, check),
+		callbacks.Delete().After("gorm:delete").Register(name, check),
+	} {
+		if err != nil {
+			t.Fatalf("registering the variable limit callback: %v", err)
+		}
+	}
+}
+
+// chunkPrepareDB limits each statement of the fixture to chunkVarLimit bound
+// variables and reuses prepared statements for repeated chunk queries of the
+// same shape without changing query semantics.
+func chunkPrepareDB(t testing.TB, f *fixture) *fixture {
+	t.Helper()
+	chunkLimitVars(t, f.db)
 	prepared := f.db.Session(&gorm.Session{PrepareStmt: true})
 	f.db = prepared
 	if f.svc != nil {
@@ -40,11 +89,11 @@ func chunkPrepareDB(f *fixture) *fixture {
 
 func chunkFixture(t testing.TB) *fixture {
 	t.Helper()
-	return chunkPrepareDB(newFixture(t))
+	return chunkPrepareDB(t, newFixture(t))
 }
 
 func chunkInsertRows(tx *gorm.DB, table, columns string, width, count int, values func(int) []any) error {
-	const batch = 1000
+	batch := chunkVarLimit / width
 	for start := 0; start < count; start += batch {
 		n := min(batch, count-start)
 		var b strings.Builder
@@ -72,14 +121,15 @@ func chunkInsertRows(tx *gorm.DB, table, columns string, width, count int, value
 }
 
 // TestChunkShowEventsCausesAndCorrectionsOverVariableLimit checks showEvents
-// resolves causes and loads corrections when an item has more than SQLite's
-// bound-variable limit events.
+// resolves causes and loads corrections when an item has more events than the
+// bound-variable limit.
 func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	e := newShowEnv(t)
-	chunkPrepareDB(e.f)
+	chunkPrepareDB(t, e.f)
 	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "bulk events"})
-	const count = 33000
+	const count = chunkCount
+	boundary := int64(sqlIDChunkSize)
 	at := e.f.clock.Now()
 	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
 		if err := chunkInsertSeries(tx, "events", "id, item_id, position, at, event",
@@ -87,13 +137,13 @@ func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
 			int64(1), int64(unit), 1, at, string(EventCompleted)); err != nil {
 			return err
 		}
-		causes := [][2]int64{{1, 2}, {10000, 10001}, {10001, 10000}, {count, 1}}
+		causes := [][2]int64{{1, 2}, {boundary, boundary + 1}, {boundary + 1, boundary}, {count, 1}}
 		if err := chunkInsertRows(tx, "event_causes", "event_id, position, kind, ref", 4, len(causes), func(i int) []any {
 			return []any{causes[i][0], 1, causeKindEvent, causes[i][1]}
 		}); err != nil {
 			return err
 		}
-		eventOne, eventBoundary, eventAfter, eventLast := EventID(1), EventID(10000), EventID(10001), EventID(count)
+		eventOne, eventBoundary, eventAfter, eventLast := EventID(1), EventID(boundary), EventID(boundary+1), EventID(count)
 		rows := []correctionRow{
 			{ProjectID: e.app, EventID: &eventOne, At: at.Add(2 * time.Minute), Why: "late first", Before: `{"note":"old"}`},
 			{ProjectID: e.app, EventID: &eventOne, At: at.Add(time.Minute), Why: "early second", Before: `{"note":"old"}`},
@@ -118,7 +168,7 @@ func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
 	if len(shown) != count {
 		t.Fatalf("shown events = %d, want %d", len(shown), count)
 	}
-	for _, i := range []int{0, 9999, 10000, count - 1} {
+	for _, i := range []int{0, sqlIDChunkSize - 1, sqlIDChunkSize, count - 1} {
 		if shown[i].ID != int64(i+1) {
 			t.Fatalf("shown[%d].ID = %d, want %d", i, shown[i].ID, i+1)
 		}
@@ -134,7 +184,7 @@ func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
 	if len(corrections) != 2 || corrections[0].Why != "late first" || corrections[1].Why != "early second" {
 		t.Fatalf("event 1 corrections = %+v, want write order late first then early second", corrections)
 	}
-	for _, i := range []int{9999, 10000, count - 1} {
+	for _, i := range []int{sqlIDChunkSize - 1, sqlIDChunkSize, count - 1} {
 		if len(shown[i].Corrections) != 1 {
 			t.Fatalf("shown[%d] corrections = %+v, want one", i, shown[i].Corrections)
 		}
@@ -143,13 +193,13 @@ func TestChunkShowEventsCausesAndCorrectionsOverVariableLimit(t *testing.T) {
 
 // TestChunkRecordDuplicateUsesOriginalEventContentOverVariableLimit checks
 // record duplicate detection reads originally registered content when an item
-// has more events than SQLite bound variables.
+// has more events than the bound-variable limit.
 func TestChunkRecordDuplicateUsesOriginalEventContentOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	e := newRecEnv(t)
-	chunkPrepareDB(e.f)
+	chunkPrepareDB(t, e.f)
 	unit := e.item(KindUnit, 0, "many notes", 0)
-	const count = 33000
+	const count = chunkCount
 	const firstID = 1000
 	lastID := EventID(firstID + count - 1)
 	at := e.f.clock.Now()
@@ -200,13 +250,13 @@ func TestChunkRecordDuplicateUsesOriginalEventContentOverVariableLimit(t *testin
 }
 
 // TestChunkUnitOfSegmentCommitsOverVariableLimit checks UnitOf resolves segment
-// commits when the project has more segment events than SQLite bound variables.
+// commits when the project has more segment events than the bound-variable limit.
 func TestChunkUnitOfSegmentCommitsOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	e := newSegEnv(t)
-	chunkPrepareDB(e.f)
+	chunkPrepareDB(t, e.f)
 	unit := e.unit(e.project, "bulk segment")
-	const count = 33000
+	const count = chunkCount
 	const firstID = 100000
 	at := e.f.clock.Now()
 	bulkCommit := fmt.Sprintf("%040x", 1)
@@ -236,7 +286,8 @@ func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
-	const count = 33000
+	const count = chunkCount
+	boundary := int64(sqlIDChunkSize)
 	at := f.clock.Now()
 	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
 		if err := chunkInsertSeries(tx, "decisions", "id, project_id, at, question, choice",
@@ -248,8 +299,8 @@ func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
 			{ProjectID: project, DecisionID: chunkDecisionPtr(1), At: at.Add(2 * time.Minute), Why: "late first", Before: `{"question":"old late"}`},
 			{ProjectID: project, DecisionID: chunkDecisionPtr(1), At: at.Add(time.Minute), Why: "early second", Before: `{"question":"old early","choice":"old choice"}`},
 			{ProjectID: project, DecisionID: chunkDecisionPtr(1), At: at.Add(time.Minute), Why: "early tie third", Before: `{"choice":"old tie"}`},
-			{ProjectID: project, DecisionID: chunkDecisionPtr(10000), At: at, Why: "boundary", Before: `{"question":"old boundary"}`},
-			{ProjectID: project, DecisionID: chunkDecisionPtr(10001), At: at, Why: "after", Before: `{"question":"old after"}`},
+			{ProjectID: project, DecisionID: chunkDecisionPtr(boundary), At: at, Why: "boundary", Before: `{"question":"old boundary"}`},
+			{ProjectID: project, DecisionID: chunkDecisionPtr(boundary + 1), At: at, Why: "after", Before: `{"question":"old after"}`},
 			{ProjectID: project, DecisionID: chunkDecisionPtr(count), At: at, Why: "last", Before: `{"question":"old last"}`},
 		}
 		for i := range rows {
@@ -283,7 +334,7 @@ func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
 		first[2].Why != "late first" {
 		t.Fatalf("decision 1 corrections = %+v, want time then ID order", first)
 	}
-	for _, id := range []DecisionID{10000, 10001, count} {
+	for _, id := range []DecisionID{DecisionID(boundary), DecisionID(boundary + 1), count} {
 		if len(got[id]) != 1 {
 			t.Fatalf("decision %d corrections = %+v, want one", id, got[id])
 		}
@@ -299,12 +350,12 @@ func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
 	if latest := at.Add(2 * time.Minute); !corrected[1].Equal(latest) {
 		t.Fatalf("loadDecisionCorrectedAt[1] = %v, want latest %v", corrected[1], latest)
 	}
-	for _, id := range []DecisionID{10000, 10001, count} {
+	for _, id := range []DecisionID{DecisionID(boundary), DecisionID(boundary + 1), count} {
 		if got, ok := corrected[id]; !ok || !got.Equal(at) {
 			t.Fatalf("loadDecisionCorrectedAt[%d] = %v, %v; want %v, true", id, got, ok, at)
 		}
 	}
-	for _, id := range []DecisionID{2, 9999, 20000} {
+	for _, id := range []DecisionID{2, DecisionID(boundary - 1), DecisionID(2 * boundary)} {
 		if got, ok := corrected[id]; ok {
 			t.Fatalf("loadDecisionCorrectedAt[%d] = %v, want absent", id, got)
 		}
@@ -337,10 +388,10 @@ func TestChunkDecisionCorrectionsOverVariableLimit(t *testing.T) {
 		firstShown[1].Why != "early second" || firstShown[2].Why != "early tie third" {
 		t.Fatalf("shown decision 1 corrections = %+v, want write order", firstShown)
 	}
-	if len(shown[9999].Corrections) != 1 || len(shown[10000].Corrections) != 1 ||
+	if len(shown[sqlIDChunkSize-1].Corrections) != 1 || len(shown[sqlIDChunkSize].Corrections) != 1 ||
 		len(shown[count-1].Corrections) != 1 {
 		t.Fatalf("shown boundary corrections lengths = %d, %d, %d",
-			len(shown[9999].Corrections), len(shown[10000].Corrections), len(shown[count-1].Corrections))
+			len(shown[sqlIDChunkSize-1].Corrections), len(shown[sqlIDChunkSize].Corrections), len(shown[count-1].Corrections))
 	}
 }
 
@@ -354,8 +405,8 @@ func chunkDecisionPtr(id int64) *DecisionID {
 func TestChunkResolveEventCausesTargetsOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	e := newShowEnv(t)
-	chunkPrepareDB(e.f)
-	const count = 33000
+	chunkPrepareDB(t, e.f)
+	const count = chunkCount
 	at := e.f.clock.Now()
 	if err := dbtx.Write(t.Context(), e.f.db, func(tx *gorm.DB) error {
 		if err := chunkInsertSeries(tx, "items", "id, project_id, kind, title",
@@ -410,7 +461,7 @@ func TestChunkResolveEventCausesTargetsOverVariableLimit(t *testing.T) {
 			if len(resolved) != count {
 				t.Fatalf("resolveEventCauses(%s) entries = %d, want %d", tc.kind, len(resolved), count)
 			}
-			for _, id := range []int64{1, 10000, 10001, count} {
+			for _, id := range []int64{1, int64(sqlIDChunkSize), int64(sqlIDChunkSize) + 1, count} {
 				cause := Cause{Kind: tc.kind, ID: id}
 				if _, ok := resolved[cause]; !ok {
 					t.Fatalf("resolveEventCauses(%s) missing cause %d", tc.kind, id)

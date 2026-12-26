@@ -1,7 +1,10 @@
 package ledger
 
-// sqlIDChunkSize keeps each IN list well below SQLite's 32766 bound-variable limit.
-const sqlIDChunkSize = 10000
+// defaultSQLIDChunkSize keeps each IN list well below SQLite's 32766 bound-variable limit.
+const defaultSQLIDChunkSize = 10000
+
+// sqlIDChunkSize is a variable only so the package's tests can lower it before they run.
+var sqlIDChunkSize = defaultSQLIDChunkSize
 
 // forEachIDChunk calls fn with each chunk of ids in first-occurrence order,
 // dropping duplicate IDs so each ID is queried at most once.

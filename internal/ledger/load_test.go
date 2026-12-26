@@ -1029,14 +1029,16 @@ func loadTestCountQueries(t *testing.T, db *gorm.DB, fn func()) int {
 	return int(counter.Load() - before)
 }
 
-// TestLoadQueryCountIndependentOfItemCount checks loading 50 and 500 items
-// issues the same number of queries.
+// TestLoadQueryCountIndependentOfItemCount checks loading 50 items and loading
+// enough items to fill one ID chunk issues the same number of queries.
 func TestLoadQueryCountIndependentOfItemCount(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	project := f.external.addProject("example/app")
 	fifty := loadTestSeedItems(t, f, project, "load-fifty", 50)
-	fiveHundred := loadTestSeedItems(t, f, project, "load-fivehundred", 500)
+	// The query count is independent of the item count only within one ID chunk,
+	// and each seeded item brings its dependency target into the loaded IDs.
+	full := loadTestSeedItems(t, f, project, "load-full-chunk", sqlIDChunkSize/2)
 
 	measure := func(name string, fn func() error) int {
 		var err error
@@ -1065,12 +1067,12 @@ func TestLoadQueryCountIndependentOfItemCount(t *testing.T) {
 		_, err := f.svc.loadItems(f.db, fifty...)
 		return err
 	})
-	items500 := measure("loadItems 500", func() error {
-		_, err := f.svc.loadItems(f.db, fiveHundred...)
+	itemsFull := measure("loadItems full chunk", func() error {
+		_, err := f.svc.loadItems(f.db, full...)
 		return err
 	})
-	if items50 != items500 {
-		t.Errorf("loadItems queries: 50 items = %d, 500 items = %d", items50, items500)
+	if items50 != itemsFull {
+		t.Errorf("loadItems queries: 50 items = %d, %d items = %d", items50, len(full), itemsFull)
 	}
 	if items50 == 0 {
 		t.Error("loadItems issued no queries")
@@ -1080,12 +1082,12 @@ func TestLoadQueryCountIndependentOfItemCount(t *testing.T) {
 		_, err := f.svc.GetMany(f.db, fifty)
 		return err
 	})
-	getMany500 := measure("GetMany 500", func() error {
-		_, err := f.svc.GetMany(f.db, fiveHundred)
+	getManyFull := measure("GetMany full chunk", func() error {
+		_, err := f.svc.GetMany(f.db, full)
 		return err
 	})
-	if getMany50 != getMany500 {
-		t.Errorf("GetMany queries: 50 items = %d, 500 items = %d", getMany50, getMany500)
+	if getMany50 != getManyFull {
+		t.Errorf("GetMany queries: 50 items = %d, %d items = %d", getMany50, len(full), getManyFull)
 	}
 	if getMany50 == 0 {
 		t.Error("GetMany issued no queries")
@@ -1095,12 +1097,12 @@ func TestLoadQueryCountIndependentOfItemCount(t *testing.T) {
 		_, err := f.svc.BlockedMany(f.db, fifty)
 		return err
 	})
-	blockedMany500 := measure("BlockedMany 500", func() error {
-		_, err := f.svc.BlockedMany(f.db, fiveHundred)
+	blockedManyFull := measure("BlockedMany full chunk", func() error {
+		_, err := f.svc.BlockedMany(f.db, full)
 		return err
 	})
-	if blockedMany50 != blockedMany500 {
-		t.Errorf("BlockedMany queries: 50 items = %d, 500 items = %d", blockedMany50, blockedMany500)
+	if blockedMany50 != blockedManyFull {
+		t.Errorf("BlockedMany queries: 50 items = %d, %d items = %d", blockedMany50, len(full), blockedManyFull)
 	}
 	if blockedMany50 == 0 {
 		t.Error("BlockedMany issued no queries")
@@ -1110,31 +1112,31 @@ func TestLoadQueryCountIndependentOfItemCount(t *testing.T) {
 		_, err := f.svc.loadBook(f.db, fifty...)
 		return err
 	})
-	book500 := measure("loadBook 500", func() error {
-		_, err := f.svc.loadBook(f.db, fiveHundred...)
+	bookFull := measure("loadBook full chunk", func() error {
+		_, err := f.svc.loadBook(f.db, full...)
 		return err
 	})
-	if book50 != book500 {
-		t.Errorf("loadBook queries: 50 items = %d, 500 items = %d", book50, book500)
+	if book50 != bookFull {
+		t.Errorf("loadBook queries: 50 items = %d, %d items = %d", book50, len(full), bookFull)
 	}
 
 	itemsForWire, err := f.svc.loadItems(f.db, fifty...)
 	if err != nil {
 		t.Fatalf("loadItems 50: %v", err)
 	}
-	itemsForWire500, err := f.svc.loadItems(f.db, fiveHundred...)
+	itemsForWireFull, err := f.svc.loadItems(f.db, full...)
 	if err != nil {
-		t.Fatalf("loadItems 500: %v", err)
+		t.Fatalf("loadItems full chunk: %v", err)
 	}
 	wire50 := measure("wireListItems 50", func() error {
 		_, err := f.svc.wireListItems(f.db, itemsForWire)
 		return err
 	})
-	wire500 := measure("wireListItems 500", func() error {
-		_, err := f.svc.wireListItems(f.db, itemsForWire500)
+	wireFull := measure("wireListItems full chunk", func() error {
+		_, err := f.svc.wireListItems(f.db, itemsForWireFull)
 		return err
 	})
-	if wire50 != wire500 {
-		t.Errorf("wireListItems queries: 50 items = %d, 500 items = %d", wire50, wire500)
+	if wire50 != wireFull {
+		t.Errorf("wireListItems queries: 50 items = %d, %d items = %d", wire50, len(full), wireFull)
 	}
 }

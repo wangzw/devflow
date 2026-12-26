@@ -6,21 +6,22 @@ import (
 )
 
 // TestLoadEventExtrasOverVariableLimit checks event causes and metrics load for
-// more event IDs than SQLite accepts in one IN list, preserving order and the
-// empty non-nil defaults for every requested event.
+// more event IDs than the bound-variable limit allows in one IN list,
+// preserving order and the empty non-nil defaults for every requested event.
 func TestLoadEventExtrasOverVariableLimit(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	item := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "unit"})
 	at := f.clock.Now()
 
-	const idCount = 33000
+	const idCount = chunkCount
 	ids := make([]EventID, idCount)
 	for i := range ids {
 		ids[i] = EventID(i + 1)
 	}
-	marked := []EventID{1, 16384, idCount}
+	middle := EventID(sqlIDChunkSize + sqlIDChunkSize/2)
+	marked := []EventID{1, middle, idCount}
 	for _, id := range marked {
 		event := eventRow{ID: id, ItemID: item, Position: int(id), At: at, Event: EventSubmitted}
 		if err := f.db.Create(&event).Error; err != nil {
@@ -30,7 +31,7 @@ func TestLoadEventExtrasOverVariableLimit(t *testing.T) {
 	for _, row := range []eventCauseRow{
 		{EventID: 1, Position: 1, Kind: "decision", Ref: 3},
 		{EventID: 1, Position: 2, Kind: "event", Ref: 2},
-		{EventID: 16384, Position: 1, Kind: "pending", Ref: 7},
+		{EventID: middle, Position: 1, Kind: "pending", Ref: 7},
 		{EventID: idCount, Position: 1, Kind: "pending", Ref: 9},
 	} {
 		if err := f.db.Create(&row).Error; err != nil {
@@ -38,7 +39,7 @@ func TestLoadEventExtrasOverVariableLimit(t *testing.T) {
 		}
 	}
 	itemValue, eventValue := item, EventID(1)
-	metricValue := EventID(16384)
+	metricValue := middle
 	for _, row := range []metricRow{
 		{ProjectID: project, ItemID: &itemValue, EventID: &eventValue, Name: "tokens", Value: 12, At: at},
 		{ProjectID: project, ItemID: &itemValue, EventID: &metricValue, Name: "returned-items", Value: 2, At: at},
@@ -57,12 +58,12 @@ func TestLoadEventExtrasOverVariableLimit(t *testing.T) {
 	}
 	wantCauses := map[EventID][]Cause{
 		1:       {{Kind: "decision", ID: 3}, {Kind: "event", ID: 2}},
-		16384:   {{Kind: "pending", ID: 7}},
+		middle:  {{Kind: "pending", ID: 7}},
 		idCount: {{Kind: "pending", ID: 9}},
 	}
 	wantMetrics := map[EventID]map[string]float64{
-		1:     {"tokens": 12},
-		16384: {"returned-items": 2},
+		1:      {"tokens": 12},
+		middle: {"returned-items": 2},
 	}
 	for _, id := range ids {
 		wantCause := wantCauses[id]

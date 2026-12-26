@@ -17,19 +17,19 @@ func chunkTestInsertItems(tx *gorm.DB, start ItemID, count int, project external
 }
 
 // TestChunkLoadOverVariableLimit checks the core item and event reads across
-// item, event and ID lists larger than SQLite's bound-variable limit.
+// item, event and ID lists larger than the bound-variable limit.
 func TestChunkLoadOverVariableLimit(t *testing.T) {
 	t.Parallel()
 	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
 	denseProject := f.external.addProject("example/dense")
-	const count = 33000
+	const count = chunkCount
 	const denseItemStart = ItemID(count + 1)
 	const denseEventStart = int64(100000)
 	at := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
 	ids := make([]ItemID, count)
 	denseIDs := make([]ItemID, count)
-	boundaries := []int{0, 9999, 10000, 10001, count - 1}
+	boundaries := []int{0, sqlIDChunkSize - 1, sqlIDChunkSize, sqlIDChunkSize + 1, count - 1}
 	for i := range ids {
 		ids[i] = ItemID(i + 1)
 		denseIDs[i] = denseItemStart + ItemID(i)
@@ -263,12 +263,12 @@ func TestChunkLoadOverVariableLimit(t *testing.T) {
 }
 
 // TestChunkLoadBoundaryOrdering checks results and per-item ordering across
-// the 10000/10001 chunk boundary.
+// the chunk boundary.
 func TestChunkLoadBoundaryOrdering(t *testing.T) {
 	t.Parallel()
 	f := chunkFixture(t)
 	project := f.external.addProject("example/app")
-	const count = 10001
+	count := sqlIDChunkSize + 1
 	at := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
 	ids := make([]ItemID, count)
 	for i := range ids {
@@ -284,8 +284,8 @@ func TestChunkLoadBoundaryOrdering(t *testing.T) {
 			return err
 		}
 		extras := []eventRow{
-			{ID: EventID(count + 1), ItemID: ids[9999], Position: 2, At: at.Add(time.Minute), Event: EventStarted},
-			{ID: EventID(count + 2), ItemID: ids[10000], Position: 2, At: at.Add(time.Minute), Event: EventSubmitted},
+			{ID: EventID(count + 1), ItemID: ids[sqlIDChunkSize-1], Position: 2, At: at.Add(time.Minute), Event: EventStarted},
+			{ID: EventID(count + 2), ItemID: ids[sqlIDChunkSize], Position: 2, At: at.Add(time.Minute), Event: EventSubmitted},
 		}
 		return chunkInsertRows(tx, "events", "id, item_id, position, at, event", 5, len(extras), func(i int) []any {
 			row := extras[i]
@@ -307,20 +307,20 @@ func TestChunkLoadBoundaryOrdering(t *testing.T) {
 			t.Fatalf("listed[%d].ID = %d, want %d", i, item.ID, ids[i])
 		}
 	}
-	if listed[9999].Status != EventStarted || listed[10000].Status != EventSubmitted {
+	if listed[sqlIDChunkSize-1].Status != EventStarted || listed[sqlIDChunkSize].Status != EventSubmitted {
 		t.Fatalf("boundary statuses = %q, %q; want started, submitted",
-			listed[9999].Status, listed[10000].Status)
+			listed[sqlIDChunkSize-1].Status, listed[sqlIDChunkSize].Status)
 	}
 
 	got, err := f.svc.EventsMany(f.db, ids)
 	if err != nil {
 		t.Fatalf("EventsMany at chunk boundary: %v", err)
 	}
-	if records := got[ids[9999]]; len(records) != 2 ||
+	if records := got[ids[sqlIDChunkSize-1]]; len(records) != 2 ||
 		records[0].Position != 1 || records[1].Event != EventStarted {
 		t.Fatalf("events before boundary = %+v, want created then started", records)
 	}
-	if records := got[ids[10000]]; len(records) != 2 ||
+	if records := got[ids[sqlIDChunkSize]]; len(records) != 2 ||
 		records[0].Position != 1 || records[1].Event != EventSubmitted {
 		t.Fatalf("events after boundary = %+v, want created then submitted", records)
 	}
@@ -338,7 +338,7 @@ func TestChunkBetweenDisplayStatusOverVariableLimit(t *testing.T) {
 	dispatched := f.event(t, "", newEvent{Item: item, Event: EventDispatched})
 	_ = created
 
-	selected := make([]eventRow, 33000)
+	selected := make([]eventRow, chunkCount)
 	selected[0] = eventRow{ID: dispatched, ItemID: item, Event: EventDispatched}
 	for i := 1; i < len(selected); i++ {
 		selected[i] = eventRow{ID: EventID(1_000_000 + i), ItemID: ItemID(500_000 + i), Event: EventDispatched}
