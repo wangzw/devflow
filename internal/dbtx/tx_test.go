@@ -23,6 +23,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 type fnError struct{ message string }
@@ -1066,8 +1067,7 @@ func TestConnectorCoversReadPreReadAndPostStateWrappers(t *testing.T) {
 		observed []observation
 	)
 	const name = "dbtx-test-connector-pool"
-	cb := db.Callback().Row()
-	if err := cb.Before("gorm:row").Register(name, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, db.Callback().Row().Before("gorm:row"), name, func(tx *gorm.DB) {
 		connPool := tx.Statement.ConnPool
 		_, connector := connPool.(gorm.GetDBConnector)
 		pool, err := tx.DB()
@@ -1081,13 +1081,6 @@ func TestConnectorCoversReadPreReadAndPostStateWrappers(t *testing.T) {
 		mu.Lock()
 		observed = append(observed, obs)
 		mu.Unlock()
-	}); err != nil {
-		t.Fatalf("register row watcher: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := cb.Remove(name); err != nil {
-			t.Errorf("remove row watcher: %v", err)
-		}
 	})
 	take := func() []observation {
 		mu.Lock()

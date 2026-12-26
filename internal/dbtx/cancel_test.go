@@ -15,6 +15,7 @@ import (
 	gosqlite "modernc.org/sqlite"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 var cancelFunctionSeq atomic.Int64
@@ -544,19 +545,11 @@ func TestTransactionMarker(t *testing.T) {
 				marks []bool
 			)
 			const name = "dbtx-test-transaction-marker"
-			cb := db.Callback().Row()
-			if err := cb.Before("gorm:row").Register(name, func(tx *gorm.DB) {
+			dbtest.TemporaryCallback(t, db.Callback().Row().Before("gorm:row"), name, func(tx *gorm.DB) {
 				if marker, ok := tx.Statement.ConnPool.(writeTransaction); ok {
 					mu.Lock()
 					marks = append(marks, marker.IsWriteTransaction())
 					mu.Unlock()
-				}
-			}); err != nil {
-				t.Fatalf("register row watcher: %v", err)
-			}
-			t.Cleanup(func() {
-				if err := cb.Remove(name); err != nil {
-					t.Errorf("remove row watcher: %v", err)
 				}
 			})
 
