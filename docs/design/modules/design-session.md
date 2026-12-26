@@ -203,7 +203,7 @@ type HandoverResult struct {
 
 | 方法 | 结果 |
 |---|---|
-| `Require` | 当前请求的会话。失败时返回 `no-session-key`、`not-registered` 或 `taken-over`。提供工具的模块都先调用它，`session.register` 和 `session.rename` 除外。train 也调用它来记下调用的会话，返回 `no-session-key`、`not-registered` 或 `taken-over` 时按没有会话处理，不拒绝调用，因为 train 的操作接受不带会话的 HTTP 调用 |
+| `Require` | 当前请求的会话。失败时返回 `no-session-key`、`not-registered` 或 `taken-over`。提供工具的模块都先调用它，`session.register` 和 `session.rename` 除外。`train.claim` 和 `train.release` 也调用它并要求能认出的会话，三种错误原样返回；其余 train 操作调用它来记下调用的会话，返回这三种错误时按没有会话处理，不拒绝调用，因为那些操作接受不带会话的 HTTP 调用 |
 | `ProjectOf` | `explicit` 不为空就用它，否则用会话登记时的项目（REQ-session-014）。两处都没有返回 `invalid-argument`，项目没有登记返回 `unknown-project` |
 | `ByName` | 按名字找会话，用于把参数里的名字换成编号。找不到返回 `unknown-session`，`detail` 列出已有的名字 |
 | `Names` | 编号对应的当前名字。其他模块只在生成返回内容时调用，不保存得到的名字（REQ-session-009） |
@@ -211,11 +211,11 @@ type HandoverResult struct {
 | `ByKey` | 标识是某个会话现在的标识，或者在 `displaced_keys` 里，返回那个会话；没有登记过的返回没有找到，不是错误。它不改变最近一次成功调用的时刻，所以遥测不使会话变为在线 |
 | `PeersAddress` | 一个会话保存的 peers 地址，没有保存时为空字符串；编号不存在返回 `unknown-session`。`notify` 用它得出唤醒消息发往哪里 |
 | `PeersAddresses` | 全部保存了 peers 地址的会话和各自的地址，没有地址的会话不在结果里。`notify` 用它判断专用话题里哪些地址没有绑定到会话记录 |
-| `CurrentOf` | 每个非零编号当前由哪个会话负责。没有注销的映射到自己；移交出去的沿接手的会话一路找到最后接手的、没有注销的会话；只注销不移交的映射到零；不存在的编号映射到自己。零编号不在结果里，空输入返回空映射。`notify` 和 `reconcile` 用它改投（REQ-notice-075、REQ-reconcile-087），`ledger` 用它拒绝写入注销的会话并写明最终接手的会话（REQ-ledger-101） |
+| `CurrentOf` | 每个非零编号当前由哪个会话负责。没有注销的映射到自己；移交出去的沿接手的会话一路找到最后接手的、没有注销的会话；只注销不移交的映射到零；不存在的编号映射到自己。零编号不在结果里，空输入返回空映射。`notify` 和 `reconcile` 用它改投（REQ-notice-075、REQ-reconcile-087），`ledger` 用它拒绝写入注销的会话并写明最终接手的会话（REQ-ledger-101），`train` 的 `train.claim` 和 `train.release` 用它按接手关系认定调用者有没有未结束的提交窗口（REQ-queue-016、REQ-queue-018） |
 | `SetHandoverSteps` | 设置移交和注销要依次执行的步骤，由 host 在全部模块构造之后、启动之前调用一次，再次调用以后一次为准；没有调用时两个工具返回 `internal` |
 | `Displaced` | 请求上下文里的标识的接替通道和一个释放函数，规则见[接替通道](#接替通道)。通道关闭表示这个标识已被替换。`notify` 在打开订阅时取得它，在这个订阅的 `Close` 里释放；打开失败的由打开时自己释放 |
 
-`PeersAddress`、`PeersAddresses`、`All` 和 `CurrentOf` 是本模块给 `notify`、`reconcile` 和 `ledger` 的约定，只读，可以在调用方的事务里调用。`ByName`、`All` 和 `Require` 返回的会话带着注销和离线的字段，注销的记录照常返回，由调用方决定怎样用。地址按[写入规则](#peers-地址)保存的原样返回，本模块不判断它是否失效。`Displaced` 不访问数据库，不在事务里调用；调用方先取通道、后调用 `Require` 认定调用者，接替在哪一刻提交都由其中一步发现。
+`PeersAddress`、`PeersAddresses`、`All` 和 `CurrentOf` 是本模块给 `notify`、`reconcile`、`ledger` 和 `train` 的约定，只读，可以在调用方的事务里调用。`ByName`、`All` 和 `Require` 返回的会话带着注销和离线的字段，注销的记录照常返回，由调用方决定怎样用。地址按[写入规则](#peers-地址)保存的原样返回，本模块不判断它是否失效。`Displaced` 不访问数据库，不在事务里调用；调用方先取通道、后调用 `Require` 认定调用者，接替在哪一刻提交都由其中一步发现。
 
 `HandoverStep` 由 session 声明、ledger 和 notify 实现，session 不导入它们，与 notify 声明 `AnomalyStates`、由 reconcile 实现的方式相同；区别是步骤在 session 的写事务里写自己的表，仍是一张表由一个模块写。`HandOver` 在调用方的事务里执行，不提交；`from` 是被移交或注销的会话在注销之前读出的样子，`RetiredAt` 为零，而事务里它的行已经注销；`to` 是接收的会话，`by` 是执行的会话，`at` 是各步共用的同一个时刻。`to` 的编号为零表示只注销：步骤什么都不改，原会话名下还有它要转走的没结束的东西的，返回 `invalid-state`，`detail` 写明有什么。各步只填自己的计数，`Pending` 只在移交时填，`Ended` 和 `Unread` 只在只注销时填；`AfterCommit` 可以为空，事务提交之后由 session 调用一次。
 
@@ -398,7 +398,7 @@ stateDiagram-v2
 | `invalid-state` | `session.handover` 和 `session.retire`：注销别的会话或移交时，被注销或移交的会话没有标为离线或之后又调用过；移交时调用者就是被移交的会话；已经注销；接收的会话已经注销；接收的会话标为离线而不是调用者本人；只注销时名下还有没结束的东西 | 写明是哪一种，具体内容见[移交和注销的核对](#移交和注销的核对) |
 | `invalid-argument` | 名字为空，目录不存在或者不在 git 仓库里，目录和项目只写了一个，需要项目而没有写明，或者 `peers_address` 超过 1024 字节、含控制字符 | 缺少或写错的是哪一项；`peers_address` 写错时不回显它的值 |
 
-`taken-over` 的状态码是 410 `Gone`。对被接替的标识答 `taken-over` 的是 `Require` 和 `ProjectOf`，以及不写 `from` 的 `session.rename`；经 `Require` 和 `ProjectOf` 认定调用者的有 ledger 和 reconcile 的工具、`notify.events` 和守卫 `notify.state`。`session.register` 不认定调用者，被接替的标识写明接替重新登记正是它的用途，它不答 `taken-over`。这些操作的应答列表都取自 `apperr.Responses()`，其中有一项不限定问题类型的 410，所以都声明了 410；speed 把没有声明的状态码改答 500 并丢掉问题类型，会话就认不出 `taken-over`。train 把 `taken-over` 按没有会话处理（见 `Require` 一行），它的操作不对外答 `taken-over`，也不声明 410。
+`taken-over` 的状态码是 410 `Gone`。对被接替的标识答 `taken-over` 的是 `Require` 和 `ProjectOf`，以及不写 `from` 的 `session.rename`；经 `Require` 和 `ProjectOf` 认定调用者的有 ledger 和 reconcile 的工具、`notify.events`、守卫 `notify.state`，以及 `train.claim` 和 `train.release`。`session.register` 不认定调用者，被接替的标识写明接替重新登记正是它的用途，它不答 `taken-over`。这些操作的应答列表都取自 `apperr.Responses()`，其中有一项不限定问题类型的 410，所以都声明了 410；speed 把没有声明的状态码改答 500 并丢掉问题类型，会话就认不出 `taken-over`。`train` 的 `train.claim` 和 `train.release` 要求能认出的会话，`taken-over` 原样返回，这两个操作声明 410；其余 train 操作把 `taken-over` 按没有会话处理（见 `Require` 一行），不对外答它，也不声明 410。
 
 服务刚启动时没有会话在线，这时用同一个名字登记会接替成功。原来的会话在服务恢复之后成功调用一次，重名的保护随即恢复。
 

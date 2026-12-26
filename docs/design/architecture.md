@@ -373,7 +373,7 @@ flowchart LR
 | `branch-protected` | 409 | `branch protected` | 目标分支保护拒绝更新，例如必需检查未通过 |
 | `config-error` | 500 | `configuration error` | 配置值无效，错误文字列出键、值和原因 |
 
-speed 只按状态码核对一个操作的答复有没有声明，不核对问题类型；没有声明的状态码改答 500，问题类型随之丢掉。`apperr.Responses()` 因此含一项不限定问题类型的 410，同时覆盖 `taken-over` 和 `cursor-expired`；应答列表取自它的操作都声明 410，认定调用者的操作对被接替的标识答出的 `taken-over` 原样到达会话。observe 按游标读的操作用自己的 `cursor-expired` 那一项取代通用的 410。`train` 认定调用者时把 `taken-over` 按没有会话处理，对外不答它，它的操作不声明 410，见 [session](modules/design-session.md)。按错误码判断的地方读问题类型，不受状态码影响。
+speed 只按状态码核对一个操作的答复有没有声明，不核对问题类型；没有声明的状态码改答 500，问题类型随之丢掉。`apperr.Responses()` 因此含一项不限定问题类型的 410，同时覆盖 `taken-over` 和 `cursor-expired`；应答列表取自它的操作都声明 410，认定调用者的操作对被接替的标识答出的 `taken-over` 原样到达会话。observe 按游标读的操作用自己的 `cursor-expired` 那一项取代通用的 410。`train` 的 `train.claim` 和 `train.release` 要求能认出的会话，`taken-over` 原样返回，这两个操作声明 410；其余 train 操作认定调用者时把 `taken-over` 按没有会话处理，对外不答它，不声明 410，见 [session](modules/design-session.md)。按错误码判断的地方读问题类型，不受状态码影响。
 
 一项需要同步到 GitHub 的 train 操作要么提交本地事务并留下可对账的意图，要么不改变本地状态；外部动作结果未知时由下一 tick 按持久化意图核实。`train.accept` 只修改本地 SQLite 中的合并段状态并追加 `segment_passed` 事件，不修改 GitHub 检查结果，也不绕过分支保护；GitHub 声明 `required_status_checks` 的严格模式下，必需检查未通过或缺失会让落地被拒绝为 `branch-protected`，默认灵活模式在 GitHub 未声明必需检查时按观察到的检查评估，失败段经 `train.accept` 放行后下一次 tick 可正常落地。
 

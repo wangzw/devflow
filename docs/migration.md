@@ -211,7 +211,7 @@ devflow 的数据目录由 `host.data-dir` 指定，缺省 `~/.local/share/devfl
 
 共享 GitHub 客户端内部的 `github.Error` 只在 train 边界映射为 `apperr.Error`：`Auth` 映射为 `auth-error`（502），`RateLimited` 映射为 `rate-limited`（503，保留 `Retry-After`），`BranchProtected` 映射为 `branch-protected`（409），`NotFound` 映射为 `not-found`（404），`Conflict` 映射为 `conflict`（409），其余映射为 `github-error`（502）。`external` 自己的读取失败在 `external` 边界映射为 `external-unavailable` 或 `invalid-argument`；服务停止时相关 operation 可返回 `stopping`（503），等待超时保留 `timeout`（504）。
 
-train 的 HTTP 路由和 MCP 工具（`train.status`、`train.segment`、`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.report`、`train.sync`、`train.pause`、`train.resume`、`train.config`）接受可选的 `project=owner/repo` 查询参数；省略时使用当前会话的默认项目，没有会话的 HTTP 调用必须显式提供。项目格式不合法返回 400 `invalid-argument`，项目不存在返回 404 `not-found`。train 没有事件订阅工具，也就没有订阅参数里必填 `project`、`target` 的 Guard schema。observe 的四个 JSON 路由同样要求显式 `project`；`observe.metrics` 的 `project` 可选，省略时覆盖全部已登记项目并在样本上标出项目。
+train 的 HTTP 路由和 MCP 工具（`train.status`、`train.segment`、`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.report`、`train.sync`、`train.pause`、`train.resume`、`train.config`、`train.claim`、`train.release`）接受可选的 `project=owner/repo` 查询参数；省略时使用当前会话的默认项目，没有会话的 HTTP 调用必须显式提供。项目格式不合法返回 400 `invalid-argument`，项目不存在返回 404 `not-found`。train 没有事件订阅工具，也就没有订阅参数里必填 `project`、`target` 的 Guard schema。observe 的四个 JSON 路由同样要求显式 `project`；`observe.metrics` 的 `project` 可选，省略时覆盖全部已登记项目并在样本上标出项目。
 
 迁移后的调用方需要按新约定处理：
 

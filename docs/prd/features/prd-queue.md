@@ -146,14 +146,38 @@
 调用方必须能从 target 的快照看到提交窗口：谁持有、申请了几段、已经接收几段、什么时候到期，以及按申请先后排队的会话。
 
 - **验收**：engineer-1 持有窗口、申请 2 段、已接收 1 段，engineer-2、engineer-3 先后排队，`train.status` 的 `submit_window` 给出 engineer-1 的 `tag`、`requested_by`、`segments` 2、`submitted` 1、`granted_at`、`expires_at`，`waiting` 依次是 engineer-2、engineer-3；没有未结束的窗口时为 `null`；已结束的窗口不出现。
-- **状态**：已实现（申请和释放见后续提交窗口的需求）
-- **端到端测试**：`internal/train/status_test.go` `TestStatusSubmitWindow`；#1192 的 L2 测试落地后补上
+- **状态**：已实现
+- **端到端测试**：`internal/train/status_test.go` `TestStatusSubmitWindow`、`internal/testkit/l2/train/submit_window_test.go` `TestSubmitWindowClaimReleaseL2`
+
+### REQ-queue-016
+
+会话必须能为一个 target 申请提交窗口，写明要连续提交的段数，缺省为 1，最多为容量上限；同一 target 同一时刻只有一个持有者，后来的按申请先后排队；同一会话重复申请得到原来的窗口；认不出会话的申请必须拒绝。
+
+- **验收**：engineer-1 申请得到持有；engineer-2、engineer-3 先后申请，排在第 1、第 2 位，看得到持有者的 `tag`、`requested_by` 和到期时刻；engineer-2 再申请仍是原来的窗口和排位；段数为 0 或超过容量的申请被拒绝；没有会话的 HTTP 申请返回 `no-session-key`；目标分支暂停或满员时照样能申请。
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l2/train/submit_window_test.go` `TestSubmitWindowClaimReleaseL2`
+
+### REQ-queue-017
+
+没有持有者时申请必须立即得到窗口，持有的窗口结束时排在最前的会话必须同时得到窗口；得到时给出当时的下一基点，到期时刻为得到时刻加时限，并记下事件。
+
+- **验收**：engineer-1 申请时立即得到，应答带 `next_base` 和到期时刻，事件里有一条 `queued` 为假的 `submit_window_granted`；engineer-1 释放，engineer-2 同时得到窗口，事件里有一条 `queued` 为真的 `submit_window_granted`，到期时刻从这时算起。
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l2/train/submit_window_test.go` `TestSubmitWindowClaimReleaseL2`
+
+### REQ-queue-018
+
+会话必须能释放自己在一个 target 上持有或排队的窗口；释放持有的窗口必须交给下一个排队的会话；没有窗口时返回不存在。
+
+- **验收**：engineer-1 释放持有的窗口，事件里有一条原因为 `released` 的 `submit_window_ended`，带申请的段数和已接收的段数，engineer-2 得到窗口；engineer-3 释放排队中的窗口，只退出队列，不产生授予；再释放一次返回 `not-found`。
+- **状态**：已实现
+- **端到端测试**：`internal/testkit/l2/train/submit_window_test.go` `TestSubmitWindowClaimReleaseL2`
 
 ## 外部接口需求
 
-- train 的提交、取消、按编号查询、状态、配置和同步 operation 都位于服务唯一的 HTTP 监听上，HTTP 路径前缀为 `/api/v1/trains`，同时经名为 `devflow` 的 MCP 服务（`/mcp`）以 `mcp__devflow__train_*` 工具提供。
+- train 的提交、取消、按编号查询、状态、配置、同步以及申请和释放提交窗口的 operation 都位于服务唯一的 HTTP 监听上，HTTP 路径前缀为 `/api/v1/trains`，同时经名为 `devflow` 的 MCP 服务（`/mcp`）以 `mcp__devflow__train_*` 工具提供。
 - 每个 train operation 都接受可选查询参数 `project=owner/repo`；省略时使用当前会话的默认项目，HTTP 调用没有会话时必须显式提供。项目无效返回 `invalid-argument`，不存在返回 `not-found`。
-- 错误统一使用 `internal/apperr.Error`，`type` 为 `urn:devflow:<code>`，错误码来自最终 29-code 目录；参数错误或 target 不在允许模式内返回 `invalid-argument`（400），项目或 target 不存在返回 `not-found`（404），队列已满返回带 `capacity` 扩展的 409 `conflict`，落点过期返回带 `next_base` 的 409 `conflict`，状态冲突返回 `invalid-state`（409），不返回旧错误包或旧前缀。GitHub 客户端的错误只在 train 边界映射为 `apperr.Error`。
+- 错误统一使用 `internal/apperr.Error`，`type` 为 `urn:devflow:<code>`，错误码来自最终 29-code 目录；参数错误或 target 不在允许模式内返回 `invalid-argument`（400），项目或 target 不存在返回 `not-found`（404），队列已满返回带 `capacity` 扩展的 409 `conflict`，落点过期返回带 `next_base` 的 409 `conflict`，状态冲突返回 `invalid-state`（409）；申请和释放提交窗口要求能认出的会话，缺会话键或会话标识未登记返回 401，会话标识已被接替或已注销返回 410，错误原样沿用 `no-session-key`、`not-registered` 与 `taken-over`，不返回旧错误包或旧前缀。GitHub 客户端的错误只在 train 边界映射为 `apperr.Error`。
 
 ## 约束
 

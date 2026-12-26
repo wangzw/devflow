@@ -68,6 +68,8 @@
 | `train.sync` | `POST /api/v1/trains/targets/{target}/sync` | 路径参数 `target` | `observed_at` |
 | `train.pause` | `POST /api/v1/trains/targets/{target}/pause` | `reason`、`requested_by` | `state`、`since`、`reason` |
 | `train.resume` | `POST /api/v1/trains/targets/{target}/resume` | 可选 `reason`、`requested_by` | `state` |
+| `train.claim` | `POST /api/v1/trains/targets/{target}/claim` | 路径参数 `target`；`requested_by`、可选 `tag`、`segments` | `window_id`、`state`、`segments`、`position`、`next_base`、`expires_at`、`holder` |
+| `train.release` | `POST /api/v1/trains/targets/{target}/release` | 路径参数 `target` | `window_id`、`state`、`end_reason` |
 | `train.config` | `GET /api/v1/trains/config` | 无 | 生效配置与来源 |
 
 写 operation 只把请求投递给 actor，在事务提交后返回，不等待检查或落地完成。之后的检查失败、作废、落地被保护规则拒绝、列车空出位置与目标分支的变化由 [notify](design-notify.md) 以通知告知会话；会话要看一个合并段的结果用 `train.segment`，要看当前队列用 `train.status`。
@@ -95,6 +97,8 @@ operation 的 Go 声明是唯一来源。`internal/train/spec.go` 中每个 oper
 | `train.retry`、`train.accept` | false | false | false |
 | `train.sync`、`train.pause` | false | false | true |
 | `train.resume` | false | false | false |
+| `train.claim` | false | false | true |
+| `train.release` | false | false | false |
 
 工具 description 至少说明 operation 改变的状态、是否触发 GitHub 动作与可能返回的主要错误码。observe 端点只提供 HTTP，不导出 MCP 工具；observe OpenAPI fragment 延后到 phase 4，Task 3 的 `/openapi.json` 不包含 observe 路径，未来 fragment 使用 `devflow.observe.*` 且不暴露 MCP 工具。
 
@@ -236,7 +240,7 @@ operation 的 Go 声明是唯一来源。`internal/train/spec.go` 中每个 oper
 
 同一个应答中的未落地合并段、`next_base`、`broken` 与 `paused` 来自同一个事务快照，`next_base` 与列出的最后一个未落地合并段的 `head` 一致；队列为空时 `next_base` 是 `last_landed_head`，通常等于 `target_head`。一次 `train.status` 可能读到 tick 尚未全部提交时的持久化状态，例如 `observed_at` 已更新时，某个合并段的状态仍反映上一轮 tick；单个应答内部一致。
 
-`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause` 与 `train.resume` 都在事务提交后才返回；在任一操作返回之后发起的 `train.status` 一定能看到它写入的结果。
+`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause`、`train.resume`、`train.claim` 与 `train.release` 都在事务提交后才返回；在任一操作返回之后发起的 `train.status` 一定能看到它写入的结果。
 
 ### `train.segment`
 
@@ -684,6 +688,97 @@ Content-Type: application/json
 
 `resume` 不解除断枝。断枝要等 target head 从 `broken_head` 前进且新 head 的 required checks 全部完成并通过才清除；断枝仍在时 `state` 为 `broken`。
 
+### `train.claim`
+
+`POST /api/v1/trains/targets/{target}/claim`。为一个 target 申请[提交窗口](../../glossary.md)。调用方必须是能认出的会话，认不出时拒绝并原样返回会话的错误：缺会话键返回 401 `no-session-key`，会话标识未登记返回 401 `not-registered`，会话标识已被接替或属于已注销的记录返回 410 `taken-over`，都不写窗口行。target 校验与 `train.status` 相同，只在需要登记新 target 时读 GitHub；暂停、断枝和容量不在这里判断，仍由 `train.submit` 判断。
+
+请求路径参数 `target`，可带 `project` 查询参数。请求体字段：
+
+| 字段 | 类型 | 必填 | 含义 |
+|---|---|---|---|
+| `tag` | string | 否 | 不透明关联标识，原样回带 |
+| `requested_by` | string | 是 | 自报的调用方标识，校验同 `train.submit` |
+| `segments` | integer | 否 | 这个窗口里要连续提交的合并段数，缺省 1，取值 1 到该 target 的 `train_capacity`；越界返回 400 `invalid-argument`，`detail` 写明上限 |
+
+服务行为：
+
+1. 调用的会话在这个 target 上已有未结束的窗口（`waiting` 或 `held`）时原样返回它，不改 `tag`、`requested_by` 与 `segments`，也不追加事件；`position` 与 `next_base` 按当前状态计算。判断窗口是否属于调用的会话时按 session 的接手关系，先用 `CurrentOf` 把窗口行的 `session_id` 换成当前接手它的会话再比较，窗口行里的 `session_id` 不改写。
+2. 没有 `held` 窗口时，新窗口直接为 `held`，`granted_at` 取事务时间，`expires_at` 为 `granted_at` 加 `train.submit-window-timeout`，追加 `submit_window_granted` 事件，`queued` 为 `false`，`next_base` 取当时的下一基点。
+3. 已有 `held` 窗口时，新窗口为 `waiting`，`position` 为它前面有几个窗口，持有者算一个，从 1 开始，追加 `submit_window_claimed` 事件。
+
+应答字段：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `window_id` | integer | 窗口编号 |
+| `state` | string | `held` 或 `waiting` |
+| `segments` | integer | 申请的段数 |
+| `position` | integer | `held` 时为 0；`waiting` 时为前面还有几个（持有者算一个），从 1 开始 |
+| `next_base` | string 或 null | `held` 时为当时的下一基点，`waiting` 时为 `null` |
+| `expires_at` | time 或 null | `held` 时为到期时刻，`waiting` 时为 `null` |
+| `holder` | object 或 null | `waiting` 时为持有者的 `tag`、`requested_by` 与 `expires_at`，`held` 时为 `null` |
+
+持有时的应答：
+
+```json
+{
+  "window_id": 7,
+  "state": "held",
+  "segments": 2,
+  "position": 0,
+  "next_base": "4b1d0e9c2a7f63e815d40c9b7a2e1f0d3c5b6a78",
+  "expires_at": "2026-12-14T09:44:00Z",
+  "holder": null
+}
+```
+
+排队时的应答：
+
+```json
+{
+  "window_id": 8,
+  "state": "waiting",
+  "segments": 1,
+  "position": 1,
+  "next_base": null,
+  "expires_at": null,
+  "holder": {
+    "tag": "issue-70",
+    "requested_by": "engineer/session-a",
+    "expires_at": "2026-12-14T09:44:00Z"
+  }
+}
+```
+
+### `train.release`
+
+`POST /api/v1/trains/targets/{target}/release`。释放调用的会话在 target 上未结束的窗口，排队中的窗口也可以释放。调用方必须是能认出的会话，会话错误与 `train.claim` 相同，原样返回且不改变窗口。请求路径参数 `target`，可带 `project` 查询参数，没有请求体。
+
+服务行为：
+
+1. 调用者在这个 target 上没有未结束的窗口时返回 404 `not-found`，标题 `submit window not found`，调用方按窗口已经结束处理。找调用者的窗口时同样按 session 的接手关系认定归属。
+2. 有未结束的窗口时以 `released` 结束它，按下面的“结束和交接”处理。
+
+应答字段：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `window_id` | integer | 结束的窗口编号 |
+| `state` | string | 固定为 `ended` |
+| `end_reason` | string | 固定为 `released` |
+
+```json
+{
+  "window_id": 7,
+  "state": "ended",
+  "end_reason": "released"
+}
+```
+
+#### 结束和交接
+
+窗口以 `submitted`、`released` 或 `expired` 结束时，在同一个事务里写 `state=ended`、`end_reason` 与 `ended_at`，追加 `submit_window_ended` 事件，`segments` 与 `submitted` 取窗口行里的值，`submitted_segment_id` 取窗口行里最近一次接收的合并段，没有接收过时为 `null`。结束的是 `held` 窗口时，同一事务把这个 target 最早申请的 `waiting` 窗口（按 `claimed_at`，相同时按 `id`）改为 `held`，`granted_at` 取当前时间，`expires_at` 为 `granted_at` 加 `train.submit-window-timeout`，追加 `submit_window_granted` 事件，`queued` 为 `true`，`next_base` 取当时的下一基点；没有排队的窗口时不做别的。
+
 ### `train.config`
 
 `GET /api/v1/trains/config`。返回生效配置与来源，不包含 GitHub token。
@@ -949,7 +1044,7 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 | `submit_window_granted` | 没有 `held` 窗口时的 `train.claim` 直接授出，以及窗口结束后的交接 | `window_id`、`tag`、`requested_by`、`next_base`、`expires_at`、`queued` | 窗口已授出；`queued=true` 表示由排队轮到，交给排队的会话 |
 | `submit_window_ended` | `train.release`、普通提交接收达到申请的段数、到期 | `window_id`、`tag`、`requested_by`、`end_reason`、`segments`、`submitted`、`submitted_segment_id` | 窗口结束；`end_reason` 取 `submitted`、`released` 或 `expired` |
 
-`train.claim` 与 `train.release` 的操作，以及到期和交接的规则随 #1192、#1185 提供。
+`train.claim` 与 `train.release` 的操作，以及结束和交接的规则由 #1192 提供；到期随 #1185 提供。
 
 段级事件的 payload 带 `segment_id` 定位合并段，其余字段按上表；`segment_accepted` 与 `segment_voided` 的 payload 带合并段的 `branch` 与 `head`，`segment_landed` 带 `head`，其余段级事件不带。notify 要用的合并段分支与末端提交一律读事件行的内部列，不从 payload 取，见下文。每条事件的 payload 另带整数 `schema_version`，当前为 1；同一主版本只追加字段与事件类型，删除、改名或改变语义进入新的主版本。断枝事件、`target_changed_externally`、`target_capacity_available` 与三种提交窗口事件是 target 级事件，用 `target` 定位，不带 `segment_id`；断枝事件与 `target_changed_externally` 另带相关 commit。
 
@@ -1139,7 +1234,7 @@ type SubmitWindowEndedPayload struct { // submit_window_ended
 每条事件行在 `payload` 列之外另有五个内部列，在追加事件的同一个事务里写入。内部列是另加的，不改变任何一种事件的 payload：每种事件的 payload 就是上面的载荷结构，`segment_voided` 的 payload 带 `branch` 与 `head`，取值与这一行的 `segment_branch`、`segment_head` 相同，`observe.changes` 照样输出这两个载荷字段。给 observe 的进程内读取不返回内部列，`observe.changes` 也不输出它们，只有 notify 的事件来源读它们：
 
 - `segment_branch`、`segment_head`、`segment_session_id`：合并段的事件，即带 `segment_id` 的事件，写入时取这个合并段当时的分支、末端提交与 `train_segments.session_id`；target 级事件三项都为空。
-- `actor_session_id`：由某个会话的调用引起的事件写入时取这个会话的编号，即 `train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause` 与 `train.resume` 在自己的事务里追加的事件，包括 urgent 提交作废后续合并段的 `segment_voided` 和这些事务追加的 `target_capacity_available`。调用的会话与 `train_segments.session_id` 的取法相同：operation 调用 `session.Service.Require`，返回 `no-session-key`、`not-registered` 或 `taken-over` 时为空。tick、run 跟踪循环、失败超时与启动时的满员判断等服务自己追加的事件为空，`train.sync` 推进的 tick 追加的事件同样为空。
+- `actor_session_id`：由某个会话的调用引起的事件写入时取这个会话的编号，即 `train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause`、`train.resume`、`train.claim` 与 `train.release` 在自己的事务里追加的事件，包括 urgent 提交作废后续合并段的 `segment_voided`、这些事务追加的 `target_capacity_available` 与 `train.release` 结束持有窗口时交接追加的 `submit_window_granted`。`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause` 与 `train.resume` 的会话取法与 `train_segments.session_id` 相同：operation 调用 `session.Service.Require`，返回 `no-session-key`、`not-registered` 或 `taken-over` 时为空；`train.claim` 与 `train.release` 要求能认出的会话，这些错误原样返回，不写事件。tick、run 跟踪循环、失败超时与启动时的满员判断等服务自己追加的事件为空，`train.sync` 推进的 tick 追加的事件同样为空。
 - `window_session_id`：提交窗口的事件，即 payload 带大于 0 的 `window_id` 的事件，写入时在同一个事务里按 `repo` 与 `id` 读窗口行，取它的 `session_id`；读不到窗口时为空。其他事件为空。
 
 列的类型：`segment_branch` 与 `segment_head` 是 `TEXT NOT NULL DEFAULT ''`，为空即空字符串；`segment_session_id`、`actor_session_id` 与 `window_session_id` 是可空的 `INTEGER`，为空即 `NULL`。升级之前写入的事件行五列都为空；还没有 train 处理位置时，notify 在 Migrate 阶段经 `SourceBounds` 取当时的最新编号作为起点，见“notify 的事件来源”，所以不读这些行，而升级之后第一次启动时 train 追加的事件都在起点之后。
@@ -1190,7 +1285,7 @@ operation 的路径、请求字段与应答字段是对外契约，改变它们�
 | speed `log` | 运行日志 | 由 host 统一写入数据目录的 `logs/devflow.log` |
 | speed `db` 与 `db.sqlite` | 连接、迁移、事务 | 模块只使用交付的 `*gorm.DB` |
 | speed `http` | 注册 operation 与路由 | 不直接监听 |
-| [session](design-session.md) | `ProjectOf` 解析调用会话的默认项目；`Require` 取得调用的会话编号，记作提交合并段的会话和引起事件的会话 | 只读；`Require` 返回 `no-session-key`、`not-registered` 或 `taken-over` 时不拒绝调用，这两项留空 |
+| [session](design-session.md) | `ProjectOf` 解析调用会话的默认项目；`Require` 取得调用的会话编号，记作提交合并段的会话和引起事件的会话；`CurrentOf` 把窗口行申请的会话换成当前接手它的会话，供 `train.claim` 与 `train.release` 判断窗口归属 | 只读；`Require` 返回 `no-session-key`、`not-registered` 或 `taken-over` 时，`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause` 与 `train.resume` 不拒绝调用，记下的会话留空，`train.claim` 与 `train.release` 要求能认出的会话，错误原样返回 |
 | git 命令行（经 `external` 接口） | `ls-remote`、`fetch`、`merge-base`、`rev-list`、`diff` | 只读与图关系判断；校验与对账时已 fetch `base` 与 `head`，`diff --name-only` 用于失败证据；diff 失败记日志并返回空列表，不改变失败判定；不构建合并段，不 push |
 | 共享 GitHub 客户端（`internal/external/github`） | 按 required checks 过滤的 check-runs、commit statuses、workflow runs 与 job，refs、pull request、actions、runners、job 日志与 run 取消 | 由 external 提供，external 与 train 共用同一实现；写操作仅供 train；凭据懒加载并只在进程内缓存 |
 | 时钟接口 | 记录时间与退避 | 测试注入 |
@@ -1684,8 +1779,9 @@ tick 读取目标分支的提交和必需检查，观察 check run、commit stat
 
 | 错误码 | 触发 | 调用方可见的行为 |
 |---|---|---|
-| `invalid-argument` | 字段缺失、类型错误、取值不合法、项目无法解析、target 不匹配 `allowed-targets`、`train.submit` 的 target 以 `train/` 开头 | 400，不改变状态，不登记 target；target 不匹配时带 `target` 与 `allowed_targets`；提交因分支前缀被拒绝且该分支有未落地合并段时带 `branch_in_flight` |
-| `not-found` | 项目不存在、target、合并段或分支不存在 | 404，不改变状态；提交因 target 或分支不存在被拒绝且该分支有未落地合并段时带 `branch_in_flight` |
+| `invalid-argument` | 字段缺失、类型错误、取值不合法、`train.claim` 的 `segments` 超出 1 到 `train_capacity` 的范围、项目无法解析、target 不匹配 `allowed-targets`、`train.submit` 的 target 以 `train/` 开头 | 400，不改变状态，不登记 target；target 不匹配时带 `target` 与 `allowed_targets`；提交因分支前缀被拒绝且该分支有未落地合并段时带 `branch_in_flight`；`segments` 超出范围时 `detail` 写明上限 |
+| `not-found` | 项目不存在、target、合并段或分支不存在、释放时没有未结束的窗口 | 404，不改变状态；提交因 target 或分支不存在被拒绝且该分支有未落地合并段时带 `branch_in_flight`；`train.release` 没有未结束的窗口时标题为 `submit window not found` |
+| `no-session-key`、`not-registered`、`taken-over` | `train.claim` 与 `train.release` 的调用方认不出会话：缺会话键、会话标识未登记，或会话标识已被接替或属于已注销的记录 | 401、401、410，按 `session.Service.Require` 的错误原样返回，不改变状态；只有这两个 operation 返回这些错误 |
 | `invalid-state` | 取消已落地或已作废的合并段、取消落地结果未定的合并段、用 urgent 提交作废落地结果未定的合并段、对非 `failed` 合并段 retry 或 accept、对只由 commit status 失败的合并段或没有关联 workflow run 的合并段 retry、target 暂停或普通段断枝时 retry、target 暂停时提交、恢复未暂停的 target | 409，不改变状态；取消或 urgent 提交遇到落地结果未定时带 `landing_segment_id` |
 | `conflict` | base 不等于下一基点、urgent 的 base 不是有效插入点、head 不是 base 的线性后代、同一分支已有未落地合并段、未落地合并段达到容量上限、已注册 target 达到 `max-targets`、远端 head 不一致 | 409，按触发返回 `next_base`、`current_target_head`、`insert_points`、`actual_head`、`branch_in_flight`、`capacity` 或 `max_targets` |
 | `github-error` | GitHub 5xx、网络失败、应答解码失败、未映射到其他错误码的 4xx 与 422、提交时 git 执行失败、提交超过 60 秒且不属于等待限流 | 502；提交超过 60 秒记为 `submission timed out` 并写一条 ERROR 日志，git 执行失败记为 `linear validation failed` 并写一条 WARN 日志；读操作与外部动作的意图保留为 `pending`，下一 tick 重试；落地推送不唤醒动作执行器，由下一 tick 重试，推送结果按“落地”一节的规则写入，结果未知时意图保持 pending，确定失败时记为 `failed`；`RerunFailedJobs` 例外，见下 |
@@ -1727,7 +1823,7 @@ HTTP 绑定与 MCP 重放共享同一组 operation 声明，但错误来源不�
 
 每个 target 一个 actor，actor 持有该 target 的邮箱与事件唤醒信号，状态保存在 SQLite。actor 的任务包含数据库事务与内存操作。轮询在 actor 之外访问 GitHub，写入时在事务里重新检查所依赖的行，行已变化则放弃该项。落地分认领、推送、记录三步：认领与记录各是 actor 的一次提交，推送在 actor 之外调用 `UpdateRef`，两次提交之间不持有数据库连接、仲裁者的锁与 `scheduleMu`。每个 target 有一把工作锁，tick 与落地全程持有；提交、取消、暂停、恢复、重试、接受、动作执行器与 target 登记不拿这把锁，actor 的任务里也不取工作锁。调用方在消息排队时放弃请求，actor 撤回该消息，请求返回上下文错误，操作不执行，空出的邮箱位置立即可用；消息已开始执行时，请求等待操作结束并返回实际结果。`train.sync` 是例外：到期或断开时立即应答，正在等锁或登记的一轮不再执行，已经开始的 tick 继续执行并可能已经写入部分结果，调用方用 `train.status` 确认。读 operation 直接读取数据库，不把读取投递给 actor：`train.status`、`train.segment`、`train.report` 与 `train.config` 读取持久化数据。`train.status`、`train.segment` 与 `train.report` 使用只读 SQLite 事务，事务以 `BEGIN DEFERRED` 开启，不获取写锁，其他连接持有写锁时仍能返回。`train.status` 在已登记且有效的 target 调用时，在一个只读事务里读取 target 行、未落地合并段与运行期数据；`train.segment` 在一个只读事务里读取合并段行与它最近一次失败的证据；`train.report` 在一个只读事务里读取 target 行与报告所需的合并段、运行、检查与事件记录；`train.config` 读取配置与已登记 target。进程内按位置读取事件时，每页在一个只读事务里读取位置边界与事件，等待时经 target actor 取得事件唤醒信号；notify 的事件来源 `SourceEvents` 与 `SourceBounds` 在 notify 给出的事务里读取，不经过 actor。这些读取都不调用 GitHub、不写 train 的表。事件提交后 actor 唤醒该 target 上等待的读取并向 `Subscribe` 的通道发出有新事件的信号；改变未落地合并段数的写事务在同一个事务里重新判断满员记录；target 失效退场与 actor 停止也唤醒等待的读取。target 的登记、恢复与有效性校验在 actor 之外读取 GitHub，写入由 target actor 在一个事务里重新判定后提交。资源仲裁者的容量数据与每个合并段的资源阻塞在事务结束后读取，`train.status` 不会在持有数据库连接时等待仲裁者的锁。会话在 actor 之外构建合并段；提交的远端读取与线性校验在 actor 之外执行，接收时由 target actor 在一个写事务里重新判定并接收，下一基点的读取、比较与更新在同一个事务里完成。
 
-同一个 `train.status` 应答的未落地合并段、`next_base`、`broken` 与 `paused` 来自同一事务快照，`next_base` 与列出的最后一个未落地合并段的 `head` 一致；队列为空时是 `last_landed_head`，通常等于 `target_head`。应答可能反映 tick 尚未全部提交时的状态，例如 `observed_at` 已更新时，某个合并段仍处于上一轮 tick 的状态，但单个应答内部一致。`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause` 与 `train.resume` 都在事务提交后才返回，之后发起的 `train.status` 一定能看到结果。
+同一个 `train.status` 应答的未落地合并段、`next_base`、`broken` 与 `paused` 来自同一事务快照，`next_base` 与列出的最后一个未落地合并段的 `head` 一致；队列为空时是 `last_landed_head`，通常等于 `target_head`。应答可能反映 tick 尚未全部提交时的状态，例如 `observed_at` 已更新时，某个合并段仍处于上一轮 tick 的状态，但单个应答内部一致。`train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause`、`train.resume`、`train.claim` 与 `train.release` 都在事务提交后才返回，之后发起的 `train.status` 一定能看到结果。
 
 状态更新与事件追加在同一个 SQLite 事务里提交。外部动作在事务之外执行：先提交 `actions` 意图，再执行开 pull request、更新 ref 或清理，最后在另一个事务里写结果。这个顺序保证崩溃恢复能看到未完成的动作。pending 的 `land` 意图表示推送正在进行，或者已经发出而结果未知；它存在时该合并段视为落地结果未定，取消与 urgent 提交不把它作废；作废合并段时在同一个事务里结束它的 `land` 意图。合并段分支的创建与推送由会话完成，不在服务的动作清单里。
 
@@ -1756,3 +1852,4 @@ HTTP 绑定与 MCP 重放共享同一组 operation 声明，但错误来源不�
 | 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/read_meta.go`、`internal/external/github/write_refs.go`、`internal/train/landing.go` |
 | 共享 metrics Recorder | 已实现 | `internal/metrics`、`internal/train/manager.go` `projectMetricsRecorder`；缺省 noop，不引入参考 metrics 包；#420 |
 | 提交窗口的表、事件、配置与状态字段 | 已实现 | `internal/train/migrations/sqlite/0004_train_submit_windows.sql`、`internal/train/submit_window.go` `submitWindowRow`、`internal/train/models.go` `eventRow`、`internal/train/types.go` `Event`/`SubmitWindowStatus`、`internal/train/store.go` `fillEventWindowColumn`、`internal/train/source.go` `SourceEvent`、`internal/train/status.go`、`internal/train/config.go`、`internal/host/config.go`、`internal/train/cleanup.go`、`internal/observe/changes.go` `isKnownEventType`、`internal/metrics/catalog.go` `catalogEventTypeValues`、`internal/train/openapi/train.json`、`internal/train/mcp/tools.json` |
+| 提交窗口的申请、释放和交接 | 已实现 | `internal/train/submit_window_ops.go` `Service.Claim`/`Service.Release`、`internal/train/submit_window.go` `endSubmitWindowTx`/`handOverSubmitWindowTx`、`internal/train/types.go` `ClaimRequest`/`ClaimResponse`/`ReleaseRequest`/`ReleaseResponse`/`SubmitWindowHolder`、`internal/train/spec.go` `trainClaimOperation`/`trainReleaseOperation`、`internal/train/routes.go`、`internal/train/http_ops.go`、`internal/train/openapi/train.json`、`internal/train/mcp/tools.json` |
