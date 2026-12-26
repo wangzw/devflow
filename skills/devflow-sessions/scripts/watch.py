@@ -50,12 +50,30 @@ NORMAL_PAT = re.compile(
 # footer.
 AGENT_LIST_PAT = re.compile(r"^\s*(?:❯\s*)?[●◯] main\s*$", re.M)
 AGENT_LIST_HINT = re.compile(r"^\s*↑/↓ to select\s*$", re.M)
+# Tasks and subagents are listed below the footer and the list can be longer
+# than the usual bottom window, which then no longer reaches the footer. The
+# footer is looked for in a wider window and is the anchor of the screen.
+TASK_ROW = re.compile(r"^\s*(?:❯\s*)?[●◯] \S")
+BOTTOM_LINES = 16
+FOOTER_SEARCH_LINES = 80
 TAIL_BYTES = 6 * 1024 * 1024
 RECENT_SECONDS = 2 * 3600
 
 
 def stamp():
     return time.strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def window_above_task_list(lines):
+    """The lines ending at the last footer when only task rows lie below it."""
+    seen = lines[-FOOTER_SEARCH_LINES:]
+    for i in range(len(seen) - 1, -1, -1):
+        if NORMAL_PAT.search(seen[i]):
+            below = seen[i + 1:]
+            if below and all(TASK_ROW.match(l) or AGENT_LIST_HINT.match(l) for l in below):
+                return seen[max(0, i + 1 - BOTTOM_LINES):i + 1]
+            return None
+    return None
 
 
 def probe(session, w, now):
@@ -68,18 +86,26 @@ def probe(session, w, now):
         info["error"] = "capture-pane failed"
         return info
     lines = [l.rstrip() for l in screen.split("\n") if l.strip()]
-    bottom = "\n".join(lines[-16:])
+    bottom = "\n".join(lines[-BOTTOM_LINES:])
     _, clients = ds.tmux("list-clients", "-t", "=" + session, "-F", "#{client_activity} #{client_control_mode}",
                          check=False)
     rows = [l.split() for l in clients.splitlines() if l.split() and l.split()[0].isdigit()]
     acts = [int(r[0]) for r in rows]
     agent_list = bool(AGENT_LIST_PAT.search(bottom))
     asked = AGENT_LIST_HINT.sub("", bottom) if agent_list else bottom
+    dialog = bool(DIALOG_PAT.search(asked))
+    active = bool(ACTIVE_PAT.search(bottom))
+    normal = bool(NORMAL_PAT.search(bottom)) or agent_list
+    if not dialog and not normal:
+        anchored = window_above_task_list(lines)
+        if anchored is not None:
+            normal = True
+            active = bool(ACTIVE_PAT.search("\n".join(anchored)))
     info.update({
-        "dialog": bool(DIALOG_PAT.search(asked)),
+        "dialog": dialog,
         "stuck": bool(STUCK_PAT.search("\n".join(lines[-8:]))),
-        "active": bool(ACTIVE_PAT.search(bottom)),
-        "normal": bool(NORMAL_PAT.search(bottom)) or agent_list,
+        "active": active,
+        "normal": normal,
         "client_idle": (now - max(acts)) if acts else None,
         # A control-mode client (iTerm2's tmux integration) sends keys as
         # commands, which tmux does not count as activity of the client.

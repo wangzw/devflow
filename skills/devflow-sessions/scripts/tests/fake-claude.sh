@@ -4,6 +4,8 @@
 #   dialog    show a question dialog instead of the usual footer
 #   normal    go back to the usual screen
 #   agents    show the list of running subagents that replaces the footer
+#   tasks     show a long list of background tasks below the footer, no "main" row
+#   tasks-dialog  the same list with the text of a dialog below it
 #   exit N    exit with status N
 # It also leaves a transcript with the session title, as claude does, so that
 # resuming by title can be tested. It never talks to a model. The system prompt
@@ -62,12 +64,24 @@ draw_agents() {
   printf 'fake claude: %s, title %s\n\n> \n\n  ↑/↓ to select\n\n❯ ● main\n  ◯ general-purpose  reading a file   1m 2s\n' "$state" "$name"
 }
 
+draw_tasks() {
+  clear
+  printf 'fake claude: %s, title %s\n\n> \n\n  ⏵⏵ bypass permissions on · 25 background tasks · esc to interrupt · ↓ to manage\n' "$state" "$name"
+  for i in $(seq 1 25); do printf '  ◯ unit-work-items-%d  running   %dm\n' "$i" "$i"; done
+}
+draw_tasks_dialog() {
+  draw_tasks
+  printf '\n May I push the branch?\n\n ❯ 1. Yes\n   2. No\n'
+}
+
 draw_normal
 while IFS= read -r line; do
   case "$line" in
     dialog) draw_dialog ;;
     normal) draw_normal ;;
     agents) draw_agents ;;
+    tasks) draw_tasks ;;
+    tasks-dialog) draw_tasks_dialog ;;
     exit\ *) exit "${line#exit }" ;;
     *) draw_normal ;;
   esac

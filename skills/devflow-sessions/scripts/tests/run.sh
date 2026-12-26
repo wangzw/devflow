@@ -207,6 +207,16 @@ watch --interval 1 --max-seconds 3 --dialog-seconds 1 --startup-seconds 1 >/dev/
 ds say "$A" --text agents >/dev/null; sleep 1
 watch --interval 1 --max-seconds 5 --dialog-seconds 1 --startup-seconds 1 >"$root/w2b.out" 2>&1; code $? 0 "the list of running subagents is not a dialog"
 ds say "$A" --text normal >/dev/null; sleep 1
+# Background tasks list below the footer, longer than the bottom window and
+# without a "main" row: the footer is still on screen and still the anchor.
+ds say "$A" --text tasks >/dev/null; sleep 1
+watch --interval 1 --max-seconds 5 --dialog-seconds 1 --startup-seconds 1 >"$root/w2c.out" 2>&1; code $? 0 "a long list of background tasks is not a missing footer"
+watch --interval 1 --max-seconds 10 --dialog-seconds 60 --startup-seconds 1 --frozen-seconds 2 >"$root/w2d.out" 2>&1; code $? 3 "a long task list under an unchanging working screen is frozen"
+has "$(cat "$root/w2d.out")" "ALERT console-frozen target=" "the alarm says the screen is frozen"
+ds say "$A" --text tasks-dialog >/dev/null; sleep 1
+watch --interval 1 --max-seconds 30 --dialog-seconds 2 --startup-seconds 1 >"$root/w2e.out" 2>&1; code $? 3 "text other than tasks below the footer still raises an alarm"
+has "$(cat "$root/w2e.out")" "ALERT console-waiting target=$A" "the alarm for the dialog under the list names the window"
+ds say "$A" --text normal >/dev/null; sleep 1
 
 ds say "$E" --text 'exit 7' >/dev/null; sleep 2
 watch --interval 1 --max-seconds 20 >"$root/w3.out" 2>&1; code $? 3 "watch raises an alarm when a session exits"
