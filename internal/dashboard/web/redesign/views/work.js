@@ -21,6 +21,7 @@ import {
   pill,
   plural,
   progressBar,
+  pullRef,
   raw,
   ref,
   since,
@@ -542,6 +543,50 @@ function unitDetailsSignature(unit, model, dctx) {
   };
 }
 
+const ISSUE_REF = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/;
+
+function boardedCheckPr(unit, model) {
+  const entry = isObject(unit) ? unit : {};
+  if (textValue(entry.status) !== "Boarded") {
+    return null;
+  }
+  const project = textValue(entry.project);
+  const issue = textValue(entry.item && entry.item.issue).trim();
+  const match = ISSUE_REF.exec(issue);
+  if (project === "" || match === null || match[1] !== project) {
+    return null;
+  }
+  const tag = `#${match[2]}`;
+  let bestId = -Infinity;
+  let checkPr = null;
+  for (const group of arrayValue(model && model.trains)) {
+    if (!isObject(group) || textValue(group.project) !== project) {
+      continue;
+    }
+    for (const target of arrayValue(group.targets)) {
+      const detail = isObject(target && target.detail) ? target.detail : null;
+      if (detail === null) {
+        continue;
+      }
+      for (const segment of arrayValue(detail.segments)) {
+        if (!isObject(segment) || textValue(segment.tag) !== tag) {
+          continue;
+        }
+        const id = Number(segment.id);
+        if (!Number.isFinite(id) || id <= 0 || id <= bestId) {
+          continue;
+        }
+        bestId = id;
+        checkPr =
+          Number.isInteger(segment.check_pr) && segment.check_pr > 0
+            ? segment.check_pr
+            : null;
+      }
+    }
+  }
+  return checkPr;
+}
+
 function unitCardSignature(unit, model, ctx, dctx) {
   const unitKey = unitKeyOf(unit);
   const key = `card:${unitKey}`;
@@ -552,6 +597,8 @@ function unitCardSignature(unit, model, ctx, dctx) {
   const queuedText = unit.queued ? queuedWaitText(unit, dctx) : "";
   const statusRaw = textValue(unit.status) || textValue(item.status);
   const statusLabel = statusText(statusRaw);
+  const checkPr =
+    blocked.length === 0 && !unit.ready ? boardedCheckPr(unit, model) : null;
   return {
     kind: "unit",
     key,
@@ -571,6 +618,7 @@ function unitCardSignature(unit, model, ctx, dctx) {
       waitTag: blocked.length === 0 && unit.ready && queuedText !== "" ? queuedText : null,
       waitsFor: waitsForSignature(unit, dctx),
       elapsed: blocked.length === 0 && !unit.ready ? elapsedSignature(unit) : null,
+      checkPr,
       waitingTag: waits.length > 0 ? t("{n} waiting", { n: num(waits.length) }) : null,
       taskKey: taskKeyOf(unit),
       rootUnit: unit.task ? null : "true",
@@ -1454,6 +1502,8 @@ function unitCard(unit, model, ctx, dctx) {
   const waits = arrayValue(entry.waits);
   const queuedText = entry.queued ? queuedWaitText(entry, dctx) : "";
   const statusRaw = textValue(entry.status) || textValue(item.status);
+  const checkPr =
+    blocked.length === 0 && !entry.ready ? boardedCheckPr(entry, model) : null;
   const refNode = assignFocusKey(ref(item, dctx), `card-issue:${unitKey}`);
   const titleRow = h(
     "div",
@@ -1476,6 +1526,11 @@ function unitCard(unit, model, ctx, dctx) {
     footChildren.push(tag(t("ready to start"), "good", "check"));
   } else {
     footChildren.push(elapsedMeter(entry));
+    if (checkPr !== null) {
+      footChildren.push(
+        assignFocusKey(pullRef(entry.project, checkPr), `card-pr:${unitKey}`),
+      );
+    }
   }
   const cue = longCueText(entry);
   if (cue !== "") {

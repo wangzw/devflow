@@ -1015,6 +1015,151 @@ func TestRedesignWorkBoard(t *testing.T) {
 `)
 	})
 
+	t.Run("boarded cards show check PR links", func(t *testing.T) {
+		t.Parallel()
+		ctx := openRedesignKernelTestPage(t)
+		evaluateRedesignWorkChecks(t, ctx, `
+  i18n.setLocale("en");
+  const mkBoarded = (itemID, issue, title) => {
+    const unit = mkUnit("example/app", itemID, "Boarded", {
+      title: title,
+      status_at: iso(NOW_MS - 3600000),
+    });
+    unit.item.issue = issue;
+    return unit;
+  };
+  const raw = {
+    now: NOW_ISO,
+    projects: ["example/app"],
+    waiting: [],
+    anomalies: [],
+    stats: [],
+    decisions: [],
+    sessions: [],
+    finished: [],
+    active: {
+      tasks: [],
+      units: [
+        mkBoarded(5001, "example/app#1101", "Boarded with check PR"),
+        mkBoarded(5002, "example/app#1102", "Boarded without check PR"),
+        mkBoarded(5003, "other/repo#1101", "Boarded with another project's issue"),
+      ],
+    },
+  };
+  const segment = (id, tag, checkPr, position) => ({
+    id: id,
+    position: position,
+    kind: "fix",
+    branch: "b",
+    base: "ba",
+    head: "h",
+    state: "checking",
+    phase: "checking",
+    tag: tag,
+    check_pr: checkPr,
+    requested_by: "eng",
+    accepted_at: iso(NOW_MS - 60000),
+    age_seconds: 60,
+    blocker: { reason: "none", detail: null },
+    failure: null,
+  });
+  const observe = {
+    "example/app": {
+      fleet: {
+        targets: [{
+          target: "main",
+          source: "configured",
+          phase: "running",
+          cursor: 1,
+          head: "h1",
+          next_base: "b1",
+          open_segments: 3,
+          failed_segments: 0,
+          broken: false,
+          paused: false,
+          observed_at: NOW_ISO,
+        }],
+      },
+      report: null,
+      details: {
+        main: {
+          schema: "devflow.observe.train/v1",
+          target: "main",
+          cursor: 1,
+          observed_at: NOW_ISO,
+          head: "h1",
+          next_base: "b1",
+          phase: "running",
+          segments: [
+            segment(40, "#1101", 200, 1),
+            segment(41, "#1101", 201, 2),
+            segment(42, "#1102", null, 3),
+          ],
+          breakage: null,
+          paused: null,
+          resources: [],
+        },
+      },
+      fleetError: "",
+      reportError: "",
+      detailErrors: {},
+      loading: {},
+      updatedAt: NOW_ISO,
+      stale: false,
+      unavailable: false,
+    },
+  };
+  const model = modelMod.buildModel(raw, "", observe, { now: NOW_MS });
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const renderer = patch.createRenderer({ root: root, document: document, window: window });
+  const ctx = {
+    model: model,
+    view: "work",
+    project: "",
+    layout: "board",
+    ui: patch.createUiStore(),
+    locale: "en",
+    lastSeen: 0,
+    navigate() {},
+    rerender() {},
+    refreshNow() { return Promise.resolve(false); },
+    ensureTrainDetail() { return Promise.resolve(null); },
+  };
+  const result = renderer.render(work.workView, model, ctx);
+  check(result.ok, "boarded card render ok: " + (result.error ? result.error.message : ""));
+
+  const cardA = root.querySelector('[data-key="card:example/app:5001"]');
+  check(Boolean(cardA), "boarded card with a check PR exists");
+  const linksA = cardA ? Array.from(cardA.querySelectorAll(".card-foot a")) : [];
+  eq(linksA.length, 1, "boarded card shows one check PR link");
+  const prLink = linksA[0];
+  if (prLink) {
+    eq(prLink.textContent, "PR #201", "check PR link text picks the largest segment id");
+    eq(prLink.getAttribute("href"), "https://github.com/example/app/pull/201", "check PR link href");
+    eq(prLink.getAttribute("target"), "_blank", "check PR link opens a new page");
+    eq(prLink.getAttribute("rel"), "noopener", "check PR link rel");
+    eq(prLink.getAttribute("data-focus-key"), "card-pr:example/app:5001", "check PR link focus key");
+    prLink.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    eq(
+      [cardA.getAttribute("aria-expanded"), cardA.querySelector(".card-detail").hidden],
+      ["false", true],
+      "clicking the check PR link does not expand the card",
+    );
+  }
+
+  const cardB = root.querySelector('[data-key="card:example/app:5002"]');
+  check(Boolean(cardB), "boarded card without a check PR exists");
+  const linksB = cardB ? cardB.querySelectorAll(".card-foot a") : [];
+  eq(linksB.length, 0, "boarded card without a check PR shows no link");
+
+  const cardC = root.querySelector('[data-key="card:example/app:5003"]');
+  check(Boolean(cardC), "boarded card with another project's issue exists");
+  const linksC = cardC ? cardC.querySelectorAll(".card-foot a") : [];
+  eq(linksC.length, 0, "boarded card with another project's issue shows no link");
+`)
+	})
+
 	t.Run("clicks and text selections inside card details keep the card open", func(t *testing.T) {
 		t.Parallel()
 		ctx := openRedesignKernelTestPage(t, chromedp.EmulateViewport(1280, 800))

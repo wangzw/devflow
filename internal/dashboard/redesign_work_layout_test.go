@@ -146,7 +146,7 @@ func TestRedesignWorkBoardLayout(t *testing.T) {
 `)
 	})
 
-	t.Run("boarded card shows only how long it has been boarded", func(t *testing.T) {
+	t.Run("boarded card shows its boarded time and no check PR link when no segment matches", func(t *testing.T) {
 		t.Parallel()
 		evaluateRedesignWorkLayout(t, `
   i18n.setLocale("en");
@@ -183,7 +183,7 @@ func TestRedesignWorkBoardLayout(t *testing.T) {
   eq(
     Array.from(card.querySelector(".card-foot").children).map((node) => node.className),
     ["elapsed"],
-    "card foot holds only the time since boarding",
+    "card foot shows the time since boarding without a check PR link",
   );
   eq(textOfNode(card.querySelector(".card-foot .elapsed-value")), "10m", "card shows how long the unit has been boarded");
   const text = card.textContent;
