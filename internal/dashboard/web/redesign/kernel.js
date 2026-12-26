@@ -2257,6 +2257,10 @@ export function createController(options = {}) {
     }
     if (doc.visibilityState === "hidden") {
       writeLastSeen();
+      return;
+    }
+    if (doc.visibilityState === "visible" && !state.paused) {
+      requestDashboard();
     }
   }
 
@@ -2279,7 +2283,7 @@ export function createController(options = {}) {
   }
 
   function autoRefreshTick() {
-    if (stopped || state.paused || dashboardInFlight !== null) {
+    if (stopped || state.paused || dashboardInFlight !== null || doc.visibilityState === "hidden") {
       return;
     }
     requestDashboard();

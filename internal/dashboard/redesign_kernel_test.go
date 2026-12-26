@@ -948,6 +948,43 @@ func TestRedesignKernel(t *testing.T) {
 `)
 	})
 
+	t.Run("hidden page skips auto refresh and refreshes once visible again", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  const h = makeHarness({ responder: baseResponder({}) });
+  let visibility = "visible";
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  const setVisibility = (next) => {
+    visibility = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  try {
+    h.create().start();
+    await h.flush();
+    const loaded = h.dashboardCalls().length;
+
+    setVisibility("hidden");
+    await h.advance(6000);
+    eq(h.dashboardCalls().length, loaded, "hidden page skips the auto refresh");
+
+    const beforeVisible = h.dashboardCalls().length;
+    setVisibility("visible");
+    await h.flush();
+    eq(h.dashboardCalls().length, beforeVisible + 1, "visible again refreshes at once");
+
+    document.getElementById("refresh-toggle").click();
+    await h.flush();
+    const beforePausedVisible = h.dashboardCalls().length;
+    setVisibility("hidden");
+    setVisibility("visible");
+    await h.flush();
+    eq(h.dashboardCalls().length, beforePausedVisible, "visible again while paused sends nothing");
+  } finally {
+    delete document.visibilityState;
+    await h.cleanup();
+  }
+`)
+	})
+
 	t.Run("stale states preserve content", func(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
   let mode = "ok";
