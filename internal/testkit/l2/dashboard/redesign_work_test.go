@@ -153,7 +153,7 @@ func TestRedesignWorkRealBrowser(t *testing.T) {
 		Boolean(document.querySelector(%s) && document.querySelector(%s))`,
 		pageJS(task1Selector), pageJS(task2Toggle), pageJS(rootToggle)))
 	columnTitles := pageEval[[]string](t, ctx, fmt.Sprintf(`Array.from(document.querySelectorAll(%s)).map((heading) => Array.from(heading.childNodes).filter((node) => node.nodeType === 3).map((node) => node.textContent).join("").trim())`, pageJS(task1Selector+" .plan-column .plan-head h4")))
-	for _, want := range []string{"Moving now", "Ready to start", "Step 1", "Step 2"} {
+	for _, want := range []string{"Moving now", "Dependencies met", "Step 1", "Step 2"} {
 		found := false
 		for _, title := range columnTitles {
 			if title == want {

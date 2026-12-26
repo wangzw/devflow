@@ -370,7 +370,7 @@ for (let i = 1; i < model.units.length; i += 1) {
 }
 eq(model.units.length, 17, "unit count");
 eq(model.units[model.units.length - 1].item.id, 119, "other column unit last");
-const unitFields = ["key", "project", "item", "status", "stage", "session", "role", "at", "elapsed", "usual", "usualCount", "blocked", "waits", "task", "warn", "long", "deps", "pending", "dependents", "unblocks", "rank", "ready"];
+const unitFields = ["key", "project", "item", "status", "stage", "session", "role", "at", "elapsed", "usual", "usualCount", "blocked", "waits", "task", "warn", "long", "queued", "deps", "pending", "dependents", "unblocks", "rank", "ready"];
 eq(Object.keys(byId(model.units, 102)).sort(), unitFields.slice().sort(), "unit field set");
 
 const found102 = byId(model.units, 102);

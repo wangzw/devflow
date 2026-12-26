@@ -450,3 +450,60 @@ func TestRedesignWorkWidths(t *testing.T) {
 `, width))
 	}
 }
+
+// TestRedesignWorkQueuedUnits checks that a queued unit on the Board drops the
+// long cue and shows its wait instead of the ready tag, while a unit with the
+// same age and no wait keeps both.
+func TestRedesignWorkQueuedUnits(t *testing.T) {
+	t.Parallel()
+	t.Run("queued unit shows its wait instead of ready to start", func(t *testing.T) {
+		t.Parallel()
+		evaluateRedesignWorkLayout(t, `
+  i18n.setLocale("en");
+  const app = "example/app";
+  const wait = {
+    kind: "load", reason: "busy", started_at: iso(NOW_MS - 300 * 1000),
+    waited_session: null, waited_item: null, work_item: null,
+  };
+  const queued = mkUnit(app, 61, "Dispatched", {
+    usual_seconds: 60, status_at: iso(NOW_MS - 600 * 1000),
+  });
+  queued.waits = [wait];
+  const control = mkUnit(app, 62, "Dispatched", {
+    usual_seconds: 60, status_at: iso(NOW_MS - 600 * 1000),
+  });
+  const raw = workRaw([queued, control]);
+  const content = document.getElementById("content");
+  content.replaceChildren();
+  const state = mountWork(raw, { root: content });
+  const card = (id) => content.querySelector('.card[data-key="card:example/app:' + id + '"]');
+  const queuedCard = card(61);
+  const controlCard = card(62);
+  check(!queuedCard.querySelector(".stuck-cue"), "queued unit has no long cue");
+  check(!queuedCard.textContent.includes("5× usual"), "queued unit has no 5× usual text");
+  check(!queuedCard.textContent.includes("ready to start"), "queued unit is not ready to start");
+  eq(
+    textOfNode(queuedCard.querySelector(".card-foot .tag")),
+    "Waiting for machine load",
+    "queued unit shows its wait",
+  );
+  check(Boolean(controlCard.querySelector(".stuck-cue")), "control unit keeps the long cue");
+  eq(
+    textOfNode(controlCard.querySelector('.card-foot .tag[data-tone="good"]')),
+    "ready to start",
+    "control unit keeps the ready tag",
+  );
+  check(!controlCard.textContent.includes("Waiting for machine load"), "control unit shows no wait");
+
+  i18n.setLocale("zh");
+  state.render();
+  const zhQueued = card(61);
+  check(!zhQueued.textContent.includes("可以开工"), "queued unit is not ready to start in Chinese");
+  check(!zhQueued.textContent.includes("超过平时 5 倍"), "queued unit has no long cue in Chinese");
+  check(zhQueued.textContent.includes("等本机负载"), "queued unit shows its wait in Chinese");
+  check(card(62).textContent.includes("可以开工"), "control unit keeps the ready tag in Chinese");
+  check(card(62).textContent.includes("超过平时 5 倍"), "control unit keeps the long cue in Chinese");
+  i18n.setLocale("en");
+`)
+	})
+}

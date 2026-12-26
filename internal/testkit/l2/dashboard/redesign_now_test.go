@@ -325,11 +325,11 @@ func TestRedesignNowPage(t *testing.T) {
 	if top.Title != "(3) devflow Dashboard" {
 		t.Errorf("redesign now: title = %q, want %q", top.Title, "(3) devflow Dashboard")
 	}
-	if top.BadgeText != "3" {
-		t.Errorf("redesign now: Now badge = %q, want 3 attention items", top.BadgeText)
+	if top.BadgeText != "4" {
+		t.Errorf("redesign now: Now badge = %q, want 4 attention items", top.BadgeText)
 	}
 	if got, want := strings.Join(top.AttentionLabels, "|"),
-		"3 decisions need you|1 unit returned|2 anomalies unassigned"; got != want {
+		"3 decisions need you|1 unit returned|1 unit queued|2 anomalies unassigned"; got != want {
 		t.Errorf("redesign now: attention labels = %q, want %q", got, want)
 	}
 	if got, want := strings.Join(top.FlowCounts, "|"), "4|2|0|0|0"; got != want {
@@ -409,10 +409,10 @@ func TestRedesignNowPage(t *testing.T) {
 		t.Errorf("redesign now: root task row = %q, want 4 open units without a task", left.RootRow)
 	}
 	if left.QueueCount != "4" || len(left.GroupTitles) < 2 ||
-		!strings.Contains(left.GroupTitles[0], "Ready to start") || !strings.Contains(left.GroupTitles[0], "1") ||
+		!strings.Contains(left.GroupTitles[0], "Dependencies met") || !strings.Contains(left.GroupTitles[0], "1") ||
 		!strings.Contains(left.GroupTitles[1], "Next") || !strings.Contains(left.GroupTitles[1], "2") ||
 		!strings.Contains(left.LaterSummary, "Later") || !strings.Contains(left.LaterSummary, "1") {
-		t.Errorf("redesign now: queue count/groups/later = %q / %v / %q, want 4 split 1 ready, 2 next, 1 later",
+		t.Errorf("redesign now: queue count/groups/later = %q / %v / %q, want 4 split 1 dependencies met, 2 next, 1 later",
 			left.QueueCount, left.GroupTitles, left.LaterSummary)
 	}
 

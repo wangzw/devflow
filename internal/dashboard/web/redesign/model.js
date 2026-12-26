@@ -15,6 +15,13 @@ const LANDED_EIGHT_HOURS_MS = 8 * LANDED_HOUR_MS;
 const LANDED_DAY_MS = 24 * LANDED_HOUR_MS;
 const WAKE_STATES = new Set(["subscription", "peers", "ineffective", "none"]);
 const DECISION_CATEGORIES = new Set(["user", "agent", "anomaly_dismissal"]);
+const QUEUED_STATUSES = new Set(["Dispatched", "Returned", "Unboarded"]);
+const QUEUED_WAIT_KINDS = ["load", "conflict", "external"];
+const QUEUED_WAIT_TITLE_KEYS = {
+  load: "{n} waiting for machine load",
+  conflict: "{n} waiting because of a conflict",
+  external: "{n} waiting for an external condition",
+};
 const TRAIN_TONES = {
   paused: "warn",
   broken: "critical",
@@ -177,6 +184,11 @@ function normUnit(entry, task, now) {
   const elapsed = Number.isFinite(at) ? Math.max(0, (now - at) / 1000) : null;
   const blocked = list(entry.blocked);
   const waits = list(entry.waits);
+  const queued =
+    QUEUED_STATUSES.has(status) &&
+    waits.some(
+      (wait) => !isObject(wait.work_item) && QUEUED_WAIT_KINDS.includes(text(wait.kind)),
+    );
   const rawUsual =
     entry.usual_seconds === null || entry.usual_seconds === undefined || entry.usual_seconds === ""
       ? Number.NaN
@@ -187,6 +199,7 @@ function normUnit(entry, task, now) {
     typeof entry.session === "string" && entry.session !== "" ? entry.session : null;
   const long =
     stage !== "done" &&
+    !queued &&
     blocked.length === 0 &&
     usual !== null &&
     elapsed !== null &&
@@ -208,6 +221,7 @@ function normUnit(entry, task, now) {
     task,
     warn: WARN_STATUSES.has(status),
     long,
+    queued,
     deps: [],
     pending: [],
     dependents: [],
@@ -563,6 +577,29 @@ function buildShelved(value) {
   return { shelved, shelvedAvailable: true };
 }
 
+function queuedWaitTitle(units) {
+  const counts = new Map(QUEUED_WAIT_KINDS.map((kind) => [kind, 0]));
+  for (const unit of units) {
+    const kinds = new Set();
+    for (const wait of list(unit.waits)) {
+      if (isObject(wait.work_item)) {
+        continue;
+      }
+      const kind = text(wait.kind);
+      if (counts.has(kind)) {
+        kinds.add(kind);
+      }
+    }
+    for (const kind of kinds) {
+      counts.set(kind, counts.get(kind) + 1);
+    }
+  }
+  return QUEUED_WAIT_KINDS.filter((kind) => counts.get(kind) > 0).map((kind) => {
+    const key = QUEUED_WAIT_TITLE_KEYS[kind];
+    return { key, one: key, count: counts.get(kind), params: {} };
+  });
+}
+
 // What deserves the supervisor's eyes, most urgent first. Blocked-by-dependency
 // is ordinary plan order and is deliberately not in this list. There is one
 // item per kind, however many projects and trains there are.
@@ -684,6 +721,17 @@ function buildAttention(model) {
     "{n} units running long",
     flight,
   );
+  const queuedUnits = model.units.filter((unit) => unit.queued);
+  if (queuedUnits.length > 0) {
+    items.push({
+      tone: "warn",
+      key: "queued",
+      count: queuedUnits.length,
+      label: countedLabel(queuedUnits.length, "{n} unit queued", "{n} units queued"),
+      target: { view: "now", anchor: "tasks" },
+      title: queuedWaitTitle(queuedUnits),
+    });
+  }
   add(
     "warn",
     "telemetry",
