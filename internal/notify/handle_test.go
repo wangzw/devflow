@@ -26,6 +26,7 @@ type handleFixture struct {
 	clock *testclock.Clock
 	ext   *fakeExternal
 	led   *fakeLedger
+	sess  *fakeSession
 	mod   *module
 	h     handler
 }
@@ -35,14 +36,14 @@ func newHandleFixture(t *testing.T) *handleFixture {
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
 	assembly := openNotifyDB(t, Options{Clock: clk, Retention: time.Hour})
 	db := assembly.DB
-	f := &handleFixture{db: db, clock: clk, ext: &fakeExternal{}, led: &fakeLedger{}}
+	f := &handleFixture{db: db, clock: clk, ext: &fakeExternal{}, led: &fakeLedger{}, sess: &fakeSession{}}
 	f.mod = &module{
 		clock:            clk,
 		retention:        time.Hour,
 		db:               db,
 		external:         f.ext,
 		ledger:           f.led,
-		session:          &fakeSession{},
+		session:          f.sess,
 		changelogLog:     assembly.Log,
 		changelogStarter: assembly.Starter,
 	}
@@ -1418,6 +1419,47 @@ func TestHandleDelayedMetadata(t *testing.T) {
 		if got := f.recipientsOf(t, rows[0].Number); !slices.Equal(got, []session.SessionID{30}) {
 			t.Errorf("recipients = %v, want [30]", got)
 		}
+	})
+}
+
+// TestHandleWaitLoadStarted_REQNotice077 checks a wait-started change for a
+// load wait saves one wait-load-started notification for the item owner with
+// the item and the registrar's name.
+func TestHandleWaitLoadStarted_REQNotice077(t *testing.T) {
+	t.Parallel()
+	f := newHandleFixture(t)
+	f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
+	item := ledger.Item{
+		ID: 15, Parent: 9, Project: 2, Kind: ledger.KindUnit,
+		Title: "Use default on truncation", Issue: 41,
+		Owner: 30, Assignee: 40, Status: ledger.EventCreated,
+	}
+	f.led.putItem(item)
+	f.led.putWait(ledger.Wait{
+		ID: 13, Project: 2, Item: 16, Kind: ledger.WaitLoad,
+		Reason: "other wait", StartedBy: 21,
+	})
+	f.led.putWait(ledger.Wait{
+		ID: 12, Project: 2, Item: item.ID, Kind: ledger.WaitLoad,
+		Reason: "1m load 34 on 16 cores", StartedBy: 20,
+	})
+	f.sess.putName(20, "engineer-1")
+	at := time.Date(2026, 12, 17, 13, 20, 0, 0, time.UTC)
+	change := ledger.Change{
+		Seq: 1, Project: 2, Item: item.ID, Kind: ledger.ChangeWaitStarted,
+		Ref: 12, At: at, By: 20,
+		Data: handleData(t, ledger.WaitStartedData{Kind: ledger.WaitLoad}),
+	}
+	f.mustLedger(t, "wait-load-started", change)
+	f.requireNotices(t, expectedNotice{
+		Event:   recipients.EventWaitLoadStarted,
+		Project: 2, Item: item.ID, At: at,
+		Text: "Unit 15 (example/app#41 Use default on truncation) is waiting for local load\n" +
+			"Wait 12\n" +
+			"Registered by: engineer-1\n" +
+			"Reason: 1m load 34 on 16 cores",
+		Recipients: []session.SessionID{30},
+		Data:       `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Created"}}`,
 	})
 }
 

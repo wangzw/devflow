@@ -497,6 +497,7 @@ func TestPublishAcceptsEveryEvent(t *testing.T) {
 		recipients.EventPendingResolved,
 		recipients.EventTargetCIFailed,
 		recipients.EventTargetCIRecovered,
+		recipients.EventWaitLoadStarted,
 		recipients.EventAnomaly,
 	}
 	for i, event := range events {

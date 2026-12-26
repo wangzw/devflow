@@ -41,6 +41,11 @@ func text(event string, p payload, f Facts) string {
 		if f.Pending.Resolution != "" {
 			lines = append(lines, "Resolution: "+f.Pending.Resolution)
 		}
+	case EventWaitLoadStarted:
+		first = describeItem(f.Item, f.Project) + " is waiting for local load"
+		lines = append(lines, fmt.Sprintf("Wait %d", f.Wait.ID))
+		lines = append(lines, "Registered by: "+f.WaitStartedBy)
+		lines = append(lines, "Reason: "+singleLine(f.Wait.Reason))
 	case EventTargetCIFailed:
 		first = targetCIFirstLine("failed", f.Project)
 		lines = appendTargetCIFailedLines(lines, p.Failed, f)

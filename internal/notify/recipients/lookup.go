@@ -31,9 +31,9 @@ type commentSummary struct {
 // when the change produces no notification. It panics when Data of a change
 // that carries data cannot be decoded, is null or misses a required field, or
 // when a required fact is missing: Item for event, dependency-met,
-// dependency-unmet, children-ended or pending-resolved with a non-zero
-// Pending.Item, Pending for pending-resolved, or Cause for a dependency change
-// with CausedByEvent.
+// dependency-unmet, children-ended, wait-started or pending-resolved with a
+// non-zero Pending.Item, Wait for wait-started, Pending for pending-resolved,
+// or Cause for a dependency change with CausedByEvent.
 func FromLedger(c ledger.Change, f Facts) []Result {
 	switch c.Kind {
 	case ledger.ChangeEvent:
@@ -49,6 +49,8 @@ func FromLedger(c ledger.Change, f Facts) []Result {
 		return addResult(make([]Result, 0, 1), EventTaskUnitsEnded, []session.SessionID{f.Item.Owner}, 0, false, payload{}, f)
 	case ledger.ChangePendingResolved:
 		return fromPendingResolved(c, f)
+	case ledger.ChangeWaitStarted:
+		return fromWaitStartedChange(c, f)
 	default:
 		return make([]Result, 0)
 	}
@@ -157,6 +159,20 @@ func fromPendingResolved(c ledger.Change, f Facts) []Result {
 		recipients = []session.SessionID{f.Pending.RaisedBy}
 	}
 	return addResult(out, EventPendingResolved, recipients, c.By, true, payload{}, f)
+}
+
+func fromWaitStartedChange(c ledger.Change, f Facts) []Result {
+	data := decodeData[ledger.WaitStartedData](c.Data, "wait-started")
+	if data.Kind != ledger.WaitLoad {
+		return make([]Result, 0)
+	}
+	if f.Item == nil {
+		panic("recipients: wait-started requires Facts.Item")
+	}
+	if f.Wait == nil {
+		panic("recipients: wait-started requires Facts.Wait")
+	}
+	return addResult(make([]Result, 0, 1), EventWaitLoadStarted, []session.SessionID{f.Item.Owner}, c.By, true, payload{}, f)
 }
 
 func addResult(out []Result, event string, recipients []session.SessionID, by session.SessionID, removeBy bool, p payload, f Facts) []Result {

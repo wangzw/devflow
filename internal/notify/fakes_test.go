@@ -1323,6 +1323,9 @@ func (f *fakeLedger) Waits(handle *gorm.DB, filter ledger.WaitFilter) ([]ledger.
 	f.recordHandleLocked("Waits", handle)
 	out := make([]ledger.Wait, 0, len(f.waits))
 	for _, w := range f.waits {
+		if filter.ID != 0 && w.ID != filter.ID {
+			continue
+		}
 		if filter.Project != 0 && w.Project != filter.Project {
 			continue
 		}

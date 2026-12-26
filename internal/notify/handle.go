@@ -10,6 +10,7 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
+	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -40,6 +41,8 @@ func (h *changeHandler) ledgerChange(tx *gorm.DB, c ledger.Change) error {
 		err = h.handleChildrenEnded(tx, c)
 	case ledger.ChangePendingResolved:
 		err = h.handlePendingResolved(tx, c)
+	case ledger.ChangeWaitStarted:
+		err = h.handleWaitStarted(tx, c)
 	case ledger.ChangeItemUpdated:
 	default:
 		return nil
@@ -211,6 +214,40 @@ func (h *changeHandler) handlePendingResolved(tx *gorm.DB, c ledger.Change) erro
 		Item:    item,
 		Pending: &pending,
 		Project: project,
+	}
+	return h.publish(tx, c.Project, c.Item, c.At, recipients.FromLedger(c, facts))
+}
+
+func (h *changeHandler) handleWaitStarted(tx *gorm.DB, c ledger.Change) error {
+	data := decodeChangeData[ledger.WaitStartedData](c.Data, "wait-started")
+	if data.Kind != ledger.WaitLoad || c.Item == 0 {
+		return nil
+	}
+	waits, err := h.m.ledger.Waits(tx, ledger.WaitFilter{ID: ledger.WaitID(c.Ref)})
+	if err != nil {
+		return err
+	}
+	if len(waits) == 0 {
+		return fmt.Errorf("notify: wait %d not found", c.Ref)
+	}
+	wait := waits[0]
+	item, err := h.m.ledger.Get(tx, c.Item)
+	if err != nil {
+		return err
+	}
+	project, err := h.m.external.Get(tx, c.Project)
+	if err != nil {
+		return err
+	}
+	names, err := h.m.session.Names(tx, []session.SessionID{wait.StartedBy})
+	if err != nil {
+		return err
+	}
+	facts := recipients.Facts{
+		Item:          &item,
+		Project:       project,
+		Wait:          &wait,
+		WaitStartedBy: sessionNameOr(names, wait.StartedBy),
 	}
 	return h.publish(tx, c.Project, c.Item, c.At, recipients.FromLedger(c, facts))
 }

@@ -1507,6 +1507,82 @@ func TestLookupDependencyMissingCausePanics(t *testing.T) {
 	}
 }
 
+// TestLookupWaitLoadStarted_REQNotice077 checks a load wait notifies the item
+// owner with the item, registrar and reason, omits the registrar when it is
+// the owner, and ignores other kinds.
+func TestLookupWaitLoadStarted_REQNotice077(t *testing.T) {
+	t.Parallel()
+	unit := &ledger.Item{
+		ID: 15, Kind: ledger.KindUnit, Title: "Use default on truncation",
+		Issue: 41, Owner: 10, Assignee: 20,
+	}
+	project := external.Project{ID: 2, Name: "example/app", Target: "main"}
+	cases := []struct {
+		name string
+		kind string
+		by   session.SessionID
+		wait *ledger.Wait
+		want []lookupWant
+		text string
+	}{
+		{
+			name: "load wait notifies item owner",
+			kind: ledger.WaitLoad,
+			by:   20,
+			wait: &ledger.Wait{
+				ID: 12, Item: unit.ID, Kind: ledger.WaitLoad,
+				Reason: "1m load 34 on 16 cores\nsecond line", StartedBy: 20,
+			},
+			want: []lookupWant{{event: recipients.EventWaitLoadStarted, recipients: []session.SessionID{10}}},
+			text: "Unit 15 (example/app#41 Use default on truncation) is waiting for local load\n" +
+				"Wait 12\n" +
+				"Registered by: engineer-1\n" +
+				"Reason: 1m load 34 on 16 cores second line",
+		},
+		{
+			name: "owner registering own load wait yields no result",
+			kind: ledger.WaitLoad,
+			by:   10,
+			wait: &ledger.Wait{
+				ID: 12, Item: unit.ID, Kind: ledger.WaitLoad,
+				Reason: "1m load 34 on 16 cores", StartedBy: 10,
+			},
+			want: nil,
+		},
+		{
+			name: "other wait kinds yield no result",
+			kind: ledger.WaitExternal,
+			by:   20,
+			wait: &ledger.Wait{
+				ID: 12, Item: unit.ID, Kind: ledger.WaitExternal,
+				Reason: "waiting on upstream", StartedBy: 20,
+			},
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := ledger.Change{
+				Kind: ledger.ChangeWaitStarted,
+				By:   tc.by,
+				Data: mustJSON(ledger.WaitStartedData{Kind: tc.kind}),
+			}
+			facts := recipients.Facts{
+				Item:          unit,
+				Project:       project,
+				Wait:          tc.wait,
+				WaitStartedBy: "engineer-1",
+			}
+			got := recipients.FromLedger(c, facts)
+			checkLookup(t, got, tc.want...)
+			if tc.text != "" && len(got) == 1 && got[0].Text != tc.text {
+				t.Errorf("text mismatch\n got: %q\nwant: %q", got[0].Text, tc.text)
+			}
+		})
+	}
+}
+
 func panics(fn func()) (panicked bool) {
 	defer func() {
 		if recover() != nil {

@@ -154,6 +154,7 @@ func validNotificationEvent(event string) bool {
 		recipients.EventIssueComment,
 		recipients.EventIssueCommentsBefore,
 		recipients.EventPendingResolved,
+		recipients.EventWaitLoadStarted,
 		recipients.EventTargetCIFailed,
 		recipients.EventTargetCIRecovered,
 		recipients.EventSegmentFailed,

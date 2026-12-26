@@ -23,6 +23,9 @@ const (
 	// EventPendingResolved notifies that a pending item has a resolution; both
 	// decisions and blockers count.
 	EventPendingResolved = "pending-resolved"
+	// EventWaitLoadStarted notifies that a session started waiting for local
+	// load on an item.
+	EventWaitLoadStarted = "wait-load-started"
 	// EventTargetCIFailed notifies that target branch CI failed.
 	EventTargetCIFailed = "target-ci-failed"
 	// EventTargetCIRecovered notifies that target branch CI recovered.
