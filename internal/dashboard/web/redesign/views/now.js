@@ -2302,29 +2302,81 @@ function checkPrNumber(value) {
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
-function segmentDetailFields(segment) {
+const PREDECESSOR_NOT_LANDED = "predecessor_not_landed";
+const SEGMENT_ID = /^[1-9]\d*$/;
+
+function segmentsById(segments) {
+  const byId = new Map();
+  for (const segment of segments) {
+    const id = isObject(segment) ? idText(segment.id) : "";
+    if (id !== "" && !byId.has(id)) {
+      byId.set(id, segment);
+    }
+  }
+  return byId;
+}
+
+function predecessorSnapshot(blocker, byId, project, focusKey) {
+  if (
+    blocker === null ||
+    blocker.reason !== PREDECESSOR_NOT_LANDED ||
+    typeof blocker.detail !== "string" ||
+    !SEGMENT_ID.test(blocker.detail)
+  ) {
+    return null;
+  }
+  const segmentId = blocker.detail;
+  const predecessor = byId.get(segmentId);
+  const issue = predecessor ? tagIssue(project, text(predecessor.tag)) : "";
+  const pr = predecessor && issue === "" ? checkPrNumber(predecessor.check_pr) : null;
+  let title = t("Waiting for segment {id} to land", { id: segmentId });
+  if (issue !== "") {
+    title = t("Waiting for {segment} to land", { segment: issue });
+  } else if (pr !== null) {
+    title = t("Waiting for {segment} to land", {
+      segment: t("PR {project}#{n}", { project, n: pr }),
+    });
+  }
+  return {
+    segmentId,
+    issue,
+    pr,
+    title,
+    focusKey,
+  };
+}
+
+function segmentDetailFields(segment, project) {
   const entry = isObject(segment) ? segment : {};
   const state = text(entry.state);
   const phase = text(entry.phase);
   const checkPr = checkPrNumber(entry.check_pr);
   return [
     { label: "Position", value: textOrDash(entry.position) },
-    { label: "ID", value: textOrDash(entry.id) },
+    { label: "Segment ID", value: textOrDash(entry.id) },
     { label: "Kind", value: textOrDash(entry.kind) },
     { label: "State", value: state !== "" ? enumText(state, SEGMENT_STATES) : "—" },
     { label: "Phase", value: phase !== "" ? enumText(phase, SEGMENT_PHASES) : "—" },
-    { label: "Tag", value: textOrDash(entry.tag) },
+    { label: "Tag", value: textOrDash(entry.tag), issue: tagIssue(project, text(entry.tag)) },
     { label: "PR", value: checkPr === null ? "—" : `#${checkPr}`, pr: checkPr },
     { label: "Requested by", value: textOrDash(entry.requested_by) },
     { label: "Age", value: durationText(entry.age_seconds) },
   ];
 }
 
-function segmentDetailSnapshot(segment, index, project, target) {
+function segmentDetailSnapshot(segment, index, project, target, byId) {
   const entry = isObject(segment) ? segment : {};
   const blocker = isObject(entry.blocker) ? entry.blocker : null;
+  const idText = textOrDash(entry.id);
+  const predecessor = predecessorSnapshot(
+    blocker,
+    byId,
+    project,
+    `train-detail-wait:${project}:${target}:${idText}`,
+  );
   let blockerText = "";
   if (
+    predecessor === null &&
     blocker !== null &&
     (text(blocker.reason) !== "" ||
       (blocker.detail !== null && blocker.detail !== undefined))
@@ -2341,12 +2393,13 @@ function segmentDetailSnapshot(segment, index, project, target) {
   const failureText = failurePresent
     ? t("Failure: {failure}", { failure: rawText(entry.failure) })
     : "";
-  const idText = textOrDash(entry.id);
   return {
     key: `train-segment:${idText}:${index}`,
     project,
+    issueFocusKey: `train-detail-issue:${project}:${target}:${idText}`,
     prFocusKey: `train-detail-pr:${project}:${target}:${idText}`,
-    fields: segmentDetailFields(entry),
+    fields: segmentDetailFields(entry, project),
+    predecessor,
     blockerText,
     failureText,
   };
@@ -2380,6 +2433,7 @@ function detailSnapshot(detail, project, target) {
   const paused = isObject(detail.paused) ? detail.paused : null;
   const breakage = isObject(detail.breakage) ? detail.breakage : null;
   const segments = Array.isArray(detail.segments) ? detail.segments : [];
+  const byId = segmentsById(segments);
   const resources = Array.isArray(detail.resources) ? detail.resources : [];
   const breakageLast =
     breakage !== null &&
@@ -2415,7 +2469,7 @@ function detailSnapshot(detail, project, target) {
     segmentsHeading: t("Queued segments"),
     segmentsEmpty: t("No queued segments."),
     segments: segments.map((segment, index) =>
-      segmentDetailSnapshot(segment, index, project, target),
+      segmentDetailSnapshot(segment, index, project, target, byId),
     ),
     resourcesHeading: t("Resources"),
     resourcesEmpty: t("No resource status."),
@@ -2425,7 +2479,7 @@ function detailSnapshot(detail, project, target) {
   };
 }
 
-function queueSegmentSnapshot(segment, single, index, project, target) {
+function queueSegmentSnapshot(segment, single, index, project, target, byId) {
   const entry = isObject(segment) ? segment : {};
   const failurePresent =
     entry.failure !== null &&
@@ -2434,8 +2488,15 @@ function queueSegmentSnapshot(segment, single, index, project, target) {
   const idText = textOrDash(entry.id);
   const tag = text(entry.tag);
   const blocker = isObject(entry.blocker) ? entry.blocker : null;
+  const predecessor = predecessorSnapshot(
+    blocker,
+    byId,
+    project,
+    `train-wait:${project}:${target}:${idText}`,
+  );
   const detailValue = blocker === null ? null : blocker.detail;
   const hasBlocker =
+    predecessor === null &&
     detailValue !== null &&
     detailValue !== undefined &&
     !(typeof detailValue === "string" && detailValue.trim() === "");
@@ -2462,6 +2523,7 @@ function queueSegmentSnapshot(segment, single, index, project, target) {
     hasFailure: failurePresent,
     ageText: age,
     requestedBy: text(entry.requested_by),
+    predecessor,
     blockerText: blockerFull === "" ? "" : truncate(blockerFull, 90),
     blockerTitle: blockerFull,
     failureText: failurePresent
@@ -2476,8 +2538,9 @@ function trainQueueSnapshot(entry, single, project, target) {
     detail !== null && Array.isArray(detail.segments)
       ? detail.segments.filter(isObject)
       : [];
+  const byId = segmentsById(segments);
   const normalized = segments.map((segment, index) =>
-    queueSegmentSnapshot(segment, single, index, project, target),
+    queueSegmentSnapshot(segment, single, index, project, target, byId),
   );
   const failed = normalized.filter((segment) => segment.hasFailure);
   const queued = normalized.filter((segment) => !segment.hasFailure);
@@ -2637,7 +2700,7 @@ function landingSnapshot(landing, group, single, now, index) {
     issueFocusKey: `landing-issue:${project}:${target}:${segmentIdText}`,
     whereText,
     whereTitle,
-    segmentText: segmentIdText === "—" ? "—" : `#${segmentIdText}`,
+    segmentText: segmentIdText === "—" ? "—" : t("segment {id}", { id: segmentIdText }),
     segmentTitle: t("segment {id}", { id: segmentIdText }),
     landed: timeInfo(entry.landed_at, now, "—"),
     durationText: durationText(entry.duration_seconds),
@@ -2822,7 +2885,41 @@ function buildDetailStatus(statusKey, statusText, statusTone) {
   );
 }
 
-function buildTrainDetail(target) {
+function appendPredecessorPhrase(parent, predecessor, project, rctx) {
+  let node = null;
+  if (predecessor.issue !== "") {
+    node = ref({ issue: predecessor.issue }, rctx);
+  } else if (predecessor.pr !== null) {
+    node = pullRef(project, predecessor.pr);
+  }
+  if (node === null) {
+    appendText(parent, t("Waiting for segment {id} to land", { id: predecessor.segmentId }));
+    return;
+  }
+  appendMessageNode(
+    parent,
+    "Waiting for {segment} to land",
+    {},
+    "segment",
+    addFocusKey(node, predecessor.focusKey),
+  );
+}
+
+function buildPredecessorBlocker(segment, rctx) {
+  const phrase = document.createDocumentFragment();
+  appendPredecessorPhrase(phrase, segment.predecessor, segment.project, rctx);
+  const line = h("div", { class: "train-segment-blocker" });
+  appendMessageNode(
+    line,
+    "Blocker reason: {reason}; Detail: {detail}",
+    { reason: PREDECESSOR_NOT_LANDED },
+    "detail",
+    phrase,
+  );
+  return line;
+}
+
+function buildTrainDetail(target, rctx) {
   const wrap = h("div", { class: "train-detail" });
   if (target.loading) {
     wrap.appendChild(h("p", { class: "muted trains-loading" }, target.loadingText));
@@ -2875,13 +2972,19 @@ function buildTrainDetail(target) {
     for (const segment of detail.segments) {
       const row = h("div", { class: "train-segment", "data-render-key": segment.key });
       const meta = h("div", { class: "train-segment-meta" });
-      appendDetailFields(meta, segment.fields, (field) =>
-        Number.isInteger(field.pr)
-          ? addFocusKey(pullRef(segment.project, field.pr, field.value), segment.prFocusKey)
-          : null,
-      );
+      appendDetailFields(meta, segment.fields, (field) => {
+        if (Number.isInteger(field.pr)) {
+          return addFocusKey(pullRef(segment.project, field.pr, field.value), segment.prFocusKey);
+        }
+        if (typeof field.issue === "string" && field.issue !== "") {
+          return addFocusKey(ref({ issue: field.issue }, rctx), segment.issueFocusKey);
+        }
+        return null;
+      });
       row.appendChild(meta);
-      if (segment.blockerText !== "") {
+      if (segment.predecessor !== null) {
+        row.appendChild(buildPredecessorBlocker(segment, rctx));
+      } else if (segment.blockerText !== "") {
         row.appendChild(h("div", { class: "train-segment-blocker" }, segment.blockerText));
       }
       if (segment.failureText !== "") {
@@ -2928,7 +3031,11 @@ function buildQueueSegment(segment, rctx) {
   );
   // Focusable from script only, so keyboard paging can move focus onto it.
   const row = h("li", { class: "segment", tabindex: "-1", "data-render-key": segment.key }, main);
-  if (segment.blockerText !== "") {
+  if (segment.predecessor !== null) {
+    const note = h("span", { class: "segment-note muted", title: segment.predecessor.title });
+    appendPredecessorPhrase(note, segment.predecessor, segment.project, rctx);
+    row.appendChild(note);
+  } else if (segment.blockerText !== "") {
     row.appendChild(
       h(
         "span",
@@ -2961,7 +3068,7 @@ function buildTrainTarget(target, view, rctx) {
     view.ui,
     target.key,
     summary,
-    () => buildTrainDetail(target),
+    () => buildTrainDetail(target, rctx),
     "train-detail",
     (open) => {
       if (

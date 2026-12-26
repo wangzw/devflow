@@ -2118,7 +2118,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const quietDetail = {
     ...trainBody("quiet", [
       { id: 7, position: 2, kind: "fix", branch: "b", base: "ba", head: "h",
-        state: "checking", phase: "waiting", tag: "v2", requested_by: "engineer-2",
+        state: "checking", phase: "waiting", tag: "#52", requested_by: "engineer-2",
         accepted_at: at(-200), age_seconds: 90, check_pr: 107,
         blocker: { reason: "conflict", detail: { files: ["a.go"] } }, failure: null },
       { id: 8, position: 3, kind: "docs", branch: "b", base: "ba", head: "h",
@@ -2283,20 +2283,23 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const quietSegments = Array.from(quietBody.querySelectorAll(".train-segments .train-segment"));
   eq(quietSegments.length, 3, "detail segment count");
   eq(quietSegments[0].querySelector(".train-segment-meta").textContent,
-    "Position: 2 · ID: 7 · Kind: fix · State: checking · Phase: waiting · Tag: v2 · PR: #107 · Requested by: engineer-2 · Age: 1m",
+    "Position: 2 · Segment ID: 7 · Kind: fix · State: checking · Phase: waiting · Tag: #52 · PR: #107 · Requested by: engineer-2 · Age: 1m",
     "detail segment fields");
-  eq(quietSegments[0].querySelector(".train-segment-meta a").getAttribute("href"),
-    "https://github.com/example/app/pull/107", "detail segment PR links to the check pull request");
+  eq(Array.from(quietSegments[0].querySelectorAll(".train-segment-meta a")).map((link) =>
+    [link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")]), [
+    ["#52", "https://github.com/example/app/issues/52", "_blank", "noopener"],
+    ["#107", "https://github.com/example/app/pull/107", "_blank", "noopener"],
+  ], "detail segment #N tag links to its issue and PR links to the check pull request");
   eq(quietSegments[0].querySelector(".train-segment-blocker").textContent,
     'Blocker reason: conflict; Detail: {"files":["a.go"]}', "detail segment blocker");
   eq(quietSegments[1].querySelector(".train-segment-meta").textContent,
-    "Position: 3 · ID: 8 · Kind: docs · State: passed · Phase: — · Tag: — · PR: — · Requested by: — · Age: 1h",
+    "Position: 3 · Segment ID: 8 · Kind: docs · State: passed · Phase: — · Tag: — · PR: — · Requested by: — · Age: 1h",
     "detail segment empty values");
   eq(quietSegments[1].querySelector(".train-segment-blocker"), null, "detail blocker omitted");
   eq(quietSegments[1].querySelector(".train-segment-failure").textContent,
     'Failure: {"job":"lint"}', "detail segment failure");
   eq(quietSegments[2].querySelector(".train-segment-meta").textContent,
-    "Position: 4 · ID: 9 · Kind: fix · State: orbiting · Phase: drifting · Tag: v9 · PR: — · Requested by: engineer-9 · Age: 30s",
+    "Position: 4 · Segment ID: 9 · Kind: fix · State: orbiting · Phase: drifting · Tag: v9 · PR: — · Requested by: engineer-9 · Age: 30s",
     "detail segment state and phase the page does not know stay as sent");
   const quietResources = Array.from(quietBody.querySelectorAll(".train-resources .train-resource"));
   eq(quietResources.map((node) => node.textContent), [
@@ -2317,6 +2320,86 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(emptyBody.textContent.includes("No resource status."), "empty detail resources state");
   eq(panel.querySelector(".trains-report .empty").textContent, "No recent landings.",
     "recent landings empty state");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("predecessor blockers name the segment they wait for", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const segment = (id, position, extra) => ({
+    id, position, kind: "fix", state: "passed", phase: "waiting", tag: "t" + id,
+    requested_by: "", accepted_at: "2026-12-20T11:59:00Z", age_seconds: 60,
+    blocker: { reason: "", detail: null }, failure: null, ...extra,
+  });
+  const failed = (id, position, extra) => segment(id, position, {
+    state: "failed", phase: "failed", blocker: { reason: "failure_pending", detail: null },
+    failure: { job: "test" }, ...extra,
+  });
+  const waitsFor = (id) => ({ blocker: { reason: "predecessor_not_landed", detail: String(id) } });
+  const details = {
+    main: trainBody("main", [
+      failed(30, 1, { tag: "#41" }),
+      segment(31, 2, waitsFor(30)),
+      failed(32, 3, { tag: "v32", check_pr: 107 }),
+      segment(33, 4, waitsFor(32)),
+      failed(34, 5, { tag: "" }),
+      segment(35, 6, waitsFor(34)),
+    ]),
+    release: trainBody("release", [
+      segment(50, 1, waitsFor(99)),
+      segment(51, 2, { state: "accepted", phase: "queued",
+        blocker: { reason: "resources", detail: "no runner online" } }),
+    ]),
+  };
+  const h = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) return jsonResponse(200, baseRaw({ projects: ["example/app"] }));
+      if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, details[urlTarget(url)]);
+      if (url.startsWith("/api/v1/observe/trains?")) {
+        return jsonResponse(200, fleetBody([fleetTarget("main", 6, 3), fleetTarget("release", 2, 0)]));
+      }
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+      return jsonResponse(404, {});
+    },
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const article = (target) => document.querySelector("#trains article.train[data-target='" + target + "']");
+  const note = (row) => {
+    const node = row.querySelector(".segment-note.muted");
+    const link = node.querySelector("a");
+    return [node.textContent, node.getAttribute("title"), link ? link.getAttribute("href") : ""];
+  };
+  const mainRows = Array.from(article("main").querySelectorAll("li.segment"));
+  eq(mainRows.slice(3).map(note), [
+    ["Waiting for #41 to land", "Waiting for example/app#41 to land", "https://github.com/example/app/issues/41"],
+    ["Waiting for PR #107 to land", "Waiting for PR example/app#107 to land", "https://github.com/example/app/pull/107"],
+    ["Waiting for segment 34 to land", "Waiting for segment 34 to land", ""],
+  ], "a predecessor is named by its issue, else its check pull request, else its segment number");
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(Array.from(article("release").querySelectorAll("li.segment")).map(note), [
+    ["等合并段 99 落地", "等合并段 99 落地", ""],
+    ["no runner online", "no runner online", ""],
+  ], "a predecessor missing from the view is written as one segment phrase and other reasons stay as sent");
+  i18n.setLocale("en");
+  await h.flush();
+  const mainDetails = article("main").querySelector("details");
+  mainDetails.querySelector("summary").click();
+  mainDetails.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  const blocker = (row) => {
+    const node = row.querySelector(".train-segment-blocker");
+    const link = node.querySelector("a");
+    return [node.textContent, link ? link.getAttribute("href") : ""];
+  };
+  const detailRows = Array.from(article("main").querySelectorAll(".train-detail .train-segment"));
+  eq([detailRows[1], detailRows[3], detailRows[5]].map(blocker), [
+    ["Blocker reason: predecessor_not_landed; Detail: Waiting for #41 to land", "https://github.com/example/app/issues/41"],
+    ["Blocker reason: predecessor_not_landed; Detail: Waiting for PR #107 to land", "https://github.com/example/app/pull/107"],
+    ["Blocker reason: predecessor_not_landed; Detail: Waiting for segment 34 to land", ""],
+  ], "the detail blocker line names the predecessor with the same phrase");
   await h.cleanup();
 `)
 	})
@@ -2582,7 +2665,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(singlePanel.querySelector(".trains-report-heading").textContent,
     "Recent landings7 in the report window", "single project window total");
   eq(singleRows.map((row) => row.querySelector(".train-landing-segment").textContent),
-    ["#11", "#12", "#13", "#14", "#15"],
+    ["segment 11", "segment 12", "segment 13", "segment 14", "segment 15"],
     "single landings newest first");
   const landingTag = (row) => {
     const node = row.querySelector(".train-landing-tag");
@@ -2638,7 +2721,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     "Recent landings8 in the report window", "cross project window total");
   const multiRows = Array.from(multiPanel.querySelectorAll(".landings .train-landing"));
   eq(multiRows.map((row) => row.querySelector(".train-landing-segment").textContent),
-    ["#31", "#21", "#32", "#33", "#22"],
+    ["segment 31", "segment 21", "segment 32", "segment 33", "segment 22"],
     "cross project landings newest first");
   eq(multiRows.map((row) => row.querySelector(".landing-where").textContent),
     ["web · main", "app · main", "web · main", "web · main", "app · main"],
@@ -2674,7 +2757,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   await invalid.flush();
   const invalidRows = Array.from(document.querySelectorAll("#trains .landings .train-landing"));
   eq(invalidRows.map((row) => row.querySelector(".train-landing-segment").textContent),
-    ["#41", "#42"], "invalid landing still shown and sorted last");
+    ["segment 41", "segment 42"], "invalid landing still shown and sorted last");
   eq(invalidRows[1].querySelector(".train-landing-time").textContent, "—",
     "invalid landing landed dash");
   await invalid.cleanup();
@@ -2740,7 +2823,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const bannerBefore = document.querySelector("#content .banner");
   const sessionsBefore = document.getElementById("sessions");
   check(panelText().includes("v1"), "initial queue segment rendered");
-  check(panelText().includes("#51"), "initial landing rendered");
+  check(panelText().includes("segment 51"), "initial landing rendered");
   check(!panelText().includes("Stale data"), "initial trains not stale");
   const mainDetails = document.querySelector('#trains article[data-key="train:example/app:main"] details');
   mainDetails.querySelector("summary").click();
@@ -2763,7 +2846,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(panelText().includes("Stale data, last updated " + ui.absTime(h.fakeNow)),
     "fleet failure stale label with update time");
   check(panelText().includes("v1"), "fleet failure keeps old queue");
-  check(panelText().includes("#52"), "report update survives fleet failure");
+  check(panelText().includes("segment 52"), "report update survives fleet failure");
   check(h.nowModel.trains[0].stale === true, "fleet failure marks model stale");
 
   modes.fleet = "ok";
@@ -2773,7 +2856,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(statusState(), "ok", "report failure keeps header ok");
   check(panelText().includes("Recent landings unavailable: Request failed"), "report failure error");
   check(panelText().includes("Stale data, last updated"), "report failure keeps stale label");
-  check(panelText().includes("#52"), "report failure keeps old landing");
+  check(panelText().includes("segment 52"), "report failure keeps old landing");
   check(panelText().includes("v1"), "report failure keeps fleet and detail");
 
   modes.report = "ok";
@@ -2794,7 +2877,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(panelText().includes("Train details unavailable: Unexpected observe response"),
     "detail schema error");
   check(panelText().includes("v1"), "detail failure keeps old detail");
-  check(panelText().includes("#53"), "detail failure keeps fresh landings");
+  check(panelText().includes("segment 53"), "detail failure keeps fresh landings");
   check(document.querySelector('#trains article[data-key="train:example/app:main"] details').open,
     "detail failure keeps target open");
 
@@ -2842,7 +2925,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(panelText().includes("Trains data unavailable."), "both 404 with old content note");
   check(panelText().includes("Stale data, last updated"), "both 404 with old content stale");
   check(panelText().includes("v1"), "both 404 keeps old queue");
-  check(panelText().includes("#53"), "both 404 keeps old landing");
+  check(panelText().includes("segment 53"), "both 404 keeps old landing");
   eq(statusState(), "ok", "both 404 keeps header ok");
   check(!panelText().includes("HTTP 404") && !panelText().includes("urn:devflow"),
     "both 404 hides internal text");
@@ -2853,7 +2936,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   await h.flush();
   check(!panelText().includes("Stale data"), "recovery clears stale");
   check(!panelText().includes("Trains data unavailable."), "recovery clears unavailable note");
-  check(panelText().includes("#53"), "recovery keeps landing");
+  check(panelText().includes("segment 53"), "recovery keeps landing");
   await h.cleanup();
 
   const h2 = makeHarness();

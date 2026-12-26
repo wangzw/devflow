@@ -1470,7 +1470,7 @@ main#content > .block-group > .now-block {
 
 .now-block .train-landing {
   display: grid;
-  grid-template-columns: minmax(0, 64px) minmax(0, 1fr) 52px 72px 68px;
+  grid-template-columns: minmax(0, 64px) minmax(0, 1fr) 76px 72px 68px;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
@@ -1502,7 +1502,7 @@ main#content > .block-group > .now-block {
 
 @media (max-width: 520px) {
   .now-block .train-landing {
-    grid-template-columns: minmax(0, 38px) minmax(0, 1fr) 38px 58px 52px;
+    grid-template-columns: minmax(0, 38px) minmax(0, 1fr) 76px 58px 52px;
     gap: 4px;
   }
 }
