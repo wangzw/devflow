@@ -82,9 +82,9 @@ Dashboard 首页信息架构为四个视图：Now（默认，`view` 省略或 `v
 
 ### REQ-dashboard-006
 
-Dashboard 的 Now 视图必须有 Needs you 面板：仅在存在没有结果的待定事项时出现在 Now 顶部；按等待时间最久的 3 个全文展开，逐条写明待定事项编号、问题、背景、选项、建议、提出人、哪些条目在等和已等多久，不列出异常；其余每个一行可展开查看全文，按每页 10 项展开；不显示条数折叠标题；没有待定事项时不显示本面板。被待定事项挡住的条目仍按 REQ-dashboard-011 在所在视图显示（REQ-dashboard-057、REQ-dashboard-060）。
+Dashboard 的 Now 视图必须有 Needs you 面板：仅在存在没有结果的待定事项时出现在 Now 顶部；按等待时间最久的 3 个全文展开，逐条写明待定事项编号、问题、背景、选项、建议、提出人、哪些条目在等和已等多久，不列出异常，其中背景、选项和建议按 REQ-ledger-105 的 Markdown 显示；其余每个一行可展开查看全文，折叠的问题一行由样式截成两行，全文在悬停提示里，按每页 10 项展开；不显示条数折叠标题；没有待定事项时不显示本面板。被待定事项挡住的条目仍按 REQ-dashboard-011 在所在视图显示（REQ-dashboard-057、REQ-dashboard-060）。
 
-- **验收**：登记一个属于单元 19 的待定事项，Now 顶部出现 Needs you 并全文显示待定事项编号、问题、背景、选项、建议、单元 19 和已经等了多久，不显示异常，没有条数折叠标题；有三个以上待定事项时，等待最久的 3 个全文展开，其余每个一行，点开一项显示全文，超过 10 个时按每页 10 个展开；登记结果之后，这条待定事项从 Needs you 消失，若没有其他待定事项则整个面板不显示；没有待定事项时即使存在异常也不显示 Needs you；被待定事项挡住的条目仍在 Tasks、Work Board 和 Plan 中显示挡住它的原因。
+- **验收**：登记一个属于单元 19 的待定事项，Now 顶部出现 Needs you 并全文显示待定事项编号、问题、背景、选项、建议、单元 19 和已经等了多久，不显示异常，没有条数折叠标题；背景写成两项列表的待定事项，Needs you 里的背景显示成有两个列表项的列表，选项和建议的 Markdown 同样显示；折叠的一行问题超过两行时由样式截断，不按字数截断；有三个以上待定事项时，等待最久的 3 个全文展开，其余每个一行，点开一项显示全文，超过 10 个时按每页 10 个展开；登记结果之后，这条待定事项从 Needs you 消失，若没有其他待定事项则整个面板不显示；没有待定事项时即使存在异常也不显示 Needs you；被待定事项挡住的条目仍在 Tasks、Work Board 和 Plan 中显示挡住它的原因。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -148,7 +148,7 @@ Work 视图 Board 的 Done 列默认列出近 1 天内结束的任务和单元�
 
 ### REQ-dashboard-015
 
-Decisions 位于 Audit 视图，默认不折叠、不显示条数折叠标题；默认只列近 1 天内的决策，可选 1、3 或 7 天（窗口起点是接口的 `now` 减 N×24 小时，决策作出时刻 `at` 恰好等于起点的计入，不设上界，`at` 解析不出的决策不显示；只按 `at` 过滤，作出早于窗口、更正落在窗口内的决策不显示；选择只存在页面内存里，切换不发请求、不改地址、不写存储，跨刷新、切换视图、切换语言和出错回滚保持，重新加载回到 1 天），分类计数、更正计数、分组和异常说明批次都按所选天数内的决策计；顶部有 `All`、`User`、`Agent`、`Dismissals` 四个分类筛选，选中状态用 `aria-pressed` 表示，筛选只切换显示，不重新请求。分类顺序固定为用户决策置顶、Agent 决策其次、异常说明决策放在独立的折叠中，不混入主决策列表；单独选择 `Dismissals` 时展开这个折叠，显示该分类和批次。相同时间和相同原因的异常说明决策折叠成批次，只有一条的也成一批，批次摘要写明决策数、涉及异常数、原因和时间，折叠标题写的批数等于列表里的批次数。每个分组、异常说明批次和一批里的决策按首屏 15、每页 30 分页展开并在刷新后保持展开页码（REQ-dashboard-060）。每条决策行收起时显示项目、问题、选择、登记的会话（`recorded by`）、登记时间、分类标签（`User decision`、`Agent decision` 或 `Anomaly dismissal`），更正过的显示“Corrected”和最近一次更正的时间；展开后显示 `Choice`、`Source`、`Decided by` 和 `Recorded`，`Options`、`Reason`、`How to undo` 和 `Item` 只在有值时显示；`Source` 的 `user` 和 `session` 按当前语言显示，其他取值照原文。分类内保持接口原有顺序，筛选后空分组显示 `None`；所选天数内没有决策时显示 `None`。单项目上下文去重只影响页面生成的项目徽章和 issue 前缀，不改变决策的分类、聚合或内容（REQ-dashboard-019、REQ-dashboard-003）。
+Decisions 位于 Audit 视图，默认不折叠、不显示条数折叠标题；默认只列近 1 天内的决策，可选 1、3 或 7 天（窗口起点是接口的 `now` 减 N×24 小时，决策作出时刻 `at` 恰好等于起点的计入，不设上界，`at` 解析不出的决策不显示；只按 `at` 过滤，作出早于窗口、更正落在窗口内的决策不显示；选择只存在页面内存里，切换不发请求、不改地址、不写存储，跨刷新、切换视图、切换语言和出错回滚保持，重新加载回到 1 天），分类计数、更正计数、分组和异常说明批次都按所选天数内的决策计；顶部有 `All`、`User`、`Agent`、`Dismissals` 四个分类筛选，选中状态用 `aria-pressed` 表示，筛选只切换显示，不重新请求。分类顺序固定为用户决策置顶、Agent 决策其次、异常说明决策放在独立的折叠中，不混入主决策列表；单独选择 `Dismissals` 时展开这个折叠，显示该分类和批次。相同时间和相同原因的异常说明决策折叠成批次，只有一条的也成一批，批次摘要写明决策数、涉及异常数、原因和时间，折叠标题写的批数等于列表里的批次数。每个分组、异常说明批次和一批里的决策按首屏 15、每页 30 分页展开并在刷新后保持展开页码（REQ-dashboard-060）。决策的问题、选择、理由、选项和撤销办法按 REQ-ledger-105 的 Markdown 显示，收起时的选择和异常说明批次的原因由样式截成两行，全文在展开明细或悬停提示里。每条决策行收起时显示项目、问题、选择、登记的会话（`recorded by`）、登记时间、分类标签（`User decision`、`Agent decision` 或 `Anomaly dismissal`），更正过的显示“Corrected”和最近一次更正的时间；展开后显示 `Choice`、`Source`、`Decided by` 和 `Recorded`，`Options`、`Reason`、`How to undo` 和 `Item` 只在有值时显示；`Source` 的 `user` 和 `session` 按当前语言显示，其他取值照原文。分类内保持接口原有顺序，筛选后空分组显示 `None`；所选天数内没有决策时显示 `None`。单项目上下文去重只影响页面生成的项目徽章和 issue 前缀，不改变决策的分类、聚合或内容（REQ-dashboard-019、REQ-dashboard-003）。
 
 - **验收**：Audit 视图显示 Decisions，默认不折叠，没有条数折叠标题；默认只显示近 1 天内的决策，23 小时前的决策在、2 天前的不在，`All` 计数只算前者；选 7 天后两条都在、计数跟着变，所选按钮标为已按下且不发请求，作出早于窗口而更正落在窗口内的决策不显示，所选天数在刷新、切换视图、切换语言和出错回滚后保持；出现 `All`、`User`、`Agent`、`Dismissals` 四个筛选按钮，点击 `User` 只显示用户决策，点击 `Agent` 只显示 Agent 决策，点击 `Dismissals` 展开独立折叠并显示该分类和批次，按钮的 `aria-pressed` 正确变化且不发送新请求；用户决策排在 Agent 决策之前，异常说明决策在单独的默认收起折叠中；同一时间同一原因的异常说明决策合成一个可展开批次，只有一条的也成一批，摘要写明决策数、异常数、原因和时间，不同时间或原因不合并，折叠标题写的批数与打开后列表里的批次数相同；每个分组、异常说明批次和一批里的决策首屏显示 15 条，每次再显示 30 条，刷新后展开页码保持；决策行显示问题、选择、登记会话、登记时间、分类标签、更正标记和最近更正时间，展开后显示 `Choice`、`Source`、`Decided by`、`Recorded`，`Options`、`Reason`、`How to undo`、`Item` 为空时不显示；单项目上下文同项目决策省略项目徽章并写 `#N`，跨项目目标保留 `repo#N` 和完整 issue；所选天数内没有决策时显示 `None`。
 - **状态**：已实现（Audit 视图）
@@ -180,9 +180,9 @@ Stats 视图必须给出本机时区最近 30 个日历日自报内容的质量�
 
 ### REQ-dashboard-019
 
-Audit 视图的 Decisions 必须标明决定是用户作的还是 Agent 作的，用户的决定写明由哪个会话记录；分类标签仍可见，`Source` 和 `Decided by` 放在展开明细中。
+Audit 视图的 Decisions 必须标明决定是用户作的还是 Agent 作的，用户的决定写明由哪个会话记录；分类标签仍可见，`Source` 和 `Decided by` 放在展开明细中。决策的问题、选择、理由、选项和撤销办法按 REQ-ledger-105 的 Markdown 显示。
 
-- **验收**：architect-a 登记用户的一个决定，Audit 的 Decisions 行显示分类标签和登记的会话，展开后显示 `Source` 和 `Decided by` 为 architect-a 和用户，能看出内容有没有记错；Agent 决策同样标明决定方和登记会话。
+- **验收**：architect-a 登记用户的一个决定，Audit 的 Decisions 行显示分类标签和登记的会话，展开后显示 `Source` 和 `Decided by` 为 architect-a 和用户，能看出内容有没有记错；Agent 决策同样标明决定方和登记会话；选择写成列表的决策，展开后 `Choice` 里显示成列表，收起时的选择由样式截成两行，不按字数截断。
 - **状态**：已实现（Audit 视图）
 - **端到端测试**：`internal/testkit/l2/dashboard/redesign_audit_test.go` `TestPageRedesignAudit`（真实用户、Agent 和异常说明决策的 `Source`/`Decided by`）、`internal/dashboard/redesign_audit_test.go` `TestRedesignAuditDecisions`、`TestRedesignAuditState`
 
@@ -302,17 +302,17 @@ Dashboard 的数据接口必须直接提供页面要用的结构化字段：任�
 
 ### REQ-dashboard-034
 
-页面只能加载随页面提供的共享/视图文件、语言资源和 favicon，不得从其他地址加载资源，也不得执行页面文件之外的脚本；标题、评论、缘由、说明文字、说明原因和异常种类等来自会话和外部系统的文字，以及 Merge train 面板的项目、target、标签、错误说明和 TrainView 字段、搁置变化的错误文字，一律作为文字插入，不解释成 HTML，页面也不在浏览器里解析这些文字来推导分类或历史，唯一的例外是 Merge train 标签逐字为 `#<正整数>` 时作为该项目的 issue 链接显示（REQ-dashboard-050、REQ-dashboard-049），其他标签仍作为文字插入；这些账上内容和服务错误说明按原文显示，不查消息目录翻译（REQ-dashboard-059）。
+页面只能加载随页面提供的共享/视图文件、语言资源和 favicon，不得从其他地址加载资源，也不得执行页面文件之外的脚本。来自会话和外部系统的文字分两类。会话写进账的文字（待定事项的问题、背景、选项、建议和结果，决策的问题、选项、选择、理由和撤销办法，事件的原因和说明，等待原因，更正理由，异常的说明原因）由服务按 Markdown 渲染成 HTML 随两个数据接口给出，页面只经一处把它插入，插入前只留下规定的元素和属性，链接只许 `http://` 和 `https://` 开头的地址；接口没有给出渲染结果时按文字插入。其余文字，包括条目标题、服务写的异常和原因说明、异常种类，以及 Merge train 面板的项目、target、标签、错误说明和 TrainView 字段、搁置变化的错误文字，一律作为文字插入，不解释成 HTML，页面也不在浏览器里解析这些文字来推导分类或历史，唯一的例外是 Merge train 标签逐字为 `#<正整数>` 时作为该项目的 issue 链接显示（REQ-dashboard-050、REQ-dashboard-049），其他标签仍作为文字插入；这些账上内容和服务错误说明按原文显示，不查消息目录翻译（REQ-dashboard-059）。
 
-- **验收**：页面没有外部资源引用，内容安全策略禁止内联脚本和其他来源的脚本；页面加载的共享/视图文件和语言资源都是随页面提供的嵌入文件；登记含 HTML 标签的标题、说明原因或搁置变化错误文字之后，页面按原文显示标签，不生成元素；Merge train 里恶意的项目名、target、标签、错误说明或 TrainView 字段也按原文显示，不生成元素或执行脚本；Merge train 标签为 `#41` 时显示为指向该项目 issue 41 的链接，标签为其他文字（例如 `#1092 #1096`）时不生成链接，照原文显示；切换 EN/中文后这些账上内容和服务错误说明保持原文；分类筛选、批次和异常收敛信息只读取接口给出的结构化字段，依赖步数只由 `blocked[].item` 计算，不解析说明文字。
+- **验收**：页面没有外部资源引用，内容安全策略禁止内联脚本和其他来源的脚本；页面加载的共享/视图文件和语言资源都是随页面提供的嵌入文件；登记含 HTML 标签的标题、说明原因或搁置变化错误文字之后，页面按原文显示标签，不生成元素；背景写成两项列表的待定事项，Needs you 里显示成列表；背景里写 `<script>` 或 `[x](javascript:alert(1))`，页面显示这段文字，不生成脚本元素，也不生成链接；背景里写 `https://example.com` 的链接显示为链接，在新窗口打开；Merge train 里恶意的项目名、target、标签、错误说明或 TrainView 字段也按原文显示，不生成元素或执行脚本；Merge train 标签为 `#41` 时显示为指向该项目 issue 41 的链接，标签为其他文字（例如 `#1092 #1096`）时不生成链接，照原文显示；切换 EN/中文后这些账上内容和服务错误说明保持原文，Markdown 渲染出的内容不变；分类筛选、批次和异常收敛信息只读取接口给出的结构化字段，依赖步数只由 `blocked[].item` 计算，不解析说明文字。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-dashboard-039
 
-Dashboard 的数据接口和兼容性约束：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；`sessions[].unread`、`sessions[].oldest_unread_at`、`sessions[].oldest_unoffered_at` 是新增的后端字段，要求见 REQ-dashboard-061、REQ-dashboard-062；除这些会话字段和 `anomaly_summary.windows` 新增的 `1d` 键（见 REQ-dashboard-042）外，不新增请求、路由、字段、存储或写操作，`/api/v1/dashboard` 不因四视图新增字段。`observe` 只读 GET 见 REQ-dashboard-051、REQ-dashboard-052；四视图页面加载和交互约束见 REQ-dashboard-034、REQ-dashboard-001、REQ-dashboard-005；可选 notify 字段 `shelved_changes[]`、`sessions[].last_queried_at`、`sessions[].wake` 已由通知模块提供，不属于本约束的现有字段。
+Dashboard 的数据接口和兼容性约束：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 原有字段不变；两个接口给每个显示的会话文字字段新增一个 `*_html` 兄弟字段，内容是服务按 Markdown 渲染的 HTML（要求见 REQ-dashboard-034）；`sessions[].unread`、`sessions[].oldest_unread_at`、`sessions[].oldest_unoffered_at` 是新增的后端字段，要求见 REQ-dashboard-061、REQ-dashboard-062；除这些会话字段、`*_html` 字段和 `anomaly_summary.windows` 新增的 `1d` 键（见 REQ-dashboard-042）外，不新增请求、路由、字段、存储或写操作，`/api/v1/dashboard` 不因四视图新增字段。`observe` 只读 GET 见 REQ-dashboard-051、REQ-dashboard-052；四视图页面加载和交互约束见 REQ-dashboard-034、REQ-dashboard-001、REQ-dashboard-005；可选 notify 字段 `shelved_changes[]`、`sessions[].last_queried_at`、`sessions[].wake` 已由通知模块提供，不属于本约束的现有字段。
 
-- **验收**：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 不变；新增的 `anomaly_summary`、`decisions[].category` 和 `decisions[].dismiss_anomaly_ids` 字段总是出现，数组为空时是 `[]`；`anomalies[]` 仍由接口提供；接口字段的旧测试继续通过；除 `sessions[].unread`、`sessions[].oldest_unread_at`、`sessions[].oldest_unoffered_at` 和 `anomaly_summary.windows` 的 `1d` 键外不新增接口路由、字段、存储或写操作，内容安全策略、`Host` 检查和不需登录的只读模型不变；页面请求、四视图加载和交互行为不在本需求验收范围，由只读交互、页面资源和四视图信息架构相关需求约束。
+- **验收**：`/api/v1/dashboard` 原有顶层字段以及 `waiting[]`、`anomalies[]`、`decisions[]` 原有字段的名称、类型、顺序和含义不变，`/api/v1/replay` 原有字段不变；新增的 `anomaly_summary`、`decisions[].category` 和 `decisions[].dismiss_anomaly_ids` 字段总是出现，数组为空时是 `[]`；两个接口新增的 `*_html` 字段总是出现，原字段可以为 `null` 的，对应的 `*_html` 同样为 `null`，`options_html` 与 `options` 等长同序，没有选项时是 `[]`，`/api/v1/replay` 的事件、起因、等待、待定事项、决策、更正和异常说明也带这些字段；`anomalies[]` 仍由接口提供；接口字段的旧测试继续通过；除 `sessions[].unread`、`sessions[].oldest_unread_at`、`sessions[].oldest_unoffered_at`、`*_html` 字段和 `anomaly_summary.windows` 的 `1d` 键外不新增接口路由、字段、存储或写操作，内容安全策略、`Host` 检查和不需登录的只读模型不变；页面请求、四视图加载和交互行为不在本需求验收范围，由只读交互、页面资源和四视图信息架构相关需求约束。
 - **状态**：已实现
 - **端到端测试**：未实现
 
