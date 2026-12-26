@@ -633,6 +633,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 统计命令 | L3 | REQ-stats-011、REQ-stats-012 |
 | 启动脚本 | 脚本测试 | REQ-session-015、REQ-session-016、REQ-telemetry-018、REQ-telemetry-019、REQ-telemetry-020 |
 | `Makefile` 里运行 Go 的目标把临时文件和构建文件放在检出的 `.workflow/tmp/` 下、结束时删掉（`tools/with-tmpdir-test.sh`） | 脚本测试 | REQ-workflow-090 |
+| 计划里的验证命令点名具体测试，不点名测试的整包、整片或整个套件的入口被指出（`tools/check-plan-tests-test.sh`） | 脚本测试 | REQ-workflow-101 |
 | [看护会话](../../glossary.md)创建的会话在 tmux 里运行，成对的在同一个 window 的两个 pane 里（`skills/devflow-sessions/scripts/tests/run.sh` 的 “architect started”“engineer joins the existing tmux session”“a pair shares one window”“the window has one pane per session”） | 脚本测试 | REQ-supervision-001、REQ-supervision-002 |
 | 单独创建的会话放在指定的位置，pane 挪动之后照样找到、读屏和恢复（`skills/devflow-sessions/scripts/tests/run.sh` 的 “a single session gets a window of its own by default”“a single session can be placed below another”“a session moved into a window of its own is still read”“and it is resumed in place there”） | 脚本测试 | REQ-supervision-004、REQ-supervision-005 |
 | 缺省会话名和控制话题名（`skills/devflow-sessions/scripts/tests/run.sh` 的 “default architect name”“default engineer name”“slug is lower-cased”“the next default name avoids the one in use”“a new control topic is named after the project plus a random part”；同一项目两次新建的控制话题名不同，只能验收，见验收清单 DS-5） | 脚本测试 | REQ-supervision-007、REQ-supervision-023、REQ-supervision-024、REQ-supervision-025、REQ-supervision-018 |
