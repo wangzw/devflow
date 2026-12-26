@@ -1370,8 +1370,16 @@ func TestReplayPageEventsAndFilters(t *testing.T) {
 	if len(ledgerCauses) != 1 {
 		t.Fatalf("ledger.show causes for event %d = %+v, want one decision cause", caused.EventID, ledgerCauses)
 	}
-	if got := replayPageEntryOf(t, entries, "event", strconv.FormatInt(caused.EventID, 10), "").Fields.Causes; got != "Cause: "+ledgerCauses[0].Text {
-		t.Errorf("caused event causes = %q, want the ledger's text %q", got, ledgerCauses[0].Text)
+	if ledgerCauses[0].Kind != "decision" || ledgerCauses[0].ID != decisionID {
+		t.Fatalf("ledger.show cause for event %d = %+v, want decision %d", caused.EventID, ledgerCauses[0], decisionID)
+	}
+	wantCause := "Cause: Decision " + strconv.FormatInt(decisionID, 10) + ": Recorded decision?"
+	got := replayPageEntryOf(t, entries, "event", strconv.FormatInt(caused.EventID, 10), "").Fields.Causes
+	if got != wantCause {
+		t.Errorf("caused event causes = %q, want %q", got, wantCause)
+	}
+	if strings.Contains(got, ledgerCauses[0].Text) {
+		t.Errorf("caused event causes = %q, still carries the ledger's text %q", got, ledgerCauses[0].Text)
 	}
 	if replannedEntry.Fields.Causes != "No registered cause" {
 		t.Errorf("replanned event causes = %q, want No registered cause", replannedEntry.Fields.Causes)
