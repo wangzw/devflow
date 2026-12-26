@@ -311,6 +311,130 @@ func TestRetireSucceeds(t *testing.T) {
 	assertChannelClosed(t, displaced)
 }
 
+// assertSelfRetired checks a record retired by its own session against its state before and the key it had.
+func (h *handoverFixture) assertSelfRetired(t *testing.T, before Session, key string) {
+	t.Helper()
+	got, gotKey := h.session(t, before.ID)
+	if gotKey != retiredPlaceholderKey(before.ID) {
+		t.Fatalf("key of the retired record = %q, want %q", gotKey, retiredPlaceholderKey(before.ID))
+	}
+	if !got.RetiredAt.Equal(handoverStart) || got.RetiredBy != before.ID || got.HandedOverTo != 0 || got.PeersAddress != "" {
+		t.Fatalf("retired record = %+v, want retired at %v by %d without a hand-over and no peers address", got, handoverStart, before.ID)
+	}
+	if got.Name != before.Name || got.Project != before.Project || got.Directory != before.Directory ||
+		!got.RegisteredAt.Equal(before.RegisteredAt) || !got.LastCallAt.Equal(before.LastCallAt) || !got.OfflineSince.Equal(before.OfflineSince) {
+		t.Fatalf("retired record = %+v, want the other fields of %+v unchanged", got, before)
+	}
+	assertDisplacedRows(t, h.db, displacedDBRow{Key: key, SessionID: before.ID, At: handoverStart})
+	if at, _ := h.svc.lastCall(key); !at.IsZero() {
+		t.Fatalf("in-memory call of the retired key = %v, want none", at)
+	}
+}
+
+// TestSelfRetireSucceeds checks that a session may retire itself without a hand-over, whether or not it is marked
+// offline, that the record is retired by itself, and that its later calls get the retired error.
+func TestSelfRetireSucceeds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		key   string
+		id    func(h *handoverFixture) SessionID
+		extra func(h *handoverFixture)
+	}{
+		{
+			name: "online session",
+			key:  "key-a",
+			id:   func(h *handoverFixture) SessionID { return h.caller },
+		},
+		{
+			name:  "marked offline that called since",
+			key:   "key-1",
+			id:    func(h *handoverFixture) SessionID { return h.from },
+			extra: func(h *handoverFixture) { h.svc.noteCall("key-1") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHandoverFixture(t)
+			if tc.extra != nil {
+				tc.extra(h)
+			}
+			h.first.result = HandoverResult{Ended: 2}
+			h.second.result = HandoverResult{Unread: 4}
+			before, _ := h.session(t, tc.id(h))
+			displaced, release := h.svc.Displaced(displacedCallCtx(tc.key))
+			defer release()
+
+			out, err := h.retire(tc.key, before.Name)
+			if err != nil {
+				t.Fatalf("self retire: %v", err)
+			}
+			want := sessionRetireResponse{Name: before.Name, By: before.Name, RetiredAt: out.RetiredAt, Ended: 2, Unread: 4}
+			if out != want || !out.RetiredAt.Equal(handoverStart) || out.RetiredAt.Location() != time.Local {
+				t.Fatalf("response = %+v, want %+v retired at %v in the local zone", out, want, handoverStart)
+			}
+			h.assertSelfRetired(t, before, tc.key)
+			h.assertStepCalls(t, h.first, before, 0, before.ID)
+			h.assertStepCalls(t, h.second, before, 0, before.ID)
+			assertChannelClosed(t, displaced)
+
+			_, err = h.retire(tc.key, before.Name)
+			requireAppError(t, err, apperr.TakenOver, `"`+before.Name+`"`, "retired at "+localRFC3339(handoverStart), "without a hand-over", "Stop and tell the user")
+		})
+	}
+}
+
+// TestSelfRetireRefusedWithUnfinishedWork checks that a session retiring itself is still refused with invalid-state
+// naming the unfinished work a step reports, and that nothing changes.
+func TestSelfRetireRefusedWithUnfinishedWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		work  string
+		parts []string
+	}{
+		{
+			name:  "unfinished owned item",
+			work:  "owner of 1 unfinished items, assignee of 0 unfinished dispatched units, 0 open waits it recorded or is asked in",
+			parts: []string{"still has unfinished work", "owner of 1 unfinished items", "0 open waits", "hand it over"},
+		},
+		{
+			name:  "open wait",
+			work:  "owner of 0 unfinished items, assignee of 0 unfinished dispatched units, 1 open waits it recorded or is asked in",
+			parts: []string{"still has unfinished work", "1 open waits", "hand it over"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHandoverFixture(t)
+			stepErr := apperr.New(apperr.InvalidState,
+				"session architect still has unfinished work: %s; hand it over to another session instead of retiring it", tc.work)
+			h.first.err = stepErr
+			beforeDump := dbtest.Dump(t, h.db)
+			beforeCalls := snapshotCalls(h.svc, handoverKeys...)
+			displaced, release := h.svc.Displaced(displacedCallCtx("key-a"))
+			defer release()
+
+			_, err := h.retire("key-a", "architect")
+			if err != stepErr { //nolint:errorlint // the step's error must come back as the same value.
+				t.Fatalf("error = %v, want the step's error %v unchanged", err, stepErr)
+			}
+			requireAppError(t, err, apperr.InvalidState, append(slices.Clone(tc.parts), "architect")...)
+			if after := dbtest.Dump(t, h.db); after != beforeDump {
+				t.Fatalf("database changed after a step refused unfinished work\nbefore:\n%s\nafter:\n%s", beforeDump, after)
+			}
+			assertCallSnapshot(t, h.svc, beforeCalls)
+			assertChannelOpen(t, displaced)
+			if row, _ := h.session(t, h.caller); !row.RetiredAt.IsZero() {
+				t.Fatalf("architect retired at %v after a refused self retirement", row.RetiredAt)
+			}
+			if got, want := h.log.list(), []string{"first.HandOver"}; !slices.Equal(got, want) {
+				t.Fatalf("step events = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // TestHandoverStepErrorRollsBack checks that an error from a step undoes the retirement and the earlier steps'
 // writes, leaves memory unchanged, skips every AfterCommit and is returned unchanged.
 func TestHandoverStepErrorRollsBack(t *testing.T) {
@@ -452,14 +576,15 @@ func TestHandoverRejections(t *testing.T) {
 			parts: []string{"marked offline at " + localRFC3339(handoverOffline), "successful call at " + localRFC3339(handoverOffline.Add(5*time.Minute))},
 		},
 		{
-			name: "caller is the offline from, first call since offline",
+			name: "hand-over from is the calling session",
 			call: handover("key-1", "engineer-1", "engineer-2"), code: apperr.InvalidState,
 			parts: []string{`"engineer-1" is the calling session itself and it is running`, "cannot be skipped"},
 		},
 		{
-			name: "caller is the offline name, first call since offline",
-			call: retire("key-1", "engineer-1"), code: apperr.InvalidState,
-			parts: []string{`"engineer-1" is the calling session itself and it is running`, "cannot be skipped"},
+			name:  "retire another online session",
+			call:  retire("key-a", "engineer-2"),
+			code:  apperr.InvalidState,
+			parts: []string{`"engineer-2" is not marked offline`, "no successful call of it is recorded", "cannot be skipped"},
 		},
 		{
 			name: "receiver retired",
@@ -750,6 +875,21 @@ func TestHandoverToolsThroughMCP(t *testing.T) {
 		text, isError = env.callTool("session.retire", bodyArgs(map[string]any{"name": "engineer-1"}), "key-a")
 		env.requireProblem(text, isError, "urn:devflow:invalid-state", 409)
 		env.checkToolLog(env.lastToolCall(), "architect", "acme/app", "session.retire", "409", "invalid-state", false)
+
+		text, isError = env.callTool("session.retire", bodyArgs(map[string]any{"name": "engineer-2"}), "key-2")
+		env.check(!isError, "self session.retire isError: %s", text)
+		var selfRetired map[string]any
+		env.noErr(json.Unmarshal([]byte(text), &selfRetired), "decode self session.retire output")
+		wantSelf := map[string]any{"name": "engineer-2", "by": "engineer-2", "retired_at": retiredAt, "ended": 7.0, "unread": 8.0}
+		env.check(len(selfRetired) == len(wantSelf), "self session.retire output = %v, want %v", selfRetired, wantSelf)
+		for key, value := range wantSelf {
+			env.check(selfRetired[key] == value, "self session.retire %s = %v, want %v", key, selfRetired[key], value)
+		}
+		env.checkToolLog(env.lastToolCall(), "engineer-2", "acme/app", "session.retire", "200", "", false)
+
+		text, isError = env.callTool("session.retire", bodyArgs(map[string]any{"name": "engineer-2"}), "key-2")
+		doc := env.requireProblem(text, isError, "urn:devflow:taken-over", 410)
+		env.checkContains(doc.Detail, `"engineer-2"`, "retired at "+retiredAt, "without a hand-over")
 
 		for _, route := range []struct{ path, body string }{
 			{"/api/v1/session/handover", `{"from":"engineer-1","to":"engineer-2"}`},

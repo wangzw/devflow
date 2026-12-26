@@ -56,12 +56,12 @@ type sessionHandoverResponse struct {
 }
 
 type sessionRetireRequest struct {
-	Name string `json:"name" required:"true" description:"Current name of the offline session record to retire, case-sensitive; cannot be empty"`
+	Name string `json:"name" required:"true" description:"Current name of the session record to retire, case-sensitive; may be the calling session's own name; cannot be empty"`
 }
 
 type sessionRetireResponse struct {
 	Name      string    `json:"name" required:"true" description:"Name of the retired session record"`
-	By        string    `json:"by" required:"true" description:"Name of the calling session, which carried out the user's answer"`
+	By        string    `json:"by" required:"true" description:"Name of the calling session; it is the retired session itself when the session retires itself"`
 	RetiredAt time.Time `json:"retired_at" required:"true" description:"When the record was retired, in the local time zone"`
 	Ended     int       `json:"ended" required:"true" description:"Finished items that still name the retired session as owner or assignee; they stay on the record"`
 	Unread    int       `json:"unread" required:"true" description:"Notifications the retired session did not read; they are not sent to any session"`
@@ -107,8 +107,8 @@ var sessionRetireOperation = speedhttp.NewOperation[sessionRetireRequest, sessio
 	"session.retire",
 	"POST",
 	"/session/retire",
-	"Retire an offline session without a hand-over",
-	"Carry out the user's answer that an offline session will not come back and that no session takes over its work. Retires its record when it owns no unfinished task or unit, is the assignee of no unfinished dispatched unit, and has no open wait it started or that waits on it; otherwise refused with invalid-state naming what it still holds, and session.handover is needed instead. Its unread notifications are not sent to any session. Refused with invalid-state when the session is not marked offline or has made a successful call since; this check cannot be skipped.",
+	"Retire a session without a hand-over",
+	"Carry out the user's answer that an offline session will not come back and that no session takes over its work, or retire the calling session itself before it exits on the user's instruction. Retires the record when it owns no unfinished task or unit, is the assignee of no unfinished dispatched unit, and has no open wait it started or that waits on it; otherwise refused with invalid-state naming what it still holds, and session.handover is needed instead. Its unread notifications are not sent to any session. Retiring another session is refused with invalid-state when the session is not marked offline or has made a successful call since, and this check cannot be skipped; a session retiring itself does not need to be marked offline.",
 	&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "Retirement parameters"},
 	speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "Retirement succeeded"}),
 	speedhttp.Public(),

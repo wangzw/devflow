@@ -142,13 +142,15 @@ func (s *service) retire(ctx context.Context, tx *gorm.DB, fromName, toName stri
 }
 
 // checkRetirable checks that the record is not retired and is offline and, for a hand-over, that the receiver is
-// running in the same default project.
+// running in the same default project. A session retiring itself skips the offline check.
 func (s *service) checkRetirable(tx *gorm.DB, fromRow, toRow sessionRow, handOver bool, caller SessionID) error {
 	if fromRow.RetiredAt != nil {
 		return s.errAlreadyRetired(tx, fromRow.session())
 	}
-	if err := s.checkOffline(fromRow, caller); err != nil {
-		return err
+	if handOver || fromRow.ID != caller {
+		if err := s.checkOffline(fromRow, caller); err != nil {
+			return err
+		}
 	}
 	if !handOver {
 		return nil

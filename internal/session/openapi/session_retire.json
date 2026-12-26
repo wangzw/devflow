@@ -35,7 +35,7 @@
       "sessionRetireResponse": {
         "properties": {
           "by": {
-            "description": "Name of the calling session, which carried out the user's answer",
+            "description": "Name of the calling session; it is the retired session itself when the session retires itself",
             "type": "string"
           },
           "ended": {
@@ -75,7 +75,7 @@
   "paths": {
     "/session/retire": {
       "post": {
-        "description": "Carry out the user's answer that an offline session will not come back and that no session takes over its work. Retires its record when it owns no unfinished task or unit, is the assignee of no unfinished dispatched unit, and has no open wait it started or that waits on it; otherwise refused with invalid-state naming what it still holds, and session.handover is needed instead. Its unread notifications are not sent to any session. Refused with invalid-state when the session is not marked offline or has made a successful call since; this check cannot be skipped.",
+        "description": "Carry out the user's answer that an offline session will not come back and that no session takes over its work, or retire the calling session itself before it exits on the user's instruction. Retires the record when it owns no unfinished task or unit, is the assignee of no unfinished dispatched unit, and has no open wait it started or that waits on it; otherwise refused with invalid-state naming what it still holds, and session.handover is needed instead. Its unread notifications are not sent to any session. Retiring another session is refused with invalid-state when the session is not marked offline or has made a successful call since, and this check cannot be skipped; a session retiring itself does not need to be marked offline.",
         "operationId": "session.retire",
         "requestBody": {
           "content": {
@@ -84,7 +84,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "name": {
-                    "description": "Current name of the offline session record to retire, case-sensitive; cannot be empty",
+                    "description": "Current name of the session record to retire, case-sensitive; may be the calling session's own name; cannot be empty",
                     "type": "string"
                   }
                 },
@@ -211,7 +211,7 @@
           }
         },
         "security": [],
-        "summary": "Retire an offline session without a hand-over",
+        "summary": "Retire a session without a hand-over",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,
