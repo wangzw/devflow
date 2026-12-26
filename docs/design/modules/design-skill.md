@@ -114,7 +114,7 @@ worktree 建在项目根目录的 `.workflow/worktrees/<名字>/`，名字以单
 
 ### 会话名
 
-会话名由用户取，写法不限，例如 `architect-a`、`engineer-1`。名字在本机不重复，包括不同项目的会话。会话是哪个角色由启动脚本给出，不从名字判断。architect 派发时，从账上这个项目最近一次派发的 assignee 得知这个项目的 engineer 是哪个会话，看不出来的问用户。
+会话名由用户取，写法不限，例如 `architect-a`、`engineer-1`。名字在本机不重复，包括不同项目的会话。会话是哪个角色由启动脚本给出，不从名字判断。一个项目可以有几个 engineer，architect 从用户或看护会话的介绍和账上这个项目未结束单元的 assignee 得知有哪些，看不出来的问用户。
 
 名字也是 Claude Code 里的会话名（REQ-session-002），会话之间发消息时凭它找到对方：两个会话都有 peers 工具的经 peers 发，收件地址里带着对方的会话名，从对方来信的发送者或 `list_agents` 返回的 `unique_address` 原样完整复制；有一方没有的用 Claude Code 自带的会话消息，收件人写会话名（REQ-workflow-087）。有 peers 的不用自带的会话消息，是因为它在接收方可能要由用户批准才交给会话（[REF-claude-code-messaging](../../references.md)），两个会话的权限模式不同时每条都被扣下，没有人看着的会话就停住了。启动脚本在启动时设定这个名字，会话再从 Claude Code 查到它并登记。
 
@@ -612,8 +612,8 @@ architect 的要求，章节名指 `references/architect.md`：
 | 送审之前查清未查明的引入于，写错的改正，确实查不出的说明原因（REQ-architect-052） | “评审”“收到异常” | 送审时引入于仍未查明的异常；引入于与代码追溯冲突的异常 |
 | Bug issue 的 Introduced by 一节写与账上相同的引入于，一并修改（REQ-architect-053） | “建立条目”“收到异常” | 看不出，devflow 以账上的为准 |
 | 先写计划，写好一个派发一个，要用依赖结果的等通知；所有已确定的任务和单元都及时登记并在 Dashboard 的 Now 和 Work 视图可见，不得为规避 `overdue` 噪声而延迟或跳过登记；有单元级限制开工依赖的积压单元把限制开工依赖登记在单元上（`blocks: start`），#474 落地后依赖满足前不计建立或重新开始到派发的超时，依赖满足后及时派发或调整计划；工作项上的限制开工依赖和限制上车依赖不暂停派发计时；#474、#480 尚未落地时由 owner 为被单元开工依赖挡住的 `created -> dispatched` `overdue` 说明原因，保持登记完整；#480 的复查提示不替代登记（REQ-architect-005、REQ-architect-006、REQ-architect-007） | “计划和派发” | 单元很久没有派发的异常；engineer 提问；漏登记、推迟登记或改为改写登记来消音；积压单元只把限制开工依赖写在某个工作项上的仍按时限报派发超时 |
-| 一个项目同时只有一个 engineer，单元都派给它，不为分担工作另派；换 engineer 换的是这个项目的，交接期间新旧并存（REQ-architect-008） | “计划和派发”；`SKILL.md` 的“角色和分工” | 账上同一个项目未结束单元的 `assignee` 不止一个 |
-| 派发和改计划时登记并写明（REQ-architect-009、REQ-architect-010） | “计划和派发” | engineer 提问 |
+| 一个单元任何时候只有一个 owner 和一个 assignee，整个派给一个 engineer，不拆给几个；派发时先选手上有改同一批文件或同一块区域的单元的 engineer，其次照开工依赖，再选最空的；换 engineer 只移交它名下的单元（REQ-architect-008） | “计划和派发”；`SKILL.md` 的“角色和分工” | 改同一批文件的单元分在几个 engineer 手上，冲突到构建合并段时才发现 |
+| 派发和改计划时登记并写明，派发事件的 `note` 写计划的绝对路径（REQ-architect-009、REQ-architect-010） | “计划和派发” | engineer 提问；别的 engineer 找不到计划，冲突漏查 |
 | 派发和计划变更时报计划的工作项数、预计的行数和文件数（REQ-architect-047） | “计划和派发” | 漏写的异常；工作项数对不上的异常 |
 | 留存每一版计划（REQ-architect-049） | “计划和派发” | 看不出 |
 | 退回时报问题数（REQ-architect-048） | “评审” | 漏写的异常 |
@@ -654,7 +654,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 
 | 要求 | 章节 | 没有照做时 |
 |---|---|---|
-| 先问 owner，计划写明要先问的和要定下设计约定的也先问，不受影响的照做，核对计划之间的冲突（REQ-engineer-001、REQ-engineer-002、REQ-engineer-003） | “收到派发”“决定由谁作” | 评审时发现 |
+| 先问 owner，计划写明要先问的和要定下设计约定的也先问，不受影响的照做，与项目全部在途单元的计划核对冲突，别的 engineer 的也算（REQ-engineer-001、REQ-engineer-002、REQ-engineer-003） | “收到派发”“决定由谁作” | 评审时发现 |
 | 依赖满足之后才开工（REQ-engineer-004） | “收到派发” | 条件不成立的异常 |
 | 限制开工的工作项依赖没有满足时不交给 agent；所有活动工作项都被挡时不开工、不靠登记单元 `started` 绕过异常和计时、不按已开工送审，应等依赖或请 architect 补依赖、调整计划；已开工后确实等工作项依赖时，收到 `overdue` 用 `reconcile.dismiss` 写明未完成工作项和阻挡依赖条目（REQ-engineer-044） | “收到派发”“开工”“工作项”“收到通知”“收到异常” | 看不出依赖、工作项提前开工或单元开工依赖缺口和计时被绕过 |
 | 几个单元同时推进（REQ-engineer-005） | “流程” | 已派发的单元超过时限 |
@@ -809,4 +809,4 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 查询只带最近一份查询应答的 `last`，`reset` 的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`internal/testkit/evals/session_test.go`、`tools/check-skill-text.sh` |
 | 打开通知订阅，收到推送的事件时带 `pushed` 查询，收到截断标记时查询，订阅以被接替结束时停下 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/setup.md` |
 | 从通知得知合并段的结果和目标分支的变化，按编号查询合并段 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/references/architect.md` |
-| 后台工作的边界、送审证据的位置和评审的核对、派发的核验、上游问题、遗留的清理和落地范围的核对、账上文字的语言、修复缺陷的单元优先、一个项目一个 engineer | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
+| 后台工作的边界、送审证据的位置和评审的核对、派发的核验、上游问题、遗留的清理和落地范围的核对、账上文字的语言、修复缺陷的单元优先、一个单元一个 engineer，几个 engineer 时的派发和冲突核对 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
