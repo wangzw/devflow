@@ -107,7 +107,7 @@ func TestJudgeLimitsExamplesAndFields(t *testing.T) {
 
 		c15 := ljCandidate(t, j, ljLimitKey(unit15, rules.LimitPlanWorkItems))
 		ljCheckCandidateFields(t, c15, f.in.Project.ID, unit15)
-		want15 := "Unit 15 (example/app#44 Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)"
+		want15 := "Unit example/app#44 (Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)"
 		if c15.Text != want15 {
 			t.Errorf("Text = %q, want %q", c15.Text, want15)
 		}
@@ -117,7 +117,7 @@ func TestJudgeLimitsExamplesAndFields(t *testing.T) {
 
 		c16 := ljCandidate(t, j, ljLimitKey(unit16, rules.LimitSubmittedCodeLines))
 		ljCheckCandidateFields(t, c16, f.in.Project.ID, unit16)
-		want16 := "Unit 16 (example/app#45 Import from CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)"
+		want16 := "Unit example/app#45 (Import from CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)"
 		if c16.Text != want16 {
 			t.Errorf("Text = %q, want %q", c16.Text, want16)
 		}
@@ -139,7 +139,7 @@ func TestJudgeLimitsExamplesAndFields(t *testing.T) {
 		j := judgeLimits(f.in, newJudgeIndex(f.in))
 		c := ljCandidate(t, j, ljLimitKey(unit, rules.LimitPlanCodeLines))
 		ljCheckCandidateFields(t, c, f.in.Project.ID, unit)
-		want := fmt.Sprintf("Unit 14 (example/app#43 Review limits): plan estimates 4200 lines of code; limit 3000 (replanned, event %d)", replanned)
+		want := fmt.Sprintf("Unit example/app#43 (Review limits): plan estimates 4200 lines of code; limit 3000 (replanned, event %d)", replanned)
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -158,7 +158,7 @@ func TestJudgeLimitsExamplesAndFields(t *testing.T) {
 
 		j := judgeLimits(f.in, newJudgeIndex(f.in))
 		c := ljCandidate(t, j, ljLimitKey(unit, rules.LimitPlanCodeLines))
-		want := fmt.Sprintf("Unit %d (example/app#43 Review limits): plan estimates 4200.5 lines of code; limit 4200 (dispatched, event %d)", unit, dispatch)
+		want := fmt.Sprintf("Unit example/app#43 (Review limits): plan estimates 4200.5 lines of code; limit 4200 (dispatched, event %d)", dispatch)
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -206,17 +206,17 @@ func TestJudgeLimitsCombinations(t *testing.T) {
 			t.Fatalf("Found keys = %+v, want %+v", gotKeys, wantKeys)
 		}
 		workItems := ljCandidate(t, j, ljLimitKey(unit, rules.LimitPlanWorkItems))
-		wantWorkItems := fmt.Sprintf("Unit %d (example/app#15 Large unit): plan has 10 work items; limit 7 (dispatched, event %d)", unit, dispatch)
+		wantWorkItems := fmt.Sprintf("Unit example/app#15 (Large unit): plan has 10 work items; limit 7 (dispatched, event %d)", dispatch)
 		if workItems.Text != wantWorkItems {
 			t.Errorf("plan-work-items Text = %q, want %q", workItems.Text, wantWorkItems)
 		}
 		codeLines := ljCandidate(t, j, ljLimitKey(unit, rules.LimitPlanCodeLines))
-		wantCodeLines := fmt.Sprintf("Unit %d (example/app#15 Large unit): plan estimates 4000 lines of code; limit 3000 (dispatched, event %d)", unit, dispatch)
+		wantCodeLines := fmt.Sprintf("Unit example/app#15 (Large unit): plan estimates 4000 lines of code; limit 3000 (dispatched, event %d)", dispatch)
 		if codeLines.Text != wantCodeLines {
 			t.Errorf("plan-code-lines Text = %q, want %q", codeLines.Text, wantCodeLines)
 		}
 		submittedLines := ljCandidate(t, j, ljLimitKey(unit, rules.LimitSubmittedCodeLines))
-		wantSubmitted := fmt.Sprintf("Unit %d (example/app#15 Large unit): submission changed 3500 lines of code; limit 3000 (submitted, event %d)", unit, submitted)
+		wantSubmitted := fmt.Sprintf("Unit example/app#15 (Large unit): submission changed 3500 lines of code; limit 3000 (submitted, event %d)", submitted)
 		if submittedLines.Text != wantSubmitted {
 			t.Errorf("submitted-code-lines Text = %q, want %q", submittedLines.Text, wantSubmitted)
 		}
@@ -311,7 +311,7 @@ func TestJudgeLimitsPlanSources(t *testing.T) {
 
 				j := judgeLimits(f.in, newJudgeIndex(f.in))
 				c := ljCandidate(t, j, ljLimitKey(unit, tc.limit))
-				desc := fmt.Sprintf("Unit %d (example/app#40 Unit)", unit)
+				desc := "Unit example/app#40 (Unit)"
 				actual := "12"
 				noun := "work items"
 				verb := "plan has"
@@ -348,7 +348,7 @@ func TestJudgeLimitsPlanSources(t *testing.T) {
 
 				j := judgeLimits(f.in, newJudgeIndex(f.in))
 				c := ljCandidate(t, j, ljLimitKey(unit, tc.limit))
-				desc := fmt.Sprintf("Unit %d (example/app#40 Unit)", unit)
+				desc := "Unit example/app#40 (Unit)"
 				actual := "10"
 				noun := "work items"
 				verb := "plan has"
@@ -373,7 +373,7 @@ func TestJudgeLimitsPlanSources(t *testing.T) {
 
 				j := judgeLimits(f.in, newJudgeIndex(f.in))
 				c := ljCandidate(t, j, ljLimitKey(unit, tc.limit))
-				desc := fmt.Sprintf("Unit %d (example/app#40 Unit)", unit)
+				desc := "Unit example/app#40 (Unit)"
 				noun := "work items"
 				verb := "plan has"
 				if tc.limit == rules.LimitPlanCodeLines {
@@ -397,7 +397,7 @@ func TestJudgeLimitsPlanSources(t *testing.T) {
 
 				j := judgeLimits(f.in, newJudgeIndex(f.in))
 				c := ljCandidate(t, j, ljLimitKey(unit, tc.limit))
-				desc := fmt.Sprintf("Unit %d (example/app#40 Unit)", unit)
+				desc := "Unit example/app#40 (Unit)"
 				noun := "work items"
 				verb := "plan has"
 				if tc.limit == rules.LimitPlanCodeLines {
@@ -425,7 +425,7 @@ func TestJudgeLimitsPlanSources(t *testing.T) {
 
 				j := judgeLimits(f.in, newJudgeIndex(f.in))
 				c := ljCandidate(t, j, ljLimitKey(unit, tc.limit))
-				desc := fmt.Sprintf("Unit %d (example/app#40 Unit)", unit)
+				desc := "Unit example/app#40 (Unit)"
 				noun := "work items"
 				verb := "plan has"
 				if tc.limit == rules.LimitPlanCodeLines {
@@ -482,7 +482,7 @@ func TestJudgeLimitsSubmitted(t *testing.T) {
 		j := judgeLimits(f.in, newJudgeIndex(f.in))
 		c := ljCandidate(t, j, ljLimitKey(unit, rules.LimitSubmittedCodeLines))
 		ljCheckCandidateFields(t, c, f.in.Project.ID, unit)
-		want := fmt.Sprintf("Unit %d (example/app#50 Unit): submission changed 3001 lines of code; limit 3000 (submitted, event %d)", unit, submitted)
+		want := fmt.Sprintf("Unit example/app#50 (Unit): submission changed 3001 lines of code; limit 3000 (submitted, event %d)", submitted)
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -587,7 +587,7 @@ func TestJudgeLimitsSubmitted(t *testing.T) {
 
 		j := judgeLimits(f.in, newJudgeIndex(f.in))
 		c := ljCandidate(t, j, ljLimitKey(unit, rules.LimitSubmittedCodeLines))
-		want := fmt.Sprintf("Unit %d (example/app#56 Unit): submission changed 4000 lines of code; limit 3000 (submitted, event %d)", unit, first)
+		want := fmt.Sprintf("Unit example/app#56 (Unit): submission changed 4000 lines of code; limit 3000 (submitted, event %d)", first)
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -652,7 +652,7 @@ func TestJudgeLimitsBaseline(t *testing.T) {
 
 		j := judgeLimits(f.in, newJudgeIndex(f.in))
 		c := ljCandidate(t, j, ljLimitKey(unit, rules.LimitPlanWorkItems))
-		want := fmt.Sprintf("Unit %d (example/app#61 Unit): plan has 10 work items; limit 7 (dispatched, event 300)", unit)
+		want := "Unit example/app#61 (Unit): plan has 10 work items; limit 7 (dispatched, event 300)"
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -680,7 +680,7 @@ func TestJudgeLimitsBaseline(t *testing.T) {
 		f.in.LimitsBaseline = 400
 		j := judgeLimits(f.in, newJudgeIndex(f.in))
 		c := ljCandidate(t, j, ljLimitKey(unit, rules.LimitPlanWorkItems))
-		want := fmt.Sprintf("Unit %d (example/app#62 Unit): plan has 10 work items; limit 7 (replanned, event %d)", unit, backfilled)
+		want := fmt.Sprintf("Unit example/app#62 (Unit): plan has 10 work items; limit 7 (replanned, event %d)", backfilled)
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -705,7 +705,7 @@ func TestJudgeLimitsBaseline(t *testing.T) {
 			f.in.LimitsBaseline = 400
 			j := judgeLimits(f.in, newJudgeIndex(f.in))
 			c := ljCandidate(t, j, ljLimitKey(unit, rules.LimitSubmittedCodeLines))
-			want := fmt.Sprintf("Unit %d (example/app#63 Unit): submission changed 5000 lines of code; limit 3000 (submitted, event %d)", unit, backfilled)
+			want := fmt.Sprintf("Unit example/app#63 (Unit): submission changed 5000 lines of code; limit 3000 (submitted, event %d)", backfilled)
 			if c.Text != want {
 				t.Errorf("Text = %q, want %q", c.Text, want)
 			}

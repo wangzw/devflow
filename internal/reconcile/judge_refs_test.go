@@ -328,7 +328,7 @@ func TestJudgeRefsLeftBehind(t *testing.T) {
 	if !u.Grace {
 		t.Errorf("Grace = false, want true")
 	}
-	for _, part := range []string{fmt.Sprintf("Unit %d", unit), "example/app#45", "feature/u", "remote", "/c1", "/c2", "/w/u", "#20"} {
+	for _, part := range []string{"Unit example/app#45", "feature/u", "remote", "/c1", "/c2", "/w/u", "#20"} {
 		if !strings.Contains(u.Text, part) {
 			t.Errorf("Text = %q, missing %q", u.Text, part)
 		}
@@ -539,7 +539,7 @@ func TestJudgeRefsBranchMissing(t *testing.T) {
 	if !u.Grace {
 		t.Errorf("Grace = false, want true")
 	}
-	for _, part := range []string{fmt.Sprintf("Unit %d", unit), "example/app#45", "feature/unit-missing"} {
+	for _, part := range []string{"Unit example/app#45", "feature/unit-missing"} {
 		if !strings.Contains(u.Text, part) {
 			t.Errorf("unit Text = %q, missing %q", u.Text, part)
 		}
@@ -972,7 +972,7 @@ func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
 			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
 		}
 		for _, part := range []string{
-			fmt.Sprintf("Unit %d", unit), "segment unboarded", "branch merge/seg-1 is still on remote",
+			"Unit example/app#45", "segment unboarded", "branch merge/seg-1 is still on remote",
 		} {
 			if !strings.Contains(c.Text, part) {
 				t.Errorf("Text = %q, missing %q", c.Text, part)
@@ -1252,7 +1252,7 @@ func TestJudgeRefsLeftBehindOpenWorkBranches(t *testing.T) {
 			t.Errorf("Basis = %q, want %q", c.Basis, want)
 		}
 		for _, part := range []string{
-			fmt.Sprintf("Unit %d", unit), "unit Submitted", "previous work branch feature/old is still on remote",
+			"Unit example/app#45", "unit Submitted", "previous work branch feature/old is still on remote",
 		} {
 			if !strings.Contains(c.Text, part) {
 				t.Errorf("Text = %q, missing %q", c.Text, part)

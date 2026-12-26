@@ -117,8 +117,8 @@ func limitsPlanCode(lines int) string {
 	return strings.Repeat("value := 1\n", lines)
 }
 
-func limitsPlanUnitDesc(project string, issue int, unit, title string) string {
-	return fmt.Sprintf("Unit %s (%s#%d %s)", unit, project, issue, title)
+func limitsPlanUnitDesc(project string, issue int, _, title string) string {
+	return fmt.Sprintf("Unit %s#%d (%s)", project, issue, title)
 }
 
 func limitsPlanWorkItemText(project string, issue int, unit, title string, count int, source string, eventID int64) string {

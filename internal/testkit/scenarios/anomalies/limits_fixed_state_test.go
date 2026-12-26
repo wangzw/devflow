@@ -164,8 +164,8 @@ func limitsStateCode(lines int) string {
 	return strings.Repeat("value := 1\n", lines)
 }
 
-func limitsStateUnitDesc(project string, issue int, unit, title string) string {
-	return fmt.Sprintf("Unit %s (%s#%d %s)", unit, project, issue, title)
+func limitsStateUnitDesc(project string, issue int, _, title string) string {
+	return fmt.Sprintf("Unit %s#%d (%s)", project, issue, title)
 }
 
 func limitsStatePlanText(project string, issue int, unit, title string, count int, source string, eventID int64) string {

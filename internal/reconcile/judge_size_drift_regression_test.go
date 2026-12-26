@@ -111,7 +111,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				size:   sdSize737(),
 				suffix: ";code:200;review:200",
 				want: []string{
-					"Unit 1 (example/app#737 Export to CSV)",
+					"Unit example/app#737 (Export to CSV)",
 					"plan estimated 200 code lines, submitted changed 727",
 					"plan estimated 200 review lines, submitted changed 30500",
 				},
@@ -125,7 +125,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				size:   sdSize754(),
 				suffix: ";code:1670;files:12",
 				want: []string{
-					"Unit 1 (example/app#754 Now view)",
+					"Unit example/app#754 (Now view)",
 					"plan estimated 1670 code lines, submitted changed 7359",
 					"plan estimated 12 files, submitted changed 34",
 				},
@@ -139,7 +139,7 @@ func TestSizeDriftRegressionShapes(t *testing.T) {
 				size:   sdSize755(),
 				suffix: ";code:900",
 				want: []string{
-					"Unit 1 (example/app#755 Work view)",
+					"Unit example/app#755 (Work view)",
 					"plan estimated 900 code lines, submitted changed 2636",
 				},
 				notFacts: []string{"review lines, submitted changed", "files, submitted changed"},

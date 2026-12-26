@@ -306,7 +306,7 @@ func TestJudgeSizeDriftThresholds(t *testing.T) {
 			t.Errorf("Basis = %q, want %q", cand.Basis, wantBasis)
 		}
 		for _, want := range []string{
-			"Unit " + fmt.Sprint(unit) + " (example/app#44 Export to CSV)",
+			"Unit example/app#44 (Export to CSV)",
 			"plan estimated 200 code lines, submitted changed 727",
 			"plan estimated 500 review lines, submitted changed 1500",
 			"plan estimated 12 files, submitted changed 34",
@@ -1255,7 +1255,7 @@ func TestJudgeSizeDriftReadOnly(t *testing.T) {
 		t.Fatalf("raised row = %+v, want raised and notified size-drift anomaly for unit 10", first)
 	}
 	for _, want := range []string{
-		"Unit 10 (example/app#44 Export to CSV)",
+		"Unit example/app#44 (Export to CSV)",
 		"plan estimated 200 code lines, submitted changed 727",
 		"plan estimated 500 review lines, submitted changed 1500",
 		"plan estimated 12 files, submitted changed 34",

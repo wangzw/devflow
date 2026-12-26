@@ -88,7 +88,7 @@ func TestCheckWaitConflictEnded(t *testing.T) {
 		t.Fatalf("anomalies = %d, want 1: %+v", len(rows), rows)
 	}
 	row := rows[0]
-	wantText := "Wait 9 (Unit 15, example/app#44 Export to CSV): waiting because of a conflict with Unit 12 (other/app#41 Landing work), which has Landed"
+	wantText := "Wait 9 (Unit example/app#44, Export to CSV): waiting because of a conflict with Unit other/app#41 (Landing work), which has Landed"
 	if row.Kind != KindWaitConflictEnded || row.Key != "wait/9" || row.ItemID == nil || *row.ItemID != 15 || row.Text != wantText {
 		t.Errorf("anomaly = %+v, want wait-conflict-ended wait/9 item 15 text %q", row, wantText)
 	}
@@ -169,7 +169,7 @@ func TestCheckWaitConflictEndedWorkItemParent(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("anomalies = %d, want 1: %+v", len(rows), rows)
 	}
-	want := "Wait 10 (Unit 15, example/app#45 Import from CSV): waiting because of a conflict with Work item 17 (example/app#60 Work item), whose Unit 16 (example/app#41 Landing work) has Landed"
+	want := "Wait 10 (Unit example/app#45, Import from CSV): waiting because of a conflict with Work item example/app#60 (Work item), whose Unit example/app#41 (Landing work) has Landed"
 	row := rows[0]
 	if row.Kind != KindWaitConflictEnded || row.Key != "wait/10" || row.Text != want || row.RaisedAt == nil {
 		t.Errorf("anomaly = %+v, want wait-conflict-ended raised with text %q", row, want)
@@ -240,7 +240,7 @@ func TestCheckWaitConflictEndedCrossProjectWorkItemParent(t *testing.T) {
 				t.Fatalf("anomalies = %d, want 1: %+v", len(rows), rows)
 			}
 			row := rows[0]
-			wantText := "Wait 10 (Unit 15, example/app#45 Import from CSV): waiting because of a conflict with Work item 17 (other/app#60 Work item), whose Unit 16 (other/app#41 Landing work) has Landed"
+			wantText := "Wait 10 (Unit example/app#45, Import from CSV): waiting because of a conflict with Work item other/app#60 (Work item), whose Unit other/app#41 (Landing work) has Landed"
 			if row.Kind != KindWaitConflictEnded || row.Key != "wait/10" || row.ItemID == nil || *row.ItemID != 15 || row.Text != wantText {
 				t.Errorf("anomaly = %+v, want wait-conflict-ended wait/10 item 15 text %q", row, wantText)
 			}
@@ -496,12 +496,12 @@ func TestCheckWaitOverdue(t *testing.T) {
 		t.Errorf("item-less answer row = %+v, want project-only raised now", row8)
 	}
 	row9 := waitCheckRowByKey(t, rows, KindWaitOverdue, "wait/9")
-	want9 := "Wait 9 (Unit 15, example/app#44 Export to CSV): waiting for an answer for 2 hours 1 minute; limit 2 hours"
+	want9 := "Wait 9 (Unit example/app#44, Export to CSV): waiting for an answer for 2 hours 1 minute; limit 2 hours"
 	if row9.ItemID == nil || *row9.ItemID != 15 || row9.Text != want9 || row9.RaisedAt == nil || !row9.RaisedAt.Equal(now) {
 		t.Errorf("item answer row = %+v, want item 15 text %q raised now", row9, want9)
 	}
 	row11 := waitCheckRowByKey(t, rows, KindWaitOverdue, "wait/11")
-	want11 := "Wait 11 (Unit 16, example/app#45 Import from CSV): waiting for local load for 6 hours 1 minute; limit 6 hours"
+	want11 := "Wait 11 (Unit example/app#45, Import from CSV): waiting for local load for 6 hours 1 minute; limit 6 hours"
 	if row11.ItemID == nil || *row11.ItemID != 16 || row11.Text != want11 || row11.RaisedAt == nil || !row11.RaisedAt.Equal(now) {
 		t.Errorf("load overdue row = %+v, want item 16 text %q", row11, want11)
 	}
@@ -682,7 +682,7 @@ func TestCheckWaitOverdueGapsAndOccurredTime(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("anomalies = %d, want 1: %+v", len(rows), rows)
 	}
-	want := "Wait 20 (Unit 15, example/app#44 Export to CSV): waiting for an answer for 3 hours 30 minutes; limit 2 hours"
+	want := "Wait 20 (Unit example/app#44, Export to CSV): waiting for an answer for 3 hours 30 minutes; limit 2 hours"
 	if rows[0].Key != "wait/20" || rows[0].Text != want {
 		t.Errorf("anomaly = %+v, want key wait/20 text %q", rows[0], want)
 	}

@@ -458,7 +458,7 @@ func TestFixedOrigins(t *testing.T) {
 		advanceChunks(t, h, 20*time.Minute, 5*time.Minute)
 		list = listAnomalies(t, outageOwner, up)
 		unrecorded := originsFixedRequireOriginAnomaly(t, list, "origin-unrecorded", withoutOrigin.ID,
-			fmt.Sprintf("Unit %s (%s#%d %s)", withoutOrigin.ID, up, 93, "Outage bug fix without origin"),
+			fmt.Sprintf("Unit %s#%d (%s)", up, 93, "Outage bug fix without origin"),
 			"bug-fix unit has no introduced-by record")
 		requireRecipients(t, unrecorded.Recipients, outageOwnerName)
 		originsFixedRequireNoOriginAnomalies(t, list, withOrigin.ID, "after GitHub recovers")
@@ -487,7 +487,7 @@ func TestFixedOrigins(t *testing.T) {
 			advanceChunks(t, h, 5*time.Minute, 5*time.Minute)
 			list = listAnomalies(t, owner, p)
 			raised := originsFixedRequireOriginAnomaly(t, list, "origin-unrecorded", unit.ID,
-				fmt.Sprintf("Unit %s (%s#%d %s)", unit.ID, p, unit.Issue, unit.Title),
+				fmt.Sprintf("Unit %s#%d (%s)", p, unit.Issue, unit.Title),
 				"bug-fix unit has no introduced-by record")
 			requireRecipients(t, raised.Recipients, ownerName)
 
@@ -528,7 +528,7 @@ func TestFixedOrigins(t *testing.T) {
 			advanceChunks(t, h, 5*time.Minute, 5*time.Minute)
 			list = listAnomalies(t, owner, p)
 			raised := originsFixedRequireOriginAnomaly(t, list, "origin-unknown", unit.ID,
-				fmt.Sprintf("Unit %s (%s#%d %s)", unit.ID, p, unit.Issue, unit.Title),
+				fmt.Sprintf("Unit %s#%d (%s)", p, unit.Issue, unit.Title),
 				"submitted while introduced-by is unknown: "+unknownReason)
 			requireRecipients(t, raised.Recipients, ownerName)
 
@@ -652,9 +652,9 @@ func TestFixedOrigins(t *testing.T) {
 
 			advanceChunks(t, h, 5*time.Minute, 5*time.Minute)
 			list := listAnomalies(t, owner, p)
-			writerDesc := fmt.Sprintf("Unit %s (%s#%d %s)", writer.ID, p, writer.Issue, writer.Title)
-			wrongDesc := fmt.Sprintf("Unit %s (%s#%d %s)", wrongOrigin.ID, p, wrongOrigin.Issue, wrongOrigin.Title)
-			fixDesc := fmt.Sprintf("Unit %s (%s#%d %s)", fixUnit.ID, p, fixUnit.Issue, fixUnit.Title)
+			writerDesc := fmt.Sprintf("Unit %s#%d (%s)", p, writer.Issue, writer.Title)
+			wrongDesc := fmt.Sprintf("Unit %s#%d (%s)", p, wrongOrigin.Issue, wrongOrigin.Title)
+			fixDesc := fmt.Sprintf("Unit %s#%d (%s)", p, fixUnit.Issue, fixUnit.Title)
 			conflict := originsFixedRequireOriginAnomaly(t, list, "origin-conflict", fixUnit.ID,
 				fixDesc,
 				"introduced by "+wrongDesc,

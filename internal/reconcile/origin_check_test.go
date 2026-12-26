@@ -212,8 +212,8 @@ func TestOriginScenarioConflictDesignExample(t *testing.T) {
 	}
 	row := rows[0]
 	wantBasis := OriginBasis(origin, trace)
-	wantText := "Unit 75 (example/app#65 Fix export rounding): introduced by Unit 18 (example/app#47 Old export path); " +
-		"code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit 12 (example/app#41 Rounding helper)"
+	wantText := "Unit example/app#65 (Fix export rounding): introduced by Unit example/app#47 (Old export path); " +
+		"code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit example/app#41 (Rounding helper)"
 	if row.Kind != KindOriginConflict || row.Key != "item/75" || row.itemID() != 75 {
 		t.Fatalf("row = %+v, want origin-conflict item/75", row)
 	}
@@ -232,7 +232,7 @@ func TestOriginScenarioConflictDesignExample(t *testing.T) {
 	if row.Text != wantText {
 		t.Errorf("text = %q, want %q", row.Text, wantText)
 	}
-	for _, part := range []string{"Unit 18", "Unit 12", "1d0abcd", "77e1234", "6 lines"} {
+	for _, part := range []string{"example/app#47", "example/app#41", "1d0abcd", "77e1234", "6 lines"} {
 		if !strings.Contains(row.Text, part) {
 			t.Errorf("text %q missing %q", row.Text, part)
 		}
@@ -866,7 +866,7 @@ func TestOriginScenarioUnknownGrace(t *testing.T) {
 		t.Fatalf("rows while watching = %d, want 1: %+v", len(rows), rows)
 	}
 	row := rows[0]
-	wantText := "Unit 71 (example/app#61 Fix date parsing): submitted while introduced-by is unknown: logs incomplete"
+	wantText := "Unit example/app#61 (Fix date parsing): submitted while introduced-by is unknown: logs incomplete"
 	if row.Kind != KindOriginUnknown || row.Key != "item/71" || row.RaisedAt != nil || row.NotifiedAt != nil ||
 		!row.Since.Equal(occurred) || row.Text != wantText || originCheckStoredBasis(t, row) != "unknown:logs incomplete" {
 		t.Errorf("watching row = %+v, want since %v and text %q", row, occurred, wantText)

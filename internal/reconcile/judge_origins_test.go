@@ -265,7 +265,7 @@ func TestJudgeOriginsFreeze(t *testing.T) {
 			t.Fatalf("Frozen = %+v, want none", j.Frozen)
 		}
 		c := jfFindCandidate(t, j, KindOriginUnrecorded, fmt.Sprintf("item/%d", unit))
-		origCheckCandidate(t, c, KindOriginUnrecorded, unit, "", "Unit 75 (example/app#65 Fix export rounding): bug-fix unit has no introduced-by record", true, time.Time{})
+		origCheckCandidate(t, c, KindOriginUnrecorded, unit, "", "Unit example/app#65 (Fix export rounding): bug-fix unit has no introduced-by record", true, time.Time{})
 	})
 
 	t.Run("recovered outage is readable", func(t *testing.T) {
@@ -397,7 +397,7 @@ func TestJudgeOriginsUnrecorded(t *testing.T) {
 		}
 		c := jfFindCandidate(t, j, KindOriginUnrecorded, "item/72")
 		origCheckCandidate(t, c, KindOriginUnrecorded, 72, "",
-			"Unit 72 (example/app#62 Fix import encoding): bug-fix unit has no introduced-by record",
+			"Unit example/app#62 (Fix import encoding): bug-fix unit has no introduced-by record",
 			true, time.Time{})
 	})
 
@@ -516,7 +516,7 @@ func TestJudgeOriginsUnknown(t *testing.T) {
 		}
 		c := jfFindCandidate(t, j, KindOriginUnknown, "item/71")
 		origCheckCandidate(t, c, KindOriginUnknown, 71, "unknown:logs incomplete",
-			"Unit 71 (example/app#61 Fix date parsing): submitted while introduced-by is unknown: logs incomplete",
+			"Unit example/app#61 (Fix date parsing): submitted while introduced-by is unknown: logs incomplete",
 			true, occurredAt)
 	})
 
@@ -528,7 +528,7 @@ func TestJudgeOriginsUnknown(t *testing.T) {
 		j := judgeOrigins(f.in, newJudgeIndex(f.in))
 		c := jfFindCandidate(t, j, KindOriginUnknown, "item/71")
 		origCheckCandidate(t, c, KindOriginUnknown, 71, "unknown:logs incomplete",
-			"Unit 71 (example/app#61 Fix date parsing): submitted while introduced-by is unknown: logs incomplete",
+			"Unit example/app#61 (Fix date parsing): submitted while introduced-by is unknown: logs incomplete",
 			true, submittedAt)
 	})
 
@@ -649,8 +649,8 @@ func TestJudgeOriginsUnknown(t *testing.T) {
 		if c1.Basis == c2.Basis {
 			t.Fatal("different reasons produced the same basis")
 		}
-		if c1.Text != "Unit 71 (example/app#61 Fix date parsing): submitted while introduced-by is unknown: logs incomplete" ||
-			c2.Text != "Unit 71 (example/app#61 Fix date parsing): submitted while introduced-by is unknown: history missing" {
+		if c1.Text != "Unit example/app#61 (Fix date parsing): submitted while introduced-by is unknown: logs incomplete" ||
+			c2.Text != "Unit example/app#61 (Fix date parsing): submitted while introduced-by is unknown: history missing" {
 			t.Fatalf("Text = %q and %q", c1.Text, c2.Text)
 		}
 	})
@@ -780,7 +780,7 @@ func TestJudgeOriginsConflict(t *testing.T) {
 		}
 		c := jfFindCandidate(t, j, KindOriginConflict, "item/75")
 		wantBasis := "origin-at=2026-02-03T04:05:06.789012345Z;trace-event=501;traced-at=2026-02-04T05:06:07.890123456Z"
-		wantText := "Unit 75 (example/app#65 Fix export rounding): introduced by Unit 18 (example/app#47 Old export path); code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit 12 (example/app#41 Rounding helper)"
+		wantText := "Unit example/app#65 (Fix export rounding): introduced by Unit example/app#47 (Old export path); code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit example/app#41 (Rounding helper)"
 		origCheckCandidate(t, c, KindOriginConflict, unit, wantBasis, wantText, false, time.Time{})
 	})
 
@@ -938,7 +938,7 @@ func TestJudgeOriginsConflict(t *testing.T) {
 		}}
 		j := judgeOrigins(f.in, newJudgeIndex(f.in))
 		c := jfFindCandidate(t, j, KindOriginConflict, "item/75")
-		wantText := "Unit 75 (example/app#65 Fix export): introduced by Unit 18 (example/app#47 Old export), Unit 19 (example/lib#48 Shared helper), item 999; code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit 12 (example/app#41 Rounding helper), 2 lines from 88f5678 of item 998"
+		wantText := "Unit example/app#65 (Fix export): introduced by Unit example/app#47 (Old export), Unit example/lib#48 (Shared helper), item 999; code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit example/app#41 (Rounding helper), 2 lines from 88f5678 of item 998"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -962,7 +962,7 @@ func TestJudgeOriginsConflictText(t *testing.T) {
 	now := origNow()
 	tracedAt := time.Date(2026, 2, 4, 5, 6, 7, 890123456, time.UTC)
 
-	prefix := "Unit 75 (example/app#65 Fix export): introduced by Unit 18 (Origin); "
+	prefix := "Unit example/app#65 (Fix export): introduced by Unit 18 (Origin); "
 
 	t.Run("groups fixes by first line order", func(t *testing.T) {
 		t.Parallel()
@@ -1126,7 +1126,7 @@ func TestJudgeOriginsOrderingAndWiring(t *testing.T) {
 			t.Fatalf("Frozen = %+v, want none", j.Frozen)
 		}
 		c := jfFindCandidate(t, j, KindOriginUnrecorded, "item/75")
-		if c.Text != "Unit 75 (example/app#65 Fix export rounding): bug-fix unit has no introduced-by record" {
+		if c.Text != "Unit example/app#65 (Fix export rounding): bug-fix unit has no introduced-by record" {
 			t.Errorf("Text = %q", c.Text)
 		}
 	})

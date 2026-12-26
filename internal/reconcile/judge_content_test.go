@@ -1535,3 +1535,26 @@ func TestContentFindingCounts(t *testing.T) {
 		t.Errorf("missing approval finding not found in %+v", findings)
 	}
 }
+
+// TestContentItemDescriptionFallback checks the description used when the index cannot describe an item.
+func TestContentItemDescriptionFallback(t *testing.T) {
+	t.Parallel()
+	items := map[ledger.ItemID]ledger.Item{
+		20: {ID: 20, Kind: ledger.KindUnit, Issue: 57, Title: "Fix check"},
+		21: {ID: 21, Kind: ledger.KindWorkItem, Title: "Plain work"},
+	}
+	none := func(ledger.ItemID) string { return "" }
+	cases := []struct {
+		id   ledger.ItemID
+		want string
+	}{
+		{20, "Unit #57 (Fix check)"},
+		{21, "Work item 21 (Plain work)"},
+		{22, "unit 22"},
+	}
+	for _, tc := range cases {
+		if got := contentItemDescription(items, none, tc.id); got != tc.want {
+			t.Errorf("contentItemDescription(%d) = %q, want %q", tc.id, got, tc.want)
+		}
+	}
+}

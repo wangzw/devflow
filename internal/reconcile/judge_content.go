@@ -623,7 +623,7 @@ func contentItemDescription(items map[ledger.ItemID]ledger.Item, describe func(l
 	}
 	if it, ok := items[id]; ok {
 		if it.Issue != 0 {
-			return fmt.Sprintf("%s %d (#%d %s)", it.Kind.Label(), it.ID, it.Issue, it.Title)
+			return itemIssueDescription(it.Kind.Label(), fmt.Sprintf("#%d", it.Issue), it.Title)
 		}
 		return fmt.Sprintf("%s %d (%s)", it.Kind.Label(), it.ID, it.Title)
 	}

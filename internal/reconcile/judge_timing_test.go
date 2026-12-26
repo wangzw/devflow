@@ -139,7 +139,7 @@ func TestJudgeTimingEventAfterBoundaries(t *testing.T) {
 		Item:         unit,
 		Tell:         []rules.Role{rules.RoleOwner, rules.RoleAssignee},
 		Basis:        "from:" + dispatchAt.UTC().Format(time.RFC3339Nano),
-		Text:         "Unit 1 (example/app#7 Validate new config item): 31 minutes passed since Dispatched without reaching start; limit 30 minutes",
+		Text:         "Unit example/app#7 (Validate new config item): 31 minutes passed since Dispatched without reaching start; limit 30 minutes",
 		Sources:      nil,
 		Grace:        false,
 	}
@@ -173,7 +173,7 @@ func TestJudgeTimingDependencyWaitingBoundaries(t *testing.T) {
 			expect:    []string{rules.DependenciesMet},
 			wantFound: true,
 			wantKey:   "dependency-waiting/unit/dependencies-met/assignee,owner/item/2",
-			wantText:  "Unit 2 (example/app#10 Waiting unit) is waiting for Unit 1 (example/app#9 Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking start being satisfied; limit 24 hours",
+			wantText:  "Unit example/app#10 (Waiting unit) is waiting for Unit example/app#9 (Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking start being satisfied; limit 24 hours",
 		},
 		{
 			name:      "start only at board step",
@@ -187,7 +187,7 @@ func TestJudgeTimingDependencyWaitingBoundaries(t *testing.T) {
 			expect:    []string{rules.BoardDependenciesMet},
 			wantFound: true,
 			wantKey:   "dependency-waiting/unit/board-dependencies-met/assignee,owner/item/2",
-			wantText:  "Unit 2 (example/app#10 Waiting unit) is waiting for Unit 1 (example/app#9 Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking boarding being satisfied; limit 24 hours",
+			wantText:  "Unit example/app#10 (Waiting unit) is waiting for Unit example/app#9 (Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking boarding being satisfied; limit 24 hours",
 		},
 		{
 			name:      "board only at start step",
@@ -201,7 +201,7 @@ func TestJudgeTimingDependencyWaitingBoundaries(t *testing.T) {
 			expect:    []string{rules.DependenciesMet, rules.BoardDependenciesMet},
 			wantFound: true,
 			wantKey:   "dependency-waiting/unit/board-dependencies-met,dependencies-met/assignee,owner/item/2",
-			wantText:  "Unit 2 (example/app#10 Waiting unit) is waiting for Unit 1 (example/app#9 Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking start being satisfied; limit 24 hours",
+			wantText:  "Unit example/app#10 (Waiting unit) is waiting for Unit example/app#9 (Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking start being satisfied; limit 24 hours",
 		},
 		{
 			name:      "both at board step",
@@ -209,7 +209,7 @@ func TestJudgeTimingDependencyWaitingBoundaries(t *testing.T) {
 			expect:    []string{rules.DependenciesMet, rules.BoardDependenciesMet},
 			wantFound: true,
 			wantKey:   "dependency-waiting/unit/board-dependencies-met,dependencies-met/assignee,owner/item/2",
-			wantText:  "Unit 2 (example/app#10 Waiting unit) is waiting for Unit 1 (example/app#9 Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking boarding being satisfied; limit 24 hours",
+			wantText:  "Unit example/app#10 (Waiting unit) is waiting for Unit example/app#9 (Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking boarding being satisfied; limit 24 hours",
 		},
 	}
 	for _, tc := range cases {
@@ -304,7 +304,7 @@ func TestJudgeTimingChildrenEndedBoundaries(t *testing.T) {
 	if c.Basis != "from:"+endedAt.UTC().Format(time.RFC3339Nano) {
 		t.Errorf("Basis = %q, want %v", c.Basis, endedAt)
 	}
-	wantText := "Task 1 (example/app#1 Task 1): 1 hour 1 minute passed since all units ended without reaching Completed; limit 1 hour"
+	wantText := "Task example/app#1 (Task 1): 1 hour 1 minute passed since all units ended without reaching Completed; limit 1 hour"
 	if c.Text != wantText {
 		t.Errorf("Text = %q\nwant %q", c.Text, wantText)
 	}
@@ -741,7 +741,7 @@ func TestJudgeTimingUsualOrderAndTell(t *testing.T) {
 	if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner, rules.RoleAssignee}) {
 		t.Errorf("Tell = %v, want rule order [owner assignee]", c.Tell)
 	}
-	wantText := "Unit 1 (example/app#7 Unit): 2 hours 16 minutes passed since Submitted without reaching Returned or Approved; limit 2 hours 15 minutes"
+	wantText := "Unit example/app#7 (Unit): 2 hours 16 minutes passed since Submitted without reaching Returned or Approved; limit 2 hours 15 minutes"
 	if c.Text != wantText {
 		t.Errorf("Text = %q\nwant %q", c.Text, wantText)
 	}
@@ -1783,7 +1783,7 @@ func TestJudgeTimingTextAndDurations(t *testing.T) {
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleOwner, rules.RoleAssignee)
 		f.in.Now = now.Add(42*time.Minute + 45*time.Second)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		want := "Unit 1 (example/app#7 Validate new config item): 42 minutes passed since Dispatched without reaching start; limit 30 minutes"
+		want := "Unit example/app#7 (Validate new config item): 42 minutes passed since Dispatched without reaching start; limit 30 minutes"
 		if c.Text != want {
 			t.Errorf("Text = %q\nwant %q", c.Text, want)
 		}
@@ -1800,7 +1800,7 @@ func TestJudgeTimingTextAndDurations(t *testing.T) {
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 2*time.Hour, rules.RoleOwner)
 		f.in.Now = now.Add(2*time.Hour + 15*time.Minute + 59*time.Second)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		want := "Unit 1 (example/app#7 Unit): 2 hours 15 minutes passed since Dispatched without reaching start; limit 2 hours"
+		want := "Unit example/app#7 (Unit): 2 hours 15 minutes passed since Dispatched without reaching start; limit 2 hours"
 		if c.Text != want {
 			t.Errorf("Text = %q\nwant %q", c.Text, want)
 		}
@@ -1814,7 +1814,7 @@ func TestJudgeTimingTextAndDurations(t *testing.T) {
 		rule := timingTestFixed(ledger.EventReturned, ledger.KindUnit, timingTestNames(ledger.EventSubmitted, ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
 		f.advance(31 * time.Minute)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		want := "Unit 1 (example/app#7 Unit): 31 minutes passed since Returned without reaching Submitted or start; limit 30 minutes"
+		want := "Unit example/app#7 (Unit): 31 minutes passed since Returned without reaching Submitted or start; limit 30 minutes"
 		if c.Text != want {
 			t.Errorf("Text = %q\nwant %q", c.Text, want)
 		}

@@ -119,7 +119,7 @@ func TestOverdueTargetUnavailableRecomputeAndClear(t *testing.T) {
 	if row1.RaisedAt == nil || !row1.RaisedAt.Equal(t1) {
 		t.Fatalf("row1 raised_at = %v, want %v", row1.RaisedAt, t1)
 	}
-	if row1.Text != "Unit 10 (example/app#7 Approved unit): 11 minutes passed since Approved without reaching Boarded; limit 10 minutes" {
+	if row1.Text != "Unit example/app#7 (Approved unit): 11 minutes passed since Approved without reaching Boarded; limit 10 minutes" {
 		t.Errorf("row1.Text = %q", row1.Text)
 	}
 	if basis := targetUnavailableRowBasis(t, row1); basis != wantBasis {
@@ -143,7 +143,7 @@ func TestOverdueTargetUnavailableRecomputeAndClear(t *testing.T) {
 	if updated.RaisedAt == nil || !updated.RaisedAt.Equal(t1) {
 		t.Errorf("updated raised_at = %v, want %v", updated.RaisedAt, t1)
 	}
-	if updated.Text != "Unit 10 (example/app#7 Approved unit): 12 minutes passed since Approved without reaching Boarded; limit 10 minutes; target unavailable time excluded" {
+	if updated.Text != "Unit example/app#7 (Approved unit): 12 minutes passed since Approved without reaching Boarded; limit 10 minutes; target unavailable time excluded" {
 		t.Errorf("updated.Text = %q", updated.Text)
 	}
 	if basis := targetUnavailableRowBasis(t, updated); basis != wantBasis {
@@ -194,7 +194,7 @@ func TestOverdueTargetUnavailableRecomputeAndClear(t *testing.T) {
 	if row2.RaisedAt == nil || !row2.RaisedAt.Equal(t3) {
 		t.Errorf("row2 raised_at = %v, want %v", row2.RaisedAt, t3)
 	}
-	if row2.Text != "Unit 10 (example/app#7 Approved unit): 16 minutes passed since Approved without reaching Boarded; limit 10 minutes; target unavailable time excluded" {
+	if row2.Text != "Unit example/app#7 (Approved unit): 16 minutes passed since Approved without reaching Boarded; limit 10 minutes; target unavailable time excluded" {
 		t.Errorf("row2.Text = %q", row2.Text)
 	}
 	if basis := targetUnavailableRowBasis(t, row2); basis != wantBasis {
@@ -304,7 +304,7 @@ func TestOverdueTargetUnavailableDismiss(t *testing.T) {
 		if got := targetUnavailableRowBasis(t, next); got != wantDismissBasis {
 			t.Errorf("re-raised basis = %q, want %q", got, wantDismissBasis)
 		}
-		if next.Text != "Unit 10 (example/app#7 Approved unit): 10 minutes passed since Approved without reaching Boarded; limit 10 minutes" {
+		if next.Text != "Unit example/app#7 (Approved unit): 10 minutes passed since Approved without reaching Boarded; limit 10 minutes" {
 			t.Errorf("re-raised Text = %q", next.Text)
 		}
 		if next.RaisedAt == nil || !next.RaisedAt.Equal(reRaisedAt) {
@@ -357,7 +357,7 @@ func TestOverdueTargetUnavailableDismiss(t *testing.T) {
 		if got := targetUnavailableRowBasis(t, next); got != wantDismissBasis {
 			t.Errorf("re-raised basis = %q, want %q", got, wantDismissBasis)
 		}
-		if next.Text != "Unit 10 (example/app#7 Approved unit): 10 minutes passed since Approved without reaching Boarded; limit 10 minutes; target unavailable time excluded" {
+		if next.Text != "Unit example/app#7 (Approved unit): 10 minutes passed since Approved without reaching Boarded; limit 10 minutes; target unavailable time excluded" {
 			t.Errorf("re-raised Text = %q", next.Text)
 		}
 		notices := loadStandInNotices(t, f.db)
@@ -467,7 +467,7 @@ func TestTargetUnavailableNilReaderAndEmptySpans(t *testing.T) {
 				t.Fatalf("check over limit: %v", err)
 			}
 			row := requireOverdueRow(t, loadCheckAnomalies(t, f.db), key)
-			want := "Unit 10 (example/app#7 Approved unit): 10 minutes passed since Approved without reaching Boarded; limit 10 minutes"
+			want := "Unit example/app#7 (Approved unit): 10 minutes passed since Approved without reaching Boarded; limit 10 minutes"
 			if row.Text != want {
 				t.Errorf("Text = %q\nwant %q", row.Text, want)
 			}

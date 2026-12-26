@@ -537,6 +537,8 @@ func TestJudgeSharedDescribe(t *testing.T) {
 	f.in.Others[100] = ledger.Item{ID: 100, Project: 2, Kind: ledger.KindUnit, Issue: 7, Title: "External unit"}
 	f.in.Others[101] = ledger.Item{ID: 101, Project: 2, Kind: ledger.KindTask, Title: "External task"}
 	f.in.Others[13] = ledger.Item{ID: 13, Project: 3, Kind: ledger.KindWorkItem, Title: "Clean up interfaces"}
+	f.in.Others[102] = ledger.Item{ID: 102, Project: 4, Kind: ledger.KindUnit, Issue: 3, Title: "Nameless project unit"}
+	f.in.Others[103] = ledger.Item{ID: 103, Project: 2, Kind: ledger.KindUnit, Issue: 8}
 	f.in.Names[2] = "other/repo"
 	f.in.Names[3] = "example/lib"
 	x := newJudgeIndex(f.in)
@@ -545,10 +547,12 @@ func TestJudgeSharedDescribe(t *testing.T) {
 		id   ledger.ItemID
 		want string
 	}{
-		{task, fmt.Sprintf("Task %d (example/app#44 Task title)", task)},
-		{unit, fmt.Sprintf("Unit %d (example/app#45 Validate new config item)", unit)},
+		{task, "Task example/app#44 (Task title)"},
+		{unit, "Unit example/app#45 (Validate new config item)"},
 		{noIssue, fmt.Sprintf("Unit %d (Unit without issue)", noIssue)},
-		{100, "Unit 100 (other/repo#7 External unit)"},
+		{100, "Unit other/repo#7 (External unit)"},
+		{102, "Unit #3 (Nameless project unit)"},
+		{103, "Unit other/repo#8"},
 		{101, "Task 101 (other/repo External task)"},
 		{13, "Work item 13 (example/lib Clean up interfaces)"},
 		{999, ""},

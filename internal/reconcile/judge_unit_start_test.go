@@ -142,8 +142,7 @@ func TestJudgeUnitStartDependencyGapFullBlockedVariant(t *testing.T) {
 	if c.Basis != want {
 		t.Errorf("Basis = %q, want %q", c.Basis, want)
 	}
-	wantText := fmt.Sprintf("Unit %d (example/app#351 Complete unit): no unmet start dependency; all 6 active work items have unmet start dependencies (%s)",
-		unit, "53, 54, 55, 56, 57, 58")
+	wantText := fmt.Sprintf("Unit example/app#351 (Complete unit): no unmet start dependency; all 6 active work items have unmet start dependencies (%s)", "53, 54, 55, 56, 57, 58")
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -254,7 +253,7 @@ func TestJudgeUnitStartDependencyGapActiveWorkItems(t *testing.T) {
 		f.record(w2, ledger.EventRecord{Event: ledger.EventWithdrawn})
 		j := judgeFlow(f.in)
 		c := unitStartFindCandidate(t, j, unit)
-		wantText := fmt.Sprintf("Unit %d (example/app#400 Blocked unit): no unmet start dependency; all 1 active work items have unmet start dependencies (%d)", unit, w1)
+		wantText := fmt.Sprintf("Unit example/app#400 (Blocked unit): no unmet start dependency; all 1 active work items have unmet start dependencies (%d)", w1)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -308,7 +307,7 @@ func TestJudgeUnitStartDependencyGapActiveWorkItems(t *testing.T) {
 		unitStartAddStartDep(f, fresh, target, ledger.EventLanded)
 		j := judgeFlow(f.in)
 		c := unitStartFindCandidate(t, j, unit)
-		wantText := fmt.Sprintf("Unit %d (example/app#400 Reopened unit): no unmet start dependency; all 1 active work items have unmet start dependencies (%d)", unit, fresh)
+		wantText := fmt.Sprintf("Unit example/app#400 (Reopened unit): no unmet start dependency; all 1 active work items have unmet start dependencies (%d)", fresh)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}

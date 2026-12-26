@@ -602,7 +602,7 @@ func TestJudgeTimingTargetUnavailableTextAndBasis(t *testing.T) {
 		rule := timingTargetRule(string(ledger.EventApproved), timingTestNames(ledger.EventBoarded), 10*time.Minute)
 		f.advance(17 * time.Minute)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		want := "Unit 1 (example/app#7 Unit): 12 minutes passed since Approved without reaching Boarded; limit 10 minutes; target unavailable time excluded"
+		want := "Unit example/app#7 (Unit): 12 minutes passed since Approved without reaching Boarded; limit 10 minutes; target unavailable time excluded"
 		if c.Text != want {
 			t.Errorf("Text = %q\nwant %q", c.Text, want)
 		}
@@ -620,7 +620,7 @@ func TestJudgeTimingTargetUnavailableTextAndBasis(t *testing.T) {
 		rule := timingTargetRule(string(ledger.EventApproved), timingTestNames(ledger.EventBoarded), 10*time.Minute)
 		f.advance(11 * time.Minute)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		want := "Unit 1 (example/app#7 Unit): 11 minutes passed since Approved without reaching Boarded; limit 10 minutes"
+		want := "Unit example/app#7 (Unit): 11 minutes passed since Approved without reaching Boarded; limit 10 minutes"
 		if c.Text != want {
 			t.Errorf("Text = %q\nwant %q", c.Text, want)
 		}

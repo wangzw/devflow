@@ -81,7 +81,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		if c.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
 		}
-		wantText := fmt.Sprintf("Unit %d (example/app#14 Waiting unit) waits for Unit %d (example/app#13 Withdrawn unit) to become Landed: the dependency target was withdrawn", waiter, target)
+		wantText := "Unit example/app#14 (Waiting unit) waits for Unit example/app#13 (Withdrawn unit) to become Landed: the dependency target was withdrawn"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -114,7 +114,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		if c.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
 		}
-		wantText := fmt.Sprintf("Unit %d (example/app#14 Waiting unit) waits for Unit %d (example/app#13 Directly completed unit) to become Landed: the dependency target ended without reaching Landed; status is Completed", waiter, target)
+		wantText := "Unit example/app#14 (Waiting unit) waits for Unit example/app#13 (Directly completed unit) to become Landed: the dependency target ended without reaching Landed; status is Completed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -148,7 +148,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		if c.Basis != fmt.Sprintf("waiter:%d;on:%d", waiterLast, targetLast) {
 			t.Errorf("Basis = %q, want waiter %d and target %d", c.Basis, waiterLast, targetLast)
 		}
-		wantText := fmt.Sprintf("Unit %d (example/app#14 Waiting unit) waits for Unit %d (example/app#13 Returned unit) to become Approved: the dependency target reached Approved, then was undone by return; status is Landed", waiter, target)
+		wantText := "Unit example/app#14 (Waiting unit) waits for Unit example/app#13 (Returned unit) to become Approved: the dependency target reached Approved, then was undone by return; status is Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -178,7 +178,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		j := judgeFlow(f.in)
 		key := fmt.Sprintf("item/%d/%d/boarded/board", waiter, target)
 		c := jfFindCandidate(t, j, KindDependencyNeverMet, key)
-		wantText := fmt.Sprintf("Unit %d (example/app#14 Waiting unit) waits for Unit %d (example/app#13 Unboarded unit) to become Boarded: the dependency target reached Boarded, then was undone by unboarding; status is Completed", waiter, target)
+		wantText := "Unit example/app#14 (Waiting unit) waits for Unit example/app#13 (Unboarded unit) to become Boarded: the dependency target reached Boarded, then was undone by unboarding; status is Completed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -208,7 +208,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		j := judgeFlow(f.in)
 		key := fmt.Sprintf("item/%d/%d/boarded/board", waiter, target)
 		c := jfFindCandidate(t, j, KindDependencyNeverMet, key)
-		wantText := fmt.Sprintf("Unit %d (example/app#14 Waiting unit) waits for Unit %d (example/app#13 Reopened unit) to become Boarded: the dependency target reached Landed, then was undone by reopen; status is Withdrawn", waiter, target)
+		wantText := "Unit example/app#14 (Waiting unit) waits for Unit example/app#13 (Reopened unit) to become Boarded: the dependency target reached Landed, then was undone by reopen; status is Withdrawn"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -237,8 +237,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		j := judgeFlow(f.in)
 		key := fmt.Sprintf("item/%d/%d/completed/start", waiter, workItem4)
 		c := jfFindCandidate(t, j, KindDependencyNeverMet, key)
-		wantText := fmt.Sprintf("Unit %d (example/app#5 Waiting unit) waits for Work item %d (Work item title) to become Completed: the work item reached Completed, then was undone by restart; its Unit %d (example/app#3 Unit) has ended with status Landed",
-			waiter, workItem4, unit3)
+		wantText := fmt.Sprintf("Unit example/app#5 (Waiting unit) waits for Work item %d (Work item title) to become Completed: the work item reached Completed, then was undone by restart; its Unit example/app#3 (Unit) has ended with status Landed", workItem4)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -274,8 +273,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		if c.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
 		}
-		wantText := fmt.Sprintf("Unit %d (example/app#46 Waiting on work item) waits for Work item %d (Work item title) to become Completed: the work item never recorded Completed and its Unit %d (example/app#45 Implement config validation) has ended with status Landed",
-			unit14, workItem13, unit12)
+		wantText := fmt.Sprintf("Unit example/app#46 (Waiting on work item) waits for Work item %d (Work item title) to become Completed: the work item never recorded Completed and its Unit example/app#45 (Implement config validation) has ended with status Landed", workItem13)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -341,7 +339,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 		if c.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
 		}
-		wantText := fmt.Sprintf("Unit %d (example/app#14 Waiter) waits for Work item 100 (other/repo#7 Other work item) to become Completed: the work item never recorded Completed and its Unit 90 (other/repo#6 Other unit) has ended with status Landed", waiter)
+		wantText := "Unit example/app#14 (Waiter) waits for Work item other/repo#7 (Other work item) to become Completed: the work item never recorded Completed and its Unit other/repo#6 (Other unit) has ended with status Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}

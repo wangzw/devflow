@@ -197,5 +197,12 @@ func (x *judgeIndex) describe(id ledger.ItemID) string {
 		}
 		return fmt.Sprintf("%s %d (%s)", label, it.ID, it.Title)
 	}
-	return fmt.Sprintf("%s %d (%s#%d %s)", label, it.ID, name, it.Issue, it.Title)
+	return itemIssueDescription(label, fmt.Sprintf("%s#%d", name, it.Issue), it.Title)
+}
+
+func itemIssueDescription(label, ref, title string) string {
+	if title == "" {
+		return fmt.Sprintf("%s %s", label, ref)
+	}
+	return fmt.Sprintf("%s %s (%s)", label, ref, title)
 }

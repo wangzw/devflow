@@ -346,9 +346,9 @@ func TestGatherOriginOtherProjects(t *testing.T) {
 		t.Fatalf("Frozen = %+v, want none", j.Frozen)
 	}
 	c := jfFindCandidate(t, j, KindOriginConflict, "item/75")
-	wantText := "Unit 75 (example/app#65 Fix export rounding): introduced by Unit 19 (example/lib#48 Shared helper); " +
-		"code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit 12 (example/app#41 Rounding helper), " +
-		"2 lines from 99a0000 of Unit 21 (example/lib#49 Writer helper)"
+	wantText := "Unit example/app#65 (Fix export rounding): introduced by Unit example/lib#48 (Shared helper); " +
+		"code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit example/app#41 (Rounding helper), " +
+		"2 lines from 99a0000 of Unit example/lib#49 (Writer helper)"
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -447,8 +447,8 @@ func TestCheckOriginScheduledAndImmediate(t *testing.T) {
 	if conflict.ItemID == nil || conflict.itemID() != 11 || conflict.Key != "item/11" || conflict.RaisedAt == nil || !conflict.RaisedAt.Equal(secondNow) || conflict.NotifiedAt == nil || !conflict.NotifiedAt.Equal(secondNow) {
 		t.Errorf("conflict row = %+v, want raised and notified at %v for item 11", conflict, secondNow)
 	}
-	wantText := "Unit 11 (example/app#1 Fix export rounding): introduced by Unit 18 (example/app#47 Old export path); " +
-		"code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit 12 (example/app#41 Rounding helper)"
+	wantText := "Unit example/app#1 (Fix export rounding): introduced by Unit example/app#47 (Old export path); " +
+		"code trace of fix 1d0abcd: 6 lines from 77e1234 of Unit example/app#41 (Rounding helper)"
 	if conflict.Text != wantText {
 		t.Errorf("conflict Text = %q, want %q", conflict.Text, wantText)
 	}

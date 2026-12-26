@@ -71,7 +71,7 @@ func TestJudgeWaitsConflictEnded(t *testing.T) {
 		if c.Basis != "" || c.Grace || c.Tips != nil || c.Sources != nil {
 			t.Errorf("candidate fields = %+v, want empty basis, no grace, tips or sources", c)
 		}
-		want := "Wait 9 (Unit 15, example/app#44 Export to CSV): waiting because of a conflict with Unit 16 (example/app#41 Landing work), which has Landed"
+		want := "Wait 9 (Unit example/app#44, Export to CSV): waiting because of a conflict with Unit example/app#41 (Landing work), which has Landed"
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -93,7 +93,7 @@ func TestJudgeWaitsConflictEnded(t *testing.T) {
 
 		j := judgeFlow(f.in)
 		c := jwFind(t, j, KindWaitConflictEnded, "wait/10")
-		want := "Wait 10 (Unit 15, example/app#45 Import from CSV): waiting because of a conflict with Work item 17 (example/app#60 Work item), whose Unit 16 (example/app#41 Landing work) has Landed"
+		want := "Wait 10 (Unit example/app#45, Import from CSV): waiting because of a conflict with Work item example/app#60 (Work item), whose Unit example/app#41 (Landing work) has Landed"
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -148,7 +148,7 @@ func TestJudgeWaitsLoadIdle(t *testing.T) {
 		if !c.Grace || c.Basis != "" || c.Sources != nil {
 			t.Errorf("candidate fields = %+v, want grace, empty basis and no sources", c)
 		}
-		want := "Wait 12 (Unit 15, example/app#44 Export to CSV): waiting for local load while no unit or work item is in progress"
+		want := "Wait 12 (Unit example/app#44, Export to CSV): waiting for local load while no unit or work item is in progress"
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -205,7 +205,7 @@ func TestJudgeWaitsOverdue(t *testing.T) {
 		if want := "from:" + started.UTC().Format(time.RFC3339Nano); c.Basis != want {
 			t.Errorf("Basis = %q, want %q", c.Basis, want)
 		}
-		want := "Wait 8 (Unit 15, example/app#44 Export to CSV): waiting for an answer for 2 hours 5 minutes; limit 2 hours"
+		want := "Wait 8 (Unit example/app#44, Export to CSV): waiting for an answer for 2 hours 5 minutes; limit 2 hours"
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
@@ -305,7 +305,7 @@ func TestJudgeWaitsOverdue(t *testing.T) {
 		if want := "from:" + dismissed.UTC().Format(time.RFC3339Nano); c.Basis != want {
 			t.Errorf("Basis = %q, want %q", c.Basis, want)
 		}
-		if want := "Wait 18 (Unit 15, example/app#44 Export to CSV): waiting for an answer for 2 hours 1 minute; limit 2 hours"; c.Text != want {
+		if want := "Wait 18 (Unit example/app#44, Export to CSV): waiting for an answer for 2 hours 1 minute; limit 2 hours"; c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
 	})
@@ -326,7 +326,7 @@ func TestJudgeWaitsOverdue(t *testing.T) {
 
 		j := judgeFlow(f.in)
 		c := jwFind(t, j, KindWaitOverdue, "wait/19")
-		want := "Wait 19 (Unit 15, example/app#44 Export to CSV): waiting for an external condition for 3 hours 20 minutes; limit 2 hours"
+		want := "Wait 19 (Unit example/app#44, Export to CSV): waiting for an external condition for 3 hours 20 minutes; limit 2 hours"
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}

@@ -213,9 +213,9 @@ func sizeDriftExpectedBasis(dimensions string) string {
 	return "life:0;" + dimensions
 }
 
-func sizeDriftExpectedText(project string, issue int, unit, title string, facts []string, planEvent, submittedEvent int64) string {
-	return fmt.Sprintf("Unit %s (%s#%d %s): %s; thresholds: ratio 2, min-code-lines 500, min-review-lines 1000, min-files 10 (plan event %d, submitted event %d)",
-		unit, project, issue, title, strings.Join(facts, "; "), planEvent, submittedEvent)
+func sizeDriftExpectedText(project string, issue int, _, title string, facts []string, planEvent, submittedEvent int64) string {
+	return fmt.Sprintf("Unit %s#%d (%s): %s; thresholds: ratio 2, min-code-lines 500, min-review-lines 1000, min-files 10 (plan event %d, submitted event %d)",
+		project, issue, title, strings.Join(facts, "; "), planEvent, submittedEvent)
 }
 
 func sizeDriftReadOnlySnapshot(t *testing.T, h *testkit.Harness, project string) string {

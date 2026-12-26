@@ -164,7 +164,7 @@ func TestJudgeCommitsAfterSubmitBasic(t *testing.T) {
 	if !c.Grace {
 		t.Errorf("Grace = false, want true")
 	}
-	wantText := "Unit 1 (example/app#44 Validate new config item): new commits after the submitted commit 1111111: remote 2222222"
+	wantText := "Unit example/app#44 (Validate new config item): new commits after the submitted commit 1111111: remote 2222222"
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -741,7 +741,7 @@ func TestJudgeCommitsLandedMissing(t *testing.T) {
 		if len(c.Tips) != 0 {
 			t.Errorf("Tips = %v, want none", c.Tips)
 		}
-		wantText := "Unit 1 (example/app#45 Landed unit): recorded commit 1111111 is not on the target branch"
+		wantText := "Unit example/app#45 (Landed unit): recorded commit 1111111 is not on the target branch"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}

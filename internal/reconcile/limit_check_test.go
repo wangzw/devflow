@@ -340,14 +340,14 @@ func TestCheckLimitRaisedNotifiedCleared(t *testing.T) {
 		t.Fatalf("missing plan-work-items anomaly for unit 15; got %+v", rows)
 	}
 	limitCheckRaised(t, planRow, 15,
-		"Unit 15 (example/app#44 Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)", now)
+		"Unit example/app#44 (Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)", now)
 	submittedKey := "item/16/limit/submitted-code-lines"
 	submittedRow, ok := byKey[submittedKey]
 	if !ok {
 		t.Fatalf("missing submitted-code-lines anomaly for unit 16; got %+v", rows)
 	}
 	limitCheckRaised(t, submittedRow, 16,
-		"Unit 16 (example/app#45 Import from CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)", now)
+		"Unit example/app#45 (Import from CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)", now)
 
 	notices := loadStandInNotices(t, f.db)
 	if len(notices) != 1 {
@@ -429,7 +429,7 @@ func TestCheckLimitChangesAndReappearance(t *testing.T) {
 	}
 	first := rows[0]
 	limitCheckRaised(t, first, 17,
-		"Unit 17 (example/app#46 Split search): plan has 9 work items; limit 7 (dispatched, event 312)", now)
+		"Unit example/app#46 (Split search): plan has 9 work items; limit 7 (dispatched, event 312)", now)
 	if notices := loadStandInNotices(t, f.db); len(notices) != 1 {
 		t.Fatalf("notices after dispatch = %d, want 1", len(notices))
 	}
@@ -443,7 +443,7 @@ func TestCheckLimitChangesAndReappearance(t *testing.T) {
 	if len(rows) != 1 || rows[0].ID != first.ID {
 		t.Fatalf("rows at 11 work items = %+v, want unchanged row %d", rows, first.ID)
 	}
-	if rows[0].ClearedAt != nil || rows[0].Text != "Unit 17 (example/app#46 Split search): plan has 11 work items; limit 7 (replanned, event 320)" {
+	if rows[0].ClearedAt != nil || rows[0].Text != "Unit example/app#46 (Split search): plan has 11 work items; limit 7 (replanned, event 320)" {
 		t.Errorf("row at 11 work items = %+v, want updated text and live", rows[0])
 	}
 	if rows[0].RaisedAt == nil || !rows[0].RaisedAt.Equal(now) || rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(now) {
@@ -483,7 +483,7 @@ func TestCheckLimitChangesAndReappearance(t *testing.T) {
 		t.Errorf("new row reused ID %d", first.ID)
 	}
 	limitCheckRaised(t, second, 17,
-		"Unit 17 (example/app#46 Split search): plan has 8 work items; limit 7 (replanned, event 340)", t3)
+		"Unit example/app#46 (Split search): plan has 8 work items; limit 7 (replanned, event 340)", t3)
 
 	notices := loadStandInNotices(t, f.db)
 	if len(notices) != 2 {
@@ -603,7 +603,7 @@ func TestCheckLimitDismissedAndOtherLimit(t *testing.T) {
 			t.Fatalf("submitted rows = %+v, want one", submittedRows)
 		}
 		limitCheckRaised(t, submittedRows[0], 15,
-			"Unit 15 (example/app#44 Export to CSV): submission changed 3500 lines of code; limit 3000 (submitted, event 330)", t2)
+			"Unit example/app#44 (Export to CSV): submission changed 3500 lines of code; limit 3000 (submitted, event 330)", t2)
 		notices := loadStandInNotices(t, f.db)
 		if len(notices) != 2 {
 			t.Fatalf("notices after submission = %d, want 2: %+v", len(notices), notices)
@@ -695,7 +695,7 @@ func TestCheckLimitPending(t *testing.T) {
 		}
 		row18 := rows[0]
 		limitCheckRaised(t, row18, 18,
-			"Unit 18 (example/app#48 Pending unit): submission changed 3500 lines of code; limit 3000 (submitted, event 400)", now)
+			"Unit example/app#48 (Pending unit): submission changed 3500 lines of code; limit 3000 (submitted, event 400)", now)
 		if notices := loadStandInNotices(t, f.db); len(notices) != 1 {
 			t.Fatalf("notices after first check = %d, want 1", len(notices))
 		}
@@ -739,7 +739,7 @@ func TestCheckLimitPending(t *testing.T) {
 			t.Fatalf("unit 24 rows while unit 18 pending = %+v, want one", unit24Rows)
 		}
 		limitCheckRaised(t, unit24Rows[0], 24,
-			"Unit 24 (example/app#49 Ready other): submission changed 3500 lines of code; limit 3000 (submitted, event 510)", t1)
+			"Unit example/app#49 (Ready other): submission changed 3500 lines of code; limit 3000 (submitted, event 510)", t1)
 		row24 := unit24Rows[0]
 		if len(limitRowsByKey(t, f.db, "item/19/limit/submitted-code-lines")) != 0 {
 			t.Errorf("unit 19 with no-commits raised an anomaly")
@@ -772,7 +772,7 @@ func TestCheckLimitPending(t *testing.T) {
 		if len(rows) != 1 || rows[0].ID != row18.ID {
 			t.Fatalf("unit 18 rows after ready size = %+v, want row %d", rows, row18.ID)
 		}
-		if rows[0].Text != "Unit 18 (example/app#48 Pending unit): submission changed 3500 lines of code; limit 3000 (submitted, event 500)" {
+		if rows[0].Text != "Unit example/app#48 (Pending unit): submission changed 3500 lines of code; limit 3000 (submitted, event 500)" {
 			t.Errorf("unit 18 text after ready size = %q, want updated event 500 text", rows[0].Text)
 		}
 		if rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(now) {
@@ -805,13 +805,13 @@ func TestCheckLimitPending(t *testing.T) {
 			t.Fatalf("unit 26 rows after ready size = %+v, want one", unit26Rows)
 		}
 		limitCheckRaised(t, unit26Rows[0], 26,
-			"Unit 26 (example/app#50 Missing size): submission changed 3500 lines of code; limit 3000 (submitted, event 560)", t3)
+			"Unit example/app#50 (Missing size): submission changed 3500 lines of code; limit 3000 (submitted, event 560)", t3)
 		unit27Rows := limitRowsByKey(t, f.db, "item/27/limit/submitted-code-lines")
 		if len(unit27Rows) != 1 {
 			t.Fatalf("unit 27 rows after ready size = %+v, want one", unit27Rows)
 		}
 		limitCheckRaised(t, unit27Rows[0], 27,
-			"Unit 27 (example/app#51 Empty size): submission changed 3500 lines of code; limit 3000 (submitted, event 570)", t3)
+			"Unit example/app#51 (Empty size): submission changed 3500 lines of code; limit 3000 (submitted, event 570)", t3)
 		notices = loadStandInNotices(t, f.db)
 		if len(notices) != 4 {
 			t.Fatalf("notices after units 26 and 27 raise = %d, want 4: %+v", len(notices), notices)
@@ -873,7 +873,7 @@ func TestCheckLimitPending(t *testing.T) {
 		}
 		row := rows[0]
 		limitCheckRaised(t, row, 28,
-			"Unit 28 (example/app#52 Later size): submission changed 3500 lines of code; limit 3000 (submitted, event 400)", t2)
+			"Unit example/app#52 (Later size): submission changed 3500 lines of code; limit 3000 (submitted, event 400)", t2)
 
 		t3 := now.Add(3 * time.Minute)
 		cpAppendEvents(f.led, 28, limitEvent(500, 28, ledger.EventSubmitted, t3, nil))
@@ -904,7 +904,7 @@ func TestCheckLimitPending(t *testing.T) {
 		if len(rows) != 1 || rows[0].ID != row.ID || rows[0].ClearedAt != nil {
 			t.Fatalf("row after new size ready = %+v, want row %d live", rows, row.ID)
 		}
-		if rows[0].Text != "Unit 28 (example/app#52 Later size): submission changed 3600 lines of code; limit 3000 (submitted, event 500)" {
+		if rows[0].Text != "Unit example/app#52 (Later size): submission changed 3600 lines of code; limit 3000 (submitted, event 500)" {
 			t.Errorf("row text after new size ready = %q, want event 500 text", rows[0].Text)
 		}
 		if notices := loadStandInNotices(t, f.db); len(notices) != 1 {
@@ -950,7 +950,7 @@ func TestCheckLimitBaselineUpgrade(t *testing.T) {
 		t.Fatalf("rows after plan change = %+v, want one", rows)
 	}
 	limitCheckRaised(t, rows[0], 20,
-		"Unit 20 (example/app#53 Upgraded unit): plan has 9 work items; limit 7 (replanned, event 120)", later)
+		"Unit example/app#53 (Upgraded unit): plan has 9 work items; limit 7 (replanned, event 120)", later)
 	if pos, ok := lpBaselinePosition(t, f.db); !ok || pos.Seq != 110 {
 		t.Errorf("limits baseline after plan change = %+v (present=%v), want seq 110", pos, ok)
 	}
@@ -1172,7 +1172,7 @@ func TestLimitRulesFiltering(t *testing.T) {
 			t.Fatalf("anomalies = %d, want only the open unit's row: %+v", len(rows), rows)
 		}
 		limitCheckRaised(t, rows[0], 3,
-			"Unit 3 (example/app#50 Checked unit): plan has 8 work items; limit 7 (dispatched, event 310)", now)
+			"Unit example/app#50 (Checked unit): plan has 8 work items; limit 7 (dispatched, event 310)", now)
 	})
 }
 
@@ -1214,11 +1214,11 @@ func TestLimitNoticeMerging(t *testing.T) {
 			byKey[row.Key] = row
 		}
 		limitCheckRaised(t, byKey["item/1/limit/plan-work-items"], 1,
-			"Unit 1 (example/app#44 Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)", now)
+			"Unit example/app#44 (Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)", now)
 		limitCheckRaised(t, byKey["item/1/limit/plan-code-lines"], 1,
-			"Unit 1 (example/app#44 Export to CSV): plan estimates 4000 lines of code; limit 3000 (dispatched, event 312)", now)
+			"Unit example/app#44 (Export to CSV): plan estimates 4000 lines of code; limit 3000 (dispatched, event 312)", now)
 		limitCheckRaised(t, byKey["item/1/limit/submitted-code-lines"], 1,
-			"Unit 1 (example/app#44 Export to CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)", now)
+			"Unit example/app#44 (Export to CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)", now)
 
 		notices := loadStandInNotices(t, f.db)
 		if len(notices) != 1 {
@@ -1487,11 +1487,11 @@ func TestCheckLimitLedgerUnchanged(t *testing.T) {
 		byKey[row.Key] = row
 	}
 	limitCheckRaised(t, byKey["item/15/limit/plan-work-items"], 15,
-		"Unit 15 (example/app#44 Large unit): plan has 10 work items; limit 7 (dispatched, event 312)", now)
+		"Unit example/app#44 (Large unit): plan has 10 work items; limit 7 (dispatched, event 312)", now)
 	limitCheckRaised(t, byKey["item/15/limit/plan-code-lines"], 15,
-		"Unit 15 (example/app#44 Large unit): plan estimates 5000 lines of code; limit 3000 (replanned, event 320)", now)
+		"Unit example/app#44 (Large unit): plan estimates 5000 lines of code; limit 3000 (replanned, event 320)", now)
 	limitCheckRaised(t, byKey["item/15/limit/submitted-code-lines"], 15,
-		"Unit 15 (example/app#44 Large unit): submission changed 4200 lines of code; limit 3000 (submitted, event 330)", now)
+		"Unit example/app#44 (Large unit): submission changed 4200 lines of code; limit 3000 (submitted, event 330)", now)
 	if notices := loadStandInNotices(t, f.db); len(notices) != 1 || notices[0].ItemID != 15 {
 		t.Errorf("notices = %+v, want one merged notice for unit 15", notices)
 	}
@@ -1826,7 +1826,7 @@ func TestCheckLimitEndAndRestart(t *testing.T) {
 		}
 		first := rows[0]
 		limitCheckRaised(t, first, 17,
-			"Unit 17 (example/app#46 Restart unit): plan has 9 work items; limit 7 (dispatched, event 312)", now)
+			"Unit example/app#46 (Restart unit): plan has 9 work items; limit 7 (dispatched, event 312)", now)
 
 		t1 := now.Add(time.Minute)
 		limitEndUnit(t, f, 17, 320, ledger.EventLanded, t1)
@@ -1855,7 +1855,7 @@ func TestCheckLimitEndAndRestart(t *testing.T) {
 			t.Errorf("new row reused ID %d", first.ID)
 		}
 		limitCheckRaised(t, second, 17,
-			"Unit 17 (example/app#46 Restart unit): plan has 9 work items; limit 7 (dispatched, event 340)", t2)
+			"Unit example/app#46 (Restart unit): plan has 9 work items; limit 7 (dispatched, event 340)", t2)
 		notices := loadStandInNotices(t, f.db)
 		if len(notices) != 2 {
 			t.Fatalf("notices after restart = %d, want 2: %+v", len(notices), notices)

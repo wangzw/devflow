@@ -171,7 +171,7 @@ func TestJudgeSameChangeContent(t *testing.T) {
 			if c.Basis != "" || len(c.Tips) != 0 || len(c.Sources) != 0 || c.Grace {
 				t.Errorf("candidate fields = %+v, want empty basis, tips and sources and no grace", c)
 			}
-			want := fmt.Sprintf("Unit 1 (example/app#45 Implement config validation): boarded event %d commit %s base %s digest %s (%d files) differs from Approved event %d commit %s base %s digest %s (%d files)",
+			want := fmt.Sprintf("Unit example/app#45 (Implement config validation): boarded event %d commit %s base %s digest %s (%d files) differs from Approved event %d commit %s base %s digest %s (%d files)",
 				boarded, tc.change.Tip, tc.change.Base, tc.change.Digest, tc.change.Files,
 				approved, tc.anchor.Tip, tc.anchor.Base, tc.anchor.Digest, tc.anchor.Files)
 			if c.Text != want {

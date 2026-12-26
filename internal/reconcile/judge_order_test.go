@@ -105,7 +105,7 @@ func TestJudgeOrderPreviousMismatch(t *testing.T) {
 		if c.Basis != "" || c.Tips != nil || c.Sources != nil || c.Grace {
 			t.Errorf("candidate fields = %+v, want empty basis, tips and sources, no grace", c)
 		}
-		wantText := "Unit 1 (example/app#45 Implement config validation): this event is Approved, the previous event is Created, and the rule allows the previous event to be Submitted"
+		wantText := "Unit example/app#45 (Implement config validation): this event is Approved, the previous event is Created, and the rule allows the previous event to be Submitted"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -123,7 +123,7 @@ func TestJudgeOrderPreviousMismatch(t *testing.T) {
 		})
 		j := judgeOrder(f.in, newJudgeIndex(f.in))
 		c := joFindCandidate(t, j, KindPreviousMismatch, joEventKey(started))
-		wantText := "Unit 1 (example/app#45 Implement config validation): this event is start, the previous event is Created, and the rule allows the previous event to be Dispatched"
+		wantText := "Unit example/app#45 (Implement config validation): this event is start, the previous event is Created, and the rule allows the previous event to be Dispatched"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -175,7 +175,7 @@ func TestJudgeOrderCommitMismatch(t *testing.T) {
 		full3 = "3333333333333333333333333333333333333333"
 	)
 	tell := []rules.Role{rules.RoleOwner, rules.RoleAssignee}
-	desc := "Unit 1 (example/app#45 Implement config validation)"
+	desc := "Unit example/app#45 (Implement config validation)"
 	cases := []struct {
 		name      string
 		submitted string
@@ -414,7 +414,7 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 		if c.Item != unit || !slices.Equal(c.Tell, tell) || c.Basis != "" || c.Grace || c.Sources != nil {
 			t.Errorf("candidate fields = %+v", c)
 		}
-		wantText := "Unit 1 (example/app#45 Implement config validation): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit 2 (example/app#46 Provide config): Landed"
+		wantText := "Unit example/app#45 (Implement config validation): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit example/app#46 (Provide config): Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -453,7 +453,7 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 			t.Fatalf("Found = %+v, want one condition-unmet", j.Found)
 		}
 		c := joFindCandidate(t, j, KindConditionUnmet, joEventKey(started))
-		wantText := "Unit 1 (example/app#45 Implement config validation): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit 2 (example/app#46 Dependency one): Approved, Unit 3 (example/app#47 Dependency two): Landed"
+		wantText := "Unit example/app#45 (Implement config validation): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit example/app#46 (Dependency one): Approved, Unit example/app#47 (Dependency two): Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -469,7 +469,7 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 		f.in.Rules = joRules(rule)
 		j := judgeOrder(f.in, newJudgeIndex(f.in))
 		c := joFindCandidate(t, j, KindConditionUnmet, joEventKey(started))
-		if !strings.Contains(c.Text, "Unit 100 (example/lib#7 External unit): Landed") {
+		if !strings.Contains(c.Text, "Unit example/lib#7 (External unit): Landed") {
 			t.Errorf("Text = %q, want other project item", c.Text)
 		}
 	})
@@ -503,7 +503,7 @@ func TestJudgeOrderBoardCondition(t *testing.T) {
 		if c.Kind != KindConditionUnmet || c.Key != joEventKey(boarded) {
 			t.Errorf("candidate = %s %q, want condition-unmet %q", c.Kind, c.Key, joEventKey(boarded))
 		}
-		wantText := "Unit 1 (example/app#45 Implement config validation): at Boarded the condition board-dependencies-met is not met; dependencies blocking boarding are not all satisfied: Unit 2 (example/app#46 Provide config): Landed"
+		wantText := "Unit example/app#45 (Implement config validation): at Boarded the condition board-dependencies-met is not met; dependencies blocking boarding are not all satisfied: Unit example/app#46 (Provide config): Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -573,7 +573,7 @@ func TestJudgeOrderChildrenCondition(t *testing.T) {
 		if !slices.Equal(c.Tell, tell) {
 			t.Errorf("Tell = %+v, want %+v", c.Tell, tell)
 		}
-		wantText := "Task 1 (example/app#44 Task title): at Completed the condition children-ended is not met; not all units of the task have ended: Unit 2 (example/app#45 Implement one), Unit 3 (example/app#46 Implement two)"
+		wantText := "Task example/app#44 (Task title): at Completed the condition children-ended is not met; not all units of the task have ended: Unit example/app#45 (Implement one), Unit example/app#46 (Implement two)"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -583,7 +583,7 @@ func TestJudgeOrderChildrenCondition(t *testing.T) {
 		if len(j.Found) != 1 {
 			t.Fatalf("after one unit ended Found = %+v, want one condition-unmet", j.Found)
 		}
-		wantText = "Task 1 (example/app#44 Task title): at Completed the condition children-ended is not met; not all units of the task have ended: Unit 3 (example/app#46 Implement two)"
+		wantText = "Task example/app#44 (Task title): at Completed the condition children-ended is not met; not all units of the task have ended: Unit example/app#46 (Implement two)"
 		if got := j.Found[0].Text; got != wantText {
 			t.Errorf("Text = %q, want %q", got, wantText)
 		}
@@ -776,7 +776,7 @@ func TestJudgeOrderScope(t *testing.T) {
 		if c.Kind != KindConditionUnmet || c.Key != joEventKey(started) || c.Item != wi {
 			t.Errorf("candidate = %+v, want condition-unmet on work item event %d", c, started)
 		}
-		wantText := "Work item 2 (Work item title): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit 3 (example/app#46 Dependency): Landed"
+		wantText := "Work item 2 (Work item title): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit example/app#46 (Dependency): Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -838,7 +838,7 @@ func TestJudgeOrderFixedCase(t *testing.T) {
 		t.Errorf("missing candidate keys %v", wantKeys)
 	}
 
-	descA := "Unit 1 (example/app#45 Withdrawn unit)"
+	descA := "Unit example/app#45 (Withdrawn unit)"
 	c := joFindCandidate(t, j, KindPreviousMismatch, joEventKey(withdrawnLanded))
 	if c.Item != withdrawn {
 		t.Errorf("withdrawn landed item = %d, want %d", c.Item, withdrawn)
@@ -852,7 +852,7 @@ func TestJudgeOrderFixedCase(t *testing.T) {
 		}
 	}
 
-	descB := "Unit 2 (example/app#46 Returned unit)"
+	descB := "Unit example/app#46 (Returned unit)"
 	c = joFindCandidate(t, j, KindPreviousMismatch, joEventKey(returnedReturned))
 	if c.Item != returned {
 		t.Errorf("returned item = %d, want %d", c.Item, returned)
