@@ -44,7 +44,7 @@ const (
 // businessPackages lists the business packages from highest to lowest in the dependency order.
 var businessPackages = []string{"host", "dashboard", "observe", "stats", "telemetry", "reconcile", "notify", "ledger", "train", "session", "external", "peers"}
 
-var commonPackages = []string{"clock", "apperr", "dbtx", "metrics", "worker"}
+var commonPackages = []string{"clock", "apperr", "dbtx", "metrics", "mdtext", "worker"}
 
 const (
 	ruleTestkitTestOnly            = "testkit-test-only"
@@ -1169,6 +1169,10 @@ func TestCommonPackagesNoBusinessRule(t *testing.T) {
 		{"observe imports dbtx", importPair{internalImport("observe"), internalImport("dbtx")}, false},
 		{"metrics imports ledger", importPair{internalImport("metrics"), internalImport("ledger")}, true},
 		{"worker imports reconcile", importPair{internalImport("worker"), internalImport("reconcile")}, true},
+		{"ledger imports mdtext", importPair{internalImport("ledger"), internalImport("mdtext")}, false},
+		{"dashboard imports mdtext", importPair{internalImport("dashboard"), internalImport("mdtext")}, false},
+		{"mdtext imports apperr", importPair{internalImport("mdtext"), internalImport("apperr")}, false},
+		{"mdtext imports ledger", importPair{internalImport("mdtext"), internalImport("ledger")}, true},
 	})
 }
 
@@ -1730,6 +1734,7 @@ func TestClassifyInternalPackage(t *testing.T) {
 		{internalImport("clock"), packageCommon, "clock"},
 		{internalImport("apperr"), packageCommon, "apperr"},
 		{internalImport("metrics"), packageCommon, "metrics"},
+		{internalImport("mdtext"), packageCommon, "mdtext"},
 		{internalImport("testkit"), packageTestkit, "testkit"},
 		{internalImport("testkit", "harness"), packageTestkit, "testkit"},
 		{internalImport("testkit", "fakegithub"), packageTestkit, "testkit"},

@@ -1,0 +1,5 @@
+背景：pkg/db 在语句耗时超过 slow-statement-threshold（缺省 200ms）时写一条 slow statement 告警。devflow 实测，-race 下 SQLite 的迁移和解析型语句慢 17 到 24 倍，I/O 型写入约慢 4 倍，GitHub CI 上一份 64ms 的迁移脚本跑出 0.49 到 3.34 秒，所以它的测试每次运行都告警。devflow 不想自己测量、写死 SQLite 的竞态倍数，希望 speed 提供：形式一，db 模块在 race 构建里按引擎实测的倍数放宽阈值，宿主不用改；形式二，speed 在 coretest 或 sqlitetest 里给出测试用的阈值或换算，宿主写进测试配置。
+
+与裁定的冲突：#326（devflow S-25，2026-12-23 归入第一类批准，已落地 ba2adb817）把阈值做成配置项，动机里就点名了竞态检测，批准的形式是“宿主按环境调”。ADR-db-logging 第 69、136、147 行写明界由宿主决定、不配置的宿主行为不变，#326 的完成标准要求记录里的 threshold 属性就是配置值。形式一会让配置 200ms 的 race 二进制悄悄按 200ms 乘 k 判定，要改这条 ADR 和 design-db.md 第 344 行。形式二放进 sqlitetest 的 Options，碰到 #337（S-62）“Open 不收配置”的裁定；放进 coretest，则 core 层要知道 SQLite 的开销，不符合 design-core.md 第 17 行的准入条件。
+
+事实：倍数 k 没有稳定的依据。devflow 自己的数据从约 4 倍到 52 倍不等，还随 Go 版本、架构、modernc 版本和主机负载漂移；测试只能钉住乘没乘，钉不住 k 够不够。devflow 说形式二要给生产配置加测试专用入口，这不成立：这个键的来源包括环境变量，devflow 的进程内 harness 和 -race 构建的 L3 子进程都可以在测试里设 <前缀>_DB__SQLITE__SLOW_STATEMENT_THRESHOLD，和测试设 dsn 一样，生产代码不用改。speed 自己的 dbsuite 语句在亚毫秒级，不受影响；speed 的 demo server race 测试现在是在断言里放行 db.sqlite 的 slow statement（starters/demo/server/authorize_assembly_test.go 第 36 至 39、85 至 87 行）。
