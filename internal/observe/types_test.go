@@ -241,8 +241,11 @@ func TestObserveTypesSchemasAndJSONShapes(t *testing.T) {
 	segmentJSON := decodeJSONObject(t, segment)
 	assertJSONKeys(t, "SegmentView", segmentJSON, []string{
 		"id", "position", "kind", "branch", "base", "head", "state", "phase", "tag",
-		"requested_by", "accepted_at", "age_seconds", "blocker", "failure",
+		"check_pr", "requested_by", "accepted_at", "age_seconds", "blocker", "failure",
 	})
+	if checkPR, ok := segmentJSON["check_pr"]; !ok || checkPR != nil {
+		t.Errorf("SegmentView check_pr = %v (present %v), want null", checkPR, ok)
+	}
 	blockerJSON, blockerOK := segmentJSON["blocker"].(map[string]any)
 	if !blockerOK {
 		t.Fatalf("SegmentView blocker = %T", segmentJSON["blocker"])
@@ -396,6 +399,7 @@ func TestObserveTypesSchemasAndJSONShapes(t *testing.T) {
 		{name: "state", required: true},
 		{name: "phase", required: true},
 		{name: "tag", required: true},
+		{name: "check_pr", required: true, nullable: true},
 		{name: "requested_by", required: true},
 		{name: "accepted_at", required: true},
 		{name: "age_seconds", required: true},

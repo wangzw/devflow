@@ -104,6 +104,8 @@ type SegmentView struct {
 	Phase string `json:"phase" required:"true"`
 	// Tag is the opaque caller tag.
 	Tag string `json:"tag" required:"true"`
+	// CheckPR is the check pull request number, or nil before one is opened.
+	CheckPR *int `json:"check_pr" nullable:"true" required:"true"`
 	// RequestedBy identifies the caller.
 	RequestedBy string `json:"requested_by" required:"true"`
 	// AcceptedAt is when the segment was accepted.

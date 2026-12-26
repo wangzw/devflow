@@ -152,6 +152,7 @@ observe 端点只提供 HTTP，不导出为 MCP 工具。MCP 调用方使用 `mc
 | `state` | string | `accepted`、`checking`、`passed` 或 `failed` |
 | `phase` | string | `queued`、`checking`、`waiting`、`ready`、`blocked` 或 `failed` |
 | `tag` | string | 不透明关联标识 |
+| `check_pr` | null 或 integer | 检查请求号，来自 `train.status` 的 `check_pr`；检查请求还没开出时为 null，字段必有 |
 | `requested_by` | string | 提交方标识 |
 | `accepted_at` | time | 接收时间 |
 | `age_seconds` | integer | `now - accepted_at`，小于零时取 0 |

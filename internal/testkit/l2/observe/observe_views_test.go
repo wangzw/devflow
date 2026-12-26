@@ -30,7 +30,7 @@ var (
 	}
 	observeViewsSegmentKeys = []string{
 		"id", "position", "kind", "branch", "base", "head", "state", "phase",
-		"tag", "requested_by", "accepted_at", "age_seconds", "blocker", "failure",
+		"tag", "check_pr", "requested_by", "accepted_at", "age_seconds", "blocker", "failure",
 	}
 	observeViewsBlockerKeys  = []string{"reason", "detail"}
 	observeViewsResourceKeys = []string{
@@ -613,6 +613,10 @@ func TestObserveTrainContract(t *testing.T) {
 		observeViewsString(t, segment, "requested_by") != "observe-l2" ||
 		observeViewsInt(t, segment, "age_seconds") != 0 {
 		t.Errorf("observe l2: checking segment = %v, want checking segment %d", segment, segmentID)
+	}
+	if _, storedPR, err := observabilityReadSegmentState(f.H, segmentID); err != nil || !storedPR.Valid || storedPR.Int64 <= 0 ||
+		observeViewsInt(t, segment, "check_pr") != storedPR.Int64 {
+		t.Errorf("observe l2: checking segment check_pr = %v, want stored pull request %v (err %v)", segment["check_pr"], storedPR, err)
 	}
 	acceptedAt := observeViewsTime(t, segment, "accepted_at")
 	if acceptedAt.IsZero() {

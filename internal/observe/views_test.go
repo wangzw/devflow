@@ -150,6 +150,9 @@ func TestProjectTrainViewMapping(t *testing.T) {
 		first.Tag != "issue-61" || first.RequestedBy != "session-a" {
 		t.Errorf("segment[0] = %+v", first)
 	}
+	if first.CheckPR == nil || *first.CheckPR != 101 || status.Segments[0].CheckPR == first.CheckPR {
+		t.Errorf("segment[0] CheckPR = %v, want a copy of 101", first.CheckPR)
+	}
 	if !first.AcceptedAt.Equal(now.Add(-10*time.Second)) || first.AgeSeconds != 10 {
 		t.Errorf("segment[0] accepted_at/age = %v/%d", first.AcceptedAt, first.AgeSeconds)
 	}
@@ -159,6 +162,9 @@ func TestProjectTrainViewMapping(t *testing.T) {
 	second := view.Segments[1]
 	if second.ID != 42 || second.Position != 2 || second.Kind != "urgent" || second.State != "failed" || second.Phase != "failed" {
 		t.Errorf("segment[1] = %+v", second)
+	}
+	if second.CheckPR != nil || view.Segments[2].CheckPR != nil {
+		t.Errorf("segment[1]/[2] CheckPR = %v/%v, want nil", second.CheckPR, view.Segments[2].CheckPR)
 	}
 	if second.AgeSeconds != 5 {
 		t.Errorf("segment[1] AgeSeconds = %d, want 5", second.AgeSeconds)

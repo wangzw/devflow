@@ -25,6 +25,7 @@ func projectTrainView(status train.StatusResponse, cursor int64, now time.Time) 
 			State:       segment.State,
 			Phase:       segmentPhase(segment),
 			Tag:         segment.Tag,
+			CheckPR:     copyIntPtr(segment.CheckPR),
 			RequestedBy: segment.RequestedBy,
 			AcceptedAt:  segment.AcceptedAt,
 			AgeSeconds:  age,

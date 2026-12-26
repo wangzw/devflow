@@ -121,6 +121,7 @@ func TestObservabilityStatusSnapshotFields(t *testing.T) {
 	}
 	accepted := observabilitySegment(t, acceptedView, segmentID)
 	requireObserveViewsKeys(t, accepted, "accepted segment", observeViewsSegmentKeys...)
+	observeViewsNull(t, accepted, "check_pr")
 	if observeViewsInt(t, accepted, "position") != 1 ||
 		observeViewsString(t, accepted, "kind") != "segment" ||
 		observeViewsString(t, accepted, "branch") != branch ||
