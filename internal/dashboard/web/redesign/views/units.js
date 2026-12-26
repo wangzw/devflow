@@ -182,6 +182,35 @@ function startCell(entry, ctx) {
     : tag(t("ready to start"), "good", "check");
 }
 
+/** Returns the registration load of a load wait, or an empty string without a sample. */
+export function waitLoadText(wait) {
+  const entry = waitObject(wait);
+  if (text(entry.kind) !== "load") {
+    return "";
+  }
+  const load = entry.host_load1;
+  const cpus = entry.host_cpus;
+  const ratio = entry.host_mem_available_ratio;
+  if (
+    typeof load !== "number" ||
+    typeof cpus !== "number" ||
+    typeof ratio !== "number" ||
+    !Number.isFinite(load) ||
+    !Number.isFinite(cpus) ||
+    !Number.isFinite(ratio)
+  ) {
+    return "";
+  }
+  return t(
+    "at registration: load {load} on {cpus} CPUs, {memory} memory available",
+    {
+      load: String(load),
+      cpus: String(Math.round(cpus)),
+      memory: `${Math.round(ratio * 100)}%`,
+    },
+  );
+}
+
 /** Renders one open wait record as a compact line with its elapsed time. */
 export function waitLine(wait, ctx) {
   const entry = waitObject(wait);
@@ -195,6 +224,7 @@ export function waitLine(wait, ctx) {
   const title = workItem ? text(workItem.title) : "";
   const reason = text(entry.reason);
   const reasonNodes = reason === "" ? t("no reason") : markup(entry.reason_html, reason) || raw(reason);
+  const loadText = waitLoadText(entry);
   return h(
     "p",
     { class: "wait-line" },
@@ -204,6 +234,7 @@ export function waitLine(wait, ctx) {
       null,
       title ? [raw(title), t(" · ")] : null,
       messageWithSlot("{what}: {reason}", { what: waitPhrase(entry, view) }, "reason", reasonNodes),
+      loadText !== "" ? [t(" · "), h("span", { class: "muted" }, loadText)] : null,
     ),
     h("span", { class: "muted nowrap" }, elapsed),
   );

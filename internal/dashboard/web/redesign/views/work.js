@@ -34,6 +34,7 @@ import {
   unitDetails,
   waitsFor,
   waitLine,
+  waitLoadText,
   waitPhrase,
 } from "./units.js";
 
@@ -1031,6 +1032,7 @@ function waitLineSignature(wait, dctx) {
     phrase: waitPhrase(entry, dctx),
     reason: textValue(entry.reason) || t("no reason"),
     reasonHtml: typeof entry.reason_html === "string" ? entry.reason_html : null,
+    registrationLoad: waitLoadText(entry),
     workTitle: workItem ? textValue(workItem.title) : "",
     elapsed: waitElapsedText(entry, dctx.now),
   };

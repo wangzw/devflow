@@ -38,6 +38,7 @@ import {
   unitRow,
   unitTableHead,
   waitLine,
+  waitLoadText,
 } from "./units.js";
 
 const NEEDS_OPEN = 3;
@@ -930,6 +931,7 @@ function waitSignature(wait, rctx) {
       ? itemSignature(entry.waited_item)
       : text(entry.waited_item),
     reason: text(entry.reason),
+    registrationLoad: waitLoadText(entry),
     work: isObject(entry.work_item) ? itemSignature(entry.work_item) : null,
     elapsed,
   };

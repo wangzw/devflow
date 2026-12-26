@@ -168,6 +168,32 @@ func TestRedesignNowUnits(t *testing.T) {
 `)
 	})
 
+	t.Run("waitLine load registration", func(t *testing.T) {
+		evaluateRedesignNowUnitsChecks(t, ctx, `
+  i18n.setLocale("en");
+  const now = Date.parse("2026-12-20T12:00:00Z");
+  const view = { single: true, now };
+  const loadWait = {
+    kind: "load", reason: "waiting", started_at: "2026-12-20T11:50:00Z",
+    host_load1: 13.2, host_cpus: 128, host_mem_available_ratio: 0.92,
+  };
+  const line = append(mod.waitLine(loadWait, view));
+  check(textOf(line).includes("at registration: load 13.2 on 128 CPUs, 92% memory available"),
+    "load wait line shows registration load");
+  const emptyWait = {
+    kind: "load", reason: "waiting", started_at: "2026-12-20T11:50:00Z",
+    host_load1: null, host_cpus: null, host_mem_available_ratio: null,
+  };
+  const emptyLine = append(mod.waitLine(emptyWait, view));
+  check(!textOf(emptyLine).includes("at registration"), "load wait without sample has no registration load");
+  i18n.setLocale("zh");
+  const zhLine = append(mod.waitLine(loadWait, view));
+  check(textOf(zhLine).includes("登记时负载 13.2，128 核，可用内存 92%"),
+    "load wait line shows registration load in Chinese");
+  i18n.setLocale("en");
+`)
+	})
+
 	t.Run("unitDetails", func(t *testing.T) {
 		evaluateRedesignNowUnitsChecks(t, ctx, `
   i18n.setLocale("en");

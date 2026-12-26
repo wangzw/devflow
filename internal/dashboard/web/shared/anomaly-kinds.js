@@ -35,7 +35,7 @@ export const ANOMALY_KIND_NAMES = Object.freeze({
   "rules-invalid": "invalid rules file",
   "notification-shelved": "notification changes shelved",
   "wait-conflict-ended": "waiting for a conflicting item that has ended",
-  "wait-load-idle": "waiting for machine load with nothing in progress",
+  "wait-load-idle": "waiting for machine load while the machine is idle",
   "wait-overdue": "waiting longer than the time limit",
   "long-dependency-chain": "long start-dependency chain",
   "size-drift": "unit size drifted from plan",

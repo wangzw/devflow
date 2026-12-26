@@ -133,7 +133,7 @@ const ANOMALY_KIND_ACTIONS = {
   },
   "wait-load-idle": {
     next: "Start a unit or end the load wait.",
-    close: "A unit is in progress or the wait ends.",
+    close: "Work is in progress with the machine busy, or the wait ends.",
   },
   "wait-overdue": {
     next: "Answer or end the wait, or explain the delay.",

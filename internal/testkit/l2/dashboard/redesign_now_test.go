@@ -526,7 +526,7 @@ func TestRedesignNowPage(t *testing.T) {
 		}
 	}
 	if right.AnomalyCount != "2" ||
-		strings.Join(right.AnomalyKinds, "|") != "waiting for machine load with nothing in progress|waiting longer than the time limit" {
+		strings.Join(right.AnomalyKinds, "|") != "waiting for machine load while the machine is idle|waiting longer than the time limit" {
 		t.Errorf("redesign now: anomaly count/kinds = %q/%v", right.AnomalyCount, right.AnomalyKinds)
 	}
 	if right.ActivityCount == 0 || right.ActivityCount > 12 || right.FreshCount != 3 || right.DividerCount != 1 {
