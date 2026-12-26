@@ -484,24 +484,26 @@ notify 的 Migrate 每次启动还做下面的步骤，都在 session 和 `chang
 | `target-changed-externally` | train 事件 `target_changed_externally` | 目标分支规则 | 是 |
 | `target-missing` | train 事件 `target_missing` | 目标分支规则 | 是 |
 | `target-capacity-available` | train 事件 `target_capacity_available` | 目标分支规则（REQ-notice-055） | 否 |
+| `submit-window-granted` | train 事件 `submit_window_granted`（`queued` 为真） | 窗口规则（REQ-notice-078） | 否 |
 | `anomaly` | `reconcile` 调用 `Publish` | 由 `reconcile` 给出（REQ-notice-011） | 否 |
 
 得出名单的规则：
 
 1. 接收者取处理这条变化时条目的 owner 和 assignee，所以换人之后的通知发给新的会话（REQ-notice-019）。工作项用所属单元的 owner、assignee 和是否派发过。
-2. 引起一件事的会话自己知道这件事，所以上表最后一列为“是”的去掉它（REQ-notice-015）。账的变化里，引起它的是登记这件事的会话。train 的事件里，引起它的是事件来源给出的引起事件的会话，由 train 在会话调用引起事件时记下：自己取消合并段、自己暂停或恢复目标分支的会话不收这条通知。`target-capacity-available` 例外，不去掉引起它的会话（REQ-notice-055）：一个会话取消自己的合并段空出了位置，它自己可能正有别的提交因为列车已满在等。依赖和单元全部结束是推导出来的，登记的会话不一定想得到，所以照发（REQ-notice-016）。由服务自己引起的事和没有会话的 HTTP 调用引起的事没有引起它的会话，不去掉任何会话。调用方自报的 `requested_by` 是文本，不用来定接收者。
+2. 引起一件事的会话自己知道这件事，所以上表最后一列为“是”的去掉它（REQ-notice-015）。账的变化里，引起它的是登记这件事的会话。train 的事件里，引起它的是事件来源给出的引起事件的会话，由 train 在会话调用引起事件时记下：自己取消合并段、自己暂停或恢复目标分支的会话不收这条通知。`target-capacity-available` 例外，不去掉引起它的会话（REQ-notice-055）：一个会话取消自己的合并段空出了位置，它自己可能正有别的提交因为列车已满在等。`submit-window-granted` 也是例外，不去掉引起它的会话：引起它的是释放、提交数够或 tick 到期，引起的会话不是接收者。依赖和单元全部结束是推导出来的，登记的会话不一定想得到，所以照发（REQ-notice-016）。由服务自己引起的事和没有会话的 HTTP 调用引起的事没有引起它的会话，不去掉任何会话。调用方自报的 `requested_by` 是文本，不用来定接收者。
 3. 名单只列实际发给的会话，表示发给了谁，不表示对方已经看到。去掉之后为空的不产生通知，也不占用编号。
 4. 任务已经结束的不产生 `children-ended`，由 `ledger` 保证（REQ-notice-005）。
 5. CI 的失败和恢复只表示检查的结果。合并列车能不能继续接收，以 [train](design-train.md) 为准（REQ-architect-035）。
 6. 会话和用户使用同一个 GitHub 账号，分不出评论是谁写的，所以新评论一律通知 owner，包括会话自己写的。
 7. 补登的落地、完成和撤回，只有成为条目最近一件改变状态的事时，才产生 `unit-landed` 和 `unit-ended`。它之后还有别的事改变过状态的，条目不是因为它而结束，不产生。补登引起的依赖变化照常通知。
 8. 处理变化 `event` 时，这件事已经删除的，不产生通知。删除引起的依赖变化照常通知，已经保存的通知不收回。
-9. 来自 train 的通知，事件名是 train 事件类型把下划线换成连字符。`segment_accepted`、`segment_retry_requested`、`run_started`、`run_finished` 和 `segment_passed` 是过程事件或者由调用方自己引起，不产生通知；`segment_landed` 也不产生，落地由账上的 `unit-landed` 通知（REQ-notice-033）。`segment_blocked` 在同一个合并段第一次被保护规则拒绝和拒绝原因变了时才有，`target_capacity_available` 在目标分支上未结束的合并段从不小于 `train_capacity` 降到小于它、目标分支没有失效时才有，这两件事何时产生由 [train](design-train.md) 决定，notify 照事件通知，不另去重。
+9. 来自 train 的通知，事件名是 train 事件类型把下划线换成连字符。`segment_accepted`、`segment_retry_requested`、`run_started`、`run_finished` 和 `segment_passed` 是过程事件或者由调用方自己引起，不产生通知；`segment_landed` 也不产生，落地由账上的 `unit-landed` 通知（REQ-notice-033）。提交窗口的三种事件里只有交接时的授予产生通知，申请排队、立即授予和窗口结束都不产生。`segment_blocked` 在同一个合并段第一次被保护规则拒绝和拒绝原因变了时才有，`target_capacity_available` 在目标分支上未结束的合并段从不小于 `train_capacity` 降到小于它、目标分支没有失效时才有，这两件事何时产生由 [train](design-train.md) 决定，notify 照事件通知，不另去重。
 10. 合并段规则：调用 `ledger.UnitsOfSegment`，用事件带来的项目、合并段的分支和末端提交找单元，即有一件未删除的 `boarded`、分支和末端提交都与合并段相同的单元。找到的发给这些单元的 owner 和 assignee，再加上提交这个合并段的会话；找不到单元的只发给提交它的会话；两者都没有的不产生通知（REQ-notice-014、REQ-notice-031）。提交它的会话由 train 在接收合并段时记下，没有会话的 HTTP 调用留空。事件来源从事件行读出分支、末端提交和提交它的会话，合并段记录清理之后仍然读得到。之后按第 2 条去掉引起事件的会话。只找到一个单元的，通知的条目是它；找到几个的，条目为空，正文逐个写明。
 11. 目标分支规则：这个项目全部条目的 owner（`ledger.Owners`），范围与 `target-ci-failed` 相同，再加上这个项目里未结束单元的 assignee（`ledger.OpenUnitAssignees`），去掉重复的（REQ-notice-032）。
 12. 目标分支被外部改动或者消失时，受连累的合并段各有一条 `segment-voided`，目标分支另有一条 `target-changed-externally` 或 `target-missing`。两条说的是不同的事，都发。
-13. 来自 train 的通知不带失败证据，带 `train` 字段，由会话用 `train.segment` 读合并段的详情（REQ-notice-034）。`segment-blocked` 针对合并段，带 `segment_id`；`target-capacity-available` 针对目标分支，不带。
+13. 来自 train 的通知不带失败证据，带 `train` 字段，由会话用 `train.segment` 读合并段的详情（REQ-notice-034）。`segment-blocked` 针对合并段，带 `segment_id`；`target-capacity-available` 针对目标分支，不带；`submit-window-granted` 也针对目标分支，不带 `segment_id`。
 14. 按上面的规则得出接收者之后，`Publish` 把其中已经注销的会话换成最终接手的会话，只注销不移交的去掉，重复的合为一个。账的变化、外部变化、train 事件和 reconcile 的异常都经 `Publish`，所以都照此改投；已经保存的通知和名单不改写（REQ-notice-075）。
+15. 窗口规则（REQ-notice-078）：只发给事件来源给出的 `window_session_id` 那个会话，即得到窗口的会话；为空时不产生通知。不去掉引起这件事的会话。
 
 ### 评论和条目的登记
 
@@ -535,7 +537,7 @@ flowchart TB
 
 每条变化用一个事务，前一条提交之后才处理后一条，所以编号的次序就是处理的次序。同一个来源严格按序号处理，发生时刻只用来决定来源之间谁先。
 
-来源有三个，各有自己的处理位置：`ledger` 的账的变化，`external` 的外部变化，以及 train 模块启用时 `train` 的事件。train 的事件来源由 [train](design-train.md) 提供：按 `train_events` 的编号升序跨全部项目读取某个编号之后的事件，每条带所属项目和引起事件的会话；合并段的事件另带这个合并段的分支、末端提交和提交它的会话。这几项读自事件行的内部列，不依赖合并段记录，合并段记录清理之后仍然读得到。每一种合并段事件都有这几列。notify 用到的分支、末端提交、提交合并段的会话和引起事件的会话都取自 `SourceEvent` 里读自这几列的字段，`segment_voided` 的载荷里同样带着的 `branch` 和 `head` 不用；正文里的其他内容，例如作废的原因、暂停的原因和容量，取自 `SourceEvent.Payload`。各种事件的载荷不因内部列而改变，见 [train](design-train.md)。提供方是 `ManagerService` 的 `SourceEvents`、`SourceBounds` 和 `Subscribe`，返回 `SourceEvent`，读取在 notify 的事务里进行，约定见 [train](design-train.md#notify-的事件来源)。`SourceBounds` 给出仍保留的最早编号和最新编号，`Subscribe` 给出事件写入之后的信号。train 关闭时没有第三个来源，处理器只看另外两个，已保存的 `train` 处理位置留着不动，来源是 `train` 的搁置的变化怎样处理见[搁置](#搁置)。收到 train 的信号，处理器立即处理，不等 1 分钟。train 的事件保留期远长于处理延迟；处理位置的下一条已经清理，即处理位置加一小于仍保留的最早编号时，从保留的最早一条继续，并记录警告。处理位置为 0 的不记警告：它是写入时 `train_events` 还没有事件，`SourceBounds` 给出的最新编号为 0，从保留的最早一条开始就是照常处理。还没有 `train` 处理位置时，notify 在 Migrate 阶段经 `SourceBounds` 取当时的最新编号写入 `train` 处理位置，不补发以前的事件。Migrate 阶段早于各模块的 Start，所以 train 启动时追加的事件，例如升级之后第一次启动的 `target_capacity_available`，都在这个位置之后，照常处理。train 关闭时不写，重新启用之后第一次启动的 Migrate 阶段补写。
+来源有三个，各有自己的处理位置：`ledger` 的账的变化，`external` 的外部变化，以及 train 模块启用时 `train` 的事件。train 的事件来源由 [train](design-train.md) 提供：按 `train_events` 的编号升序跨全部项目读取某个编号之后的事件，每条带所属项目和引起事件的会话；合并段的事件另带这个合并段的分支、末端提交和提交它的会话；提交窗口的事件另带这个窗口的会话 `window_session_id`。这几项读自事件行的内部列，不依赖合并段记录，合并段记录清理之后仍然读得到。每一种合并段事件都有这几列；每一种提交窗口事件都有 `window_session_id` 这一列，窗口记录清理之后仍然读得到。notify 用到的分支、末端提交、提交合并段的会话、引起事件的会话和得到窗口的会话都取自 `SourceEvent` 里读自这几列的字段，`segment_voided` 的载荷里同样带着的 `branch` 和 `head` 不用；正文里的其他内容，例如作废的原因、暂停的原因和容量，取自 `SourceEvent.Payload`。各种事件的载荷不因内部列而改变，见 [train](design-train.md)。提供方是 `ManagerService` 的 `SourceEvents`、`SourceBounds` 和 `Subscribe`，返回 `SourceEvent`，读取在 notify 的事务里进行，约定见 [train](design-train.md#notify-的事件来源)。`SourceBounds` 给出仍保留的最早编号和最新编号，`Subscribe` 给出事件写入之后的信号。train 关闭时没有第三个来源，处理器只看另外两个，已保存的 `train` 处理位置留着不动，来源是 `train` 的搁置的变化怎样处理见[搁置](#搁置)。收到 train 的信号，处理器立即处理，不等 1 分钟。train 的事件保留期远长于处理延迟；处理位置的下一条已经清理，即处理位置加一小于仍保留的最早编号时，从保留的最早一条继续，并记录警告。处理位置为 0 的不记警告：它是写入时 `train_events` 还没有事件，`SourceBounds` 给出的最新编号为 0，从保留的最早一条开始就是照常处理。还没有 `train` 处理位置时，notify 在 Migrate 阶段经 `SourceBounds` 取当时的最新编号写入 `train` 处理位置，不补发以前的事件。Migrate 阶段早于各模块的 Start，所以 train 启动时追加的事件，例如升级之后第一次启动的 `target_capacity_available`，都在这个位置之后，照常处理。train 关闭时不写，重新启用之后第一次启动的 Migrate 阶段补写。
 
 处理失败时重试同一条，从 1 秒起逐次加倍，最长 1 分钟。同一条连续处理失败，包括 panic，从第一次失败起超过 10 分钟仍不成功的，就[搁置](#搁置)它，接着处理后面的变化；10 分钟之内恢复的短暂故障不搁置。
 
@@ -620,6 +622,7 @@ train 关闭时没有第三个来源，来源是 `train` 的搁置的变化读�
 | `target-changed-externally` | `Target main changed outside the merge train` | `From a1b2c3d to e4f5a6b`、`Voided segments: 31, 32` |
 | `target-missing` | `Target main no longer exists` | `Last head a1b2c3d`、`Voided segments: 31, 32` |
 | `target-capacity-available` | `Target main has free capacity again` | 未结束的合并段数和容量，例如 `Open segments: 3 of 4` |
+| `submit-window-granted` | `Submit window on main granted` | `Tag: #41`（为空时省去）、`Next base a1b2c3d`、`Expires at 2026-12-26T15:04:05+08:00` |
 | `anomaly` | 由 `reconcile` 给出 | 由 `reconcile` 给出 |
 
 限制上车的依赖把“start”换成“boarding”。起因用状态显示名，取自变化里记下的事件，不查当前状态，因为处理时状态可能又变了；事件为 `started` 时写“restarted”，由删除引起的写“deleted the mistakenly registered start”，其他事件仍用状态显示名。提交属于哪个单元由 `ledger.UnitOf` 得出。评论、作废和拒绝的说明、暂停的原因和 `requested_by` 是外部写入的文字，原样放进正文，不解释其中的内容。
@@ -1013,6 +1016,7 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 升级的迁移：重建 `notify_positions`，`notify_reads`、`notify_shelved` 和 `notify_issue_marks`，Migrate 阶段补建每个 issue 的评论位置 | 已实现 | `internal/notify/migrate.go`、`internal/notify/module.go`、`internal/notify/migrations/sqlite/0002_notify_positions_shelved.sql`、`0003_notify_issue_marks.sql`、`0004_notify_reads.sql` |
 | 建立 `notify_reads` 的迁移之后新增的迁移：`notify_reads` 加列 `acked`、`offered` 并写入升级的记号，`notification_recipients` 加列 `delivered_at`，Migrate 阶段补建每个会话的 `notify_reads` 行 | 已实现 | `internal/notify/migrations/sqlite/0005_notify_read_positions.sql`、`internal/notify/migrate_reads.go`、`internal/notify/module.go`、`internal/notify/migrate_test.go`、`internal/notify/module_test.go` |
 | train 事件作为第三个来源和 train 通知 | 已实现 | `internal/notify/processor.go`、`internal/notify/handle_train.go`、`internal/notify/train_source.go`、`internal/notify/recipients/train.go`、`internal/notify/recipients/train_text.go` |
+| 提交窗口交接时的授予通知（`submit-window-granted`） | 已实现 | `internal/notify/recipients/events.go`、`internal/notify/recipients/train.go`、`internal/notify/recipients/train_text.go`、`internal/notify/handle_train.go`、`internal/notify/publish.go`；测试 `internal/notify/recipients/train_test.go`（`TestTrainEventNames`、`TestFromTrainMapping`、`TestFromTrainPayloadDecode`）、`internal/notify/recipients/train_text_test.go`（`TestTrainTextSubmitWindowGranted`）、`internal/notify/handle_train_test.go`（`TestHandleTrainNotifications`）、`internal/notify/publish_test.go`（`TestPublishAcceptsEveryEvent`、`TestPublishAcceptsTrainNotifications`）、`internal/notify/train_integration_test.go`（`TestTrainNotificationIntegration`） |
 | 按处理次序判断评论的条目是否已经登记，`issue-comments-before` | 已实现 | `internal/notify/comments.go`、`internal/notify/handle.go`、`internal/notify/migrate.go`、`internal/notify/recipients`、`internal/notify/publish.go`、`internal/notify/migrations/sqlite/0003_notify_issue_marks.sql` |
 | 移交时重发未读通知（`HandOver`）和 `handed_over` | 已实现 | `internal/notify/handover.go`、`internal/notify/types.go`、`internal/notify/service.go`、`internal/notify/stored.go`、`internal/notify/publish.go`、`internal/notify/page.go`、`internal/notify/event_payload.go`、`internal/notify/openapi/notify_events.json`、`internal/notify/openapi/notify_event_payload.json` |
 | 搁置 | 已实现 | `internal/notify/processor.go`、`internal/notify/shelve.go`、`internal/notify/publish.go` |

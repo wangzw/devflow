@@ -552,6 +552,14 @@ issue 被关闭或重开，系统不得作为通知发出。
 - **状态**：已实现
 - **端到端测试**：未实现
 
+### REQ-notice-078
+
+一个会话在排队之后得到提交窗口时，系统必须只通知这个会话，写明目标分支、它申请时的关联标识、当时的下一基点和到期时刻，交出窗口的会话不收到；会话申请时立即得到窗口的，以及申请排队和窗口结束，都不得通知。
+
+- **验收**：engineer-1 持有 `main` 的窗口，engineer-2 申请排队，engineer-1 释放；engineer-2 收到一条通知，写明 `main`、`#42`、下一基点的前 7 位和本地时间的到期时刻，engineer-1 和 architect-a 没有收到；engineer-1 申请时立即得到窗口，没有人收到通知；engineer-3 申请排队时没有人收到通知。engineer-2 的记录注销并移交给 engineer-4 之后轮到它，通知发给 engineer-4（照 REQ-notice-075）。
+- **状态**：已实现
+- **端到端测试**：`internal/notify/train_integration_test.go` `TestTrainNotificationIntegration`
+
 ## 数据需求
 
 通知在保留期内可以重新取得，过期之后删除。保留期由服务的配置给出。系统为每个会话保存它的已读位置和交出位置，不随通知过期删除，会话改名和被接替之后照旧。
