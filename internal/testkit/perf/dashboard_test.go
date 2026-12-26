@@ -36,7 +36,6 @@ const (
 	dashboardActiveUnits          = 180
 	dashboardActiveTasksFirst     = 15
 	dashboardActiveUnitsFirst     = 90
-	dashboardStatDays             = 31
 	dashboardTokenMetrics         = 2000
 	dashboardRecentTokens         = 1812
 	dashboardRecentMetrics        = 65042
@@ -98,6 +97,7 @@ type dashboardLedgerCounts struct {
 	recentReturned map[string]int
 	attributed     map[string]int64
 	tokenDays      map[string]map[string]dashboardTokenDayExpectation
+	statsDays      int
 }
 
 type dashboardSeedLink struct {
@@ -379,6 +379,7 @@ func checkDashboardLedger(t *testing.T, book *Book) dashboardLedgerCounts {
 	now := book.H.Clock().Now()
 	seedDays := dashboardSeedDays(now)
 	periodStart, periodEnd := dashboardStatsPeriod(now)
+	counts.statsDays = dashboardCalendarDays(periodStart, periodEnd)
 	ended := true
 	recentTokensCount := 0
 	recentReturnedTotal := 0
@@ -469,6 +470,14 @@ func dashboardStatsPeriod(now time.Time) (time.Time, time.Time) {
 	end := today.AddDate(0, 0, 1)
 	return time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.Local),
 		time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.Local)
+}
+
+func dashboardCalendarDays(start, end time.Time) int {
+	days := 0
+	for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
+		days++
+	}
+	return days
 }
 
 func dashboardSeedDays(now time.Time) [3]string {
@@ -596,7 +605,7 @@ func checkDashboardAllResponse(t *testing.T, data dashboardData, counts dashboar
 		t.Fatalf("perf: dashboard stats = %d, want %d", len(data.Stats), dashboardProjects)
 	}
 	for _, stats := range data.Stats {
-		checkDashboardStats(t, stats, counts.tokenDays[stats.Project])
+		checkDashboardStats(t, stats, counts.statsDays, counts.tokenDays[stats.Project])
 		if stats.Returned.Count != counts.recentReturned[stats.Project] {
 			t.Fatalf("perf: dashboard returned count of %q = %d, want %d",
 				stats.Project, stats.Returned.Count, counts.recentReturned[stats.Project])
@@ -629,14 +638,14 @@ func checkDashboardProjectResponse(t *testing.T, data dashboardData, project str
 	if len(data.Stats) != 1 || data.Stats[0].Project != project {
 		t.Fatalf("perf: dashboard stats entries = %d, want only %q", len(data.Stats), project)
 	}
-	checkDashboardStats(t, data.Stats[0], counts.tokenDays[project])
+	checkDashboardStats(t, data.Stats[0], counts.statsDays, counts.tokenDays[project])
 	if data.Stats[0].Tokens.Sum != counts.attributed[project] {
 		t.Fatalf("perf: dashboard token sum of %q = %d, want %d",
 			project, data.Stats[0].Tokens.Sum, counts.attributed[project])
 	}
 }
 
-func checkDashboardStats(t *testing.T, stats dashboardStatsView, expectedDays map[string]dashboardTokenDayExpectation) {
+func checkDashboardStats(t *testing.T, stats dashboardStatsView, statsDays int, expectedDays map[string]dashboardTokenDayExpectation) {
 	t.Helper()
 	if len(expectedDays) != 3 {
 		t.Fatalf("perf: expected token days of %q = %d, want 3", stats.Project, len(expectedDays))
@@ -644,13 +653,13 @@ func checkDashboardStats(t *testing.T, stats dashboardStatsView, expectedDays ma
 	if len(stats.Phases) == 0 {
 		t.Fatalf("perf: dashboard stats of %q have no phases", stats.Project)
 	}
-	if len(stats.Returned.Trend) != dashboardStatDays {
+	if len(stats.Returned.Trend) != statsDays {
 		t.Fatalf("perf: dashboard returned trend of %q has %d days, want %d",
-			stats.Project, len(stats.Returned.Trend), dashboardStatDays)
+			stats.Project, len(stats.Returned.Trend), statsDays)
 	}
-	if len(stats.Tokens.Trend) != dashboardStatDays {
+	if len(stats.Tokens.Trend) != statsDays {
 		t.Fatalf("perf: dashboard token trend of %q has %d days, want %d",
-			stats.Project, len(stats.Tokens.Trend), dashboardStatDays)
+			stats.Project, len(stats.Tokens.Trend), statsDays)
 	}
 	if stats.Tokens.Sum <= 0 {
 		t.Fatalf("perf: dashboard token sum of %q = %d, want positive", stats.Project, stats.Tokens.Sum)
