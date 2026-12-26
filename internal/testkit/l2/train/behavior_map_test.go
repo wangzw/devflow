@@ -348,6 +348,14 @@ var behaviorMap = []behaviorEntry{
 		Notes:     "train.segment returns all six states, voided reason/detail/at, survives event retention cleanup, upgrade backfill carries retained void reason and at, and scopes foreign or missing ids to not-found",
 	},
 	{
+		ID:        "L2-submit-window-claim-release",
+		WI:        4,
+		Tests:     []string{"TestSubmitWindowClaimReleaseL2"},
+		PRD:       []string{"REQ-queue-015", "REQ-queue-016", "REQ-queue-017", "REQ-queue-018"},
+		Reference: "design-testing submit window L2 rows",
+		Notes:     "train.claim and train.release over MCP grant, queue, hand over and release a submit window, train.status submit_window lists the holder and waiter, and an HTTP claim without a session key returns no-session-key",
+	},
+	{
 		ID:        "L2-target-routes-reserved-names",
 		WI:        4,
 		Tests:     []string{"TestTargetRoutesReservedNamesL2"},
@@ -421,6 +429,7 @@ var expectedL2Tests = []string{
 	"TestGivenUpCanceledAcceptStillApplies",
 	"TestGivenUpCanceledSubmitStillAccepted",
 	"TestSegmentQueryL2",
+	"TestSubmitWindowClaimReleaseL2",
 	"TestTargetRoutesReservedNamesL2",
 }
 
