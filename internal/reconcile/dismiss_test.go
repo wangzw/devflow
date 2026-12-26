@@ -60,7 +60,7 @@ func TestDismissGroups(t *testing.T) {
 		t.Fatalf("got %d decisions, want 4: %+v", len(decisions), decisions)
 	}
 	line := func(row anomalyRow) string {
-		return fmt.Sprintf("%d %s", row.ID, row.Text)
+		return fmt.Sprintf("anomaly %d: %s", row.ID, row.Text)
 	}
 	assertDismissTestDecision(t, decisions[0], 1, 0, line(r3), reason, by, now)
 	assertDismissTestDecision(t, decisions[1], 1, 10, line(r1)+"\n"+line(r2), reason, by, now)
@@ -121,7 +121,7 @@ func TestDismissIdempotent(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions after first dismiss, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "reason one", by, now1)
+	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("anomaly %d: %s", r1.ID, r1.Text), "reason one", by, now1)
 
 	loaded := loadDismissTestRows(t, db, r1.ID)[r1.ID]
 	if loaded.DismissedAt == nil || !loaded.DismissedAt.Equal(now1) || loaded.DismissedBasis == nil || *loaded.DismissedBasis != r1.Basis {
@@ -139,7 +139,7 @@ func TestDismissIdempotent(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions after second dismiss, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "reason one", by, now1)
+	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("anomaly %d: %s", r1.ID, r1.Text), "reason one", by, now1)
 	loaded = loadDismissTestRows(t, db, r1.ID)[r1.ID]
 	if loaded.DismissedAt == nil || !loaded.DismissedAt.Equal(now1) || loaded.DismissedBasis == nil || *loaded.DismissedBasis != r1.Basis {
 		t.Errorf("second dismiss changed the row: dismissed_at=%v dismissed_basis=%v", loaded.DismissedAt, loaded.DismissedBasis)
@@ -157,8 +157,8 @@ func TestDismissIdempotent(t *testing.T) {
 	if len(decisions) != 2 {
 		t.Fatalf("got %d decisions after mixed dismiss, want 2", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "reason one", by, now1)
-	assertDismissTestDecision(t, decisions[1], 1, 10, fmt.Sprintf("%d %s", r2.ID, r2.Text), "reason three", by, now3)
+	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("anomaly %d: %s", r1.ID, r1.Text), "reason one", by, now1)
+	assertDismissTestDecision(t, decisions[1], 1, 10, fmt.Sprintf("anomaly %d: %s", r2.ID, r2.Text), "reason three", by, now3)
 	rows := loadDismissTestRows(t, db, r1.ID, r2.ID)
 	if rows[r1.ID].DismissedAt == nil || !rows[r1.ID].DismissedAt.Equal(now1) {
 		t.Errorf("r1 dismissed_at = %v, want %v", rows[r1.ID].DismissedAt, now1)
@@ -373,7 +373,7 @@ func TestDismissGoneAndWatching(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 3, fmt.Sprintf("%d %s", live.ID, live.Text), "reason", by, now)
+	assertDismissTestDecision(t, decisions[0], 1, 3, fmt.Sprintf("anomaly %d: %s", live.ID, live.Text), "reason", by, now)
 
 	rows := loadDismissTestRows(t, db, gone.ID, goneDismissed.ID, already.ID, live.ID, watching.ID)
 	if row := rows[live.ID]; row.DismissedAt == nil || !row.DismissedAt.Equal(now) || row.DismissedBasis == nil || *row.DismissedBasis != live.Basis {
@@ -459,8 +459,8 @@ func TestDismissFailEachWrite(t *testing.T) {
 	if len(decisions) != 2 {
 		t.Fatalf("got %d decisions after FailEachWrite, want 2", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 1, fmt.Sprintf("%d %s\n%d %s", r1.ID, r1.Text, r2.ID, r2.Text), reason, by, now)
-	assertDismissTestDecision(t, decisions[1], 2, 0, fmt.Sprintf("%d %s", r3.ID, r3.Text), reason, by, now)
+	assertDismissTestDecision(t, decisions[0], 1, 1, fmt.Sprintf("anomaly %d: %s\nanomaly %d: %s", r1.ID, r1.Text, r2.ID, r2.Text), reason, by, now)
+	assertDismissTestDecision(t, decisions[1], 2, 0, fmt.Sprintf("anomaly %d: %s", r3.ID, r3.Text), reason, by, now)
 
 	rows := loadDismissTestRows(t, db, ids...)
 	for _, orig := range []anomalyRow{r1, r2, r3} {

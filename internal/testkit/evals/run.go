@@ -982,7 +982,7 @@ func actionInRange(actions []int, first, last int) bool {
 
 var (
 	anomalyTextLineRE = regexp.MustCompile(`^(\d+)(  )(.*)$`)
-	anomalyQuestionRE = regexp.MustCompile(`^(\d+)( )(.*)$`)
+	anomalyQuestionRE = regexp.MustCompile(`^(?:anomaly (\d+): |(\d+) )(.*)$`)
 )
 
 type canonicalPage struct {
@@ -1617,7 +1617,11 @@ func canonicalAnomalyQuestion(text string, signatures map[int64]string, idMap ma
 		if match == nil {
 			continue
 		}
-		raw, err := strconv.ParseInt(match[1], 10, 64)
+		prefix, suffix, idText := "", " ", match[2]
+		if match[1] != "" {
+			prefix, suffix, idText = "anomaly ", ": ", match[1]
+		}
+		raw, err := strconv.ParseInt(idText, 10, 64)
 		if err != nil {
 			continue
 		}
@@ -1625,7 +1629,7 @@ func canonicalAnomalyQuestion(text string, signatures map[int64]string, idMap ma
 		if !found || signatures[raw] != stableRecordText(match[3]) || canonical == raw {
 			continue
 		}
-		lines[i] = strconv.FormatInt(canonical, 10) + match[2] + match[3]
+		lines[i] = prefix + strconv.FormatInt(canonical, 10) + suffix + match[3]
 		changed = true
 	}
 	if !changed {

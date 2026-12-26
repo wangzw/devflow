@@ -552,7 +552,7 @@ func TestCheckLimitDismissedAndOtherLimit(t *testing.T) {
 		if len(decisions) != 1 {
 			t.Fatalf("decisions = %d, want 1: %+v", len(decisions), decisions)
 		}
-		assertDismissTestDecision(t, decisions[0], 1, 15, fmt.Sprintf("%d %s", planRow.ID, planRow.Text), "keep as is", 101, dismissAt)
+		assertDismissTestDecision(t, decisions[0], 1, 15, fmt.Sprintf("anomaly %d: %s", planRow.ID, planRow.Text), "keep as is", 101, dismissAt)
 
 		t1 := now.Add(time.Minute)
 		cpAppendEvents(f.led, 15, limitEvent(320, 15, ledger.EventReplanned, t1, limitMetric(rules.LimitPlanWorkItems, 12)))
@@ -1445,9 +1445,9 @@ func TestLimitDismissDecisionsAndRecipients(t *testing.T) {
 	if len(decisions) != 2 {
 		t.Fatalf("decisions = %d, want 2: %+v", len(decisions), decisions)
 	}
-	question1 := fmt.Sprintf("%d %s\n%d %s", project1Rows[0].ID, project1Rows[0].Text, project1Rows[1].ID, project1Rows[1].Text)
+	question1 := fmt.Sprintf("anomaly %d: %s\nanomaly %d: %s", project1Rows[0].ID, project1Rows[0].Text, project1Rows[1].ID, project1Rows[1].Text)
 	assertDismissTestDecision(t, decisions[0], 1, 15, question1, "keep both", 77, later)
-	assertDismissTestDecision(t, decisions[1], 2, 20, fmt.Sprintf("%d %s", project2Row.ID, project2Row.Text), "keep both", 77, later)
+	assertDismissTestDecision(t, decisions[1], 2, 20, fmt.Sprintf("anomaly %d: %s", project2Row.ID, project2Row.Text), "keep both", 77, later)
 	if _, decisionCalls := limitLedgerCalls(t, f.led); decisionCalls != 2 {
 		t.Errorf("AddDecision calls = %d, want 2 grouped decisions", decisionCalls)
 	}

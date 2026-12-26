@@ -2004,7 +2004,7 @@ func TestListDismissedAfterApplyUpdate(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions after dismiss, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 1, fmt.Sprintf("%d %s", id, updatedRow.Text), reason, by, dismissedAt)
+	assertDismissTestDecision(t, decisions[0], 1, 1, fmt.Sprintf("anomaly %d: %s", id, updatedRow.Text), reason, by, dismissedAt)
 
 	rows = listTestAllRows(t, db)
 	if len(rows) != 1 || rows[0].DismissedAt == nil || !rows[0].DismissedAt.Equal(dismissedAt) ||
