@@ -2272,24 +2272,32 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const quietBody = quietDetails.querySelector(".train-detail");
   check(Boolean(quietBody), "quiet detail body exists");
   eq(quietBody.querySelector(".train-detail-meta .state").textContent, "Paused", "detail status paused wins");
-  eq(quietBody.querySelector(".trains-head").textContent, "Head: hq", "detail head");
-  eq(quietBody.querySelector(".trains-next-base").textContent, "Next base: bq", "detail next base");
-  eq(quietBody.querySelector(".trains-observed").textContent,
-    "Observed: " + ui.absTime(Date.parse(at(-45))), "detail observed full local time");
-  eq(quietBody.querySelector(".train-detail-paused").textContent,
-    "Paused since: " + ui.absTime(Date.parse(at(-300))) + "; Reason: GitHub incident",
-    "detail paused text");
-  eq(quietBody.querySelector(".train-detail-breakage").textContent,
-    "Breakage since: " + ui.absTime(Date.parse(at(-600))) +
-      '; Last passed: abc123; Failing: {"check":"unit","attempts":2}',
-    "detail breakage text");
+  const fieldRows = (list) => list === null ? null :
+    Array.from(list.querySelectorAll(":scope > .detail-row")).map((row) =>
+      [row.querySelector("dt").textContent, row.querySelector("dd").textContent]);
+  eq(fieldRows(quietBody.querySelector(".train-detail-meta")), [
+    ["Status", "Paused"],
+    ["Head", "hq"],
+    ["Next base", "bq"],
+    ["Observed", ui.absTime(Date.parse(at(-45)))],
+  ], "detail status, head, next base and observed fields");
+  eq(fieldRows(quietBody.querySelector(".train-detail-paused")), [
+    ["Paused since", ui.absTime(Date.parse(at(-300)))],
+    ["Reason", "GitHub incident"],
+  ], "detail paused fields");
+  eq(fieldRows(quietBody.querySelector(".train-detail-breakage")), [
+    ["Breakage since", ui.absTime(Date.parse(at(-600)))],
+    ["Last passed", "abc123"],
+    ["Failing", '{"check":"unit","attempts":2}'],
+  ], "detail breakage fields");
   eq(Array.from(quietBody.querySelectorAll(".train-detail-heading")).map((node) => node.textContent),
     ["Queued segments", "Resources"], "detail headings");
   const quietSegments = Array.from(quietBody.querySelectorAll(".train-segments .train-segment"));
   eq(quietSegments.length, 3, "detail segment count");
-  eq(quietSegments[0].querySelector(".train-segment-meta").textContent,
-    "Position: 2 · Segment ID: 7 · Kind: fix · State: checking · Phase: waiting · Tag: #52 · PR: #107 · Requested by: engineer-2 · Age: 1m",
-    "detail segment fields");
+  eq(fieldRows(quietSegments[0].querySelector(".train-segment-meta")), [
+    ["Position", "2"], ["Segment ID", "7"], ["Kind", "fix"], ["State", "checking"],
+    ["Phase", "waiting"], ["Tag", "#52"], ["PR", "#107"], ["Requested by", "engineer-2"], ["Age", "1m"],
+  ], "detail segment fields");
   eq(Array.from(quietSegments[0].querySelectorAll(".train-segment-meta a")).map((link) =>
     [link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")]), [
     ["#52", "https://github.com/example/app/issues/52", "_blank", "noopener"],
@@ -2297,19 +2305,23 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   ], "detail segment #N tag links to its issue and PR links to the check pull request");
   eq(quietSegments[0].querySelector(".train-segment-blocker").textContent,
     'Blocker reason: conflict; Detail: {"files":["a.go"]}', "detail segment blocker");
-  eq(quietSegments[1].querySelector(".train-segment-meta").textContent,
-    "Position: 3 · Segment ID: 8 · Kind: docs · State: passed · Phase: — · Tag: — · PR: — · Requested by: — · Age: 1h",
-    "detail segment empty values");
+  eq(fieldRows(quietSegments[1].querySelector(".train-segment-meta")), [
+    ["Position", "3"], ["Segment ID", "8"], ["Kind", "docs"], ["State", "passed"],
+    ["Phase", "—"], ["Tag", "—"], ["PR", "—"], ["Requested by", "—"], ["Age", "1h"],
+  ], "detail segment empty values");
   eq(quietSegments[1].querySelector(".train-segment-blocker"), null, "detail blocker omitted");
   eq(quietSegments[1].querySelector(".train-segment-failure").textContent,
     'Failure: {"job":"lint"}', "detail segment failure");
-  eq(quietSegments[2].querySelector(".train-segment-meta").textContent,
-    "Position: 4 · Segment ID: 9 · Kind: fix · State: orbiting · Phase: drifting · Tag: v9 · PR: — · Requested by: engineer-9 · Age: 30s",
-    "detail segment state and phase the page does not know stay as sent");
+  eq(fieldRows(quietSegments[2].querySelector(".train-segment-meta")), [
+    ["Position", "4"], ["Segment ID", "9"], ["Kind", "fix"], ["State", "orbiting"],
+    ["Phase", "drifting"], ["Tag", "v9"], ["PR", "—"], ["Requested by", "engineer-9"], ["Age", "30s"],
+  ], "detail segment state and phase the page does not know stay as sent");
   const quietResources = Array.from(quietBody.querySelectorAll(".train-resources .train-resource"));
-  eq(quietResources.map((node) => node.textContent), [
-    "Pool: hosted · Kind: github · Online: 1 · Busy: 0 · Pending: 0 · In progress: 0 · Max concurrent jobs: unlimited · Available: 2",
-    "Pool: — · Kind: — · Online: 0 · Busy: 0 · Pending: 0 · In progress: 0 · Max concurrent jobs: 4 · Available: —",
+  eq(quietResources.map((node) => fieldRows(node.querySelector("dl.details"))), [
+    [["Pool", "hosted"], ["Kind", "github"], ["Online", "1"], ["Busy", "0"], ["Pending", "0"],
+      ["In progress", "0"], ["Max concurrent jobs", "unlimited"], ["Available", "2"]],
+    [["Pool", "—"], ["Kind", "—"], ["Online", "0"], ["Busy", "0"], ["Pending", "0"],
+      ["In progress", "0"], ["Max concurrent jobs", "4"], ["Available", "—"]],
   ], "detail resources");
 
   const emptyDetails = emptyTarget.querySelector("details");

@@ -1147,7 +1147,7 @@ main#content > .block-group[data-block-group="side"] > .panel {
 }
 
 .now-block .train-detail .details {
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr));
   column-gap: 24px;
 }
 

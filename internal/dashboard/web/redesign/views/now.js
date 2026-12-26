@@ -2447,27 +2447,27 @@ function detailSnapshot(detail, project, target) {
     statusKey,
     statusText: t(statusLabel),
     statusTone: TRAIN_DETAIL_TONES[statusKey] || "warn",
-    headLabel: t("Head"),
-    headText: text(detail.head) || "—",
-    nextBaseLabel: t("Next base"),
-    nextBaseText: text(detail.next_base) || "—",
-    observedLabel: t("Observed"),
-    observedText: absoluteInfo(detail.observed_at, "—").text,
-    pausedText:
+    metaFields: [
+      { label: "Status", status: true },
+      { label: "Head", value: text(detail.head) || "—", mono: true },
+      { label: "Next base", value: text(detail.next_base) || "—", mono: true },
+      { label: "Observed", value: absoluteInfo(detail.observed_at, "—").text },
+    ],
+    pausedFields:
       paused === null
-        ? ""
-        : t("Paused since: {time}; Reason: {reason}", {
-            time: absoluteInfo(paused.since, "—").text,
-            reason: text(paused.reason) || "—",
-          }),
-    breakageText:
+        ? []
+        : [
+            { label: "Paused since", value: absoluteInfo(paused.since, "—").text },
+            { label: "Reason", context: "train", value: text(paused.reason) || "—" },
+          ],
+    breakageFields:
       breakage === null
-        ? ""
-        : t("Breakage since: {time}; Last passed: {last}; Failing: {failing}", {
-            time: absoluteInfo(breakage.since, "—").text,
-            last: breakageLast,
-            failing: rawText(breakage.failing),
-          }),
+        ? []
+        : [
+            { label: "Breakage since", value: absoluteInfo(breakage.since, "—").text },
+            { label: "Last passed", value: breakageLast },
+            { label: "Failing", value: rawText(breakage.failing) },
+          ],
     segmentsHeading: t("Queued segments"),
     segmentsEmpty: t("No queued segments."),
     segments: segments.map((segment, index) =>
@@ -2804,21 +2804,20 @@ function trainsSnapshot(model, ctx) {
   };
 }
 
-function appendDetailFields(parent, fields, valueNode) {
-  fields.forEach((field, index) => {
-    if (index > 0) {
-      appendText(parent, t(" · "));
-    }
-    const node = typeof valueNode === "function" ? valueNode(field) : null;
-    if (node) {
-      appendMessageNode(parent, "{label}: {value}", { label: t(field.label) }, "value", node);
-      return;
-    }
-    appendText(
-      parent,
-      t("{label}: {value}", { label: t(field.label), value: field.value }),
-    );
-  });
+function buildFieldTable(className, fields, valueNode) {
+  return h(
+    "dl",
+    { class: `details ${className}` },
+    fields.map((field) => {
+      const node = typeof valueNode === "function" ? valueNode(field) : null;
+      return h(
+        "div",
+        { class: "detail-row" },
+        h("dt", null, field.context ? tc(field.context, field.label) : t(field.label)),
+        h("dd", null, node || field.value),
+      );
+    }),
+  );
 }
 
 function buildTrainHead(target) {
@@ -2868,12 +2867,6 @@ function buildTrainMeta(target) {
   separate();
   appendMessageNode(meta, "Observed: {value}", {}, "value", timeNode(target.observed, "—"));
   return meta;
-}
-
-function buildDetailFieldsLine(fields) {
-  const box = h("span", { class: "detail-fields" });
-  appendDetailFields(box, fields);
-  return box;
 }
 
 function buildDetailStatus(statusKey, statusText, statusTone) {
@@ -2946,28 +2939,18 @@ function buildTrainDetail(target, rctx) {
   }
   const detail = target.detail;
   wrap.appendChild(
-    h(
-      "div",
-      { class: "train-detail-meta" },
-      buildDetailStatus(detail.statusKey, detail.statusText, detail.statusTone),
-      h("span", { class: "trains-head" }, t("Head: {value}", { value: detail.headText })),
-      h(
-        "span",
-        { class: "trains-next-base" },
-        t("Next base: {value}", { value: detail.nextBaseText }),
-      ),
-      h(
-        "span",
-        { class: "trains-observed" },
-        t("Observed: {value}", { value: detail.observedText }),
-      ),
-    ),
+    buildFieldTable("train-detail-meta", detail.metaFields, (field) => {
+      if (field.status) {
+        return buildDetailStatus(detail.statusKey, detail.statusText, detail.statusTone);
+      }
+      return field.mono ? h("span", { class: "mono" }, field.value) : null;
+    }),
   );
-  if (detail.pausedText !== "") {
-    wrap.appendChild(h("p", { class: "train-detail-paused" }, detail.pausedText));
+  if (detail.pausedFields.length > 0) {
+    wrap.appendChild(buildFieldTable("train-detail-paused", detail.pausedFields));
   }
-  if (detail.breakageText !== "") {
-    wrap.appendChild(h("p", { class: "train-detail-breakage" }, detail.breakageText));
+  if (detail.breakageFields.length > 0) {
+    wrap.appendChild(buildFieldTable("train-detail-breakage", detail.breakageFields));
   }
   wrap.appendChild(h("h4", { class: "train-detail-heading" }, detail.segmentsHeading));
   if (detail.segments.length === 0) {
@@ -2976,8 +2959,7 @@ function buildTrainDetail(target, rctx) {
     const segments = h("div", { class: "train-segments" });
     for (const segment of detail.segments) {
       const row = h("div", { class: "train-segment", "data-render-key": segment.key });
-      const meta = h("div", { class: "train-segment-meta" });
-      appendDetailFields(meta, segment.fields, (field) => {
+      const meta = buildFieldTable("train-segment-meta", segment.fields, (field) => {
         if (Number.isInteger(field.pr)) {
           return addFocusKey(pullRef(segment.project, field.pr, field.value), segment.prFocusKey);
         }
@@ -3012,7 +2994,7 @@ function buildTrainDetail(target, rctx) {
     const resources = h("div", { class: "train-resources" });
     for (const resource of detail.resources) {
       resources.appendChild(
-        h("div", { class: "train-resource" }, buildDetailFieldsLine(resource.fields)),
+        h("div", { class: "train-resource" }, buildFieldTable("train-resource-fields", resource.fields)),
       );
     }
     wrap.appendChild(resources);
