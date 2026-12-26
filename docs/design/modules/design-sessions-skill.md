@@ -6,7 +6,7 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 
 ## 核心概念
 
-看护靠一个只读的后台进程 `watch.py`，它的退出就是报警。[看护会话](../../glossary.md)用后台方式启动它，它一退出，看护会话就醒来处理，处理完再启动它。这样做的原因是：停在对话框上的会话不处理任何消息、评审和通知，自己发不出求助，等它来找看护会话等不到，所以必须有一个独立于会话的进程盯着它的屏幕。
+看护靠一个后台进程 `watch.py`，它的退出就是报警。[看护会话](../../glossary.md)用后台方式启动它，它一退出，看护会话就醒来处理，处理完再启动它。这样做的原因是：停在对话框上的会话不处理任何消息、评审和通知，自己发不出求助，等它来找看护会话等不到，所以必须有一个独立于会话的进程盯着它的屏幕。`watch.py` 不是只读的进程：受管会话停在用量限额上时，它每 5 分钟往输入框打一行重试，因为看护会话多半也在同一个限额里，等它醒来处理等不到；其余时候它只读，不向任何 pane 输入。
 
 受管会话的一切记在 tmux 的 pane 和 session 选项上，没有另外的状态文件。脚本按 pane 上的 `@ds-name` 找会话，不看它在哪个 window，所以用户在同一个 tmux session 里拖动 pane、拆分或合并 window 之后，脚本照样找得到、读得了屏、恢复得了它。状态目录里只存长期使用的文件：补充提示词、engineer 的设置和用户同意过的沙箱放行项，这些文件丢了可以重建，不决定会话在哪里。
 
@@ -20,6 +20,7 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 - 创建之后告诉 architect 和 engineer 谁派发给谁（REQ-supervision-016、REQ-supervision-028）。
 - 提供读屏、按键和在输入框打字的命令，让[看护会话](../../glossary.md)能在对话框前答复。
 - 用 `watch.py` 发现受管会话停在对话框上或者退出（REQ-supervision-021、REQ-supervision-029），以及[看护的判断](#看护的判断)列出的其他需要处理的情形，并报警。
+- 受管会话停在用量限额上时自动重试，每 5 分钟一次（REQ-supervision-032）；看护会话定时自检，确认看护在正常运行，并在自己碰上用量限额之后把看护接回来（REQ-supervision-033）。
 - 会话意外退出时，在原处用同一个会话编号恢复它，不等用户安排（REQ-supervision-019）。同一个会话几分钟内再次意外退出的，不再恢复，由看护会话报告用户：这是看护会话的做法，反复退出说明不是偶发，交给用户安排。
 - 用户安排的重启，更新 engineer 的设置之后恢复会话，不计入连续的意外退出（REQ-supervision-020）。
 - [控制话题](../../glossary.md)的名字为 `<项目>-<随机串>`，并记在 tmux session 上，供以后的创建和看护沿用（REQ-supervision-018）。
@@ -40,14 +41,14 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 
 | 文件 | 内容 | 谁在什么时候读 |
 |---|---|---|
-| `SKILL.md` | 看护会话的流程：创建会话的步骤、看护、报警后的处理、自己判断的界线、意外退出、只在用户安排时做的事、给会话带话、自己恢复之后怎样接回看护、不做的事 | [看护会话](../../glossary.md)，在用户要创建或管理会话以及自己恢复上下文之后 |
+| `SKILL.md` | 看护会话的流程：创建会话的步骤、看护、定时自检、报警后的处理、自己判断的界线、意外退出、只在用户安排时做的事、给会话带话、自己恢复之后怎样接回看护、不做的事 | [看护会话](../../glossary.md)，在用户要创建或管理会话以及自己恢复上下文之后 |
 | `references/screens.md` | 启动时和运行中拦路画面的识别依据、按键的办法 | 看护会话，处理报警读屏时 |
 | `references/sandbox.md` | engineer 沙箱的缺省状态、能做和做不成的事、各项放行项的写法、先试再重启的办法 | 看护会话，engineer 报告沙箱拦下正当操作时 |
 | `assets/prompt-architect.md` | architect 的补充提示词模板，含无人值守一节 | `ds.py`，创建 architect 时 |
 | `assets/prompt-engineer.md` | engineer 的补充提示词模板，不含无人值守一节 | `ds.py`，创建 engineer 时 |
 | `assets/prompt-no-peers.md` | 没有 peers 时替换 peers 段的文字 | `ds.py`，创建会话而没有控制话题时 |
 | `scripts/ds.py` | 创建、查看、读屏、按键、恢复和关闭会话 | 看护会话执行 |
-| `scripts/watch.py` | 监视所有受管会话的 pane，发现需要处理的情况就退出 | 看护会话在后台执行 |
+| `scripts/watch.py` | 监视所有受管会话的 pane，发现需要处理的情况就退出；受管会话停在用量限额上时往输入框打重试 | 看护会话在后台执行 |
 | `scripts/tests/run.sh` | `ds.py` 和 `watch.py` 的脚本测试，用替身的 `claude` 和 devflow 服务，临时目录建在所在检出的 `.workflow/tmp/` 下 | 修改脚本之后执行，由 `make check-skill` 运行 |
 | `scripts/tests/fake-claude.sh` | 测试用的替身 `claude` | `scripts/tests/run.sh` |
 
@@ -78,7 +79,7 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 
 ### `watch.py`
 
-`watch.py` 每隔 `--interval` 秒（缺省 15）采样一次所有受管会话，发现需要处理的情况就退出，退出就是报警。它不向任何 pane 输入。报警在标准输出，第一行是 `ALERT <种类> target=<目标> at <时刻>`，随后是原因、问题的原文和选项（有时）、连着该 tmux session 的终端的情况和屏幕最后几十行。
+`watch.py` 每隔 `--interval` 秒（缺省 15）采样一次所有受管会话，发现需要处理的情况就退出，退出就是报警。它只在受管会话停在用量限额上时向那个 pane 的输入框输入一行，其余时候只读：那一行固定是 `Please continue where you stopped. This line is an automatic retry typed by the devflow-sessions watcher while a usage limit is on screen; it is not input from the user.`，后面加回车。只有输入框为空、并且输入行下一行是横线（单行的输入框）时才打。输入框为空指提示符后面去掉转义序列之后没有字，或者看得见的字全是 `38;5;240` 前景色（Claude Code 灰色的输入建议）。提示符后面有别的字、输入行下一行不是横线或者读屏失败时跳过，只记日志；被 `--ignore` 的会话不重试。重试只写状态目录的 `limit-retry.log`，不往标准输出打印。报警在标准输出，第一行是 `ALERT <种类> target=<目标> at <时刻>`，随后是原因、问题的原文和选项（有时）、连着该 tmux session 的终端的情况和屏幕最后几十行。
 
 | 报警 | 含义 |
 |---|---|
@@ -86,12 +87,12 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 | `question-unanswered` | 会话记录里有提出了还没回答的问题，报警里带原文和选项 |
 | `session-exited` | 会话退出了，pane 还在 |
 | `session-gone` | 记得见过的会话不在受管的 tmux session 里了，报警写明它现在在哪里 |
-| `console-error` | 额度用尽、登录失效这类信息一直留在屏幕上 |
+| `console-error` | 登录失效、余额不足、API 错误这类信息一直留在屏幕上；用量限额不算 |
 | `console-frozen` | 屏幕显示在工作，但很久没有变化 |
 
-选项 `--max-seconds`（缺省 10800）、`--interval`、`--ignore <键>`（可重复，键是 `pane:<tmux session>:<会话名>` 或 `ask:<会话记录编号的前 8 个字符>`，用来不再报正在处理的状态）、`--absent-after`（120）、`--dialog-seconds`（30）、`--anyway-seconds`（240）、`--startup-seconds`（45）、`--stuck-seconds`（300）、`--frozen-seconds`（600）。每次采样把时刻、采样次数和会话数写进状态目录根下的 `watch.heartbeat`，供看护会话确认它还在跑。
+选项 `--max-seconds`（缺省 604800）、`--interval`、`--retry-seconds`（300）、`--ignore <键>`（可重复，键是 `pane:<tmux session>:<会话名>` 或 `ask:<会话记录编号的前 8 个字符>`，用来不再报正在处理的状态）、`--absent-after`（120）、`--dialog-seconds`（30）、`--anyway-seconds`（240）、`--startup-seconds`（45）、`--stuck-seconds`（300）、`--frozen-seconds`（600）。每次采样把时刻、采样次数和会话数写进状态目录根下的 `watch.heartbeat`，供看护会话确认它还在跑。
 
-退出码：0 监视窗口到期，标准输出写 `WINDOW-ENDED`，需要重新启动；3 报警；4 连续 6 次读不到 tmux，标准输出写 `ALERT watch-failed`。
+退出码：0 监视窗口到期且没有受管会话停在用量限额上，标准输出写 `WINDOW-ENDED`，需要重新启动；3 报警；4 连续 6 次读不到 tmux，标准输出写 `ALERT watch-failed`。
 
 ### 环境变量
 
@@ -115,6 +116,7 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 | `<项目>/<会话名>.settings.json` | engineer 的设置，内容是 `{"sandbox": {...}}` | `ds.py start`，创建时写，`start --resume` 接回时重写；`ds.py resume --planned` 重写 |
 | `<项目>/sandbox-extra.json` | 用户同意的该项目的沙箱放行项 | 看护会话，用户同意之后 |
 | `watch.heartbeat` | 最近一次采样的时刻、次数和会话数 | `watch.py` |
+| `limit-retry.log` | 用量限额期间每次尝试追加一行：`<时刻> <目标> typed <限额文字>` 或 `<时刻> <目标> skipped <限额文字>`。时刻用 `watch.py` 的 `stamp()`，限额文字是屏幕上匹配到的那一段 | `watch.py`，只追加，不轮转 |
 
 `sandbox-extra.json` 的内容是 Claude Code 设置里 `sandbox` 对象的内容（[REF-claude-code-settings](../../references.md)、[REF-claude-code-sandbox](../../references.md)），并进缺省设置：对象逐键合并，列表接起来并去重，其他值取放行项里的。`enabled`、`failIfUnavailable` 和 `allowUnsandboxedCommands` 三项开关改不了，永远是 `true`。`filesystem.allowWrite` 里不存在的目录略去，因为 Linux 上写路径不存在时沙箱起不来。
 
@@ -173,7 +175,7 @@ stateDiagram-v2
 
 | 状态 | 一句话含义 | 当前动作 | 直觉画面 |
 |---|---|---|---|
-| 运行 | pane 里的进程在跑 | `watch.py` 每隔几秒读屏，看有没有对话框、错误和凝固的画面 | 值班员隔着玻璃看着屏幕 |
+| 运行 | pane 里的进程在跑 | `watch.py` 每隔几秒读屏，看有没有对话框、错误和凝固的画面；会话停在用量限额上时每隔一个重试周期往输入框打一行重试 | 值班员隔着玻璃看着屏幕 |
 | 已退出，pane 留着 | 进程结束，pane 因 `remain-on-exit` 保留，`@ds-exit` 记着退出码 | 看护会话读最后的画面，用 `resume` 在原 pane 里恢复，或者报告用户 | 灯灭了，但房间还在 |
 | pane 不见了 | 按 `@ds-name` 找不到这个会话的 pane | 看护会话用 `start --resume` 在新 pane 里接回；找不到会话记录时报告用户 | 房间没了，人还在名册上 |
 | 挪出了受管的 tmux session | pane 还在，但不在这个项目的 tmux session 里 | 看护会话只告诉用户它在哪里，不看护 | 人搬去了隔壁楼 |
@@ -213,24 +215,37 @@ stateDiagram-v2
 
 ### 看护的判断
 
-`watch.py` 每次采样按下面的次序判断，一旦有一项成立就报警并退出：先对全部会话查有没有不见了的，再逐个会话依次查退出、等人答复、错误和画面凝固，最后查会话记录里没回答的提问。读不到某个 pane 的屏幕时，这一次不对它的屏幕下判断。
+`watch.py` 每次采样按下面的次序判断，一旦有一项成立就报警并退出：先对全部会话查有没有不见了的，再逐个会话依次查退出、等人答复、错误、用量限额和画面凝固，最后查会话记录里没回答的提问。用量限额不报警，只触发重试。读不到某个 pane 的屏幕时，这一次不对它的屏幕下判断。
 
 1. 在以前的采样里见过的会话这一次找不到：报 `session-gone`，并按 `@ds-name` 在全部 tmux session 里找它现在的位置。
 2. pane 已退出：报 `session-exited`；退出码还没记下时先等 1 秒再读。该会话上次从意外退出恢复之后不到 600 秒又退出的，报警里写明“again”和相隔的秒数。
 3. 屏幕底部 16 行出现对话框的文字，或者启动 45 秒之后底部缺少正常的状态行：开始计时。计时达到 30 秒而连着该 tmux session 的终端已经 120 秒没有按键（或者没有终端连着），或者达到 240 秒不论有没有人，报 `console-waiting`。后台任务或子代理运行时，状态行下面多出一张列表，可能有几十行，不一定有 `● main` 行，不算对话框也不算缺状态行。底部 16 行里没有对话框也没有状态行时，在最后 80 个非空行里找最后一处状态行，它下面全是任务或子代理的列表行时仍算正常（列表行太多时折成一行 `↓ N more`，向上滚动后是 `↑ N more`，这一行也算列表行），并以它为锚判断是否在工作；状态行下面有别的文字的照旧计时。连着的是 tmux 的控制模式客户端（iTerm2 的集成）时，它的按键 tmux 看不到，报警里写明是否有人在场不知道。
-4. 最后 8 行里出现额度用尽、登录失效、API 错误一类的文字，持续 300 秒：报 `console-error`。
+4. 最后 8 行里出现登录失效、余额不足、API 错误、上下文用尽和花费限额一类的文字，持续 300 秒：报 `console-error`。用量限额不在其内。
+
+用量限额指 5 小时限额和 7 天限额，屏幕上是 `5-hour limit`、`weekly limit` 一类。判断时先找输入框：输入行是最后一个去掉行首空白后以 `❯` 开头、上一行以 `─` 开头的行；看的是它上方横线之上最后 4 个非空行，加上输入行下面不是横线的非空行，找不到输入框的不算限额。这片范围按正则 `hit your [\w-]* ?limit|usage limit|(?<!context )limit reached|limit resets` 匹配限额文字，不分大小写，其中 `limit reached` 带后顾 `(?<!context )`，`Context limit reached` 不算用量限额。匹配到的不报警，记为停在用量限额上。以下几种不算限额：这片范围里有 `esc to interrupt`（主线程在工作，留在会话记录里的旧提示不算，输入框上下都查）；屏幕上是对话框；这片范围里有 `STUCK_PAT` 的文字（报警优先）。`STUCK_PAT` 保留 `Please run /login`、`API Error`、`Credit balance`、`Overloaded`，加上 `context limit reached` 和花费限额一类的 `spend limit`、`monthly usage limit`、`contact your admin`、`out of usage`。
+
+停在用量限额上的会话从某次采样起记下时刻：限额持续满一个重试周期，或者离上一次尝试满一个重试周期时，尝试一次；限额从屏幕上消失就忘掉时刻。重试周期由 `--retry-seconds` 定，缺省 300 秒，所以第一次要等限额持续满 5 分钟。尝试前带 `-e` 再读一次这个 pane，按输入框为空的判断决定打不打那一行固定文字并回车；打了记 `typed`，跳过记 `skipped`，读屏失败也记 `skipped`，被 `--ignore` 的会话不重试。每次尝试往状态目录的 `limit-retry.log` 追加一行，格式见[状态目录和 tmux 选项](#状态目录和-tmux-选项)，不轮转：7 天、每 5 分钟一次、几个会话，合起来几千行。
+
 5. 屏幕写着 `esc to interrupt` 而内容的摘要 600 秒没有变化：报 `console-frozen`。
 6. 最近 2 小时内修改过的会话记录里有 `AskUserQuestion` 或 `ExitPlanMode` 的调用，没有对应的结果，并且提出至少 30 秒（无人在场）或 240 秒（有人在场）：报 `question-unanswered`，带问题原文和各个选项。
 
-读不到 tmux 的采样不算会话的问题，连续 6 次读不到才以退出码 4 退出。监视窗口默认三小时，到期以退出码 0 退出。
+读不到 tmux 的采样不算会话的问题，连续 6 次读不到才以退出码 4 退出。监视窗口默认七天（604800 秒）：窗口到期时看护会话若也在限额里，没有人能重新启动 `watch.py`。到期时只要还有受管会话停在用量限额上就接着跑，等限额都消失后再按窗口退出；确实到期退出的，由看护会话的定时自检重新启动。
 
 收到报警之后，看护会话读屏、判断、处理，当场告诉用户它问的原话、怎么答的和依据，然后重新启动 `watch.py`。判断分下面几类，这是看护会话的做法，不是用户对每一个具体操作的要求：
 
 - 直接同意：这个角色照流程本来就要做、而且不出它自己项目的操作，例如在自己的工作目录和分支上读写、构建、测试，推送自己的工作分支，调用 devflow 的工具。纯提示性的画面照提示按键。
 - 直接否决，并让它换个做法或者跳过：越出本项目或本角色的事，例如动别的项目，强推或直接改目标分支，删除不是自己创建的分支和数据，改权限设置、hook、`CLAUDE.md` 和 skill 文件，读取凭据，使用 sudo，或者遭到拦截之后换一种方式达到同样的效果。
-- 不替用户定，但不让它停着：不能撤销又不在预授权之内的动作（发版、部署、对外发布）否决这一次，让会话登记成待用户决定的事项，继续做别的；需求和设计上的取舍让它按推荐的、可以撤销的方案先做，同时登记成待用户决定的事项；只有用户能解决的事，例如登录失效、额度用尽，通知用户并告诉会话原因，额度恢复之后提醒会话继续。
+- 不替用户定，但不让它停着：不能撤销又不在预授权之内的动作（发版、部署、对外发布）否决这一次，让会话登记成待用户决定的事项，继续做别的；需求和设计上的取舍让它按推荐的、可以撤销的方案先做，同时登记成待用户决定的事项；只有用户能解决的事，例如登录失效、余额不足，通知用户并告诉会话原因；用量限额不在此列，由 `watch.py` 自动重试。
 
 解阻不等于同意：否决，或者回答“这件事留给用户”，同样让会话继续工作。看护会话把 REQ-supervision-012 的预授权理解为会话启动时列出的那一批，全部同意；之后新冒出来的授权照上面的分类处理。
+
+### 看护会话的定时自检
+
+看护会话在开始看护时（`SKILL.md` 创建步骤启动 `watch.py` 的同时），以及恢复、清空或压缩上下文之后，用 `CronCreate` 挂一个每 30 分钟运行一次的定时任务，分钟避开整点和半点，例如 `13,43 * * * *`。建之前先用 `CronList` 查有没有，有了不重复建。定时任务的提示词写明这是 devflow-sessions 的定时自检，让触发时照这一节做。这个定时任务只活在当次会话，不存盘，会话结束就没了，所以恢复之后要重建。Claude Code 的循环定时任务有天数上限，到期前最后一次触发会注明是最后一次，见到就另建一个。
+
+每次自检确认这几样：`watch.py` 在跑；`watch.heartbeat` 的时刻在最近一两分钟内，心跳新鲜时不再另起一个，两个同时跑会各打一遍重试；受管会话都活着（`ds.py list`）；逐个用 `ds.py screen` 读屏；看 `limit-retry.log` 最近几行，例如一直 `skipped` 的会话去读它的屏；devflow 服务健康；看护会话现在的 peers 地址与各 tmux session 记录的 `manager` 一致。发现问题照对应的一节处理，`watch.py` 不在就启动。
+
+看护会话自己碰上用量限额时什么也做不了，限额解除后的第一次自检照上面查一遍，把看护接回来，再把限额期间发生的事告诉用户。这是看护会话的做法，不是用户对每一个具体操作的要求。
 
 ### 意外退出的恢复
 
@@ -281,5 +296,6 @@ pane 已不存在的，用 `ds.py start --resume`，带上原来的角色、名�
 | 意外退出的恢复和连续退出的拒绝，计划内重启 | 已实现 | `skills/devflow-sessions/scripts/ds.py` `cmd_resume` |
 | 按 pane 选项找会话，挪动 pane 之后照样管理 | 已实现 | `skills/devflow-sessions/scripts/ds.py` `members`、`find_member` |
 | 监视会话并报警 | 已实现 | `skills/devflow-sessions/scripts/watch.py` `main` |
+| 用量限额的识别和自动重试 | 已实现 | `skills/devflow-sessions/scripts/watch.py` `probe`、`main` |
 | 会话记录里没回答的提问 | 已实现 | `skills/devflow-sessions/scripts/watch.py` `pending_questions` |
 | 脚本测试 | 已实现 | `skills/devflow-sessions/scripts/tests/run.sh` |
