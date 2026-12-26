@@ -35,11 +35,12 @@ type cleanupLoop struct {
 }
 
 type cleanupStats struct {
-	segments int64
-	actions  int64
-	events   int64
-	batches  int
-	maxBatch int
+	segments      int64
+	actions       int64
+	events        int64
+	submitWindows int64
+	batches       int
+	maxBatch      int
 }
 
 type cleanupDelete struct {
@@ -271,6 +272,12 @@ func (l *cleanupLoop) runRound(ctx context.Context) (cleanupStats, error) {
 			where: "repo = ? AND at < ?",
 			args:  []any{l.repo, eventCutoff},
 		},
+		{
+			name:  "submit_windows",
+			table: "train_submit_windows",
+			where: "repo = ? AND state = 'ended' AND ended_at IS NOT NULL AND ended_at < ?",
+			args:  []any{l.repo, eventCutoff},
+		},
 	}
 
 	for _, step := range steps {
@@ -295,6 +302,8 @@ func (l *cleanupLoop) runRound(ctx context.Context) (cleanupStats, error) {
 			stats.actions = deleted
 		case "events":
 			stats.events = deleted
+		case "submit_windows":
+			stats.submitWindows = deleted
 		}
 		stats.batches += batches
 		if maxBatch > stats.maxBatch {
@@ -439,6 +448,8 @@ func deleteCleanupRows(tx *gorm.DB, table, repo string, ids []int64) error {
 		return tx.Exec("DELETE FROM train_segments WHERE repo = ? AND id IN ?", repo, ids).Error
 	case "train_actions":
 		return tx.Exec("DELETE FROM train_actions WHERE repo = ? AND id IN ?", repo, ids).Error
+	case "train_submit_windows":
+		return tx.Exec("DELETE FROM train_submit_windows WHERE repo = ? AND id IN ?", repo, ids).Error
 	default:
 		return fmt.Errorf("train: unsupported cleanup table %q", table)
 	}

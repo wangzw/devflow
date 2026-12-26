@@ -261,6 +261,14 @@ func cleanupTestSeedSegment(t *testing.T, db *gorm.DB, st *store, row segmentRow
 	return row, run
 }
 
+func cleanupTestSeedSubmitWindow(t *testing.T, db *gorm.DB, row submitWindowRow) submitWindowRow {
+	t.Helper()
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatalf("inserting submit window for session %d: %v", row.SessionID, err)
+	}
+	return row
+}
+
 func cleanupTestInsertAction(t *testing.T, db *gorm.DB, st *store, repo, target, kind, status string, created time.Time, finished *time.Time) int64 {
 	t.Helper()
 	id, err := st.insertAction(db, actionRow{
@@ -487,6 +495,37 @@ func TestCleanupRetentionRemovesExpiredHistory(t *testing.T) {
 	}
 	justExpiredEventID := followingEvents[2].ID
 
+	released := string(submitWindowEndReasonReleased)
+	expiredWindowEndedAt := eventCutoff.Add(-time.Hour)
+	expiredWindow := cleanupTestSeedSubmitWindow(t, env.db, submitWindowRow{
+		Repo: repo, Target: "main", SessionID: 701, RequestedBy: "tester", Segments: 1,
+		State: string(submitWindowEnded), EndReason: &released,
+		ClaimedAt: old.Add(-4 * time.Hour), EndedAt: &expiredWindowEndedAt,
+	})
+	boundaryWindow := cleanupTestSeedSubmitWindow(t, env.db, submitWindowRow{
+		Repo: repo, Target: "main", SessionID: 702, RequestedBy: "tester", Segments: 1,
+		State: string(submitWindowEnded), EndReason: &released,
+		ClaimedAt: old.Add(-4 * time.Hour), EndedAt: &eventCutoff,
+	})
+	recentWindowEndedAt := now.Add(-time.Hour)
+	recentWindow := cleanupTestSeedSubmitWindow(t, env.db, submitWindowRow{
+		Repo: repo, Target: "main", SessionID: 703, RequestedBy: "tester", Segments: 1,
+		State: string(submitWindowEnded), EndReason: &released,
+		ClaimedAt: old.Add(-4 * time.Hour), EndedAt: &recentWindowEndedAt,
+	})
+	waitingClaimedAt := old.Add(-100 * time.Hour)
+	waitingWindow := cleanupTestSeedSubmitWindow(t, env.db, submitWindowRow{
+		Repo: repo, Target: "main", SessionID: 704, RequestedBy: "tester", Segments: 2,
+		State: string(submitWindowWaiting), ClaimedAt: waitingClaimedAt,
+	})
+	heldGrantedAt := old.Add(-100 * time.Hour)
+	heldExpiresAt := heldGrantedAt.Add(5 * time.Minute)
+	heldWindow := cleanupTestSeedSubmitWindow(t, env.db, submitWindowRow{
+		Repo: repo, Target: "main", SessionID: 705, RequestedBy: "tester", Segments: 2,
+		State: string(submitWindowHeld), ClaimedAt: heldGrantedAt,
+		GrantedAt: &heldGrantedAt, ExpiresAt: &heldExpiresAt,
+	})
+
 	mainBefore, found, err := env.svc.store.targetByKey(env.db, repo, "main")
 	if err != nil || !found {
 		t.Fatalf("loading main target before cleanup: found=%v err=%v", found, err)
@@ -501,11 +540,16 @@ func TestCleanupRetentionRemovesExpiredHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runRound: %v", err)
 	}
-	if stats.segments != 2 || stats.actions != 2 || stats.events != 3 {
-		t.Errorf("cleanup stats = %+v, want segments=2 actions=2 events=3", stats)
+	if stats.segments != 2 || stats.actions != 2 || stats.events != 3 || stats.submitWindows != 1 {
+		t.Errorf("cleanup stats = %+v, want segments=2 actions=2 events=3 submit_windows=1", stats)
 	}
-	if stats.batches != 3 || stats.maxBatch != 3 {
-		t.Errorf("cleanup batches = %d max=%d, want 3/3", stats.batches, stats.maxBatch)
+	if stats.batches != 4 || stats.maxBatch != 3 {
+		t.Errorf("cleanup batches = %d max=%d, want 4/3", stats.batches, stats.maxBatch)
+	}
+
+	cleanupTestRequireCount(t, env.db, "train_submit_windows", "id = ?", 0, expiredWindow.ID)
+	for _, id := range []int64{boundaryWindow.ID, recentWindow.ID, waitingWindow.ID, heldWindow.ID} {
+		cleanupTestRequireCount(t, env.db, "train_submit_windows", "id = ?", 1, id)
 	}
 
 	cleanupTestRequireCount(t, env.db, "train_segments", "id = ?", 0, expiredLanded.ID)

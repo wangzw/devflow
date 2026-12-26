@@ -102,6 +102,7 @@ type eventRow struct {
 	SegmentHead      string    `gorm:"column:segment_head"`
 	SegmentSessionID *int64    `gorm:"column:segment_session_id"`
 	ActorSessionID   *int64    `gorm:"column:actor_session_id"`
+	WindowSessionID  *int64    `gorm:"column:window_session_id"`
 }
 
 // TableName returns the train_events table name.

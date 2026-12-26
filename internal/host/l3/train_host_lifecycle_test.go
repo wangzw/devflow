@@ -576,7 +576,8 @@ observe:
 	db := wi445OpenReadOnlyDB(t, filepath.Join(f.dataDir, "state.db"))
 	for _, table := range []string{
 		"train_targets", "train_segments", "train_runs", "train_check_runs",
-		"train_failures", "train_actions", "train_events", "train_target_unavailable",
+		"train_failures", "train_actions", "train_events", "train_submit_windows",
+		"train_target_unavailable",
 	} {
 		if got := wi445QueryInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table); got != 1 {
 			t.Errorf("table %s count = %d, want 1", table, got)

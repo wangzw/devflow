@@ -40,10 +40,10 @@ func trainTargetUnavailableAssertEmpty(t *testing.T, dbPath string) {
 }
 
 // TestDormantTrainPendingUnavailableMigration checks that a database recording
-// train migrations 0001 and 0002 applies the pending real 0003 migration while
-// train.enabled is false, leaving train_target_unavailable empty, matching the
-// train-enabled fingerprint, taking one safety backup, and starting without a
-// train runtime or target unavailable reader.
+// train migrations 0001 and 0002 applies the pending real 0003 and 0004
+// migrations while train.enabled is false, leaving train_target_unavailable
+// empty, matching the train-enabled fingerprint, taking one safety backup, and
+// starting without a train runtime or target unavailable reader.
 func TestDormantTrainPendingUnavailableMigration(t *testing.T) {
 	enabled := newProcessFixture(t, withProcessTrainEnabled(true), withProcessObserveEnabled(false))
 	enabledResult := enabled.run(t, "migrate", "--config", enabled.configPath)
@@ -58,8 +58,8 @@ func TestDormantTrainPendingUnavailableMigration(t *testing.T) {
 	enabledDBPath := filepath.Join(enabled.dataDir, "state.db")
 	trainIntegrationAssertTrainTables(t, enabledDBPath)
 	enabledDB := trainIntegrationOpenReadOnlyDB(t, enabledDBPath)
-	if rows := trainIntegrationQueryInt(t, enabledDB, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 3 {
-		t.Fatalf("enabled reference train migration rows = %d, want 3", rows)
+	if rows := trainIntegrationQueryInt(t, enabledDB, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 4 {
+		t.Fatalf("enabled reference train migration rows = %d, want 4", rows)
 	}
 
 	f := newTrainFixture(t, withTrainRawConfig(trainIntegrationDisabledConfig))
@@ -101,10 +101,10 @@ func TestDormantTrainPendingUnavailableMigration(t *testing.T) {
 	trainIntegrationAssertTrainTables(t, dbPath)
 	trainTargetUnavailableAssertEmpty(t, dbPath)
 	db := trainIntegrationOpenReadOnlyDB(t, dbPath)
-	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 3 {
-		t.Errorf("dormant migrate train migration rows = %d, want 3", rows)
+	if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 4 {
+		t.Errorf("dormant migrate train migration rows = %d, want 4", rows)
 	}
-	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql"} {
+	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql", "0004_train_submit_windows.sql"} {
 		if rows := trainIntegrationQueryInt(t, db, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", train.ModuleName, file); rows != 1 {
 			t.Errorf("dormant migrate %s rows = %d, want 1", file, rows)
 		}
@@ -150,8 +150,8 @@ func TestDormantTrainPendingUnavailableMigration(t *testing.T) {
 	trainIntegrationAssertTrainTables(t, dbPath)
 	trainTargetUnavailableAssertEmpty(t, dbPath)
 	afterDB := trainIntegrationOpenReadOnlyDB(t, dbPath)
-	if rows := trainIntegrationQueryInt(t, afterDB, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 3 {
-		t.Errorf("repeat dormant train migration rows = %d, want 3", rows)
+	if rows := trainIntegrationQueryInt(t, afterDB, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 4 {
+		t.Errorf("repeat dormant train migration rows = %d, want 4", rows)
 	}
 
 	f.Start()
@@ -160,8 +160,8 @@ func TestDormantTrainPendingUnavailableMigration(t *testing.T) {
 	trainIntegrationAssertTrainTables(t, dbPath)
 	trainTargetUnavailableAssertEmpty(t, dbPath)
 	servedDB := trainIntegrationOpenReadOnlyDB(t, dbPath)
-	if rows := trainIntegrationQueryInt(t, servedDB, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 3 {
-		t.Errorf("served dormant train migration rows = %d, want retained 3", rows)
+	if rows := trainIntegrationQueryInt(t, servedDB, "SELECT count(*) FROM db_migrations WHERE module = ?", train.ModuleName); rows != 4 {
+		t.Errorf("served dormant train migration rows = %d, want retained 4", rows)
 	}
 	afterServe, err := os.ReadFile(fingerprintPath)
 	if err != nil {

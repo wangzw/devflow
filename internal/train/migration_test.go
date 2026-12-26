@@ -130,7 +130,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading sqlite migrations: %v", err)
 	}
-	wantFiles := []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql"}
+	wantFiles := []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql", "0004_train_submit_windows.sql"}
 	if got := migrationTestNames(entries); !reflect.DeepEqual(got, wantFiles) {
 		t.Fatalf("sqlite migrations = %v, want %v", got, wantFiles)
 	}
@@ -161,11 +161,19 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		"train_failures",
 		"train_runs",
 		"train_segments",
+		"train_submit_windows",
 		"train_target_unavailable",
 		"train_targets",
 	}
 	if !reflect.DeepEqual(tables, wantTables) {
 		t.Errorf("tables = %v, want %v", tables, wantTables)
+	}
+	var submitWindowRows int64
+	if err := db.Raw("SELECT COUNT(*) FROM train_submit_windows").Scan(&submitWindowRows).Error; err != nil {
+		t.Fatalf("counting train_submit_windows rows: %v", err)
+	}
+	if submitWindowRows != 0 {
+		t.Errorf("train_submit_windows rows = %d, want 0 (migration seeds none)", submitWindowRows)
 	}
 
 	var records []struct {
@@ -182,6 +190,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 			{Module: trainMigrationModuleName, File: "0001_train_schema.sql"},
 			{Module: trainMigrationModuleName, File: "0002_train_events_notifications.sql"},
 			{Module: trainMigrationModuleName, File: "0003_train_target_unavailable.sql"},
+			{Module: trainMigrationModuleName, File: "0004_train_submit_windows.sql"},
 		}
 		if !reflect.DeepEqual(records, wantRecords) {
 			t.Errorf("applied migration records = %+v, want %+v", records, wantRecords)
@@ -220,6 +229,12 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		"train_events": {
 			"id", "repo", "target", "at", "type", "payload",
 			"segment_branch", "segment_head", "segment_session_id", "actor_session_id",
+			"window_session_id",
+		},
+		"train_submit_windows": {
+			"id", "repo", "target", "session_id", "tag", "requested_by", "segments",
+			"submitted", "state", "end_reason", "claimed_at", "granted_at", "expires_at",
+			"ended_at", "segment_id",
 		},
 		"train_target_unavailable": {
 			"id", "repo", "target", "condition", "started_at", "ended_at",
@@ -288,6 +303,39 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 	if column := migrationTestColumnMap(t, db, "train_segments")["check_wait_count"]; !column.Default.Valid || column.Default.String != "0" {
 		t.Errorf("train_segments.check_wait_count default = %+v, want 0", column.Default)
 	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["id"]; column.PK != 1 {
+		t.Errorf("train_submit_windows.id is not the primary key: %+v", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["session_id"]; column.NotNull != 1 || !strings.EqualFold(column.Type, "INTEGER") {
+		t.Errorf("train_submit_windows.session_id = %+v, want INTEGER NOT NULL", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["requested_by"]; column.NotNull != 1 || !strings.EqualFold(column.Type, "TEXT") {
+		t.Errorf("train_submit_windows.requested_by = %+v, want TEXT NOT NULL", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["segments"]; column.NotNull != 1 || !strings.EqualFold(column.Type, "INTEGER") {
+		t.Errorf("train_submit_windows.segments = %+v, want INTEGER NOT NULL", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["state"]; column.NotNull != 1 || !strings.EqualFold(column.Type, "TEXT") {
+		t.Errorf("train_submit_windows.state = %+v, want TEXT NOT NULL", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["claimed_at"]; column.NotNull != 1 || !strings.EqualFold(column.Type, "DATETIME") {
+		t.Errorf("train_submit_windows.claimed_at = %+v, want DATETIME NOT NULL", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["end_reason"]; column.NotNull != 0 || !strings.EqualFold(column.Type, "TEXT") {
+		t.Errorf("train_submit_windows.end_reason = %+v, want nullable TEXT", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["ended_at"]; column.NotNull != 0 || !strings.EqualFold(column.Type, "DATETIME") {
+		t.Errorf("train_submit_windows.ended_at = %+v, want nullable DATETIME", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["segment_id"]; column.NotNull != 0 || !strings.EqualFold(column.Type, "INTEGER") {
+		t.Errorf("train_submit_windows.segment_id = %+v, want nullable INTEGER", column)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["tag"]; !column.Default.Valid || column.Default.String != "''" {
+		t.Errorf("train_submit_windows.tag default = %+v, want ''", column.Default)
+	}
+	if column := migrationTestColumnMap(t, db, "train_submit_windows")["submitted"]; !column.Default.Valid || column.Default.String != "0" {
+		t.Errorf("train_submit_windows.submitted default = %+v, want 0", column.Default)
+	}
 
 	addedColumns := []struct {
 		table   string
@@ -306,6 +354,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		{"train_events", "segment_head", "TEXT", true, true, "''"},
 		{"train_events", "segment_session_id", "INTEGER", false, false, ""},
 		{"train_events", "actor_session_id", "INTEGER", false, false, ""},
+		{"train_events", "window_session_id", "INTEGER", false, false, ""},
 	}
 	for _, want := range addedColumns {
 		column, ok := migrationTestColumnMap(t, db, want.table)[want.name]
@@ -352,6 +401,10 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		{"train_actions", []string{"repo", "status", "created"}, false, false},
 		{"train_events", []string{"repo", "target", "id"}, false, false},
 		{"train_events", []string{"repo", "at"}, false, false},
+		{"train_submit_windows", []string{"repo", "target"}, true, true},
+		{"train_submit_windows", []string{"repo", "target", "session_id"}, true, true},
+		{"train_submit_windows", []string{"repo", "target", "state", "claimed_at", "id"}, false, false},
+		{"train_submit_windows", []string{"repo", "ended_at"}, false, false},
 		{"train_target_unavailable", []string{"repo", "target", "started_at", "id"}, false, false},
 		{"train_target_unavailable", []string{"repo", "target", "condition"}, true, true},
 	}
@@ -397,6 +450,46 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 		t.Errorf("idx_train_target_unavailable_open does not filter ended_at IS NULL: %s", unavailableOpenSQL)
 	}
 
+	var submitWindowsSQL string
+	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'train_submit_windows'").
+		Row().Scan(&submitWindowsSQL); err != nil {
+		t.Fatalf("reading train_submit_windows table SQL: %v", err)
+	}
+	if !strings.Contains(strings.ToUpper(submitWindowsSQL), "AUTOINCREMENT") {
+		t.Errorf("train_submit_windows.id is not declared INTEGER PRIMARY KEY AUTOINCREMENT: %s", submitWindowsSQL)
+	}
+	for _, clause := range []string{
+		"CHECK (segments >= 1)",
+		"CHECK (state IN ('waiting', 'held', 'ended'))",
+		"CHECK (end_reason IN ('submitted', 'released', 'expired'))",
+		"CHECK (submitted >= 0 AND submitted <= segments)",
+		"CHECK ((state = 'ended' AND end_reason IS NOT NULL AND ended_at IS NOT NULL) OR (state <> 'ended' AND end_reason IS NULL AND ended_at IS NULL))",
+		"CHECK (state <> 'held' OR (granted_at IS NOT NULL AND expires_at IS NOT NULL))",
+		"CHECK (state <> 'waiting' OR submitted = 0)",
+		"CHECK ((segment_id IS NOT NULL) = (submitted > 0))",
+		"CHECK (end_reason IS NULL OR end_reason <> 'submitted' OR submitted = segments)",
+	} {
+		if !strings.Contains(submitWindowsSQL, clause) {
+			t.Errorf("train_submit_windows table SQL lacks %q: %s", clause, submitWindowsSQL)
+		}
+	}
+	var submitWindowsHeldSQL string
+	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_train_submit_windows_held'").
+		Row().Scan(&submitWindowsHeldSQL); err != nil {
+		t.Fatalf("reading idx_train_submit_windows_held SQL: %v", err)
+	}
+	if !strings.Contains(strings.ToUpper(submitWindowsHeldSQL), "WHERE STATE = 'HELD'") {
+		t.Errorf("idx_train_submit_windows_held does not filter state = 'held': %s", submitWindowsHeldSQL)
+	}
+	var submitWindowsOpenSQL string
+	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_train_submit_windows_open_session'").
+		Row().Scan(&submitWindowsOpenSQL); err != nil {
+		t.Fatalf("reading idx_train_submit_windows_open_session SQL: %v", err)
+	}
+	if !strings.Contains(strings.ToUpper(submitWindowsOpenSQL), "WHERE STATE IN ('WAITING', 'HELD')") {
+		t.Errorf("idx_train_submit_windows_open_session does not filter state IN ('waiting', 'held'): %s", submitWindowsOpenSQL)
+	}
+
 	foreignKeys := []struct {
 		table    string
 		from     string
@@ -421,7 +514,7 @@ func TestMigrationCreatesTrainSchema(t *testing.T) {
 			t.Errorf("%s.%s has no ON DELETE CASCADE foreign key to %s.%s", want.table, want.from, want.toTable, want.toColumn)
 		}
 	}
-	for _, table := range []string{"train_targets", "train_segments", "train_actions", "train_events", "train_target_unavailable"} {
+	for _, table := range []string{"train_targets", "train_segments", "train_actions", "train_events", "train_submit_windows", "train_target_unavailable"} {
 		if keys := migrationTestForeignKeys(t, db, table); len(keys) != 0 {
 			t.Errorf("%s declares foreign keys %v, want none", table, keys)
 		}
@@ -505,7 +598,7 @@ func TestMigrationIdempotentRecorded(t *testing.T) {
 	closeFirst()
 
 	db2, _ := openTrainMigrationsAt(t, path)
-	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql"} {
+	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql", "0004_train_submit_windows.sql"} {
 		var records int64
 		if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
 			trainMigrationModuleName, file).Scan(&records).Error; err != nil {
@@ -740,6 +833,7 @@ type migrationTestEventColumns struct {
 	SegmentHead      string        `gorm:"column:segment_head"`
 	SegmentSessionID sql.NullInt64 `gorm:"column:segment_session_id"`
 	ActorSessionID   sql.NullInt64 `gorm:"column:actor_session_id"`
+	WindowSessionID  sql.NullInt64 `gorm:"column:window_session_id"`
 }
 
 // TestMigrationUpgradeBackfillFrom0001 checks that upgrading a 0001-only database adds the new columns with defaults, backfills void records and target capacity, and keeps old rows untouched.
@@ -847,10 +941,10 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	if err := db.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&totalRecords).Error; err != nil {
 		t.Fatalf("counting migration records after upgrade: %v", err)
 	}
-	if totalRecords != 3 {
-		t.Errorf("migration records after upgrade = %d, want 3", totalRecords)
+	if totalRecords != 4 {
+		t.Errorf("migration records after upgrade = %d, want 4", totalRecords)
 	}
-	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql"} {
+	for _, file := range []string{"0001_train_schema.sql", "0002_train_events_notifications.sql", "0003_train_target_unavailable.sql", "0004_train_submit_windows.sql"} {
 		var records int64
 		if err := db.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
 			trainMigrationModuleName, file).Scan(&records).Error; err != nil {
@@ -937,7 +1031,7 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	}
 
 	var events []migrationTestEventColumns
-	if err := db.Raw(`SELECT id, repo, type, payload, segment_branch, segment_head, segment_session_id, actor_session_id
+	if err := db.Raw(`SELECT id, repo, type, payload, segment_branch, segment_head, segment_session_id, actor_session_id, window_session_id
 		FROM train_events ORDER BY id`).Scan(&events).Error; err != nil {
 		t.Fatalf("reading events after upgrade: %v", err)
 	}
@@ -946,9 +1040,9 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	}
 	otherRepoFound := false
 	for _, got := range events {
-		if got.SegmentBranch != "" || got.SegmentHead != "" || got.SegmentSessionID.Valid || got.ActorSessionID.Valid {
-			t.Errorf("old event %d internal columns = %q/%q/%v/%v, want defaults",
-				got.ID, got.SegmentBranch, got.SegmentHead, got.SegmentSessionID, got.ActorSessionID)
+		if got.SegmentBranch != "" || got.SegmentHead != "" || got.SegmentSessionID.Valid || got.ActorSessionID.Valid || got.WindowSessionID.Valid {
+			t.Errorf("old event %d internal columns = %q/%q/%v/%v/%v, want defaults",
+				got.ID, got.SegmentBranch, got.SegmentHead, got.SegmentSessionID, got.ActorSessionID, got.WindowSessionID)
 		}
 		if got.Repo == "project:2" && got.Type == "segment_voided" {
 			otherRepoFound = true
@@ -1002,12 +1096,12 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 		t.Fatalf("inserting a post-upgrade event: %v", err)
 	}
 	var newEvent migrationTestEventColumns
-	if err := db.Raw(`SELECT segment_branch, segment_head, segment_session_id, actor_session_id
+	if err := db.Raw(`SELECT segment_branch, segment_head, segment_session_id, actor_session_id, window_session_id
 		FROM train_events WHERE repo = 'project:3' ORDER BY id DESC LIMIT 1`).Scan(&newEvent).Error; err != nil {
 		t.Fatalf("reading post-upgrade event defaults: %v", err)
 	}
-	if newEvent.SegmentBranch != "" || newEvent.SegmentHead != "" || newEvent.SegmentSessionID.Valid || newEvent.ActorSessionID.Valid {
-		t.Errorf("post-upgrade event defaults = %+v, want empty/empty/NULL/NULL", newEvent)
+	if newEvent.SegmentBranch != "" || newEvent.SegmentHead != "" || newEvent.SegmentSessionID.Valid || newEvent.ActorSessionID.Valid || newEvent.WindowSessionID.Valid {
+		t.Errorf("post-upgrade event defaults = %+v, want empty/empty/NULL/NULL/NULL", newEvent)
 	}
 
 	closeUpgraded()
@@ -1016,8 +1110,8 @@ func TestMigrationUpgradeBackfillFrom0001(t *testing.T) {
 	if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&rerunRecords).Error; err != nil {
 		t.Fatalf("counting migration records after rerun: %v", err)
 	}
-	if rerunRecords != 3 {
-		t.Errorf("migration records after rerun = %d, want 3", rerunRecords)
+	if rerunRecords != 4 {
+		t.Errorf("migration records after rerun = %d, want 4", rerunRecords)
 	}
 	var rerunSegment migrationTestSegmentBackfill
 	if err := db2.Raw(`SELECT id, session_id, void_reason, void_reason_detail, CAST(voided_at AS TEXT) AS voided_at
@@ -1165,6 +1259,111 @@ func TestMigrationTargetUnavailableConstraints(t *testing.T) {
 	}
 	if open != 5 {
 		t.Errorf("open intervals = %d, want 5", open)
+	}
+}
+
+// TestMigrationSubmitWindowConstraints checks the submit window table's
+// check constraints, partial unique indexes and lack of foreign keys.
+func TestMigrationSubmitWindowConstraints(t *testing.T) {
+	db := newStoreTestDB(t)
+	claimed := "2026-12-14T09:00:00Z"
+	granted := "2026-12-14T09:00:00Z"
+	expires := "2026-12-14T09:05:00Z"
+	ended := "2026-12-14T09:01:00Z"
+
+	insert := func(repo, target string, sessionID int64, segments, submitted int, state string, endReason, grantedAt, expiresAt, endedAt, segmentID any) error {
+		return db.Exec(`INSERT INTO train_submit_windows
+			(repo, target, session_id, tag, requested_by, segments, submitted, state, end_reason, claimed_at, granted_at, expires_at, ended_at, segment_id)
+			VALUES (?, ?, ?, 'tag-1', 'tester', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			repo, target, sessionID, segments, submitted, state, endReason, claimed, grantedAt, expiresAt, endedAt, segmentID).Error
+	}
+	held := func(repo, target string, sessionID int64) error {
+		return insert(repo, target, sessionID, 2, 0, "held", nil, granted, expires, nil, nil)
+	}
+	waiting := func(repo, target string, sessionID int64) error {
+		return insert(repo, target, sessionID, 2, 0, "waiting", nil, nil, nil, nil, nil)
+	}
+
+	if err := held("project:1", "main", 1); err != nil {
+		t.Fatalf("inserting held window: %v", err)
+	}
+	if err := held("project:1", "main", 2); err == nil {
+		t.Error("second held window for the same target succeeded, want unique violation")
+	}
+	if err := waiting("project:1", "main", 1); err == nil {
+		t.Error("second open window for the same session and target succeeded, want unique violation")
+	}
+	if err := held("project:1", "release", 1); err != nil {
+		t.Errorf("inserting held window for another target: %v", err)
+	}
+	if err := held("project:2", "main", 1); err != nil {
+		t.Errorf("inserting held window for another project: %v", err)
+	}
+	if err := db.Exec(`UPDATE train_submit_windows SET state = 'ended', end_reason = 'released', ended_at = ?
+		WHERE repo = 'project:1' AND target = 'main' AND session_id = 1`, ended).Error; err != nil {
+		t.Fatalf("ending held window: %v", err)
+	}
+	if err := waiting("project:1", "main", 1); err != nil {
+		t.Fatalf("inserting waiting window after ending prior window: %v", err)
+	}
+	if err := waiting("project:1", "main", 1); err == nil {
+		t.Error("second waiting window for the same open session succeeded, want unique violation")
+	}
+	if err := held("project:1", "main", 2); err != nil {
+		t.Fatalf("inserting held window after ending prior held window: %v", err)
+	}
+
+	invalid := []struct {
+		name string
+		run  func() error
+	}{
+		{"unknown state", func() error {
+			return insert("project:1", "bad-state", 20, 1, 0, "open", nil, nil, nil, nil, nil)
+		}},
+		{"unknown end reason", func() error {
+			return insert("project:1", "bad-reason", 21, 1, 0, "ended", "cancelled", nil, nil, ended, nil)
+		}},
+		{"zero segments", func() error {
+			return insert("project:1", "zero-segments", 22, 0, 0, "waiting", nil, nil, nil, nil, nil)
+		}},
+		{"submitted greater than segments", func() error {
+			return insert("project:1", "submitted-over", 23, 2, 3, "held", nil, granted, expires, nil, 1)
+		}},
+		{"ended without end reason", func() error {
+			return insert("project:1", "ended-no-reason", 24, 1, 0, "ended", nil, nil, nil, ended, nil)
+		}},
+		{"ended without ended_at", func() error {
+			return insert("project:1", "ended-no-time", 25, 1, 0, "ended", "released", nil, nil, nil, nil)
+		}},
+		{"held with end reason", func() error {
+			return insert("project:1", "held-ended", 26, 1, 0, "held", "released", granted, expires, nil, nil)
+		}},
+		{"submitted end with fewer segments", func() error {
+			return insert("project:1", "short-submitted-end", 27, 2, 1, "ended", "submitted", granted, expires, ended, 1)
+		}},
+		{"held without granted_at", func() error {
+			return insert("project:1", "held-no-grant", 28, 1, 0, "held", nil, nil, expires, nil, nil)
+		}},
+		{"held without expires_at", func() error {
+			return insert("project:1", "held-no-expiry", 29, 1, 0, "held", nil, granted, nil, nil, nil)
+		}},
+		{"waiting with submitted segments", func() error {
+			return insert("project:1", "waiting-submitted", 30, 2, 1, "waiting", nil, nil, nil, nil, 1)
+		}},
+		{"segment id while unsubmitted", func() error {
+			return insert("project:1", "segment-unsubmitted", 31, 2, 0, "held", nil, granted, expires, nil, 1)
+		}},
+		{"submitted without segment id", func() error {
+			return insert("project:1", "submitted-no-segment", 32, 2, 1, "held", nil, granted, expires, nil, nil)
+		}},
+	}
+	for _, tc := range invalid {
+		if err := tc.run(); err == nil {
+			t.Errorf("%s insert succeeded, want CHECK violation", tc.name)
+		}
+	}
+	if err := insert("project:1", "completed", 33, 2, 2, "ended", "submitted", granted, expires, ended, 1); err != nil {
+		t.Errorf("inserting valid submitted-ended window: %v", err)
 	}
 }
 
@@ -1362,8 +1561,8 @@ func TestMigrationUpgradeSeedTargetUnavailable(t *testing.T) {
 	if err := db.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&totalRecords).Error; err != nil {
 		t.Fatalf("counting migration records after upgrade: %v", err)
 	}
-	if totalRecords != 3 {
-		t.Errorf("migration records after upgrade = %d, want 3", totalRecords)
+	if totalRecords != 4 {
+		t.Errorf("migration records after upgrade = %d, want 4", totalRecords)
 	}
 	var eventsAfter int64
 	if err := db.Raw(`SELECT COUNT(*) FROM train_events`).Scan(&eventsAfter).Error; err != nil {
@@ -1398,8 +1597,8 @@ func TestMigrationUpgradeSeedTargetUnavailable(t *testing.T) {
 	if err := db2.Raw(`SELECT COUNT(*) FROM db_migrations WHERE module = ?`, trainMigrationModuleName).Scan(&rerunRecords).Error; err != nil {
 		t.Fatalf("counting migration records after rerun: %v", err)
 	}
-	if rerunRecords != 3 {
-		t.Errorf("migration records after rerun = %d, want 3", rerunRecords)
+	if rerunRecords != 4 {
+		t.Errorf("migration records after rerun = %d, want 4", rerunRecords)
 	}
 }
 

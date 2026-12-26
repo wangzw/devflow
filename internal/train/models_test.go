@@ -92,6 +92,16 @@ func TestModelsTableNamesRepoAndColumns(t *testing.T) {
 			columns: []string{
 				"id", "repo", "target", "at", "type", "payload",
 				"segment_branch", "segment_head", "segment_session_id", "actor_session_id",
+				"window_session_id",
+			},
+		},
+		{
+			row:   submitWindowRow{},
+			table: "train_submit_windows",
+			columns: []string{
+				"id", "repo", "target", "session_id", "tag", "requested_by", "segments",
+				"submitted", "state", "end_reason", "claimed_at", "granted_at", "expires_at",
+				"ended_at", "segment_id",
 			},
 		},
 		{
@@ -173,7 +183,27 @@ func TestModelsPersistWithGorm(t *testing.T) {
 	if err := db.Create(&action).Error; err != nil {
 		t.Fatalf("creating action row: %v", err)
 	}
-	event := eventRow{Repo: "project:1", Target: "main", At: at, Type: "target_paused", Payload: "{}"}
+	windowSessionID := int64(42)
+	expiresAt := at.Add(5 * time.Minute)
+	window := submitWindowRow{
+		Repo:        "project:1",
+		Target:      "main",
+		SessionID:   windowSessionID,
+		Tag:         "tag-1",
+		RequestedBy: "tester",
+		Segments:    2,
+		State:       string(submitWindowHeld),
+		ClaimedAt:   at,
+		GrantedAt:   &at,
+		ExpiresAt:   &expiresAt,
+	}
+	if err := db.Create(&window).Error; err != nil {
+		t.Fatalf("creating submit window row: %v", err)
+	}
+	if window.ID == 0 {
+		t.Fatal("creating submit window row did not populate ID")
+	}
+	event := eventRow{Repo: "project:1", Target: "main", At: at, Type: "target_paused", Payload: "{}", WindowSessionID: &windowSessionID}
 	if err := db.Create(&event).Error; err != nil {
 		t.Fatalf("creating event row: %v", err)
 	}
@@ -224,8 +254,20 @@ func TestModelsPersistWithGorm(t *testing.T) {
 	if err := db.Where("id = ?", event.ID).Take(&gotEvent).Error; err != nil {
 		t.Fatalf("loading event row: %v", err)
 	}
-	if gotEvent.Repo != "project:1" || gotEvent.Type != "target_paused" {
+	if gotEvent.Repo != "project:1" || gotEvent.Type != "target_paused" ||
+		gotEvent.WindowSessionID == nil || *gotEvent.WindowSessionID != windowSessionID {
 		t.Errorf("loaded event = %+v", gotEvent)
+	}
+	var gotWindow submitWindowRow
+	if err := db.Where("id = ?", window.ID).Take(&gotWindow).Error; err != nil {
+		t.Fatalf("loading submit window row: %v", err)
+	}
+	if gotWindow.Repo != "project:1" || gotWindow.Target != "main" || gotWindow.SessionID != windowSessionID ||
+		gotWindow.Tag != "tag-1" || gotWindow.RequestedBy != "tester" || gotWindow.Segments != 2 ||
+		gotWindow.Submitted != 0 || gotWindow.State != string(submitWindowHeld) ||
+		gotWindow.GrantedAt == nil || !gotWindow.GrantedAt.Equal(at) ||
+		gotWindow.ExpiresAt == nil || !gotWindow.ExpiresAt.Equal(expiresAt) {
+		t.Errorf("loaded submit window = %+v", gotWindow)
 	}
 }
 
