@@ -48,7 +48,7 @@ allowed_tools=(
   ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.correct ledger.raise ledger.resolve ledger.start_wait ledger.end_wait ledger.link_agent ledger.unlink_agent ledger.show
   notify.events
   reconcile.list reconcile.dismiss
-  train.status train.segment train.submit train.cancel train.retry train.accept
+  train.status train.claim train.release train.segment train.submit train.cancel train.retry train.accept
   train.report train.sync train.pause train.resume
   train.config
 )
@@ -662,7 +662,8 @@ check_table_names "$skill_md" "${text_data[section_waits]}" "wait table" \
 # Notification kinds come from the events and recipients section of docs/design/modules/design-notify.md.
 # Each role file lists the kinds sent to that role: the train notifications go to the
 # owner and assignee of the segment's unit and to every owner and open-unit assignee
-# of the project, so both roles receive them.
+# of the project, so both roles receive them. submit-window-granted is sent only to
+# the session that claimed the window, so it is listed only in the engineer file.
 check_table_names "$architect_md" "${text_data[section_notice]}" "notification table" \
   dependency-met dependency-unmet task-units-ended unit-ended issue-comment \
   issue-comments-before pending-resolved wait-load-started target-ci-failed target-ci-recovered \
@@ -671,7 +672,7 @@ check_table_names "$architect_md" "${text_data[section_notice]}" "notification t
   target-changed-externally target-missing target-capacity-available anomaly
 
 check_table_names "$engineer_md" "${text_data[section_notice]}" "notification table" \
-  dependency-met dependency-unmet unit-landed pending-resolved \
+  dependency-met dependency-unmet unit-landed submit-window-granted pending-resolved \
   segment-failed segment-voided segment-blocked \
   target-breakage-opened target-breakage-closed target-paused target-resumed \
   target-changed-externally target-missing target-capacity-available anomaly
