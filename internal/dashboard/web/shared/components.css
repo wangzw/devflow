@@ -1002,6 +1002,94 @@ a.ref:hover {
   box-shadow: 0 0 0 1px var(--line-strong);
 }
 
+/* ---- recorded Markdown ---------------------------------------------------- */
+
+.rich-block {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rich-block :is(p, ul, ol, blockquote, pre) + :is(p, ul, ol, blockquote, pre) {
+  margin-top: 6px;
+}
+
+.rich-block ul,
+.rich-block ol {
+  padding-left: 1.5em;
+}
+
+.rich-block ul {
+  list-style: disc;
+}
+
+.rich-block ul ul {
+  list-style: circle;
+}
+
+.rich-block ol {
+  list-style: decimal;
+}
+
+.rich-block li + li,
+.rich-block li > :is(ul, ol) {
+  margin-top: 2px;
+}
+
+.rich-block blockquote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--line-strong);
+  color: var(--ink-2);
+}
+
+.rich-block pre {
+  margin: 0;
+  padding: 6px 8px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  overflow-wrap: normal;
+}
+
+:is(.rich-block, .rich-inline, .rich-flat) code {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+}
+
+.rich-block code {
+  border: 1px solid var(--line);
+}
+
+.rich-block pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+:is(.rich-block, .rich-inline, .rich-flat) a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.rich-flat :is(p, ul, ol, li, blockquote, pre) {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  white-space: normal;
+}
+
+.rich-flat :is(p, ul, ol, li, blockquote, pre) + :is(p, ul, ol, li, blockquote, pre)::before {
+  content: " ";
+}
+
+.rich-flat li + li::before {
+  content: " · ";
+}
+
 @media (prefers-reduced-motion: reduce) {
   .disclosure-toggle > .icon {
     transition: none;

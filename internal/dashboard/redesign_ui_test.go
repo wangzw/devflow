@@ -233,6 +233,20 @@ type redesignUIHelperResult struct {
 	UnsafeURLAttrs        []string             `json:"unsafeUrlAttrs"`
 }
 
+type redesignUIMarkupResult struct {
+	Image          string `json:"image"`
+	Script         string `json:"script"`
+	ScriptLink     string `json:"scriptLink"`
+	WebLink        string `json:"webLink"`
+	Allowed        string `json:"allowed"`
+	MissingType    int    `json:"missingType"`
+	MissingValue   string `json:"missingValue"`
+	MissingNoText  bool   `json:"missingNoText"`
+	MissingFailure string `json:"missingFailure"`
+	SlotEnglish    string `json:"slotEnglish"`
+	SlotChinese    string `json:"slotChinese"`
+}
+
 type redesignUIStageEntry struct {
 	Key      string   `json:"key"`
 	Label    string   `json:"label"`
@@ -781,6 +795,102 @@ func TestRedesignUI(t *testing.T) {
 		}
 		if len(got.UnsafeURLAttrs) != 0 {
 			t.Errorf("unsafe URL attrs from arrays/String objects = %v, want none", got.UnsafeURLAttrs)
+		}
+
+		markup := homepageEval[redesignUIMarkupResult](t, ctx, `(async () => {
+			const ui = await import("/shared/ui.js");
+			const i18n = await import("/shared/i18n.js");
+			const inserted = (build) => {
+				try {
+					return ui.h("div", null, build()).innerHTML;
+				} catch (error) {
+					return "error: " + String(error);
+				}
+			};
+			const rendered = (html, source) => inserted(() => ui.markup(html, source));
+			const slot = (language) => {
+				i18n.setLocale(language);
+				return inserted(() => ui.messageWithSlot("{what}: {reason}", { what: "CI" }, "reason", ui.h("code", null, "x")));
+			};
+			let missing = null;
+			let missingFailure = "";
+			let missingNoText = false;
+			try {
+				missing = ui.markup(undefined, "a <b>c</b>");
+				missingNoText = ui.markup(null, "") === null;
+			} catch (error) {
+				missingFailure = String(error);
+			}
+			return {
+				image: rendered("<p>before <img src=\"x\" onerror=\"window.__markupRan = 1\">after</p>", "before after"),
+				script: rendered("<p>kept</p><script>window.__markupRan = 2</script>", "kept"),
+				scriptLink: rendered("<p><a href=\"javascript:window.__markupRan = 3\">click</a></p>", "click"),
+				webLink: rendered("<p><a href=\"https://example.com/a\" title=\"t\" target=\"_self\">site</a></p>", "[site](https://example.com/a)"),
+				allowed: rendered("<ol start=\"3\"><li><code>x</code></li></ol><blockquote><p>q<br>r</p></blockquote><pre><code>c</code></pre><ul><li><em>e</em></li></ul>", "3. x"),
+				missingType: missing ? missing.nodeType : 0,
+				missingValue: missing ? missing.nodeValue : "",
+				missingNoText,
+				missingFailure,
+				slotEnglish: slot("en"),
+				slotChinese: slot("zh"),
+			};
+		})()`)
+		for _, tc := range []struct {
+			name, got, want string
+		}{
+			{"img with onerror", markup.Image, "<p>before after</p>"},
+			{"script", markup.Script, "<p>kept</p>window.__markupRan = 2"},
+			{"javascript: link", markup.ScriptLink, "<p>click</p>"},
+			{"https link", markup.WebLink, `<p><a href="https://example.com/a" target="_blank" rel="noopener">site</a></p>`},
+			{"allowed elements", markup.Allowed, `<ol start="3"><li><code>x</code></li></ol><blockquote><p>q<br>r</p></blockquote><pre><code>c</code></pre><ul><li><em>e</em></li></ul>`},
+		} {
+			if tc.got != tc.want {
+				t.Errorf("markup of %s = %q, want %q", tc.name, tc.got, tc.want)
+			}
+		}
+		if markup.MissingFailure != "" || markup.MissingType != 3 || markup.MissingValue != "a <b>c</b>" || !markup.MissingNoText {
+			t.Errorf("markup without HTML = node type %d value %q, empty source gives null %t, error %q; want the source as a text node",
+				markup.MissingType, markup.MissingValue, markup.MissingNoText, markup.MissingFailure)
+		}
+		if markup.SlotEnglish != "CI: <code>x</code>" || markup.SlotChinese != "CI：<code>x</code>" {
+			t.Errorf("messageWithSlot = en %q zh %q, want %q and %q",
+				markup.SlotEnglish, markup.SlotChinese, "CI: <code>x</code>", "CI：<code>x</code>")
+		}
+
+		// Parsing a style attribute reports the blocked inline style, so this case
+		// runs on a page that lets the reports through and checks each of them.
+		// Chrome reports a style-src-attr violation even when the input is only
+		// parsed through a template element; mdtext never emits style in production.
+		styleCtx := browser.New(t, browser.AllowCSPViolations())
+		if err := chromedp.Do(styleCtx, redesignAddInitScript(redesignCSPCaptureSource)); err != nil {
+			t.Fatalf("failed to install the CSP capture: %v", err)
+		}
+		if _, err := chromedp.Run(styleCtx, chromedp.Navigate(serveRedesignTestPage(t, nil)+"/")); err != nil {
+			t.Fatalf("failed to open the page for the style attribute case: %v", err)
+		}
+		waitAppCondition(t, styleCtx, `document.readyState === "complete"`)
+		styled := homepageEval[string](t, styleCtx, `(async () => {
+			const ui = await import("/shared/ui.js");
+			const html = "<p style=\"color: red\" class=\"x\" id=\"y\" onclick=\"window.__markupRan = 4\">styled <strong style=\"display: none\">bold</strong></p>";
+			try {
+				return ui.h("div", null, ui.markup(html, "styled **bold**")).innerHTML;
+			} catch (error) {
+				return "error: " + String(error);
+			}
+		})()`)
+		if styled != "<p>styled <strong>bold</strong></p>" {
+			t.Errorf("markup of style, class, id and event attributes = %q, want %q", styled, "<p>styled <strong>bold</strong></p>")
+			return
+		}
+		waitAppCondition(t, styleCtx, `window.__cspViolations.length >= 2`)
+		violations := homepageEval[[]redesignCSPViolation](t, styleCtx, `window.__cspViolations.slice()`)
+		if len(violations) != 2 {
+			t.Errorf("CSP violations after the style attribute case = %+v, want the two blocked style attributes", violations)
+		}
+		for _, violation := range violations {
+			if violation.ViolatedDirective != "style-src-attr" || !strings.HasSuffix(violation.SourceFile, "/shared/ui.js") {
+				t.Errorf("CSP violation = %+v, want a blocked style attribute reported from /shared/ui.js", violation)
+			}
 		}
 	})
 

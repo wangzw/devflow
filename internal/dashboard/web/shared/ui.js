@@ -1,6 +1,6 @@
 // Shared DOM helpers, explicit formatting, components and the pager.
-// Nothing here parses HTML, looks up the message catalog automatically or
-// depends on the redesign page shell.
+// Only markup() parses HTML; nothing here looks up the message catalog
+// automatically or depends on the redesign page shell.
 
 import { locale, t, tn } from "./i18n.js";
 import { absTime, clockTime, parseTime } from "./time.js";
@@ -146,6 +146,80 @@ export function s(tag, attrs, ...children) {
   applyAttrs(element, attrs);
   appendChildren(element, children);
   return element;
+}
+
+// ---- recorded Markdown ------------------------------------------------------
+
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+const MARKUP_TAGS = new Set(["p", "br", "ul", "ol", "li", "blockquote", "pre", "code", "strong", "em", "a"]);
+const WEB_URL = /^https?:\/\//;
+const LIST_START = /^-?\d{1,9}$/;
+
+function rebuildMarkup(node) {
+  if (node.nodeType === 3) {
+    return document.createTextNode(node.nodeValue);
+  }
+  if (node.nodeType !== 1) {
+    return null;
+  }
+  const tag = node.localName;
+  if (node.namespaceURI !== HTML_NS || !MARKUP_TAGS.has(tag)) {
+    return raw(node.textContent);
+  }
+  const children = Array.from(node.childNodes, rebuildMarkup);
+  if (tag === "a") {
+    const href = node.getAttribute("href");
+    return href !== null && WEB_URL.test(href)
+      ? h("a", { href, target: "_blank", rel: "noopener" }, children)
+      : children;
+  }
+  if (tag === "ol") {
+    const start = node.getAttribute("start");
+    return h("ol", { start: start !== null && LIST_START.test(start) ? String(Number(start)) : null }, children);
+  }
+  return h(tag, null, children);
+}
+
+/**
+ * Returns the nodes of HTML the service rendered from recorded Markdown,
+ * keeping only p, br, ul, ol, li, blockquote, pre, code, strong, em and a.
+ * An ol keeps an integer start; an a keeps an http or https href and opens
+ * in a new tab, and without one leaves only its content; any other element
+ * leaves only its text. When html is not a string, source is inserted as
+ * text with raw(). An empty result is null, as with raw().
+ */
+export function markup(html, source) {
+  if (typeof html !== "string") {
+    return raw(source);
+  }
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const fragment = document.createDocumentFragment();
+  appendChildren(fragment, Array.from(template.content.childNodes, rebuildMarkup));
+  return fragment.firstChild ? fragment : null;
+}
+
+// Builds a localized message around one placeholder that is a DOM node (for
+// example a <time> or session name), so the label and value stay one message.
+export function messageWithSlot(message, params, name, nodes) {
+  const token = "\u0000";
+  const values = { ...(params || {}), [name]: token };
+  const formatted = t(message, values);
+  const parts = formatted.split(token);
+  const children = Array.isArray(nodes) ? nodes : [nodes];
+  if (parts.length < 2) {
+    return [t(message, { ...(params || {}), [name]: "" }), ...children];
+  }
+  const out = [];
+  parts.forEach((part, index) => {
+    if (index > 0) {
+      out.push(...children);
+    }
+    if (part !== "") {
+      out.push(part);
+    }
+  });
+  return out;
 }
 
 const ICONS = {

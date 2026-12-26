@@ -14,6 +14,7 @@ import {
   h,
   issueHref,
   issueLabel,
+  messageWithSlot,
   num,
   pager,
   parseTime,
@@ -185,29 +186,6 @@ function textOf(value) {
 
 function hasText(value) {
   return value !== null && value !== undefined && String(value) !== "";
-}
-
-// Builds a localized message around one placeholder that is a DOM node (for
-// example a <time> or session name), so the label and value stay one message.
-function messageWithSlot(message, params, name, nodes) {
-  const token = "\u0000";
-  const values = { ...(params || {}), [name]: token };
-  const formatted = t(message, values);
-  const parts = formatted.split(token);
-  const children = Array.isArray(nodes) ? nodes : [nodes];
-  if (parts.length < 2) {
-    return [t(message, { ...(params || {}), [name]: "" }), ...children];
-  }
-  const out = [];
-  parts.forEach((part, index) => {
-    if (index > 0) {
-      out.push(...children);
-    }
-    if (part !== "") {
-      out.push(part);
-    }
-  });
-  return out;
 }
 
 function categoryOf(decision) {
