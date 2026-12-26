@@ -1054,7 +1054,7 @@ func TestAssemblyLogFields(t *testing.T) {
 		typ, status = env.problemType(text)
 		env.check(typ == "urn:devflow:invalid-argument" && status == 400,
 			"rejected body problem = (%q, %d), want invalid-argument 400", typ, status)
-		env.checkToolLogAfter(before, "not registered", "", "testtool.require", "400", "invalid-argument", false)
+		env.checkToolLogAfter(before, "alpha", "", "testtool.require", "400", "invalid-argument", false)
 
 		before = len(env.toolCalls())
 		env.callCanceledTool("testtool.wait", alphaKey)
@@ -1572,12 +1572,12 @@ func TestAssemblySessionToolLogs(t *testing.T) {
 		text, isError = env.callTool("session.register", bodyArgs(nil), key2)
 		doc := env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
 		env.checkContains(doc.Detail, "name")
-		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.register", "400", "invalid-argument", false)
+		env.checkToolLog(env.lastToolCall(), "solo", "", "session.register", "400", "invalid-argument", false)
 
 		text, isError = env.callTool("session.rename", bodyArgs(nil), key2)
 		doc = env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
 		env.checkContains(doc.Detail, "to cannot be empty")
-		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.rename", "400", "invalid-argument", false)
+		env.checkToolLog(env.lastToolCall(), "solo", "", "session.rename", "400", "invalid-argument", false)
 
 		key3 := "key-log-3"
 		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "solo"}), key3)
@@ -1594,7 +1594,7 @@ func TestAssemblySessionToolLogs(t *testing.T) {
 		doc = env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
 		env.checkContains(doc.Detail, "peers_address")
 		env.check(!strings.Contains(doc.Detail, "SECRET-PEERS-BAD"), "problem detail echoes peers_address: %q", doc.Detail)
-		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.rename", "400", "invalid-argument", false)
+		env.checkToolLog(env.lastToolCall(), "engineer-9", "", "session.rename", "400", "invalid-argument", false)
 
 		for _, record := range env.logs.snapshot() {
 			rendered := fmt.Sprintf("%s %s %s %v", record.Module, record.Level, record.Message, record.Attrs)

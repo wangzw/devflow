@@ -97,7 +97,10 @@ func (s *service) logToolCall(logger *slog.Logger, c *gin.Context, call *call, c
 	notedName, project := call.noted()
 	sessionName := notedName
 	if sessionName == "" {
-		sessionName = unregisteredSessionName
+		sessionName = s.callerSessionName(key)
+		if sessionName == "" {
+			sessionName = unregisteredSessionName
+		}
 	}
 
 	attrs := []any{
@@ -117,4 +120,15 @@ func (s *service) logToolCall(logger *slog.Logger, c *gin.Context, call *call, c
 			logger.Error("clear offline mark", "session", sessionName, "error", err)
 		}
 	}
+}
+
+func (s *service) callerSessionName(key string) string {
+	if key == "" || s.db == nil {
+		return ""
+	}
+	id, err := s.identify(s.db, key)
+	if err != nil || id.State != keyCurrent {
+		return ""
+	}
+	return id.Session.Name
 }
