@@ -206,7 +206,7 @@ func TestAgentLinksMigrationUpgrade(t *testing.T) {
 		"0001_create.sql", "0002_events_commit_at.sql", "0003_reported_content.sql",
 		"0004_event_sizes.sql", "0005_waits.sql", "0006_metrics_project_at.sql",
 		"0007_agent_links.sql", "0008_introduced_by.sql", "0009_origin_traces.sql",
-		"0010_event_changes.sql", "0011_pending_session.sql",
+		"0010_event_changes.sql", "0011_pending_session.sql", "0012_wait_host_load.sql",
 	}
 	path := filepath.Join(t.TempDir(), "state.db")
 	old, closeOld := openMigrationsAt(t, path, ledgerMigrationsThrough(t, "0006_metrics_project_at.sql"))
@@ -226,11 +226,15 @@ func TestAgentLinksMigrationUpgrade(t *testing.T) {
 	if err := old.Create(&oldItem).Error; err != nil {
 		t.Fatalf("seeding item: %v", err)
 	}
-	oldWait := waitRowFromWait(Wait{
-		Project: 7, Item: oldItem.ID, Kind: WaitLoad, Reason: "legacy wait", StartedAt: at, StartedBy: 3,
-	})
-	if err := old.Create(&oldWait).Error; err != nil {
+	if err := old.Exec(
+		`INSERT INTO waits (project_id, item_id, kind, reason, started_at, started_by) VALUES (7, ?, 'load', 'legacy wait', ?, 3)`,
+		oldItem.ID, at,
+	).Error; err != nil {
 		t.Fatalf("seeding wait: %v", err)
+	}
+	var oldWaitID WaitID
+	if err := old.Raw(`SELECT id FROM waits WHERE reason = ?`, "legacy wait").Scan(&oldWaitID).Error; err != nil {
+		t.Fatalf("reading seeded wait ID: %v", err)
 	}
 	closeOld()
 
@@ -248,7 +252,7 @@ func TestAgentLinksMigrationUpgrade(t *testing.T) {
 		t.Errorf("upgraded items = %+v, want legacy unit in project 7", items)
 	}
 	var waits []waitRow
-	if err := db.Where("id = ?", oldWait.ID).Find(&waits).Error; err != nil {
+	if err := db.Where("id = ?", oldWaitID).Find(&waits).Error; err != nil {
 		t.Fatalf("reading upgraded waits: %v", err)
 	}
 	if len(waits) != 1 || waits[0].ProjectID != 7 || loadItemIDValue(waits[0].ItemID) != oldItem.ID ||

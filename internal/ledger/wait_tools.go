@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -13,10 +14,12 @@ import (
 	"gorm.io/gorm"
 
 	speedhttp "github.com/vislake/speed/pkg/http"
+	"github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/session"
 )
@@ -273,12 +276,27 @@ func (s *service) prepareStartWait(
 	return prep, nil
 }
 
+func (s *service) sampleStartWaitHostLoad(ctx context.Context, kind string) *hostload.Sample {
+	if kind != WaitLoad || s.hostLoad == nil {
+		return nil
+	}
+	sample, err := s.hostLoad.Sample()
+	if err == nil {
+		return &sample
+	}
+	if !errors.Is(err, hostload.ErrUnsupported) {
+		log.FromContext(ctx).Warn("ledger: local load sampling failed", "error", err)
+	}
+	return nil
+}
+
 func (s *service) startWait(ctx context.Context, in ledgerStartWaitInput) (ledgerStartWaitOutput, error) {
 	at := s.clock.Now()
 	prep, err := s.prepareStartWait(ctx, in, at)
 	if err != nil {
 		return ledgerStartWaitOutput{}, err
 	}
+	hostLoad := s.sampleStartWaitHostLoad(ctx, prep.kind)
 	var out ledgerStartWaitOutput
 	err = s.write(ctx, at, func(w *writer) error {
 		if requireErr := w.require(ctx); requireErr != nil {
@@ -312,6 +330,7 @@ func (s *service) startWait(ctx context.Context, in ledgerStartWaitInput) (ledge
 			StartedAt:       at,
 			StartedBy:       w.by,
 			StartOccurredAt: prep.occurredAt,
+			HostLoad:        hostLoad,
 		})
 		if createErr != nil {
 			return createErr

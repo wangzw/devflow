@@ -109,7 +109,8 @@ func wtAssertWaitKeys(t *testing.T, label string, raw json.RawMessage) {
 	showAssertKeys(t, label, raw,
 		"id", "item", "kind", "waited_session", "waited_item", "reason",
 		"started_at", "started_by", "start_occurred_at",
-		"ended_at", "ended_by", "ended_how", "end_occurred_at")
+		"ended_at", "ended_by", "ended_how", "end_occurred_at",
+		"host_load1", "host_cpus", "host_mem_available_ratio")
 }
 
 func wtAssertItemKeys(t *testing.T, label string, raw json.RawMessage) {
@@ -384,7 +385,8 @@ func TestWaitToolsDeclarationAndOpenAPI(t *testing.T) {
 	assertProperties("ledgerWait", waitShape.Properties,
 		"id", "item", "kind", "waited_session", "waited_item", "reason",
 		"started_at", "started_by", "start_occurred_at",
-		"ended_at", "ended_by", "ended_how", "end_occurred_at")
+		"ended_at", "ended_by", "ended_how", "end_occurred_at",
+		"host_load1", "host_cpus", "host_mem_available_ratio")
 	for _, field := range []string{"started_at", "start_occurred_at", "ended_at", "end_occurred_at"} {
 		shape := decodeSchema("ledgerWait."+field, waitShape.Properties[field])
 		if shape.Format != "date-time" {
@@ -398,7 +400,10 @@ func TestWaitToolsDeclarationAndOpenAPI(t *testing.T) {
 			t.Errorf("ledgerWait.%s schema = %s, want nullable ledgerItem ref", field, raw)
 		}
 	}
-	for _, field := range []string{"waited_session", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at"} {
+	for _, field := range []string{
+		"waited_session", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at",
+		"host_load1", "host_cpus", "host_mem_available_ratio",
+	} {
 		if !schemaIsNullable("ledgerWait."+field, waitShape.Properties[field]) {
 			t.Errorf("ledgerWait.%s schema = %s, want type containing null", field, waitShape.Properties[field])
 		}

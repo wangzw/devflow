@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -250,6 +251,7 @@ type Wait struct {
 	EndedBy         session.SessionID  // session that ended the wait; zero while open or ended by the service.
 	EndedHow        string             // self, other, or service; empty while open.
 	EndOccurredAt   time.Time          // when the wait ended; zero when not recorded.
+	HostLoad        *hostload.Sample   // local load sampled at registration; nil when not recorded.
 }
 
 // DefectOrigin is the recorded origin of a defect: the units that introduced

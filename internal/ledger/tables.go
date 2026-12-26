@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -174,6 +175,9 @@ type waitRow struct {
 	EndedBy         *session.SessionID `gorm:"column:ended_by"`
 	EndedHow        *string            `gorm:"column:ended_how"`
 	EndOccurredAt   *time.Time         `gorm:"column:end_occurred_at"`
+	HostLoad1       *float64           `gorm:"column:host_load1"`
+	HostCPUs        *int               `gorm:"column:host_cpus"`
+	HostMemRatio    *float64           `gorm:"column:host_mem_available_ratio"`
 }
 
 func (waitRow) TableName() string { return "waits" }
@@ -400,6 +404,13 @@ func (r waitRow) wait() Wait {
 	if r.EndOccurredAt != nil {
 		w.EndOccurredAt = r.EndOccurredAt.UTC()
 	}
+	if r.HostLoad1 != nil && r.HostCPUs != nil && r.HostMemRatio != nil {
+		w.HostLoad = &hostload.Sample{
+			Load1:             *r.HostLoad1,
+			CPUs:              *r.HostCPUs,
+			MemAvailableRatio: *r.HostMemRatio,
+		}
+	}
 	return w
 }
 
@@ -427,6 +438,14 @@ func waitRowFromWait(w Wait) waitRow {
 	if !w.StartOccurredAt.IsZero() {
 		value := w.StartOccurredAt.UTC()
 		row.StartOccurredAt = &value
+	}
+	if w.HostLoad != nil {
+		load1 := w.HostLoad.Load1
+		cpus := w.HostLoad.CPUs
+		ratio := w.HostLoad.MemAvailableRatio
+		row.HostLoad1 = &load1
+		row.HostCPUs = &cpus
+		row.HostMemRatio = &ratio
 	}
 	return row
 }

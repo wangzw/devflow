@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"time"
 
@@ -39,6 +40,9 @@ type ledgerWait struct {
 	EndedBy         *string     `json:"ended_by" nullable:"true" description:"Session name that ended the wait; null while open or when the service ended it"`
 	EndedHow        *string     `json:"ended_how" nullable:"true" description:"How the wait ended: self, other or service; null while open"`
 	EndOccurredAt   *time.Time  `json:"end_occurred_at" nullable:"true" description:"When the wait ended; null while open or when none was recorded"`
+	HostLoad1       *float64    `json:"host_load1" nullable:"true" description:"1-minute load average at registration, rounded to two decimals; null unless the wait is a load wait and sampling succeeded"`
+	HostCPUs        *int        `json:"host_cpus" nullable:"true" description:"Number of online logical CPUs at registration; null unless the wait is a load wait and sampling succeeded"`
+	HostMemRatio    *float64    `json:"host_mem_available_ratio" nullable:"true" description:"Available memory at registration as a fraction of total memory, from 0 to 1, rounded to three decimals; null unless the wait is a load wait and sampling succeeded"`
 }
 
 type ledgerListItem struct {
@@ -178,6 +182,14 @@ func (s *service) wireWaits(tx *gorm.DB, waits []Wait) ([]ledgerWait, error) {
 		if !wait.EndOccurredAt.IsZero() {
 			value := clock.Local(wait.EndOccurredAt)
 			shown.EndOccurredAt = &value
+		}
+		if wait.HostLoad != nil {
+			load1 := math.Round(wait.HostLoad.Load1*100) / 100
+			cpus := wait.HostLoad.CPUs
+			ratio := math.Round(wait.HostLoad.MemAvailableRatio*1000) / 1000
+			shown.HostLoad1 = &load1
+			shown.HostCPUs = &cpus
+			shown.HostMemRatio = &ratio
 		}
 		out = append(out, shown)
 	}

@@ -451,8 +451,8 @@ func TestSessionQuestionMigrationUpgrade(t *testing.T) {
 
 	db, _ := openMigrationsAt(t, path, Module(Options{Clock: testclock.New(at)}))
 	applied := metricsAppliedMigrations(t, db)
-	if len(applied) == 0 || applied[len(applied)-1] != "0011_pending_session.sql" {
-		t.Fatalf("applied migrations = %v, want 0011_pending_session.sql last", applied)
+	if len(applied) == 0 || applied[len(applied)-1] != "0012_wait_host_load.sql" {
+		t.Fatalf("applied migrations = %v, want 0012_wait_host_load.sql last", applied)
 	}
 	var got []Pending
 	if err := dbtx.Read(t.Context(), db, func(tx *gorm.DB) error {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
 	"github.com/wangzw/devflow/internal/session"
@@ -1538,6 +1539,22 @@ func TestLookupWaitLoadStarted_REQNotice077(t *testing.T) {
 				"Wait 12\n" +
 				"Registered by: engineer-1\n" +
 				"Reason: 1m load 34 on 16 cores second line",
+		},
+		{
+			name: "load wait with host load adds the load line",
+			kind: ledger.WaitLoad,
+			by:   20,
+			wait: &ledger.Wait{
+				ID: 12, Item: unit.ID, Kind: ledger.WaitLoad,
+				Reason: "1m load 13.20 on 128 CPUs, 92% of memory available", StartedBy: 20,
+				HostLoad: &hostload.Sample{Load1: 13.2, CPUs: 128, MemAvailableRatio: 0.92},
+			},
+			want: []lookupWant{{event: recipients.EventWaitLoadStarted, recipients: []session.SessionID{10}}},
+			text: "Unit 15 (example/app#41 Use default on truncation) is waiting for local load\n" +
+				"Wait 12\n" +
+				"Registered by: engineer-1\n" +
+				"Reason: 1m load 13.20 on 128 CPUs, 92% of memory available\n" +
+				"Load at registration: 13.20 on 128 CPUs, 92% of memory available",
 		},
 		{
 			name: "owner registering own load wait yields no result",

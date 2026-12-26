@@ -2,6 +2,7 @@ package recipients
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -46,6 +47,11 @@ func text(event string, p payload, f Facts) string {
 		lines = append(lines, fmt.Sprintf("Wait %d", f.Wait.ID))
 		lines = append(lines, "Registered by: "+f.WaitStartedBy)
 		lines = append(lines, "Reason: "+singleLine(f.Wait.Reason))
+		if f.Wait.HostLoad != nil {
+			lines = append(lines, fmt.Sprintf("Load at registration: %.2f on %d CPUs, %d%% of memory available",
+				f.Wait.HostLoad.Load1, f.Wait.HostLoad.CPUs,
+				int(math.Round(f.Wait.HostLoad.MemAvailableRatio*100))))
+		}
 	case EventTargetCIFailed:
 		first = targetCIFirstLine("failed", f.Project)
 		lines = appendTargetCIFailedLines(lines, p.Failed, f)

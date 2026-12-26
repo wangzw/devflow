@@ -11,6 +11,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/worker"
 )
@@ -20,6 +21,7 @@ type service struct {
 	clock               clock.Clock
 	external            external.Service
 	sessions            session.Service
+	hostLoad            hostload.Sampler
 	landing             *landing
 	traces              *traceWorker
 	changes             *changeWorker

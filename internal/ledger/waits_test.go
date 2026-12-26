@@ -196,6 +196,7 @@ func TestWaitsMigrationTable(t *testing.T) {
 		"id", "project_id", "item_id", "kind", "waited_session_id", "waited_item_id",
 		"reason", "started_at", "started_by", "start_occurred_at",
 		"ended_at", "ended_by", "ended_how", "end_occurred_at",
+		"host_load1", "host_cpus", "host_mem_available_ratio",
 	}
 	gotColumns := make([]string, len(columns))
 	notNull := make(map[string]int, len(columns))
@@ -217,6 +218,7 @@ func TestWaitsMigrationTable(t *testing.T) {
 	for _, name := range []string{
 		"item_id", "waited_session_id", "waited_item_id", "start_occurred_at",
 		"ended_at", "ended_by", "ended_how", "end_occurred_at",
+		"host_load1", "host_cpus", "host_mem_available_ratio",
 	} {
 		if notNull[name] != 0 {
 			t.Errorf("column %s NOT NULL flag = %d, want 0", name, notNull[name])

@@ -169,6 +169,7 @@ func TestTablesBuilt(t *testing.T) {
 			"id", "project_id", "item_id", "kind", "waited_session_id", "waited_item_id",
 			"reason", "started_at", "started_by", "start_occurred_at",
 			"ended_at", "ended_by", "ended_how", "end_occurred_at",
+			"host_load1", "host_cpus", "host_mem_available_ratio",
 		},
 		"metrics": {
 			"project_id", "item_id", "event_id", "name", "value", "at",

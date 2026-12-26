@@ -119,6 +119,27 @@
               "string"
             ]
           },
+          "host_cpus": {
+            "description": "Number of online logical CPUs at registration; null unless the wait is a load wait and sampling succeeded",
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "host_load1": {
+            "description": "1-minute load average at registration, rounded to two decimals; null unless the wait is a load wait and sampling succeeded",
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "host_mem_available_ratio": {
+            "description": "Available memory at registration as a fraction of total memory, from 0 to 1, rounded to three decimals; null unless the wait is a load wait and sampling succeeded",
+            "type": [
+              "null",
+              "number"
+            ]
+          },
           "id": {
             "description": "Wait record ID",
             "format": "int64",

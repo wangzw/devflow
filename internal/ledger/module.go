@@ -14,6 +14,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/worker"
 )
@@ -27,6 +28,8 @@ const apiEndpoint = "api"
 type Options struct {
 	// Clock is the time source for ledger records; nil uses the real clock.
 	Clock clock.Clock
+	// HostLoad samples local machine load when a load wait starts; nil skips sampling.
+	HostLoad hostload.Sampler
 }
 
 //go:embed migrations
@@ -67,7 +70,9 @@ func Module(o Options) core.Module {
 			if err != nil {
 				return nil, err
 			}
-			return newService(database.DB(), ext, sessions, o.Clock), nil
+			svc := newService(database.DB(), ext, sessions, o.Clock)
+			svc.hostLoad = o.HostLoad
+			return svc, nil
 		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {
 			return moduleInit(reg, instance, ts)
