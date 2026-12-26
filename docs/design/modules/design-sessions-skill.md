@@ -206,8 +206,8 @@ stateDiagram-v2
 看护会话照 `SKILL.md` 落实 REQ-supervision-003、REQ-supervision-004、REQ-supervision-006、REQ-supervision-008、REQ-supervision-016、REQ-supervision-017 和 REQ-supervision-028，下面的选项、推荐项和说法都是看护会话的做法：
 
 - 创建之前，把要问的事合在一次提问里：每个会话的名字，以 `ds.py names` 给出的缺省名作选项；每个会话的启动命令，architect 和 engineer 分开问，选项是“用 `claude` 吗”，用户可以输入别的命令。`ds.py start --claude` 的缺省值也是 `claude`。
-- 只创建一个会话时另问两件事。一是放在哪里：单独一个 window，或者放进某个已有会话所在的 window，在它的右边或下边；和它有派发关系的会话已经在这个项目里时，把放在那个会话右边列为推荐项。二是谁派发给谁：把项目里已有的会话列出来让用户选。
-- 会话都启动之后，用给会话带话的办法说明派发关系：告诉 architect 这个 engineer 的名字和用户允许它派发任务，告诉 engineer 哪个 architect 会派发给它；只创建一个会话时，照用户的答复对新会话和已有的那个会话各说一遍。补充提示词里不写对方的名字。
+- 只创建一个会话时另问两件事。一是放在哪里：单独一个 window，或者放进某个已有会话所在的 window，在它的右边或下边；和它有派发关系的会话已经在这个项目里时，把放在那个会话右边列为推荐项。二是谁派发给谁：把项目里已有的会话列出来让用户选，可以多选。
+- 会话都启动之后，用给会话带话的办法说明派发关系：告诉 architect 这个 engineer 的名字和用户允许它派发任务，告诉 engineer 哪个 architect 会派发给它；只创建一个会话时，照用户的答复对新会话和用户选的每个会话各说一遍。补充提示词里不写对方的名字。
 - 给会话带话：有控制话题时用 peers 的 `send_message`，转达用户的指示时写明是用户说的，照原话转；没有 peers 时用 `ds.py say` 把原话打进会话的输入框。
 
 ### 起名

@@ -46,7 +46,7 @@ description: >-
 3. 向用户问清下面几件事，合在一次 AskUserQuestion 里：
    - 每个会话的名字。把默认名作为选项给出，用户可以改。会话不自己起名。
    - 每个会话用哪个命令启动。architect 和 engineer 可能用不同的命令，所以分别问：“architect 用 `claude` 吗”“engineer 用 `claude` 吗”，用户各自确认，或者输入别的命令。
-   - 只创建一个会话时，谁派发任务给谁。新建的是 engineer，问哪个 architect 可以给它派发任务；新建的是 architect，问它把任务派发给哪个 engineer。把这个项目里已有的会话列出来给用户选（devflow Dashboard 的 `sessions` 和 `ds.py list`）。成对创建时不用问：这一对里的 architect 派发给这一对里的 engineer。
+   - 只创建一个会话时，谁派发任务给谁。新建的是 engineer，问哪些 architect 可以给它派发任务；新建的是 architect，问它把任务派发给哪些 engineer。把这个项目里已有的会话列出来给用户选，可以多选（devflow Dashboard 的 `sessions` 和 `ds.py list`）。成对创建时不用问：这一对里的 architect 派发给这一对里的 engineer。
    - 只创建一个会话时，它放在哪里。把这个项目现有的 window 和里面的会话列出来（`ds.py list`），让用户选：单独开一个 window，或者放进某个会话所在的 window，在它的右边或下边。和它有派发关系的会话已经在这个项目里时，把“放在它右边”列为推荐项。成对创建时不用问。
 4. 准备 peers。有 peers 工具时：
    - 调用 `list_agents`，记下返回的 `self_sender_field`，这是别的会话收到你的消息时看到的发送者地址。
@@ -64,7 +64,7 @@ description: >-
 8. 介绍派发关系。两个会话互相并不知道对方是为谁建的，所以要由你说明，用“给会话带话”一节的办法发过去：
    - 告诉 architect：engineer 的名字，以及用户允许它把任务派发给这个 engineer。
    - 告诉 engineer：哪个 architect 会给它派发任务。
-   - 只创建一个会话时，照第 3 步用户的答复，对新会话和已有的那个会话各说一遍。
+   - 只创建一个会话时，照第 3 步用户的答复，对新会话和用户选的每个已有会话各说一遍。
    只说明谁派发给谁；派什么、怎么派由 architect 照 devflow-workflow 定。
 9. 启动看护和定时自检（下两节），然后告诉用户：会话的名字，以及怎样进去看：`tmux attach -t <项目>`，用 iTerm2 的 tmux 集成时是 `tmux -CC attach -t <项目>`。
 
