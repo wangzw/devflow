@@ -471,6 +471,7 @@ notify 的 Migrate 每次启动还做下面的步骤，都在 session 和 `chang
 | `issue-comment` | 外部变化 `issue-comment`，处理它时 issue 对应的条目已经登记，见[评论和条目的登记](#评论和条目的登记) | 条目的 owner（REQ-notice-007） | 不适用 |
 | `issue-comments-before` | 处理条目登记这件事时，它的 issue 上有已经处理过的评论，见[评论和条目的登记](#评论和条目的登记) | 同 `issue-comment`（REQ-notice-052） | 否 |
 | `pending-resolved` | 账的变化 `pending-resolved` | 条目的 owner 和 assignee；没有条目的，是提出它的会话（REQ-notice-009） | 是 |
+| `wait-load-started` | 账的变化 `wait-started`，种类是 `load` 的才有 | 条目现在的 owner（REQ-notice-077） | 是 |
 | `target-ci-failed` | 外部变化 `target-ci-failed` | 项目全部条目的 owner，包括已结束的条目，去掉重复的（REQ-notice-010） | 不适用 |
 | `target-ci-recovered` | 外部变化 `target-ci-recovered` | 同上 | 不适用 |
 | `segment-failed` | train 事件 `segment_failed` | 合并段规则（REQ-notice-014、REQ-notice-031） | 是 |
@@ -606,6 +607,7 @@ train 关闭时没有第三个来源，来源是 `train` 的搁置的变化读�
 | `issue-comment` | `{条目} has a new issue comment` | `Author: ...`、`Link: ...`、`Comment: ...`，评论取前 500 个字 |
 | `issue-comments-before` | `{条目} has earlier issue comments` | 条数和最近一条的创建时间，例如 `3 comments, latest at 2026-12-16T14:20:00+08:00` |
 | `pending-resolved` | `Pending item 5 has a resolution: {待定事项的问题}` | `Resolution: ...` |
+| `wait-load-started` | `{条目} is waiting for local load` | `Wait 12`、`Registered by: engineer-1`、`Reason: ...` |
 | `target-ci-failed` | `Target branch main CI failed` | 提交和它属于哪个单元，不属于任何单元的也写明；失败的检查；链接。例如 `Commit a1b2c3d, in {条目}` 或 `Commit a1b2c3d, not in any unit`、`Failed checks: ...`、`Link: ...` |
 | `target-ci-recovered` | `Target branch main CI recovered` | 提交，例如 `Commit a1b2c3d` |
 | `segment-failed` | `Segment 31 on main failed checks` | 单元，找到几个写几行，例如 `Unit: {条目}`；分支和末端提交，例如 `Branch: ...`、`Head a1b2c3d` |

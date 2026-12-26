@@ -711,6 +711,7 @@ type WaitFilter struct {
     Item      ItemID
     Kind      string
     StartedBy SessionID
+    ID        WaitID
     Open      *bool
     From, To  time.Time
 }
@@ -755,6 +756,7 @@ type Blocking struct {
 | 字段 | 含义 |
 |---|---|
 | `Project`、`Item`、`Kind`、`StartedBy` | 项目、所属的条目、种类、登记人 |
+| `ID` | 只取这个编号的等待记录 |
 | `Open` | 为空取全部，为真只取开着的，为假只取已结束的 |
 | `From`、`To` | 取起止区间与时间段重叠的。区间的两头用显示时刻：写了发生时间的用发生时间，没有写的用登记的时刻，与回放相同；开着的区间算到现在 |
 
@@ -838,10 +840,11 @@ type Blocking struct {
 | `pending-raised`、`pending-resolved` | 提出待定事项，登记结果 | 所属的条目，可以为空 | 待定事项编号 | — |
 | `item-updated` | 修改了条目 | 这个条目 | — | `{fields, before, after}`，改了依赖时 `fields` 含 `dependencies`，改了引入于时含 `introduced_by`。`before` 和 `after` 只含改了的字段，依赖写修改之前和之后的整份列表（REQ-ledger-062） |
 | `agent-linked`、`agent-unlinked` | 登记和撤销一条 agent 归属 | 登记到的条目 | agent 归属的编号 | `{kind, ref}` |
+| `wait-started` | 登记一条等待记录 | 所属的条目，不挂条目的为空 | 等待记录编号 | `{kind}` |
 
 `event-corrected`、`event-sized` 和 `decision-corrected` 供 `reconcile` 使用，`notify` 不为它们产生通知。`ChangeEventIdentified` 是 `event-identified`，只在行从 `pending` 或 `unavailable` 变为 `ready` 或 `no-commits`，或者变为 `unavailable` 终态时发出；重复写相同结果不重复发。
 
-等待记录的登记和结束不追加变化：它们不改变推导的结果，不产生通知，`reconcile` 每次核对都直接读取开着的等待记录。服务结束等待记录时，引起它的那件事已经追加了自己的变化。
+等待记录的登记追加一条 `wait-started`，结束不追加变化：两者都不改变推导的结果，`notify` 只为 `load` 的等待记录产生通知，`reconcile` 每次核对都直接读取开着的等待记录。服务结束等待记录时，引起它的那件事已经追加了自己的变化。
 
 `agent-linked` 和 `agent-unlinked` 供 [telemetry](design-telemetry.md#token-的归属) 按次序读取，据此把已经收到的请求改算到新的归属上；`notify` 和 `reconcile` 不处理这两种。
 
@@ -1320,7 +1323,7 @@ sequenceDiagram
 
 ### 等待记录
 
-等待记录说明一个条目或一个会话停在哪里、在等什么（REQ-ledger-066）。它不参与当前状态和依赖的推导，也不追加账的变化；[reconcile](design-reconcile.md#时限) 按它扣除所属条目的计时。
+等待记录说明一个条目或一个会话停在哪里、在等什么（REQ-ledger-066）。它不参与当前状态和依赖的推导，登记时追加一条 `wait-started` 变化，结束不追加；[reconcile](design-reconcile.md#时限) 按它扣除所属条目的计时。
 
 登记和结束各用一个写事务：先检查参数，把条目和会话名换成编号；再开写事务，重新读取条目的当前状态和已有的等待记录，检查状态的限制和重复，然后写入。当前状态在事务里重新判断，所以与开工的登记同时到达时，以先取得写锁的为准：开工在先的，这次登记被拒绝；登记在先的，开工随即把它结束。
 
@@ -1415,6 +1418,7 @@ sequenceDiagram
 | 用时和统计信息 | 已实现 | `internal/ledger/timing.go`、`internal/ledger/derive_diff.go`、`internal/ledger/write.go`、`internal/ledger/stats.go`、`internal/ledger/landing_changes.go` |
 | 移交（`HandOver`） | 已实现 | `internal/ledger/handover.go`、`internal/ledger/types.go` |
 | 等待记录 | 已实现 | `internal/ledger/migrations/sqlite/0005_waits.sql`、`internal/ledger/waits.go`、`internal/ledger/wait_tools.go`、`internal/ledger/types.go`、`internal/ledger/tables.go`、`internal/ledger/load.go`、`internal/ledger/stats.go`、`internal/ledger/tool.go`、`internal/ledger/wire.go`、`internal/ledger/show.go`、`internal/ledger/record.go`、`internal/ledger/reported.go`、`internal/ledger/events.go`、`internal/ledger/correct.go`、`internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/write.go` |
+| 登记等待记录时追加 `wait-started`，`WaitFilter.ID` 按编号过滤 | 已实现 | `internal/ledger/types.go`、`internal/ledger/load.go`、`internal/ledger/wait_tools.go`；测试 `internal/ledger/wait_started_test.go` |
 | agent 归属 | 已实现 | `internal/ledger/agent_links.go`、`internal/ledger/migrations/sqlite/0007_agent_links.sql` |
 | 引入于和代码追溯 | 已实现 | `internal/ledger/introduced_by.go`、`internal/ledger/introduced_by_show.go`、`internal/ledger/migrations/sqlite/0008_introduced_by.sql`、`internal/ledger/traces.go`、`internal/ledger/trace_worker.go`、`internal/ledger/traces_show.go`、`internal/ledger/traces_landing.go`、`internal/ledger/traces_delete_correct.go`、`internal/ledger/migrations/sqlite/0009_origin_traces.sql`、`internal/ledger/show.go` |
 | 回放和统计用的读取：`EventsBetween`、`StatusAt`，`Waits` 和 `Pendings` 的时间段，按结束时刻筛选的 `List`，事件的更正时刻 | 已实现 | `internal/ledger/between.go`、`internal/ledger/queries.go`、`internal/ledger/waits.go`、`internal/ledger/pendings.go`、`internal/ledger/decisions.go`、`internal/ledger/decision_corrections.go`、`internal/ledger/stats.go` |
