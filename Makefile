@@ -48,6 +48,7 @@ check-repo:
 	  exit 1; \
 	fi
 	tools/check-coverage.py
+	tools/check-coverage-test.sh
 
 # Every recipe line of the Go targets runs through tools/with-tmpdir.sh, so Go tests and builds
 # write temporary files under .workflow/tmp/ of the checkout and not under TMPDIR.

@@ -26,7 +26,7 @@ REQ_TOKEN_START_RE = re.compile(r"(?<![A-Za-z0-9_])REQ-", re.IGNORECASE)
 CELL_SEPARATORS_RE = re.compile(r"[\s、,，;；`]+")
 FENCE_OPEN_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
-LIST_ITEM_RE = re.compile(r"^(?:[-+*]|\d{1,9}[.)])[ \t]+")
+LIST_ITEM_REQ_RE = re.compile(r"^(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\*\*|`|\[)?REQ-", re.IGNORECASE)
 BLOCKQUOTE_RE = re.compile(r"^>")
 
 
@@ -133,7 +133,7 @@ def is_block_requirement_attempt(line, next_line):
     stripped = line.lstrip(" \t")
     if stripped.startswith("#"):
         return True
-    if LIST_ITEM_RE.match(stripped):
+    if LIST_ITEM_REQ_RE.match(stripped):
         return True
     if BLOCKQUOTE_RE.match(stripped):
         return True
