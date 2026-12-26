@@ -241,4 +241,4 @@ Dashboard 的 Trains 面板通过只读 observe HTTP 接口读取数据；默认
 | 角色 | 命令，项目用不到的不算 |
 |---|---|
 | architect | `gh issue create`、`gh issue edit`、`gh issue comment`、`gh issue close`、`gh issue reopen`；用 `gh api` 设定 issue 类型和子 issue；`gh label create`；devflow 的 `train.status`、`train.segment`、`train.report` 和 `train.cancel` |
-| engineer | 推送合并段的分支；`git push origin --delete <分支>`；`gh issue create`（为时好时坏的测试开 Bug issue 的授权保留；新分工下这类 issue 由 architect 调查和处理）、`gh issue edit`、`gh issue comment`、`gh issue close`；`gh pr close`；devflow 的 `train.status`、`train.segment`、`train.report`、`train.submit`、`train.retry`、`train.accept`、`train.cancel` 和 `train.sync`；部署命令 |
+| engineer | 推送合并段的分支；`git push origin --delete <分支>`；`gh issue create`（为时好时坏的测试开 Bug issue 的授权保留；新分工下这类 issue 由 architect 调查和处理）、`gh issue edit`、`gh issue comment`、`gh issue close`；`gh pr close`；devflow 的 `train.status`、`train.claim`、`train.release`、`train.segment`、`train.report`、`train.submit`、`train.retry`、`train.accept`、`train.cancel` 和 `train.sync`；部署命令 |
