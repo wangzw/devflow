@@ -77,14 +77,60 @@ function anomalySummary(anomalies) {
   return Array.from(counts, ([kind, count]) => (count > 1 ? `${anomalyKindName(kind)} ×${count}` : anomalyKindName(kind))).join(t(", "));
 }
 
-function causesText(causes) {
-  return causes
-    .map((cause) => {
-      const id = cause.id === null || cause.id === undefined ? "" : String(cause.id);
-      const label = cause.text || [cause.kind, id].filter(Boolean).join(" ") || t("Cause");
-      return cause.deleted ? t("{cause} (deleted)", { cause: label }) : label;
-    })
-    .join(t("; "));
+const WAIT_KIND_LABELS = Object.freeze({
+  answer: "an answer",
+  load: "machine load",
+  conflict: "a conflict",
+  external: "an external condition",
+});
+
+function causeLabel(cause, ctx) {
+  const id = cause.id === null || cause.id === undefined ? "" : String(cause.id);
+  if (cause.kind === "event" && cause.item && Object.hasOwn(EVENT_LABELS, cause.event)) {
+    return [ref(cause.item, ctx), " ", t(EVENT_LABELS[cause.event])];
+  }
+  if ((cause.kind === "decision" || cause.kind === "pending") && id !== "" && cause.question) {
+    const label = cause.kind === "decision" ? t("Decision {id}", { id }) : t("Pending {id}", { id });
+    return [t("{label}: {value}", { label, value: cause.question })];
+  }
+  if (cause.kind === "wait" && id !== "" && cause.wait_kind) {
+    const kind = Object.hasOwn(WAIT_KIND_LABELS, cause.wait_kind) ? t(WAIT_KIND_LABELS[cause.wait_kind]) : cause.wait_kind;
+    const value = cause.reason ? `${kind}${t(", ")}${cause.reason}` : kind;
+    return [t("{label}: {value}", { label: t("Wait {id}", { id }), value })];
+  }
+  return [cause.text || [cause.kind, id].filter(Boolean).join(" ") || t("Cause")];
+}
+
+// Fills the one placeholder of a message with nodes.
+function around(source, name, nodes) {
+  const mark = "\u0000";
+  const [head, tail = ""] = t(source, { [name]: mark }).split(mark);
+  return mergeText([head, ...nodes, tail]);
+}
+
+// Joins neighbouring strings so each run of text is one text node.
+function mergeText(nodes) {
+  const merged = [];
+  for (const node of nodes) {
+    if (typeof node === "string" && typeof merged[merged.length - 1] === "string") {
+      merged[merged.length - 1] += node;
+    } else if (node !== "") {
+      merged.push(node);
+    }
+  }
+  return merged;
+}
+
+function causesNodes(causes, ctx) {
+  const nodes = [];
+  causes.forEach((cause, index) => {
+    if (index > 0) {
+      nodes.push(t("; "));
+    }
+    const label = causeLabel(cause, ctx);
+    nodes.push(...(cause.deleted ? around("{cause} (deleted)", "cause", label) : label));
+  });
+  return mergeText(nodes);
 }
 
 function beforeValue(value) {
@@ -213,7 +259,7 @@ function entryContent(entry, ctx, fold) {
     return [
       h("div", { class: "rp-entry-head" }, who, pill(EVENT_LABELS[entry.event] || entry.event), entry.backfilled ? tag(t("backfilled"), "warn") : null, itemNode(entry.item, ctx)),
       textLine(entry.reason, "rp-reason") || mutedLine("No reason recorded"),
-      h("p", { class: "rp-cause muted" }, entry.causes.length ? t("Cause: {causes}", { causes: causesText(entry.causes) }) : t("No registered cause")),
+      h("p", { class: "rp-cause muted" }, entry.causes.length ? around("Cause: {causes}", "causes", causesNodes(entry.causes, ctx)) : t("No registered cause")),
     ];
   }
   if (entry.kind === "wait") {

@@ -349,7 +349,15 @@
           "kind": "event",
           "id": 105,
           "text": "Unit 12 Returned",
-          "deleted": false
+          "deleted": false,
+          "item": {
+            "id": 12,
+            "kind": "unit",
+            "title": "Embed web files",
+            "issue": "example/app#12",
+            "status": "In progress"
+          },
+          "event": "returned"
         }
       ],
       "corrected_at": null,
@@ -552,7 +560,15 @@
           "kind": "event",
           "id": 113,
           "text": "Unit 14 Boarded",
-          "deleted": false
+          "deleted": false,
+          "item": {
+            "id": 14,
+            "kind": "unit",
+            "title": "Statistics empty states",
+            "issue": "example/app#14",
+            "status": "Landed"
+          },
+          "event": "boarded"
         }
       ],
       "corrected_at": null,
@@ -818,7 +834,15 @@
           "kind": "event",
           "id": 125,
           "text": "Unit 17 Boarded",
-          "deleted": false
+          "deleted": false,
+          "item": {
+            "id": 17,
+            "kind": "unit",
+            "title": "Statistics trend chart",
+            "issue": "example/app#17",
+            "status": "Landed"
+          },
+          "event": "boarded"
         }
       ],
       "corrected_at": null,
@@ -883,7 +907,36 @@
       "commit": "",
       "note": "Superseded by unit 18.",
       "reason": "",
-      "causes": [],
+      "causes": [
+        {
+          "kind": "decision",
+          "id": 3,
+          "text": "Decision 3 (example/app): Withdraw unit 16?",
+          "deleted": false,
+          "question": "Withdraw unit 16?"
+        },
+        {
+          "kind": "pending",
+          "id": 1,
+          "text": "Pending 1 (example/app): Keep the legacy chart?",
+          "deleted": false,
+          "question": "Keep the legacy chart?"
+        },
+        {
+          "kind": "wait",
+          "id": 7,
+          "text": "Wait 7: load, Two runs use all cores.",
+          "deleted": false,
+          "wait_kind": "load",
+          "reason": "Two runs use all cores."
+        },
+        {
+          "kind": "wait",
+          "id": 8,
+          "text": "Wait 8: unknown",
+          "deleted": false
+        }
+      ],
       "corrected_at": null,
       "backfilled": false
     },

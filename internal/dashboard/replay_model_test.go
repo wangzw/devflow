@@ -688,7 +688,7 @@ func replayModelEntriesAttribution(t *testing.T, pages replayModelPages) {
 		const u = fx.unit(1);
 		const doc = fx.doc({
 			events: [
-				fx.event(fx.at("10:10"), "engineer-1", u, "submitted", { id: 1, reason: "done", causes: [{ kind: "event", id: 9, text: "Unit 1 Boarded", deleted: false }] }),
+				fx.event(fx.at("10:10"), "engineer-1", u, "submitted", { id: 1, reason: "done", causes: [{ kind: "event", id: 9, text: "Unit 1 Boarded", deleted: false, item: { id: 1, kind: "unit", title: "T", issue: "example/app#1", status: "Boarded" }, event: "boarded" }] }),
 				fx.event(fx.at("10:20"), "service", u, "returned", { id: 2, note: "Required check failed" }),
 				fx.event(fx.at("10:30"), "", u, "unboarded", { id: 3, note: "kept", reason: "explicit" }),
 				fx.event(fx.at("10:40"), "engineer-2", u, "started", { id: 4, at: fx.at("11:00"), occurred_at: fx.at("10:40") }),
@@ -765,7 +765,11 @@ func replayModelEntriesAttribution(t *testing.T, pages replayModelPages) {
 			t.Errorf("entry %d = %+v, want %+v", i, e, w)
 		}
 	}
-	if !jsonEqual(got[0].Causes, []any{map[string]any{"kind": "event", "id": 9, "text": "Unit 1 Boarded", "deleted": false}}) {
+	if !jsonEqual(got[0].Causes, []any{map[string]any{
+		"kind": "event", "id": 9, "text": "Unit 1 Boarded", "deleted": false,
+		"item":  map[string]any{"id": 1, "kind": "unit", "title": "T", "issue": "example/app#1", "status": "Boarded"},
+		"event": "boarded", "question": "", "wait_kind": "", "reason": "",
+	}}) {
 		t.Errorf("causes = %v", got[0].Causes)
 	}
 	if got[11].Text != "Deploy?" || got[12].Text != "Later" || got[17].Decision != 32.0 {

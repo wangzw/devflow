@@ -316,7 +316,7 @@ func TestReplayLogEntries(t *testing.T) {
 		},
 		{
 			Key: "event::129", Time: "16:55:00", Head: "architect-a | Withdrawn | #16 Legacy chart cleanup",
-			Lines: []string{"Superseded by unit 18.", "No registered cause"}, Href: "https://github.com/example/app/issues/16",
+			Lines: []string{"Superseded by unit 18.", "Cause: Decision 3: Withdraw unit 16?; Pending 1: Keep the legacy chart?; Wait 7: machine load, Two runs use all cores.; Wait 8: unknown"}, Href: "https://github.com/example/app/issues/16",
 		},
 		{
 			Key: "event::128", Time: "14:40:00", Head: "engineer-1 | Submitted | backfilled | #15 Token usage by class",
@@ -324,7 +324,7 @@ func TestReplayLogEntries(t *testing.T) {
 		},
 		{
 			Key: "event::126", Time: "14:28:00", Head: "service | Landed | #17 Statistics trend chart",
-			Lines: []string{"No reason recorded", "Cause: Unit 17 Boarded"}, Href: "https://github.com/example/app/issues/17",
+			Lines: []string{"No reason recorded", "Cause: #17 Boarded"}, Href: "https://github.com/example/app/issues/17",
 		},
 		{
 			Key: "anomaly:cleared:1", Time: "14:05:00", Head: "for | engineer-1 | Anomaly cleared | issue left open",
@@ -344,7 +344,7 @@ func TestReplayLogEntries(t *testing.T) {
 		},
 		{
 			Key: "event::115", Time: "13:00:00", Head: "service | Unboarded | #14 Statistics empty states",
-			Lines: []string{"Required check e2e failed on the merge segment.", "Cause: Unit 14 Boarded"}, Href: "https://github.com/example/app/issues/14",
+			Lines: []string{"Required check e2e failed on the merge segment.", "Cause: #14 Boarded"}, Href: "https://github.com/example/app/issues/14",
 		},
 		{
 			Key: "decision::2", Time: "12:30:00", Head: "architect-a | User decision",
@@ -364,7 +364,7 @@ func TestReplayLogEntries(t *testing.T) {
 		},
 		{
 			Key: "event::106", Time: "11:25:00", Head: "engineer-1 | In progress | #12 Embed web files",
-			Lines: []string{"Rework after the return.", "Cause: Unit 12 Returned"}, Href: "https://github.com/example/app/issues/12",
+			Lines: []string{"Rework after the return.", "Cause: #12 Returned"}, Href: "https://github.com/example/app/issues/12",
 		},
 		{
 			Key: "wait:end:1", Time: "11:00:00", Head: "engineer-2 | Wait ended | #16 Legacy chart cleanup",
