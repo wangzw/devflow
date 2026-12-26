@@ -144,7 +144,7 @@ func redesignAuditMainFixture() map[string]any {
 }
 
 func redesignAuditLongChoiceExpected() string {
-	return strings.Repeat("abcdefghij", 25)[:219] + "…"
+	return strings.Repeat("abcdefghij", 25)
 }
 
 func redesignAuditDismissalEntry(id int, at, reason string, anomalyIDs []any, correctedAt any) map[string]any {
@@ -1939,6 +1939,38 @@ func TestRedesignAuditDecisions(t *testing.T) {
 		assertRedesignClean(t, ctx)
 	})
 
+	t.Run("rendered Markdown fields", func(t *testing.T) {
+		longChoice := strings.Repeat("abcdefghij", 25)
+		entry := redesignAuditDecisionEntry(
+			7, "example/app", "agent", "agent",
+			"Pick a plan", []any{"A"}, longChoice, "", "", "engineer-1",
+			"2026-12-20T11:10:00Z", nil, nil,
+		)
+		entry["choice_html"] = "<ul><li>first</li><li>second</li></ul>"
+		ctx, _ := openRedesignAuditPage(t, redesignAuditRaw([]any{entry}, []any{}), "/?view=audit")
+		redesignAuditClickSummary(t, ctx, "decision:example/app:7")
+		got := homepageEval[struct {
+			Items   []string `json:"items"`
+			Summary string   `json:"summary"`
+		}](t, ctx, `(() => {
+			const row = Array.from(document.querySelectorAll('details[data-state-key]'))
+				.find((node) => node.dataset.stateKey === "decision:example/app:7");
+			const dd = Array.from(row.querySelectorAll('.detail-row')).find((r) => r.querySelector('dt').textContent === 'Choice').querySelector('dd');
+			const summary = row.querySelector('.decision-choice');
+			return {
+				items: Array.from(dd.querySelectorAll('ul li')).map((li) => li.textContent),
+				summary: summary.textContent,
+			};
+		})()`)
+		if !slices.Equal(got.Items, []string{"first", "second"}) {
+			t.Errorf("Choice list items = %v, want first and second inside a ul", got.Items)
+		}
+		if !strings.Contains(got.Summary, "first") || strings.Contains(got.Summary, "abcdefghij") {
+			t.Errorf("summary choice = %q, want the rendered choice and not the source text", got.Summary)
+		}
+		assertRedesignClean(t, ctx)
+	})
+
 	t.Run("decision days window", func(t *testing.T) {
 		raw := redesignAuditRaw([]any{
 			redesignAuditDecisionEntry(
@@ -2555,7 +2587,7 @@ func TestRedesignAuditDecisions(t *testing.T) {
 			}
 		}
 		if entries[0].Question != "50 dismissals · 50 anomalies" ||
-			entries[0].Choice != longReason[:199]+"…" || entries[0].ChoiceTitle != longReason {
+			entries[0].Choice != longReason || entries[0].ChoiceTitle != longReason {
 			t.Errorf("large batch entry = %+v", entries[0])
 		}
 		pager := redesignAuditReadDismissalsPager(t, ctx, "fold")
@@ -3371,8 +3403,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			t.Fatalf("initial reasons = %+v", reasons)
 		}
 		if reasons.Rows[0].RenderKey != "reason:reasons:0" || reasons.Rows[0].Count != "25×" ||
-			reasons.Rows[0].Title != longReason || reasons.Rows[0].Text == longReason ||
-			!strings.HasSuffix(reasons.Rows[0].Text, "…") ||
+			reasons.Rows[0].Title != longReason || reasons.Rows[0].Text != longReason ||
 			reasons.Rows[0].Kinds != "issue not recorded, mystery-kind" {
 			t.Errorf("first reason row = %+v", reasons.Rows[0])
 		}
@@ -3395,8 +3426,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			t.Fatalf("initial signals = %+v", signals)
 		}
 		if signals.Rows[0].RenderKey != "reason:signals:0" || signals.Rows[0].Count != "25×" ||
-			signals.Rows[0].Title != longSignal || signals.Rows[0].Text == longSignal ||
-			!strings.HasSuffix(signals.Rows[0].Text, "…") ||
+			signals.Rows[0].Title != longSignal || signals.Rows[0].Text != longSignal ||
 			signals.Rows[0].Kinds != "invalid rules file, mystery-kind" ||
 			signals.Rows[1].Count != "24×" || signals.Rows[1].Title != "signal reason 01" ||
 			signals.Rows[3].Count != "22×" || signals.Rows[3].Title != "signal reason 03" {
@@ -4300,7 +4330,14 @@ func TestRedesignAuditState(t *testing.T) {
 			const details = Array.from(document.querySelectorAll('#decisions details[data-state-key]'))
 				.find((node) => node.getAttribute('data-state-key') === %s);
 			const choice = details ? details.querySelector(':scope > summary .decision-choice') : null;
-			const text = choice ? Array.from(choice.childNodes).find((node) => node.nodeType === 3 && (node.textContent || '').includes('state')) : null;
+			const walker = choice ? document.createTreeWalker(choice, NodeFilter.SHOW_TEXT) : null;
+			let text = null;
+			while (walker && walker.nextNode()) {
+				if ((walker.currentNode.textContent || '').includes('state')) {
+					text = walker.currentNode;
+					break;
+				}
+			}
 			if (!text) return { found: false };
 			const range = document.createRange();
 			const start = (text.textContent || '').indexOf('state');

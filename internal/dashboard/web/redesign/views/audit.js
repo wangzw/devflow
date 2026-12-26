@@ -14,6 +14,7 @@ import {
   h,
   issueHref,
   issueLabel,
+  markup,
   messageWithSlot,
   num,
   pager,
@@ -24,7 +25,6 @@ import {
   ref,
   since,
   tag,
-  truncate,
 } from "/shared/ui.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -35,8 +35,6 @@ const ANOMALY_WINDOW_KEY = "anomaly-window";
 const ANOMALY_WINDOW_DAYS = [1, 7, 30];
 const DECISION_INITIAL = 15;
 const DECISION_STEP = 30;
-const CHOICE_LIMIT = 220;
-const BATCH_REASON_LIMIT = 200;
 const DISMISSALS_FOLD_KEY = "decisions:dismissals";
 const FILTERS = ["all", "user", "agent", "anomaly_dismissal"];
 const ANOMALY_GROUP_INITIAL = 12;
@@ -47,7 +45,6 @@ const ANOMALY_REASON_INITIAL = 3;
 const ANOMALY_REASON_STEP = 20;
 const ANOMALY_SIGNAL_INITIAL = 4;
 const ANOMALY_SIGNAL_STEP = 20;
-const ANOMALY_REASON_LIMIT = 180;
 const SHELVED_LIMIT = 10;
 const ANOMALY_NEXT_FALLBACK = "Have the responsible session inspect the anomaly.";
 const ANOMALY_CLOSE_FALLBACK = "The anomaly clears or is dismissed with a reason.";
@@ -188,6 +185,21 @@ function hasText(value) {
   return value !== null && value !== undefined && String(value) !== "";
 }
 
+function richBlock(html, source) {
+  const content = markup(html, source);
+  return content === null ? null : h("div", { class: "rich-block" }, content);
+}
+
+function richInline(html, source) {
+  const content = markup(html, source);
+  return content === null ? null : h("span", { class: "rich-inline" }, content);
+}
+
+function richFlat(html, source) {
+  const content = markup(html, source);
+  return content === null ? null : h("span", { class: "rich-flat" }, content);
+}
+
 function categoryOf(decision) {
   return decision.category === "user" || decision.category === "anomaly_dismissal"
     ? decision.category
@@ -224,12 +236,21 @@ function choiceOf(decision) {
 }
 
 function optionsOf(decision) {
+  return optionEntries(decision).map((option) => option.text);
+}
+
+function optionEntries(decision) {
   if (!Array.isArray(decision.options)) {
     return [];
   }
-  return decision.options
-    .filter((option) => option !== null && option !== undefined && String(option) !== "")
-    .map((option) => String(option));
+  const htmls = Array.isArray(decision.options_html) ? decision.options_html : [];
+  const entries = [];
+  decision.options.forEach((option, index) => {
+    if (option !== null && option !== undefined && String(option) !== "") {
+      entries.push({ text: String(option), html: htmls[index] });
+    }
+  });
+  return entries;
 }
 
 function reasonOf(decision) {
@@ -412,7 +433,7 @@ function buildDismissalEntries(decisions) {
     const key = `${at}|${reason}`;
     if (!groups.has(key)) {
       const atMs = Number.isFinite(decision.atMs) ? decision.atMs : parseTime(at);
-      groups.set(key, { at, reason, atMs, decisions: [] });
+      groups.set(key, { at, reason, reasonHtml: decision.reason_html, atMs, decisions: [] });
     }
     groups.get(key).decisions.push(decision);
   }
@@ -422,6 +443,7 @@ function buildDismissalEntries(decisions) {
       key: `dismissal:${group.at}|${group.reason}`,
       at: group.at,
       reason: group.reason,
+      reasonHtml: group.reasonHtml,
       atMs: group.atMs,
       decisions: group.decisions,
       anomalyCount: dismissalAnomalyCount(group.decisions),
@@ -467,11 +489,9 @@ function dismissalBatchNote(batchCount) {
 
 function batchReason(entry) {
   if (!hasText(entry.reason)) {
-    const none = t("No reason");
-    return { short: none, full: none, empty: true };
+    return { full: t("No reason"), html: undefined, empty: true };
   }
-  const full = String(entry.reason);
-  return { short: truncate(full, BATCH_REASON_LIMIT) || "—", full, empty: false };
+  return { full: String(entry.reason), html: entry.reasonHtml, empty: false };
 }
 
 function decisionSummarySignature(decision, model) {
@@ -479,8 +499,7 @@ function decisionSummarySignature(decision, model) {
   const item = itemDisplay(decision.item, model.ctx || {});
   const ms = Number.isFinite(decision.atMs) ? decision.atMs : Number.NaN;
   const corrected = correctedMs(decision);
-  const choice = choiceOf(decision);
-  const shortChoice = truncate(choice, CHOICE_LIMIT) || "—";
+  const choice = choiceOf(decision) || "—";
   const by = hasText(decision.by) ? String(decision.by) : "";
   return [
     textOf(decision.id),
@@ -488,7 +507,9 @@ function decisionSummarySignature(decision, model) {
     category,
     categoryLabel(category),
     questionOf(decision) || t("Untitled decision"),
-    t("Chose {choice}", { choice: shortChoice }),
+    decision.question_html,
+    t("Chose {choice}", { choice }),
+    decision.choice_html,
     by,
     by ? t("recorded by {name}", { name: by }) : "",
     relativeText(ms, model.now),
@@ -510,9 +531,12 @@ function decisionDetailsSignature(decision, model) {
   const item = itemDisplay(decision.item, model.ctx || {});
   return [
     choiceOf(decision) || "—",
-    optionsOf(decision),
+    decision.choice_html,
+    optionEntries(decision),
     reasonOf(decision),
+    decision.reason_html,
     undoOf(decision),
+    decision.undo_html,
     item.present ? [item.label, item.full, item.href, item.title] : null,
     sourceOf(decision),
     decidedByOf(decision),
@@ -537,7 +561,7 @@ function dismissalEntrySignature(entry, model, ui) {
     entry.key,
     entry.at,
     reason.full,
-    reason.short,
+    reason.html,
     reason.empty,
     entry.decisions.length,
     tn(entry.decisions.length, "{n} dismissal", "{n} dismissals"),
@@ -662,21 +686,25 @@ function detailRow(label, value) {
 
 function decisionDetails(decision, model) {
   const rows = [];
-  rows.push(detailRow(t("Choice"), raw(choiceOf(decision)) || "—"));
-  const options = optionsOf(decision);
+  rows.push(detailRow(t("Choice"), richBlock(decision.choice_html, choiceOf(decision)) || "—"));
+  const options = optionEntries(decision);
   if (options.length) {
     rows.push(
       detailRow(
         t("Options"),
-        h("ol", { class: "detail-list" }, options.map((option) => h("li", null, raw(option)))),
+        h(
+          "ol",
+          { class: "detail-list" },
+          options.map((option) => h("li", null, richInline(option.html, option.text))),
+        ),
       ),
     );
   }
   if (reasonOf(decision)) {
-    rows.push(detailRow(t("Reason"), raw(reasonOf(decision))));
+    rows.push(detailRow(t("Reason"), richBlock(decision.reason_html, reasonOf(decision))));
   }
   if (undoOf(decision)) {
-    rows.push(detailRow(t("How to undo"), raw(undoOf(decision))));
+    rows.push(detailRow(t("How to undo"), richInline(decision.undo_html, undoOf(decision))));
   }
   const item = itemDisplay(decision.item, model.ctx || {});
   if (item.present) {
@@ -719,8 +747,8 @@ function mutedLabelParts(parts) {
 }
 
 function choiceNodes(decision) {
-  const short = truncate(choiceOf(decision), CHOICE_LIMIT);
-  return mutedLabelParts(messageWithSlot("Chose {choice}", {}, "choice", raw(short || "—")));
+  const choice = richFlat(decision.choice_html, choiceOf(decision));
+  return mutedLabelParts(messageWithSlot("Chose {choice}", {}, "choice", choice || "—"));
 }
 
 function decisionRow(decision, model, ctx) {
@@ -764,7 +792,7 @@ function decisionRow(decision, model, ctx) {
     h(
       "span",
       { class: "decision-question" },
-      raw(questionOf(decision)) || t("Untitled decision"),
+      richInline(decision.question_html, questionOf(decision)) || t("Untitled decision"),
     ),
     h("span", { class: "decision-choice" }, choiceNodes(decision)),
     h("span", { class: "decision-meta muted" }, meta),
@@ -818,7 +846,7 @@ function batchSummary(entry, model) {
     h(
       "span",
       { class: "decision-choice", title: reason.full },
-      reason.empty ? reason.short : raw(reason.short),
+      reason.empty ? reason.full : richFlat(reason.html, reason.full),
     ),
     h("span", { class: "decision-meta muted" }, since(entry.atMs, model.now)),
   );
@@ -1131,7 +1159,12 @@ function buildAnomalyCards(project, kind, recipients, recipientKey, items) {
         if (related === null || relatedCount > related.count
           || (relatedCount === related.count
             && compareAnomalyIdValues(entry.id, related.idValue) < 0)) {
-          related = { reason: relatedReason, count: relatedCount, idValue: entry.id };
+          related = {
+            reason: relatedReason,
+            html: detail.related_dismiss_reason_html,
+            count: relatedCount,
+            idValue: entry.id,
+          };
         }
       }
       const improvementReason = textOf(detail.improvement_reason);
@@ -1142,6 +1175,7 @@ function buildAnomalyCards(project, kind, recipients, recipientKey, items) {
             && compareAnomalyIdValues(entry.id, improvement.idValue) < 0)) {
           improvement = {
             reason: improvementReason,
+            html: detail.improvement_reason_html,
             count: improvementCount,
             idValue: entry.id,
           };
@@ -1160,10 +1194,12 @@ function buildAnomalyCards(project, kind, recipients, recipientKey, items) {
       text: textOf(representative.text),
       sinceMs,
       recurrence,
-      related: related === null ? null : { reason: related.reason, count: related.count },
+      related: related === null
+        ? null
+        : { reason: related.reason, html: related.html, count: related.count },
       improvement: improvement === null
         ? null
-        : { reason: improvement.reason, count: improvement.count },
+        : { reason: improvement.reason, html: improvement.html, count: improvement.count },
     });
   }
   return cards;
@@ -1256,8 +1292,8 @@ function mergedCountText(card) {
     : "";
 }
 
-function relatedReasonText(card) {
-  return card.related ? card.related.reason : t("None");
+function relatedReasonSignature(card) {
+  return card.related ? [card.related.reason, card.related.html] : t("None");
 }
 
 function improvementValueText(card) {
@@ -1268,6 +1304,18 @@ function improvementValueText(card) {
     reason: card.improvement.reason,
     times: tn(card.improvement.count, "{n} time", "{n} times"),
   });
+}
+
+function improvementValueNodes(card) {
+  if (!card.improvement) {
+    return t(ANOMALY_IMPROVEMENT_FALLBACK);
+  }
+  return messageWithSlot(
+    'Rule improvement candidate: reason "{reason}" dismissed {times}',
+    { times: tn(card.improvement.count, "{n} time", "{n} times") },
+    "reason",
+    richInline(card.improvement.html, card.improvement.reason),
+  );
 }
 
 function lastRecordedEntries(recipients, model) {
@@ -1396,12 +1444,12 @@ function anomalyCardDetails(card, model) {
     anomalyDetailRow(t("Close when"), closeWhenText(card.kind), "close-when"),
     anomalyDetailRow(
       t("Related dismiss reason"),
-      card.related ? raw(card.related.reason) : t("None"),
+      card.related ? richInline(card.related.html, card.related.reason) : t("None"),
       "related-dismiss-reason",
     ),
     anomalyDetailRow(
       t("Improvement tracker"),
-      improvementValueText(card),
+      improvementValueNodes(card),
       "improvement-tracker",
     ),
   );
@@ -1595,6 +1643,7 @@ function normalizeAnomalyReasons(value) {
       : [];
     entries.push({
       reason,
+      html: entry.reason_html,
       dismissed: nonNegativeCount(entry.dismissed),
       kinds,
     });
@@ -1677,7 +1726,7 @@ function anomalyBarFill(raised, peak) {
 function anomalyReasonSignature(entry) {
   return [
     entry.reason,
-    truncate(entry.reason, ANOMALY_REASON_LIMIT),
+    entry.html,
     entry.dismissed,
     num(entry.dismissed),
     t("{n}×", { n: num(entry.dismissed) }),
@@ -1783,8 +1832,9 @@ function anomalyCardDetailsSignature(card, model) {
     t(age),
     nextStepText(card.kind, hasRecipients),
     closeWhenText(card.kind),
-    relatedReasonText(card),
+    relatedReasonSignature(card),
     improvementValueText(card),
+    card.improvement ? card.improvement.html : null,
   ];
 }
 
@@ -1954,7 +2004,7 @@ function anomalyReasonRow(row) {
     h(
       "span",
       { class: "reason-text", title: row.reason },
-      raw(truncate(row.reason, ANOMALY_REASON_LIMIT)),
+      richInline(row.html, row.reason),
     ),
     h("span", { class: "muted reason-kinds" }, row.kinds.map(kindLabel).join(t(", "))),
   );

@@ -2742,8 +2742,12 @@ main#content > .block-group[data-block-group="side"] > .panel {
 }
 
 .audit-block .reasons .reason-text {
+  display: -webkit-box;
   min-width: 0;
+  overflow: hidden;
   overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .audit-block .reasons .muted {
