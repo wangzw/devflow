@@ -276,7 +276,12 @@ func TestNotifyEventPayloadTrim(t *testing.T) {
 	}
 
 	hugeTitle := strings.Repeat("T", 20000)
-	hugeItems := createItems(t, architect, []map[string]any{{"kind": "unit", "title": hugeTitle}})
+	hugeItems := createItems(t, architect, []map[string]any{{"kind": "unit", "title": "huge"}})
+	if err := dbtx.Write(context.Background(), l2StreamServiceDB(t, h), func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE items SET title = ? WHERE id = ?`, hugeTitle, hugeItems.Items[0].ID).Error
+	}); err != nil {
+		t.Fatalf("write oversized title directly: %v", err)
+	}
 	hugeNumber := publishDirect(t, h, directNotice{
 		Project:    project,
 		Item:       ledger.ItemID(hugeItems.Items[0].ID),

@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -31,10 +32,10 @@ type ledgerRaiseInput struct {
 	Project        *string   `json:"project" description:"Project full name; used to interpret #41; when item is omitted, the project the item is registered in; defaults to the session's default project; returns invalid-argument when it does not match the item's project"`
 	Item           *string   `json:"item" description:"Owning item, in one of three forms: 12, #41 or example/app#41; #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, the pending item belongs to the project only"`
 	Kind           string    `json:"kind" required:"true" description:"Pending item kind: decision for a user decision, blocker for something only the user can resolve"`
-	Question       string    `json:"question" required:"true" description:"What needs to be decided or resolved"`
-	Context        string    `json:"context" required:"true" description:"Context"`
-	Options        *[]string `json:"options" description:"Options"`
-	Recommendation *string   `json:"recommendation" description:"Recommendation"`
+	Question       string    `json:"question" required:"true" description:"What needs to be decided or resolved; one line of inline Markdown, at most 200 characters"`
+	Context        string    `json:"context" required:"true" description:"Context; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1500 characters"`
+	Options        *[]string `json:"options" description:"Options; each option one line of inline Markdown, at most 120 characters"`
+	Recommendation *string   `json:"recommendation" description:"Recommendation; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 600 characters"`
 }
 
 type ledgerRaiseOutput struct {
@@ -43,7 +44,7 @@ type ledgerRaiseOutput struct {
 
 type ledgerResolveInput struct {
 	Pending    int64  `json:"pending" required:"true" description:"Pending item ID"`
-	Resolution string `json:"resolution" required:"true" description:"The user's answer or how it was resolved"`
+	Resolution string `json:"resolution" required:"true" description:"The user's answer or how it was resolved; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1000 characters"`
 }
 
 type ledgerResolveOutput struct {
@@ -125,6 +126,15 @@ func resolveTool() tool {
 	}
 }
 
+func checkOptionsText(options []string) error {
+	for i, option := range options {
+		if err := mdtext.Option.Check(pendingOptionPrefix(i), option); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func pendingOptionPrefix(index int) string {
 	return fmt.Sprintf("option %d (options[%d])", index+1, index)
 }
@@ -190,13 +200,25 @@ func (s *service) raisePending(ctx context.Context, in ledgerRaiseInput) (ledger
 				}
 			}
 		}
-		project, item, err := s.recordScope(ctx, w.tx, in.Item, in.Project)
-		if err != nil {
+		if err := mdtext.Question.Check("question", in.Question); err != nil {
+			return err
+		}
+		if err := mdtext.Context.Check("context", in.Context); err != nil {
+			return err
+		}
+		if err := checkOptionsText(options); err != nil {
 			return err
 		}
 		recommendation := ""
 		if in.Recommendation != nil {
 			recommendation = *in.Recommendation
+		}
+		if err := mdtext.Recommendation.Check("recommendation", recommendation); err != nil {
+			return err
+		}
+		project, item, err := s.recordScope(ctx, w.tx, in.Item, in.Project)
+		if err != nil {
+			return err
 		}
 
 		var candidates []pendingRow
@@ -274,6 +296,9 @@ func (s *service) resolvePending(ctx context.Context, in ledgerResolveInput) (le
 		}
 		if strings.TrimSpace(in.Resolution) == "" {
 			return apperr.New(apperr.InvalidArgument, "missing required field resolution")
+		}
+		if err := mdtext.Resolution.Check("resolution", in.Resolution); err != nil {
+			return err
 		}
 
 		var rows []pendingRow

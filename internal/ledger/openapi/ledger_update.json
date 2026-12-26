@@ -187,7 +187,7 @@
             "type": "array"
           },
           "title": {
-            "description": "New title",
+            "description": "New title; plain text on one line, at most 80 characters",
             "type": "string"
           }
         },

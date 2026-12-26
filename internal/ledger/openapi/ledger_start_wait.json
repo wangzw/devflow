@@ -76,7 +76,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "Why the session is waiting, one sentence",
+            "description": "Why the session is waiting, one sentence; one line of inline Markdown, at most 200 characters",
             "type": "string"
           },
           "waited_item": {

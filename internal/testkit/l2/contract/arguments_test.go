@@ -264,6 +264,22 @@ func TestArgumentErrorsAndToolCallLog(t *testing.T) {
 		})
 	})
 
+	t.Run("text-over-limit", func(t *testing.T) {
+		s := h.Session(projectA, "engineer-text-limit")
+		args := map[string]any{
+			"kind": "decision", "question": "which way", "context": "background\n\n" + strings.Repeat("a", 512),
+		}
+		r, logLine := callWithOneLog(t, h, func() testkit.Result {
+			return s.Call("ledger.raise", args)
+		})
+		problem := requireProblem(t, "ledger.raise", r, 400, "invalid-argument")
+		requireDetailContains(t, problem, "context: paragraph 2 (line 3) is 512 characters, at most 400")
+		requireToolLog(t, logLine, toolCallRecord{
+			Session: "engineer-text-limit", Project: projectA, Tool: "ledger.raise",
+			Status: 400, Code: "invalid-argument",
+		})
+	})
+
 	t.Run("missing-body-field", func(t *testing.T) {
 		s := h.Session(projectA, "engineer-missing-field")
 		r, logLine := callWithOneLog(t, h, func() testkit.Result {

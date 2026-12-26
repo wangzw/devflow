@@ -1,6 +1,7 @@
 package notices
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -194,11 +195,20 @@ func TestNoticeEvents(t *testing.T) {
 		const units = 5
 		const total = units * 2
 		engineer := h.Session(project, recipient)
-		titles := make([]string, units)
-		for i := range titles {
-			titles[i] = fmt.Sprintf("size-%03d-%s", i, strings.Repeat("x", 3500))
+		ids := createUnits(t, engineer, unitTitles("size", units))
+		if err := dbtx.Write(context.Background(), l2StreamServiceDB(t, h), func(tx *gorm.DB) error {
+			for i, id := range ids {
+				longTitle := fmt.Sprintf("size-%03d-%s", i, strings.Repeat("x", 3500))
+				if err := tx.Exec(`UPDATE items SET title = ? WHERE id = ?`, longTitle, id).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("write long titles directly: %v", err)
 		}
-		ids := createOwnedAndLand(t, engineer, architect, recipient, titles, commit)
+		dispatchUnits(t, architect, ids, recipient)
+		landUnits(t, architect, ids, commit)
 		h.Settle()
 
 		pages := collectPages(t, engineer, total)

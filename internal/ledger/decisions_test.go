@@ -753,7 +753,7 @@ func TestDecisionInputPreservation(t *testing.T) {
 		question = "  Which option to use?  "
 		choice   = "Another approach"
 		reason   = "\tLow risk "
-		undo     = " Switch back to the original plan\n"
+		undo     = " Switch back to the original plan\t"
 	)
 	options := []string{" Edit directly ", "Build a prototype first"}
 	args := decDecisionArgs(unit)

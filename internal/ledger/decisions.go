@@ -16,6 +16,7 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/mdtext"
 )
 
 const (
@@ -27,11 +28,11 @@ type ledgerDecideInput struct {
 	Project  *string  `json:"project" description:"Project full name; used to interpret #41; when item is omitted, the project the item is registered in; defaults to the session's default project; returns invalid-argument when it does not match the item's project"`
 	Item     *string  `json:"item" description:"Item reference in one of three forms: 12, #41 or example/app#41; #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, the decision belongs to the project only"`
 	Source   *string  `json:"source" description:"Who made the decision: session or user; defaults to session"`
-	Question string   `json:"question" required:"true" description:"Question being decided"`
-	Options  []string `json:"options" description:"Available options; required when source is session"`
-	Choice   string   `json:"choice" required:"true" description:"Chosen option"`
-	Reason   string   `json:"reason" description:"Reason; required when source is session"`
-	Undo     string   `json:"undo" description:"How to undo; required when source is session"`
+	Question string   `json:"question" required:"true" description:"Question being decided; one line of inline Markdown, at most 200 characters"`
+	Options  []string `json:"options" description:"Available options; required when source is session; each option one line of inline Markdown, at most 120 characters"`
+	Choice   string   `json:"choice" required:"true" description:"Chosen option; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1000 characters"`
+	Reason   string   `json:"reason" description:"Reason; required when source is session; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 800 characters"`
+	Undo     string   `json:"undo" description:"How to undo; required when source is session; one line of inline Markdown, at most 200 characters"`
 }
 
 type ledgerDecideOutput struct {
@@ -135,6 +136,21 @@ func (s *service) recordDecision(ctx context.Context, w *writer, in ledgerDecide
 		if strings.TrimSpace(in.Undo) == "" {
 			return 0, apperr.New(apperr.InvalidArgument, "missing required field undo")
 		}
+	}
+	if err := mdtext.Question.Check("question", in.Question); err != nil {
+		return 0, err
+	}
+	if err := checkOptionsText(in.Options); err != nil {
+		return 0, err
+	}
+	if err := mdtext.Choice.Check("choice", in.Choice); err != nil {
+		return 0, err
+	}
+	if err := mdtext.DecisionReason.Check("reason", in.Reason); err != nil {
+		return 0, err
+	}
+	if err := mdtext.Undo.Check("undo", in.Undo); err != nil {
+		return 0, err
 	}
 	options := in.Options
 	if options == nil {
