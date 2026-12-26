@@ -56,6 +56,12 @@ Rendering Mermaid diagrams (`tools/check-mermaid.sh`) is not a basic check. Run 
 
 Temporary files of these checks stay under `.workflow/tmp/` of the checkout that runs them and are removed when the check ends.
 
+## Plan Checks
+
+写计划或改计划后，用 `tools/check-plan-tests.sh <计划文件>` 核对计划里的测试命令；命中整包、整片或整套件的测试入口时，改成点名具体测试的命令。
+
+已知的静态检查入口如 `check-go-static`、`check-go-groups`、`check-commits`、`check-train-contract`（只跑一个具名测试）以及 `check-skill-text*`、文档检查不在命中之内。
+
 ## Go Test Temporary Files
 
 Run Go tests through the `check-go*` targets of `make`. To run `go test` directly, write `tools/with-tmpdir.sh go test …`: it creates a directory under `.workflow/tmp/` of the checkout, points `TMPDIR` and `GOTMPDIR` at it, and removes it when the command ends. Do not run `go test` with the default `TMPDIR`, which is below `/tmp`.
