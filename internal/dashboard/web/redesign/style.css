@@ -2322,8 +2322,8 @@ main#content > .block-group > .now-block {
   align-items: center;
   gap: 8px;
   margin: 12px 0 4px;
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .audit-block .group-title .muted,
@@ -2348,8 +2348,8 @@ main#content > .block-group > .now-block {
 .audit-block .group-toggle {
   margin-top: 6px;
   border-top: 1px solid var(--line);
-  border-radius: 0 0 6px 6px;
-  font-size: 13px;
+  border-radius: 0 0 4px 4px;
+  font-size: 14px;
 }
 
 .audit-block .group-toggle + .disclosure-body,
@@ -2382,7 +2382,7 @@ main#content > .block-group > .now-block {
 .audit-block .decision-choice {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 13px;
+  font-size: 14px;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -2394,7 +2394,8 @@ main#content > .block-group > .now-block {
   align-items: center;
   gap: 4px 6px;
   min-width: 0;
-  font-size: 12.5px;
+  color: var(--ink-2);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
@@ -2418,7 +2419,7 @@ main#content > .block-group > .now-block {
 .audit-block .anomaly-toggle + .disclosure-body > .details {
   margin: 2px 0 10px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--surface-2);
 }
 
@@ -2426,7 +2427,7 @@ main#content > .block-group > .now-block {
   display: grid;
   gap: 6px;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .audit-block .detail-row {
@@ -2475,7 +2476,7 @@ main#content > .block-group > .now-block {
 
 .audit-block .anomaly {
   border-top: 1px solid var(--line);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .audit-block .anomaly-toggle {
@@ -2523,7 +2524,7 @@ main#content > .block-group > .now-block {
 .audit-block .shelved-toggle + .disclosure-body > .details {
   margin: 2px 0 6px 20px;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--surface);
   color: var(--ink);
 }
@@ -2538,8 +2539,9 @@ main#content > .block-group > .now-block {
 
 .audit-block .kpis {
   display: grid;
-  gap: 8px;
   margin-bottom: 8px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 .audit-block .kpis-compact {
@@ -2553,22 +2555,27 @@ main#content > .block-group > .now-block {
   align-content: start;
   gap: 1px 8px;
   min-width: 0;
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  padding: 6px 12px;
+  border-left: 1px solid var(--line);
+}
+
+.audit-block .kpi:first-child {
+  padding-left: 0;
+  border-left: 0;
 }
 
 .audit-block .kpi-label {
   grid-area: label;
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .audit-block .kpi-value {
   grid-area: value;
-  font-size: 20px;
-  font-weight: 650;
+  font-size: 21px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
   line-height: 1.2;
 }
 
@@ -2579,7 +2586,7 @@ main#content > .block-group > .now-block {
 .audit-block .grid-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .audit-block .grid-table th,
@@ -2633,19 +2640,26 @@ main#content > .block-group > .now-block {
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .audit-block .reasons li {
   display: grid;
   grid-template-columns: 40px minmax(0, 1fr);
   gap: 2px 8px;
-  align-items: start;
+  align-items: baseline;
   min-width: 0;
 }
 
 .audit-block .reasons .count {
-  justify-self: start;
+  justify-self: end;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 400;
+  line-height: inherit;
+  text-align: right;
 }
 
 .audit-block .reasons .reason-text {
@@ -2655,7 +2669,7 @@ main#content > .block-group > .now-block {
 
 .audit-block .reasons .muted {
   grid-column: 2;
-  font-size: 12.5px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
@@ -2671,6 +2685,15 @@ main#content > .block-group > .now-block {
 
   .audit-block .kpis-compact {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .audit-block .kpi:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .audit-block .kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
   }
 
   .audit-block .bar-cell {
