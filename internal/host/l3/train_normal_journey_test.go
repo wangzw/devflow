@@ -303,6 +303,15 @@ func TestNormalJourney(t *testing.T) {
 		if creates := normalPullCreateCount(f); creates != 2 {
 			t.Fatalf("check request creates = %d, want 2", creates)
 		}
+		pulls := normalFakePulls(f)
+		for _, item := range []struct {
+			pr     int
+			prefix string
+		}{{pr1, "issue-101 "}, {pr2, "issue-102 "}} {
+			if title := pulls[item.pr].Title; !strings.HasPrefix(title, item.prefix) {
+				t.Fatalf("check request %d title = %q, want prefix %q", item.pr, title, item.prefix)
+			}
+		}
 
 		f.GitHub().SetChecks(normalProject, head1,
 			fakegithub.CheckRun{ID: 9201, Name: "unit", AppID: 1, Status: "completed", Conclusion: "success", CheckSuiteID: 9301},

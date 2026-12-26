@@ -7,9 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -1111,6 +1113,37 @@ func TestCheckLifecycleCheckDraftFinish(t *testing.T) {
 	}
 }
 
+func TestCheckRequestTitle(t *testing.T) {
+	longBranch := "train/main/" + strings.Repeat("b", 300)
+	cases := []struct {
+		name   string
+		tag    string
+		branch string
+		want   string
+	}{
+		{name: "empty tag", tag: "", branch: "train/main/x", want: "Check merge segment train/main/x"},
+		{name: "issue tag", tag: "#1097", branch: "train/main/x", want: "#1097 Check merge segment train/main/x"},
+		{name: "control characters and repeated spaces", tag: "  #41 \n\t fix   it\r\n ", branch: "b", want: "#41 fix it Check merge segment b"},
+		{name: "only whitespace", tag: " \n\t ", branch: "b", want: "Check merge segment b"},
+		{name: "long multibyte tag", tag: strings.Repeat("标", 30), branch: "b", want: strings.Repeat("标", 20) + "… Check merge segment b"},
+		{name: "long ascii tag", tag: strings.Repeat("a", 100), branch: "b", want: strings.Repeat("a", 61) + "… Check merge segment b"},
+		{name: "tag at the limit", tag: strings.Repeat("a", 64), branch: "b", want: strings.Repeat("a", 64) + " Check merge segment b"},
+		{name: "long branch", tag: "#1097", branch: longBranch, want: ("#1097 Check merge segment " + longBranch)[:256]},
+		{name: "long branch cut inside a character", tag: "#1097", branch: "train/" + strings.Repeat("标", 100), want: "#1097 Check merge segment train/" + strings.Repeat("标", 74)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := checkRequestTitle(segmentRow{Tag: tc.tag, Branch: tc.branch})
+			if got != tc.want {
+				t.Fatalf("checkRequestTitle(%q, %q) = %q, want %q", tc.tag, tc.branch, got, tc.want)
+			}
+			if len(got) > 256 || !utf8.ValidString(got) {
+				t.Fatalf("title has %d bytes, valid UTF-8 = %t, want at most 256 bytes and valid UTF-8", len(got), utf8.ValidString(got))
+			}
+		})
+	}
+}
+
 func TestCheckLifecycleScheduleChecks(t *testing.T) {
 	t.Run("capacity admits one segment and enqueues create", func(t *testing.T) {
 		env := newLCEnv(t, nil)
@@ -1163,6 +1196,22 @@ func TestCheckLifecycleScheduleChecks(t *testing.T) {
 		var storedIntent actionIntent
 		if err := json.Unmarshal([]byte(actions[0].Intent), &storedIntent); err != nil || storedIntent.SegmentID != first.ID {
 			t.Fatalf("stored intent = %q err=%v", actions[0].Intent, err)
+		}
+	})
+
+	t.Run("tagged segment puts the tag in the create title", func(t *testing.T) {
+		env := newLCEnv(t, nil)
+		env.seedTarget(nil)
+		seg := env.seedSegment("train/main/tagged", "head-tagged", "segment", "accepted", nil, func(row *segmentRow) {
+			row.Tag = "#41"
+		})
+		env.arb.admissions = []admission{{Target: env.target, SegmentID: int(seg.ID), Granted: true}}
+		if err := env.schedule(); err != nil {
+			t.Fatalf("stageSchedule: %v", err)
+		}
+		enqueued := env.act.enqueuedSnapshot()
+		if len(enqueued) != 1 || enqueued[0].intent.Title != "#41 Check merge segment train/main/tagged" {
+			t.Fatalf("enqueued actions = %+v, want one create with title %q", enqueued, "#41 Check merge segment train/main/tagged")
 		}
 	})
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -1020,8 +1022,42 @@ func startCheck(ctx context.Context, s *Service, arb failureArbiterRuntime, act 
 	return nil
 }
 
+const (
+	checkRequestTagMaxBytes   = 64
+	checkRequestTitleMaxBytes = 256
+	checkRequestTagEllipsis   = "…"
+)
+
 func checkRequestTitle(seg segmentRow) string {
-	return fmt.Sprintf("Check merge segment %s", seg.Branch)
+	title := "Check merge segment " + seg.Branch
+	if tag := cleanCheckRequestTag(seg.Tag); tag != "" {
+		title = tag + " " + title
+	}
+	return truncateBytes(title, checkRequestTitleMaxBytes)
+}
+
+func cleanCheckRequestTag(tag string) string {
+	tag = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, tag)
+	tag = strings.Join(strings.Fields(tag), " ")
+	if len(tag) > checkRequestTagMaxBytes {
+		tag = truncateBytes(tag, checkRequestTagMaxBytes-len(checkRequestTagEllipsis)) + checkRequestTagEllipsis
+	}
+	return tag
+}
+
+func truncateBytes(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
 }
 
 func checkRequestBody(seg segmentRow) string {
