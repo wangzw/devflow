@@ -17,6 +17,7 @@ import (
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 const (
@@ -39,6 +40,7 @@ type reader struct {
 	reconcile     reconcile.Service
 	telemetry     telemetry.Service
 	notify        notify.Service
+	checks        train.CheckDurationReader
 	loc           *time.Location
 	finishedCache readerCache[wireSlice[finishedEntry]]
 	statsCache    readerCache[wireSlice[projectStats]]
@@ -1221,7 +1223,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	statsStartDay := d.statsStart.In(d.loc).Format("2006-01-02")
 	periodStart, periodEnd := statsPeriod(d.now, d.loc)
 	windowKey := statsStartDay + "|" + periodStart.Format(time.RFC3339Nano) + "|" + periodEnd.Format(time.RFC3339Nano)
-	metricsVersion, err := d.statsMetricsVersion()
+	checksByProject, metricsVersion, err := d.readCheckDurations()
 	if err != nil {
 		return nil, err
 	}
@@ -1258,20 +1260,9 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		validUntil = periodEnd
 	}
 	for _, p := range d.scope {
-		var metrics []ledger.Metric
-		metrics, err = d.r.ledger.Metrics(d.tx, ledger.Filter{
-			Project:    p.ID,
-			Since:      d.statsStart,
-			MetricName: "target-ci",
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, metric := range metrics {
-			if metric.Name != "target-ci" {
-				continue
-			}
-			if horizon, ok := dataStatsHorizon(metric.At, d.statsStart, d.now, d.loc); ok && horizon.Before(validUntil) {
+		checks := checksByProject[p.ID]
+		for _, check := range checks {
+			if horizon, ok := dataStatsHorizon(check.Ended, d.statsStart, d.now, d.loc); ok && horizon.Before(validUntil) {
 				validUntil = horizon
 			}
 		}
@@ -1279,7 +1270,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		if itemErr != nil {
 			return nil, itemErr
 		}
-		entries = append(entries, buildStats(p.Name, metrics, tokenDaysByProject[p.Name], items, qualities[p.ID], d.now, d.loc))
+		entries = append(entries, buildStats(p.Name, checks, tokenDaysByProject[p.Name], items, qualities[p.ID], d.now, d.loc))
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Project < entries[j].Project })
 	unchanged := false
@@ -1369,17 +1360,28 @@ func (d *dataRead) readProjectTokenDays(project external.ProjectID) (map[telemet
 	return d.r.telemetry.LinkTokensByDay(d.tx, linkIDs, from, to)
 }
 
-// statsMetricsVersion fingerprints target CI metrics, which are written without new ledger changes.
-func (d *dataRead) statsMetricsVersion() (string, error) {
+// readCheckDurations reads the merge segment check durations of every project in
+// scope and fingerprints them: train writes them without new ledger changes. Without
+// a reader every project has no records.
+func (d *dataRead) readCheckDurations() (map[external.ProjectID][]train.CheckDuration, string, error) {
+	byProject := make(map[external.ProjectID][]train.CheckDuration, len(d.scope))
 	var version strings.Builder
-	for _, p := range d.scope {
-		median, count, err := d.r.ledger.UsualCI(d.tx, p.ID)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&version, "%d:%d:%d\x00", p.ID, int64(median), count)
+	if d.r.checks == nil {
+		return byProject, "", nil
 	}
-	return version.String(), nil
+	for _, p := range d.scope {
+		checks, err := d.r.checks.CheckDurations(d.tx, p.ID, d.statsStart)
+		if err != nil {
+			return nil, "", err
+		}
+		byProject[p.ID] = checks
+		fmt.Fprintf(&version, "%d", p.ID)
+		for _, check := range checks {
+			fmt.Fprintf(&version, ":%d,%d,%d", check.Segment, check.Started.UnixNano(), check.Ended.UnixNano())
+		}
+		version.WriteByte(0)
+	}
+	return byProject, version.String(), nil
 }
 
 func dataStatsHorizon(at, start, now time.Time, loc *time.Location) (time.Time, bool) {

@@ -1745,27 +1745,8 @@ func TestDataStats(t *testing.T) {
 		t.Fatalf("returned trend for 31-day-old date %s = %d, want 0", dataLocalDay(oldMetricAt), returnedByDate[dataLocalDay(oldMetricAt)])
 	}
 
-	if stats.CI.Count != 2 || stats.CI.MedianSeconds == nil || *stats.CI.MedianSeconds != 1500 {
-		t.Fatalf("ci stats = %+v, want median 1500 count 2 excluding 31-day-old run", stats.CI)
-	}
-	if len(stats.CI.Trend) != 2 {
-		t.Fatalf("ci trend = %+v, want two dated points", stats.CI.Trend)
-	}
-	ciTrend := map[string]dataCITrendPoint{}
-	for _, point := range stats.CI.Trend {
-		ciTrend[point.Date] = point
-	}
-	for _, tc := range []struct {
-		at    time.Time
-		value int64
-	}{
-		{metricAtA, 1200},
-		{metricAtB, 1800},
-	} {
-		point, ok := ciTrend[dataLocalDay(tc.at)]
-		if !ok || point.MedianSeconds != tc.value || point.Count != 1 {
-			t.Fatalf("ci trend for %s = %+v (present %v), want median %d count 1", dataLocalDay(tc.at), point, ok, tc.value)
-		}
+	if stats.CI.Count != 0 || stats.CI.MedianSeconds != nil || len(stats.CI.Trend) != 0 {
+		t.Fatalf("ci stats = %+v, want no records: target branch CI is not counted and train is disabled", stats.CI)
 	}
 
 	if stats.Tokens.Sum != 1450000 || stats.Tokens.Input != 650000 || stats.Tokens.Output != 300000 ||

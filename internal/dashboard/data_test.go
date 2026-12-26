@@ -25,6 +25,7 @@ import (
 	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 var dataNow = time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
@@ -824,6 +825,56 @@ func dataHasKind(kinds []ledger.Kind, kind ledger.Kind) bool {
 	return false
 }
 
+type dataCheckEntry struct {
+	project external.ProjectID
+	check   train.CheckDuration
+}
+
+type dataCheckCall struct {
+	project external.ProjectID
+	since   time.Time
+}
+
+// dataFakeChecks stands in for train.CheckDurationReader.
+type dataFakeChecks struct {
+	log     *dataCallLog
+	entries []dataCheckEntry
+	err     error
+	calls   []dataCheckCall
+}
+
+func (f *dataFakeChecks) CheckDurations(tx *gorm.DB, project external.ProjectID, since time.Time) ([]train.CheckDuration, error) {
+	f.log.add("train.CheckDurations", tx)
+	f.calls = append(f.calls, dataCheckCall{project: project, since: since})
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []train.CheckDuration
+	for _, entry := range f.entries {
+		if entry.project == project && !entry.check.Ended.Before(since) {
+			out = append(out, entry.check)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Ended.Equal(out[j].Ended) {
+			return out[i].Ended.Before(out[j].Ended)
+		}
+		return out[i].Segment < out[j].Segment
+	})
+	return out, nil
+}
+
+func (f *dataFakeChecks) add(project external.ProjectID, seconds int, ended time.Time) {
+	f.entries = append(f.entries, dataCheckEntry{project: project, check: statsCheck(seconds, ended)})
+}
+
+// useChecks installs a fake merge segment check duration reader.
+func (f *dataFixture) useChecks() *dataFakeChecks {
+	checks := &dataFakeChecks{log: f.log}
+	f.reader.checks = checks
+	return checks
+}
+
 type dataFixture struct {
 	db     *gorm.DB
 	ext    *dataFakeExternal
@@ -1468,6 +1519,7 @@ func TestDataProjectScope(t *testing.T) {
 	t.Run("all projects", func(t *testing.T) {
 		t.Parallel()
 		f := newScopeFixture(t)
+		checks := f.useChecks()
 		resp := f.readOK(t, "")
 
 		dataAssertStrings(t, "projects", resp.Projects, []string{"example/app", "owner/other"})
@@ -1537,15 +1589,20 @@ func TestDataProjectScope(t *testing.T) {
 		}
 		statsSince, _ := statsPeriod(dataNow, time.Local)
 		for _, filter := range f.led.metricFilters {
-			if len(filter.Items) != 0 {
-				if filter.Item != 0 || !filter.Since.IsZero() || filter.MetricName != "" {
-					t.Errorf("item metric filter = %+v, want only project and Items", filter)
-				}
-				continue
+			if len(filter.Items) == 0 || filter.Item != 0 || !filter.Since.IsZero() || filter.MetricName != "" {
+				t.Errorf("metric filter = %+v, want only item filters with project and Items", filter)
 			}
-			if filter.MetricName != "target-ci" || !filter.Since.Equal(statsSince) {
-				t.Errorf("project metric filter = %+v, want target-ci since %v", filter, statsSince)
+		}
+		if len(checks.calls) != 2 {
+			t.Fatalf("CheckDurations calls = %+v, want one per project", checks.calls)
+		}
+		for _, call := range checks.calls {
+			if !call.since.Equal(statsSince) {
+				t.Errorf("CheckDurations call = %+v, want since %v", call, statsSince)
 			}
+		}
+		if first, second := checks.calls[0].project, checks.calls[1].project; first == second {
+			t.Errorf("CheckDurations projects = %d and %d, want both projects", first, second)
 		}
 		if len(f.led.eventsSinceCalls) != 0 {
 			t.Errorf("EventsSince calls = %d, want none", len(f.led.eventsSinceCalls))
@@ -4336,6 +4393,27 @@ func TestDataEndedItemlessWaitDropsSession(t *testing.T) {
 	}
 }
 
+// TestDataStatsWithoutCheckReader checks that CI has no records when merge train
+// is not wired, whatever target-ci metrics the ledger holds.
+func TestDataStatsWithoutCheckReader(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.led.metrics = []dataFakeMetric{{
+		project: app.ID,
+		metric:  ledger.Metric{Name: "target-ci", Value: 600, At: dataNow.Add(-time.Hour)},
+	}}
+
+	resp := f.readOK(t, "example/app")
+	if len(resp.Stats) != 1 {
+		t.Fatalf("stats = %+v, want one project", resp.Stats)
+	}
+	if ci := resp.Stats[0].CI; ci.MedianSeconds != nil || ci.Count != 0 || len(ci.Trend) != 0 {
+		t.Errorf("ci = %+v, want no records without a check reader", ci)
+	}
+}
+
 // TestDataStats checks that stats select ended units in the aligned local
 // period, load full per-unit history and item metrics, and keep CI, token and
 // reported-content behavior.
@@ -4347,6 +4425,8 @@ func TestDataStats(t *testing.T) {
 	f.rec.qualities = map[external.ProjectID]reconcile.Quality{
 		app.ID: {Required: 40, Missing: 3, Mismatched: 1, Corrected: 5},
 	}
+	checks := f.useChecks()
+	checks.add(app.ID, 600, dataNow.Add(-time.Hour))
 	endedAt := dataNow.Add(-2 * time.Hour)
 	f.led.items = []ledger.Item{
 		{
@@ -4383,10 +4463,6 @@ func TestDataStats(t *testing.T) {
 				Item: 3, Kind: ledger.KindUnit, Name: "started..submitted",
 				Value: 7000, At: dataNow.Add(-time.Hour),
 			},
-		},
-		{
-			project: app.ID,
-			metric:  ledger.Metric{Name: "target-ci", Value: 600, At: dataNow.Add(-time.Hour)},
 		},
 		{
 			project: app.ID,
@@ -4494,23 +4570,19 @@ func TestDataStats(t *testing.T) {
 	if !foundStatsList {
 		t.Errorf("List filters = %+v, want an ended-period stats filter", f.led.listFilters)
 	}
-	projectMetricFilters := 0
 	var itemMetricFilters [][]ledger.ItemID
 	for _, filter := range f.led.metricFilters {
-		if len(filter.Items) != 0 {
-			if filter.Item != 0 || filter.Project != app.ID || !filter.Since.IsZero() {
-				t.Errorf("item metric filter = %+v, want project %d and no time bound", filter, app.ID)
-			}
-			itemMetricFilters = append(itemMetricFilters, filter.Items)
+		if len(filter.Items) == 0 || filter.Item != 0 || filter.Project != app.ID || !filter.Since.IsZero() {
+			t.Errorf("metric filter = %+v, want only item filters of project %d with no time bound", filter, app.ID)
 			continue
 		}
-		projectMetricFilters++
-		if filter.Project != app.ID || !filter.Since.Equal(wantSince) || filter.MetricName != "target-ci" {
-			t.Errorf("project metric filter = %+v, want project %d target-ci since %v", filter, app.ID, wantSince)
-		}
+		itemMetricFilters = append(itemMetricFilters, filter.Items)
 	}
-	if projectMetricFilters != 1 {
-		t.Errorf("project metric filters = %d, want 1", projectMetricFilters)
+	if want := []dataCheckCall{{project: app.ID, since: wantSince}}; !reflect.DeepEqual(checks.calls, want) {
+		t.Errorf("CheckDurations calls = %+v, want %+v", checks.calls, want)
+	}
+	if got := f.log.counts()["ledger.UsualCI"]; got != 0 {
+		t.Errorf("UsualCI calls = %d, want 0", got)
 	}
 	if len(itemMetricFilters) != 1 || !reflect.DeepEqual(itemMetricFilters[0], []ledger.ItemID{1}) {
 		t.Errorf("item metric filters = %v, want only selected ended unit 1", itemMetricFilters)
@@ -4625,7 +4697,7 @@ func TestDataReportedContent(t *testing.T) {
 		}
 
 		f.now = f.now.Add(12 * time.Hour)
-		metricsBefore := len(f.led.metricFilters)
+		qualitiesBefore := len(f.rec.qualityCalls)
 		second := f.readOK(t, "")
 		if len(second.Stats) != 1 {
 			t.Fatalf("stats after cutoff = %+v", second.Stats)
@@ -4633,9 +4705,9 @@ func TestDataReportedContent(t *testing.T) {
 		if second.Stats[0].ReportedContent != (reportedContentStats{}) {
 			t.Errorf("reported_content past cutoff = %+v, want zeros", second.Stats[0].ReportedContent)
 		}
-		if len(f.led.metricFilters) != metricsBefore+1 {
-			t.Errorf("cutoff change did not invalidate stats cache: project Metrics %d->%d",
-				metricsBefore, len(f.led.metricFilters))
+		if len(f.rec.qualityCalls) != qualitiesBefore+1 {
+			t.Errorf("cutoff change did not invalidate stats cache: ContentQuality calls %d->%d",
+				qualitiesBefore, len(f.rec.qualityCalls))
 		}
 	})
 
@@ -4657,13 +4729,12 @@ func TestDataReportedContent(t *testing.T) {
 			t.Fatalf("initial stats = %+v", first.Stats)
 		}
 		seqBefore := f.led.lastSeq
-		metricsBefore := len(f.led.metricFilters)
 		eventCallsBefore := len(f.led.eventsManyCalls)
 		qualitiesBefore := len(f.rec.qualityCalls)
 		second := f.readOK(t, "")
-		if len(f.led.metricFilters) != metricsBefore || len(f.led.eventsManyCalls) != eventCallsBefore {
-			t.Errorf("unchanged quality did not reuse stats cache: Metrics %d->%d Events %d->%d",
-				metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventsManyCalls))
+		if len(f.led.eventsManyCalls) != eventCallsBefore {
+			t.Errorf("unchanged quality did not reuse stats cache: Events %d->%d",
+				eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 		if len(f.rec.qualityCalls) != qualitiesBefore {
 			t.Errorf("cached read ContentQuality calls = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore)
@@ -4677,12 +4748,12 @@ func TestDataReportedContent(t *testing.T) {
 		if f.led.lastSeq != seqBefore {
 			t.Fatalf("lastSeq changed from %d to %d, want unchanged", seqBefore, f.led.lastSeq)
 		}
-		if len(f.led.metricFilters) != metricsBefore+1 || len(f.led.eventsManyCalls) != eventCallsBefore {
-			t.Errorf("quality change did not invalidate stats cache: Metrics %d->%d Events %d->%d",
-				metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventsManyCalls))
+		if len(f.led.eventsManyCalls) != eventCallsBefore {
+			t.Errorf("quality change fetched events: Events %d->%d", eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 		if len(f.rec.qualityCalls) != qualitiesBefore+1 {
-			t.Errorf("ContentQuality calls after fingerprint change = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore+1)
+			t.Errorf("quality change did not invalidate stats cache: ContentQuality calls %d->%d",
+				qualitiesBefore, len(f.rec.qualityCalls))
 		}
 		want := reportedContentStats{Required: 41, Missing: 2, Mismatched: 1, Corrected: 6}
 		if len(third.Stats) != 1 || third.Stats[0].ReportedContent != want || third.Stats[0].Tokens.Sum != 0 {
@@ -4713,37 +4784,33 @@ func TestDataReportedContent(t *testing.T) {
 			t.Fatalf("initial app stats = %+v, want 1 project", appOnly.Stats)
 		}
 		qualityBefore := len(f.rec.qualityCalls)
-		metricsBefore := len(f.led.metricFilters)
 		second := f.readOK(t, "")
 		if len(f.rec.qualityCalls) != qualityBefore {
 			t.Errorf("cached all read called ContentQuality %d times, want %d", len(f.rec.qualityCalls), qualityBefore)
-		}
-		if len(f.led.metricFilters) != metricsBefore {
-			t.Errorf("cached all read called Metrics %d times, want %d", len(f.led.metricFilters), metricsBefore)
 		}
 		if len(second.Stats) != 2 || second.Stats[0].ReportedContent.Required != 3 {
 			t.Errorf("cached stats = %+v, want app required 3 first", second.Stats)
 		}
 		f.readOK(t, app.Name)
-		if len(f.rec.qualityCalls) != qualityBefore || len(f.led.metricFilters) != metricsBefore {
-			t.Errorf("cached app read did not reuse stats: quality %d->%d metrics %d->%d",
-				qualityBefore, len(f.rec.qualityCalls), metricsBefore, len(f.led.metricFilters))
+		if len(f.rec.qualityCalls) != qualityBefore {
+			t.Errorf("cached app read did not reuse stats: quality %d->%d",
+				qualityBefore, len(f.rec.qualityCalls))
 		}
 
 		f.rec.fingerprints[other.ID] = "b2"
-		metricsBefore = len(f.led.metricFilters)
+		qualityBefore = len(f.rec.qualityCalls)
 		eventCallsBefore := len(f.led.eventsManyCalls)
 		appResp := f.readOK(t, app.Name)
 		if len(appResp.Stats) != 1 || appResp.Stats[0].Project != app.Name ||
-			len(f.led.metricFilters) != metricsBefore || len(f.led.eventsManyCalls) != eventCallsBefore {
-			t.Errorf("app-only read after other project fingerprint change recomputed: stats=%+v Metrics %d->%d Events %d->%d",
-				appResp.Stats, metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventsManyCalls))
+			len(f.rec.qualityCalls) != qualityBefore || len(f.led.eventsManyCalls) != eventCallsBefore {
+			t.Errorf("app-only read after other project fingerprint change recomputed: stats=%+v ContentQuality %d->%d Events %d->%d",
+				appResp.Stats, qualityBefore, len(f.rec.qualityCalls), eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 		allResp := f.readOK(t, "")
-		if len(allResp.Stats) != 2 || len(f.led.metricFilters) != metricsBefore+2 ||
+		if len(allResp.Stats) != 2 || len(f.rec.qualityCalls) != qualityBefore+2 ||
 			len(f.led.eventsManyCalls) != eventCallsBefore {
-			t.Errorf("all-projects read after fingerprint change did not recompute both: stats=%+v Metrics %d->%d Events %d->%d",
-				allResp.Stats, metricsBefore, len(f.led.metricFilters), eventCallsBefore, len(f.led.eventsManyCalls))
+			t.Errorf("all-projects read after fingerprint change did not recompute both: stats=%+v ContentQuality %d->%d Events %d->%d",
+				allResp.Stats, qualityBefore, len(f.rec.qualityCalls), eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 	})
 
@@ -4760,17 +4827,16 @@ func TestDataReportedContent(t *testing.T) {
 		}}
 		f.readOK(t, "")
 		qualityBefore := len(f.rec.qualityCalls)
-		metricsBefore := len(f.led.metricFilters)
 		f.readOK(t, "")
-		if len(f.rec.qualityCalls) != qualityBefore || len(f.led.metricFilters) != metricsBefore {
-			t.Fatalf("cached read did not reuse stats: quality %d->%d metrics %d->%d",
-				qualityBefore, len(f.rec.qualityCalls), metricsBefore, len(f.led.metricFilters))
+		if len(f.rec.qualityCalls) != qualityBefore {
+			t.Fatalf("cached read did not reuse stats: quality %d->%d",
+				qualityBefore, len(f.rec.qualityCalls))
 		}
 		f.rec.fingerprints[app.ID] = "v2"
 		next := f.readOK(t, "")
-		if len(f.rec.qualityCalls) != qualityBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
-			t.Errorf("fingerprint change did not recompute: quality %d->%d metrics %d->%d",
-				qualityBefore, len(f.rec.qualityCalls), metricsBefore, len(f.led.metricFilters))
+		if len(f.rec.qualityCalls) != qualityBefore+1 {
+			t.Errorf("fingerprint change did not recompute: quality %d->%d",
+				qualityBefore, len(f.rec.qualityCalls))
 		}
 		if len(next.Stats) != 1 || next.Stats[0].ReportedContent.Required != 1 {
 			t.Errorf("stats after fingerprint change = %+v, want required 1", next.Stats)
@@ -4894,6 +4960,7 @@ func dataErrorFixture(t *testing.T) *dataFixture {
 	t.Helper()
 	app := external.Project{ID: 1, Name: "example/app"}
 	f := dataNewFixture(t, []external.Project{app})
+	f.useChecks()
 	f.sess.sessions = []session.Session{
 		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
 		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
@@ -4947,6 +5014,7 @@ func TestDataBatchReads(t *testing.T) {
 
 	app := external.Project{ID: 1, Name: "example/app"}
 	f := dataNewFixture(t, []external.Project{app})
+	f.useChecks()
 	f.sess.sessions = []session.Session{
 		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
 		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
@@ -5121,6 +5189,7 @@ func TestDataBatchReads(t *testing.T) {
 		"ledger.Decisions":                    1,
 		"ledger.Waits":                        1,
 		"ledger.Metrics":                      0,
+		"train.CheckDurations":                1,
 		"ledger.EventsSince":                  0,
 		"reconcile.ContentQuality":            0,
 		"reconcile.ContentQualityFingerprint": 1,
@@ -5155,6 +5224,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},
 		{"ledger.Waits", func(f *dataFixture, err error) { f.led.errWaits = err }},
 		{"ledger.Metrics", func(f *dataFixture, err error) { f.led.errMetrics = err }},
+		{"train.CheckDurations", func(f *dataFixture, err error) { f.reader.checks.(*dataFakeChecks).err = err }},
 		{"ledger.AgentLinks", func(f *dataFixture, err error) { f.led.errAgentLinks = err }},
 		{"ledger.Usual", func(f *dataFixture, err error) { f.led.errUsual = err }},
 		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},
@@ -5492,7 +5562,7 @@ func TestDataCacheReuse(t *testing.T) {
 		if got := dataUnitIDs(appResp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102}) {
 			t.Fatalf("app active units = %v, want [102]", got)
 		}
-		if len(f.led.eventsManyCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 ||
+		if len(f.led.eventsManyCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 ||
 			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 2 ||
 			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 1 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
@@ -5550,7 +5620,7 @@ func TestDataCacheReuse(t *testing.T) {
 		if all.Stats[1].Project != web.Name {
 			t.Errorf("second stats project = %q, want %q", all.Stats[1].Project, web.Name)
 		}
-		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+5 ||
+		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+2 ||
 			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 6 ||
 			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 3 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
@@ -5615,7 +5685,7 @@ func TestDataCacheReuse(t *testing.T) {
 				t.Errorf("active unit after rename still has old project name: %+v", entry)
 			}
 		}
-		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+4 ||
+		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+2 ||
 			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 4 ||
 			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 2 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
@@ -5951,17 +6021,15 @@ func TestDataActiveBlockingCacheScopeAndDay(t *testing.T) {
 func TestDataCacheInvalidation(t *testing.T) {
 	t.Parallel()
 
-	t.Run("target-ci metric update appears without sequence change", func(t *testing.T) {
+	t.Run("merge segment check update appears without sequence change", func(t *testing.T) {
 		t.Parallel()
 		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
 		app := external.Project{ID: 1, Name: "example/app"}
 		f := dataNewFixture(t, []external.Project{app})
 		f.now = now
 		f.led.lastSeq = 13
-		f.led.metrics = []dataFakeMetric{{
-			project: app.ID,
-			metric:  ledger.Metric{Name: "target-ci", Value: 100, At: now.Add(-2 * time.Hour)},
-		}}
+		checks := f.useChecks()
+		checks.add(app.ID, 100, now.Add(-2*time.Hour))
 
 		first := f.readOK(t, "")
 		if len(first.Stats) != 1 || first.Stats[0].CI.Count != 1 ||
@@ -5973,12 +6041,9 @@ func TestDataCacheInvalidation(t *testing.T) {
 			t.Fatalf("initial CI trend = %+v, want one point with count 1 and median 100", first.Stats[0].CI.Trend)
 		}
 		seqBefore := f.led.lastSeq
-		f.led.metrics = append(f.led.metrics, dataFakeMetric{
-			project: app.ID,
-			metric:  ledger.Metric{Name: "target-ci", Value: 300, At: now.Add(-time.Minute)},
-		})
+		checks.add(app.ID, 300, now.Add(-time.Minute))
 		eventsBefore := len(f.led.eventsManyCalls)
-		metricsBefore := len(f.led.metricFilters)
+		qualityBefore := len(f.rec.qualityCalls)
 
 		second := f.readOK(t, "")
 		if f.led.lastSeq != seqBefore {
@@ -5986,16 +6051,16 @@ func TestDataCacheInvalidation(t *testing.T) {
 		}
 		if len(second.Stats) != 1 || second.Stats[0].CI.Count != 2 ||
 			second.Stats[0].CI.MedianSeconds == nil || *second.Stats[0].CI.MedianSeconds != 200 {
-			t.Fatalf("stats after target-ci metric = %+v, want two CI samples with median 200s", second.Stats)
+			t.Fatalf("stats after new merge segment check = %+v, want two CI samples with median 200s", second.Stats)
 		}
 		if len(second.Stats[0].CI.Trend) != 1 || second.Stats[0].CI.Trend[0].Count != 2 ||
 			second.Stats[0].CI.Trend[0].MedianSeconds != 200 {
-			t.Errorf("CI trend after target-ci metric = %+v, want one point with count 2 and median 200",
+			t.Errorf("CI trend after new merge segment check = %+v, want one point with count 2 and median 200",
 				second.Stats[0].CI.Trend)
 		}
-		if len(f.led.eventsSinceCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore+1 {
-			t.Errorf("target-ci metric update did not recompute: EventsSince %d->%d Metrics %d->%d",
-				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters))
+		if len(f.led.eventsSinceCalls) != eventsBefore || len(f.rec.qualityCalls) != qualityBefore+1 {
+			t.Errorf("new merge segment check did not recompute: EventsSince %d->%d ContentQuality %d->%d",
+				eventsBefore, len(f.led.eventsSinceCalls), qualityBefore, len(f.rec.qualityCalls))
 		}
 	})
 
@@ -6053,7 +6118,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if appStats == nil || appStats.Tokens.Sum != 600 || appStats.Returned.Count != 2 {
 			t.Fatalf("app stats = %+v, want tokens 600 and returned 2", second.Stats)
 		}
-		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+4 ||
+		if len(f.led.eventsManyCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+2 ||
 			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 4 ||
 			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 2 ||
 			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
@@ -6064,7 +6129,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		}
 	})
 
-	t.Run("CI metric window follows local calendar days", func(t *testing.T) {
+	t.Run("CI window follows local calendar days", func(t *testing.T) {
 		t.Parallel()
 		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
 		app := external.Project{ID: 1, Name: "example/app"}
@@ -6072,12 +6137,11 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f.now = now
 		f.led.lastSeq = 9
 		periodStart, periodEnd := statsPeriod(now, time.Local)
-		f.led.metrics = []dataFakeMetric{
-			{project: app.ID, metric: ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "target-ci", Value: 100, At: periodStart}},
-			{project: app.ID, metric: ledger.Metric{Item: 302, Kind: ledger.KindUnit, Name: "target-ci", Value: 999, At: periodStart.Add(-time.Second)}},
-			{project: app.ID, metric: ledger.Metric{Item: 303, Kind: ledger.KindUnit, Name: "target-ci", Value: 888, At: periodEnd}},
-			{project: app.ID, metric: ledger.Metric{Item: 304, Kind: ledger.KindUnit, Name: "target-ci", Value: 300, At: now}},
-		}
+		checks := f.useChecks()
+		checks.add(app.ID, 100, periodStart)
+		checks.add(app.ID, 999, periodStart.Add(-time.Second))
+		checks.add(app.ID, 888, periodEnd)
+		checks.add(app.ID, 300, now)
 
 		got := f.readOK(t, "")
 		if len(got.Stats) != 1 || got.Stats[0].CI.Count != 2 ||
@@ -6123,18 +6187,18 @@ func TestDataCacheInvalidation(t *testing.T) {
 		}
 
 		f.now = now.Add(31 * time.Second)
-		metricsBefore := len(f.led.metricFilters)
+		qualityBefore := len(f.rec.qualityCalls)
 		second := f.readOK(t, "")
 		if len(second.Stats) != 1 || second.Stats[0].Returned.Count != 0 || len(second.Stats[0].Phases) != 0 {
 			t.Fatalf("after period rollover stats=%+v, want unit excluded", second.Stats)
 		}
-		if len(f.led.metricFilters) != metricsBefore+1 {
-			t.Errorf("period rollover did not recompute: Metrics %d->%d",
-				metricsBefore, len(f.led.metricFilters))
+		if len(f.rec.qualityCalls) != qualityBefore+1 {
+			t.Errorf("period rollover did not recompute: ContentQuality %d->%d",
+				qualityBefore, len(f.rec.qualityCalls))
 		}
 	})
 
-	t.Run("future metric enters window", func(t *testing.T) {
+	t.Run("future check enters window", func(t *testing.T) {
 		t.Parallel()
 		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
 		app := external.Project{ID: 1, Name: "example/app"}
@@ -6142,28 +6206,25 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f.now = now
 		f.led.lastSeq = 11
 		futureAt := now.Add(30 * time.Second)
-		f.led.metrics = []dataFakeMetric{{
-			project: app.ID,
-			metric:  ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "target-ci", Value: 100, At: futureAt},
-		}}
+		f.useChecks().add(app.ID, 100, futureAt)
 
 		first := f.readOK(t, "")
 		if len(first.Stats) != 1 || first.Stats[0].CI.Count != 0 {
-			t.Fatalf("initial stats=%+v, want future metric excluded", first.Stats)
+			t.Fatalf("initial stats=%+v, want future check excluded", first.Stats)
 		}
 		if entry := dataStatsCacheEntry(t, f); !entry.validUntil.Equal(futureAt) {
-			t.Errorf("stats cache validUntil = %v, want future metric time %v", entry.validUntil, futureAt)
+			t.Errorf("stats cache validUntil = %v, want future check time %v", entry.validUntil, futureAt)
 		}
 
 		f.now = now.Add(31 * time.Second)
-		metricsBefore := len(f.led.metricFilters)
+		qualityBefore := len(f.rec.qualityCalls)
 		second := f.readOK(t, "")
 		if len(second.Stats) != 1 || second.Stats[0].CI.Count != 1 {
-			t.Fatalf("after future metric time stats=%+v, want CI count 1", second.Stats)
+			t.Fatalf("after future check time stats=%+v, want CI count 1", second.Stats)
 		}
-		if len(f.led.metricFilters) != metricsBefore+1 {
-			t.Errorf("future metric did not recompute: Metrics %d->%d",
-				metricsBefore, len(f.led.metricFilters))
+		if len(f.rec.qualityCalls) != qualityBefore+1 {
+			t.Errorf("future check did not recompute: ContentQuality %d->%d",
+				qualityBefore, len(f.rec.qualityCalls))
 		}
 	})
 
@@ -6200,7 +6261,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if len(second.Stats) != 1 || second.Stats[0].Returned.Count != 1 || len(second.Stats[0].Phases) != 1 {
 			t.Fatalf("after local midnight stats=%+v, want next-day unit included", second.Stats)
 		}
-		if len(f.led.eventsManyCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+2 {
+		if len(f.led.eventsManyCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
 			t.Errorf("local day boundary did not recompute: Events %d->%d Metrics %d->%d",
 				eventsBefore, len(f.led.eventsManyCalls), metricsBefore, len(f.led.metricFilters))
 		}
@@ -6220,14 +6281,13 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f.now = firstNow
 		f.led.lastSeq = 23
 		at := time.Date(2026, 4, 1, 12, 0, 0, 0, loc)
-		metric := ledger.Metric{Item: 1, Kind: ledger.KindUnit, Name: "target-ci", Value: 50, At: at}
+		f.useChecks().add(app.ID, 50, at)
 		record := ledger.EventRecord{Item: 1, Event: ledger.EventReturned, At: at}
 		unit := ledger.Item{
 			ID: 1, Project: app.ID, Kind: ledger.KindUnit, Title: "landed unit",
 			Status: ledger.EventLanded, Ended: true, EndedAt: at,
 		}
 		f.led.items = []ledger.Item{unit}
-		f.led.metrics = []dataFakeMetric{{project: app.ID, metric: metric}}
 		f.led.events = []dataFakeEvent{{project: app.ID, record: record}}
 		f.led.agentLinks = []ledger.AgentLink{{
 			ID: 1, Project: app.ID, Item: 1, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: at,
@@ -6285,7 +6345,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		}
 
 		f.now = now.Add(30 * time.Second)
-		metricsBefore := len(f.led.metricFilters)
+		qualityBefore := len(f.rec.qualityCalls)
 		second := f.readOK(t, "")
 		if len(second.Stats) != 1 || len(second.Stats[0].Tokens.Trend) != 30 {
 			t.Fatalf("stats after midnight = %+v, want 30 token trend points", second.Stats)
@@ -6294,8 +6354,8 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if newLast != "2026-12-18" {
 			t.Fatalf("trend last date after midnight = %q, want 2026-12-18", newLast)
 		}
-		if len(f.led.metricFilters) != metricsBefore+1 {
-			t.Errorf("midnight did not recompute stats: Metrics %d->%d", metricsBefore, len(f.led.metricFilters))
+		if len(f.rec.qualityCalls) != qualityBefore+1 {
+			t.Errorf("midnight did not recompute stats: ContentQuality %d->%d", qualityBefore, len(f.rec.qualityCalls))
 		}
 	})
 }

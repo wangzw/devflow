@@ -14,10 +14,11 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/telemetry"
+	"github.com/wangzw/devflow/internal/train"
 )
 
-func statsMetric(name string, value float64, at time.Time) ledger.Metric {
-	return ledger.Metric{Name: name, Value: value, At: at}
+func statsCheck(seconds int, ended time.Time) train.CheckDuration {
+	return train.CheckDuration{Started: ended.Add(-time.Duration(seconds) * time.Second), Ended: ended}
 }
 
 func statsItem(id ledger.ItemID, kind ledger.Kind, status ledger.Event, endedAt time.Time, events []ledger.EventRecord, metrics []ledger.Metric) statsItemData {
@@ -153,7 +154,7 @@ func TestStatsTokenUsageFromAgentLinks(t *testing.T) {
 		t.Errorf("LinkTokensByDay calls = %+v, want links [10] from 2026-11-18 to %s", f.tel.linkTokensCalls, today)
 	}
 
-	metricsBefore := len(f.led.metricFilters)
+	qualityBefore := len(f.rec.qualityCalls)
 	f.tel.linkTokens = append(f.tel.linkTokens, dataLinkTokenRow{
 		link: 10, day: today, tokens: telemetry.Tokens{Input: 500},
 	})
@@ -161,8 +162,8 @@ func TestStatsTokenUsageFromAgentLinks(t *testing.T) {
 	if len(second.Stats) != 1 || second.Stats[0].Tokens.Sum != 1000500 {
 		t.Fatalf("stats after telemetry update = %+v, want token sum 1000500", second.Stats)
 	}
-	if len(f.led.metricFilters) != metricsBefore {
-		t.Errorf("Metrics calls after telemetry update = %d, want %d from the stats cache", len(f.led.metricFilters), metricsBefore)
+	if len(f.rec.qualityCalls) != qualityBefore {
+		t.Errorf("ContentQuality calls after telemetry update = %d, want %d from the stats cache", len(f.rec.qualityCalls), qualityBefore)
 	}
 	if len(f.tel.linkTokensCalls) != 2 {
 		t.Errorf("LinkTokensByDay calls = %d, want 2 fresh reads", len(f.tel.linkTokensCalls))
@@ -572,20 +573,17 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 			[]ledger.Metric{{Item: 2, Kind: ledger.KindUnit, Name: "started..submitted", Value: 50, At: dec10}},
 		),
 	}
-	metrics := []ledger.Metric{
-		statsMetric("target-ci", 600, dec15),
-		statsMetric("target-ci", 900, dec15),
-		statsMetric("target-ci", 300, dec14),
-		statsMetric("tokens", 100, dec16a),
-		statsMetric("tokens", 250, dec16b),
-		statsMetric("tokens", 50, dec15),
+	checks := []train.CheckDuration{
+		statsCheck(600, dec15),
+		statsCheck(900, dec15),
+		statsCheck(300, dec14),
 	}
 	tokenDays := map[telemetry.Day]telemetry.Tokens{
 		"2026-12-15": {Input: 20, Output: 10, CacheRead: 15, CacheCreation: 5},
 		"2026-12-16": {Input: 150, Output: 80, CacheRead: 70, CacheCreation: 50},
 	}
 
-	got := buildStats("example/app", metrics, tokenDays, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, loc)
 	if got.Project != "example/app" {
 		t.Errorf("project = %q, want %q", got.Project, "example/app")
 	}
@@ -723,15 +721,11 @@ func TestStatsWindowBoundary(t *testing.T) {
 			[]ledger.Metric{{Item: 5, Name: "started..submitted", Value: 300, At: periodEnd.Add(-time.Second)}},
 		),
 	}
-	metrics := []ledger.Metric{
-		statsMetric("target-ci", 600, periodStart),
-		statsMetric("target-ci", 999, early),
-		statsMetric("target-ci", 400, now),
-		statsMetric("target-ci", 888, now.Add(time.Second)),
-		statsMetric("tokens", 50, periodStart),
-		statsMetric("tokens", 999, early),
-		statsMetric("tokens", 25, now),
-		statsMetric("tokens", 888, now.Add(time.Second)),
+	checks := []train.CheckDuration{
+		statsCheck(600, periodStart),
+		statsCheck(999, early),
+		statsCheck(400, now),
+		statsCheck(888, now.Add(time.Second)),
 	}
 	tokenDays := map[telemetry.Day]telemetry.Tokens{
 		"2026-11-18": {Input: 30, Output: 20},
@@ -740,7 +734,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 		"2026-12-18": {Input: 888},
 	}
 
-	got := buildStats("example/app", metrics, tokenDays, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, loc)
 
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
@@ -1106,11 +1100,11 @@ func TestStatsMedianRounding(t *testing.T) {
 	add("boarded..landed", 30)
 	add("unboarded..started", 5)
 
-	metrics := []ledger.Metric{
-		statsMetric("target-ci", 3, ended),
-		statsMetric("target-ci", 4, ended),
+	checks := []train.CheckDuration{
+		statsCheck(3, ended),
+		statsCheck(4, ended),
 	}
-	got := buildStats("example/app", metrics, nil, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", checks, nil, items, reconcile.Quality{}, now, loc)
 	wantMedians := map[ledger.Event]int64{
 		ledger.EventCreated:    2,
 		ledger.EventDispatched: 3,
@@ -1202,10 +1196,7 @@ func TestStatsTimezones(t *testing.T) {
 				[]ledger.Metric{{Item: 1, Name: "started..submitted", Value: 30, At: at}},
 			),
 		}
-		metrics := []ledger.Metric{
-			statsMetric("target-ci", 60, at),
-			statsMetric("tokens", 70, at),
-		}
+		checks := []train.CheckDuration{statsCheck(60, at)}
 
 		cases := []struct {
 			name string
@@ -1219,7 +1210,7 @@ func TestStatsTimezones(t *testing.T) {
 			tokenDays := map[telemetry.Day]telemetry.Tokens{
 				telemetry.Day(tc.date): {Input: 40, Output: 30},
 			}
-			got := buildStats("example/app", metrics, tokenDays, items, reconcile.Quality{}, now, tc.loc)
+			got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, tc.loc)
 			if sums := statsTokenSums(got.Tokens.Trend); !reflect.DeepEqual(sums, map[string]int64{tc.date: 70}) {
 				t.Errorf("%s token trend sums = %v, want {%s: 70}", tc.name, sums, tc.date)
 			}

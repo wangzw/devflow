@@ -32,6 +32,7 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 func init() {
@@ -302,6 +303,7 @@ func TestModuleDescriptor(t *testing.T) {
 		{Token: (*reconcile.Service)(nil)},
 		{Token: (*telemetry.Service)(nil)},
 		{Token: (*notify.Service)(nil)},
+		{Token: (*train.CheckDurationReader)(nil), Optional: true},
 	}
 	if !reflect.DeepEqual(desc.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", desc.Requires, wantRequires)
@@ -329,7 +331,7 @@ func TestModuleDescriptor(t *testing.T) {
 	}
 }
 
-// TestModuleCallbacks checks New resolves the eight dependencies and Init
+// TestModuleCallbacks checks New resolves the eight dependencies and the optional check duration reader, and Init
 // registers GET /api/v1/dashboard, GET /api/v1/replay and
 // GET /api/v1/replay/telemetry on the api endpoint.
 func TestModuleCallbacks(t *testing.T) {
@@ -366,6 +368,9 @@ func TestModuleCallbacks(t *testing.T) {
 	if m.reader.loc != time.Local {
 		t.Errorf("module.reader.loc = %v, want time.Local", m.reader.loc)
 	}
+	if m.reader.checks != nil {
+		t.Errorf("module.reader.checks = %v, want nil without a provider", m.reader.checks)
+	}
 
 	if err := desc.Init(t.Context(), reg, instance); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -397,6 +402,24 @@ func TestModuleCallbacks(t *testing.T) {
 			t.Errorf("route %s is missing", key)
 		}
 	}
+
+	t.Run("check duration reader is resolved when provided", func(t *testing.T) {
+		t.Parallel()
+		f := newScopeFixture(t)
+		checks := f.useChecks()
+		router, _ := moduleTestRouter()
+		trainReg := moduleTestRegistry(t, f, router)
+		trainReg.Register(core.Module{Name: "test-train", Provides: []core.Provision{{Token: (*train.CheckDurationReader)(nil)}}})
+		trainReg.Supply(checks, "test-train")
+		instance, err := desc.New(t.Context(), trainReg)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		m, ok := instance.(*module)
+		if !ok || m == nil || m.reader.checks != train.CheckDurationReader(checks) {
+			t.Errorf("New returned %#v, want a module with the provided check duration reader", instance)
+		}
+	})
 
 	t.Run("nil clock uses the real clock", func(t *testing.T) {
 		t.Parallel()
@@ -470,13 +493,8 @@ func TestModuleRequestAllProjects(t *testing.T) {
 				Value: 3600, At: dataNow.Add(-24 * time.Hour),
 			},
 		},
-		dataFakeMetric{
-			project: appID(1),
-			metric: ledger.Metric{
-				Name: "target-ci", Value: 600, At: dataNow.Add(-48 * time.Hour),
-			},
-		},
 	)
+	f.useChecks().add(appID(1), 600, dataNow.Add(-48*time.Hour))
 	f.led.events = append(f.led.events, dataFakeEvent{
 		project: appID(1),
 		record:  ledger.EventRecord{ID: 1, Item: 102, Event: ledger.EventReturned, At: dataNow.Add(-24 * time.Hour)},

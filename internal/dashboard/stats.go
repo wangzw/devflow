@@ -9,6 +9,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/telemetry"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 var statsKindRank = map[ledger.Kind]int{
@@ -39,7 +40,7 @@ type statsItemData struct {
 	Metrics []ledger.Metric
 }
 
-func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
+func buildStats(project string, checks []train.CheckDuration, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
 	periodStart, periodEnd := statsPeriod(now, loc)
 	dates := statsTrendDates(periodStart, now, loc)
 
@@ -167,13 +168,17 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 
 	ciValues := []float64{}
 	ciByDay := make(map[string][]float64)
-	for _, m := range metrics {
-		if m.Name != "target-ci" || !statsInWindow(m.At, periodStart, now) {
+	for _, check := range checks {
+		if !statsInWindow(check.Ended, periodStart, now) {
 			continue
 		}
-		day := statsDayKey(m.At, loc)
-		ciValues = append(ciValues, m.Value)
-		ciByDay[day] = append(ciByDay[day], m.Value)
+		seconds := check.Ended.Sub(check.Started).Seconds()
+		if seconds < 0 {
+			seconds = 0
+		}
+		day := statsDayKey(check.Ended, loc)
+		ciValues = append(ciValues, seconds)
+		ciByDay[day] = append(ciByDay[day], seconds)
 	}
 	if len(ciValues) > 0 {
 		median := statsMedianSeconds(ciValues)

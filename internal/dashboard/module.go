@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 const (
@@ -46,7 +48,8 @@ type module struct {
 }
 
 // Module returns the dashboard module descriptor. It requires the database,
-// the API router and the six lower services, and provides no capability.
+// the API router and the six lower services, optionally reads merge segment check
+// durations from train, and provides no capability.
 func Module(o Options) core.Module {
 	return core.Module{
 		Name: ModuleName,
@@ -59,6 +62,7 @@ func Module(o Options) core.Module {
 			{Token: (*reconcile.Service)(nil)},
 			{Token: (*telemetry.Service)(nil)},
 			{Token: (*notify.Service)(nil)},
+			{Token: (*train.CheckDurationReader)(nil), Optional: true},
 		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			return newModule(o, reg)
@@ -98,6 +102,12 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	if err != nil {
 		return nil, err
 	}
+	var checks train.CheckDurationReader
+	if reader, readerErr := core.Resolve[train.CheckDurationReader](reg); readerErr == nil {
+		checks = reader
+	} else if !errors.Is(readerErr, core.ErrMissingProvider) {
+		return nil, readerErr
+	}
 	clk := o.Clock
 	if clk == nil {
 		clk = clock.Real()
@@ -111,6 +121,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 			reconcile: rec,
 			telemetry: tel,
 			notify:    notif,
+			checks:    checks,
 			loc:       time.Local,
 		},
 		clock: clk,
