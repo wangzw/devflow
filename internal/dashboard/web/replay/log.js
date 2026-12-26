@@ -4,7 +4,7 @@
 
 import { ANOMALY_KIND_NAMES } from "/shared/anomaly-kinds.js";
 import { locale, t, tn } from "/shared/i18n.js";
-import { absTime, compact, dur, h, icon, issueLabel, num, pill, raw, ref, tag } from "/shared/ui.js";
+import { absTime, compact, dur, h, icon, issueLabel, markup, messageWithSlot, num, pill, raw, ref, tag } from "/shared/ui.js";
 import { EVENT_LABELS, pairTelemetry, summarizeTelemetry, waitPhrase } from "./model.js";
 
 const PAGE = 120;
@@ -91,21 +91,14 @@ function causeLabel(cause, ctx) {
   }
   if ((cause.kind === "decision" || cause.kind === "pending") && id !== "" && cause.question) {
     const label = cause.kind === "decision" ? t("Decision {id}", { id }) : t("Pending {id}", { id });
-    return [t("{label}: {value}", { label, value: cause.question })];
+    return messageWithSlot("{label}: {value}", { label }, "value", markup(cause.questionHtml, cause.question));
   }
   if (cause.kind === "wait" && id !== "" && cause.wait_kind) {
     const kind = Object.hasOwn(WAIT_KIND_LABELS, cause.wait_kind) ? t(WAIT_KIND_LABELS[cause.wait_kind]) : cause.wait_kind;
-    const value = cause.reason ? `${kind}${t(", ")}${cause.reason}` : kind;
-    return [t("{label}: {value}", { label: t("Wait {id}", { id }), value })];
+    const value = cause.reason ? [`${kind}${t(", ")}`, markup(cause.reasonHtml, cause.reason)] : [kind];
+    return messageWithSlot("{label}: {value}", { label: t("Wait {id}", { id }) }, "value", value);
   }
   return [cause.text || [cause.kind, id].filter(Boolean).join(" ") || t("Cause")];
-}
-
-// Fills the one placeholder of a message with nodes.
-function around(source, name, nodes) {
-  const mark = "\u0000";
-  const [head, tail = ""] = t(source, { [name]: mark }).split(mark);
-  return mergeText([head, ...nodes, tail]);
 }
 
 // Joins neighbouring strings so each run of text is one text node.
@@ -121,6 +114,12 @@ function mergeText(nodes) {
   return merged;
 }
 
+// Joins the text nodes that sit side by side, so a run of text stays one node.
+function joined(node) {
+  node.normalize();
+  return node;
+}
+
 function causesNodes(causes, ctx) {
   const nodes = [];
   causes.forEach((cause, index) => {
@@ -128,7 +127,7 @@ function causesNodes(causes, ctx) {
       nodes.push(t("; "));
     }
     const label = causeLabel(cause, ctx);
-    nodes.push(...(cause.deleted ? around("{cause} (deleted)", "cause", label) : label));
+    nodes.push(...(cause.deleted ? messageWithSlot("{cause} (deleted)", {}, "cause", label) : label));
   });
   return mergeText(nodes);
 }
@@ -178,16 +177,32 @@ function textLine(value, className) {
   return value ? h("p", { class: className ? `rp-text ${className}` : "rp-text" }, raw(value)) : null;
 }
 
+// A recorded text as the rendered HTML the interface gave, or as plain text
+// when it gave none. Block text sits in a div, inline and flat text in a p.
+function richLine(value, html, kind, className) {
+  if (!value) {
+    return null;
+  }
+  const classes = [className ? `rp-text ${className}` : "rp-text", `rich-${kind}`].join(" ");
+  return h(kind === "block" ? "div" : "p", { class: classes }, markup(html, value));
+}
+
 function mutedLine(key) {
   return h("p", { class: "rp-text muted" }, t(key));
 }
 
 // Chinese labels end in a full-width colon, which takes no space after it.
-function labelled(key, value) {
+function labelled(key, value, html) {
   if (!value) {
     return null;
   }
-  return h("p", { class: "rp-text rp-reason" }, h("span", { class: "muted" }, t(key)), locale() === "zh" ? null : " ", raw(value));
+  return h(
+    "p",
+    { class: "rp-text rp-reason" },
+    h("span", { class: "muted" }, t(key)),
+    locale() === "zh" ? null : " ",
+    h("span", { class: "rich-flat" }, markup(html, value)),
+  );
 }
 
 function itemNode(item, ctx) {
@@ -222,7 +237,7 @@ function correctionsNode(decision, fold) {
     "ul",
     { class: "rp-corrections muted", id: fold.id, hidden: !fold.open },
     decision.corrections.map((correction) => {
-      const params = { time: absTime(correction.at), name: sessionName(correction.by), why: correction.why };
+      const params = { time: absTime(correction.at), name: sessionName(correction.by) };
       const keys = Object.keys(correction.before);
       const fields = BEFORE_FIELDS.filter(([key]) => keys.includes(key));
       for (const key of keys) {
@@ -233,7 +248,13 @@ function correctionsNode(decision, fold) {
       return h(
         "li",
         null,
-        h("span", null, correction.why ? t("Corrected {time} by {name}: {why}", params) : t("Corrected {time} by {name}", params)),
+        h(
+          "span",
+          { class: "rich-inline" },
+          correction.why
+            ? messageWithSlot("Corrected {time} by {name}: {why}", params, "why", markup(correction.whyHtml, correction.why))
+            : t("Corrected {time} by {name}", params),
+        ),
         fields.map(([key, label]) =>
           h("span", null, t("{field} before: {value}", { field: label ? t(label) : key, value: beforeValue(correction.before[key]) })),
         ),
@@ -258,27 +279,35 @@ function entryContent(entry, ctx, fold) {
   if (entry.kind === "event") {
     return [
       h("div", { class: "rp-entry-head" }, who, pill(EVENT_LABELS[entry.event] || entry.event), entry.backfilled ? tag(t("backfilled"), "warn") : null, itemNode(entry.item, ctx)),
-      textLine(entry.reason, "rp-reason") || mutedLine("No reason recorded"),
-      h("p", { class: "rp-cause muted" }, entry.causes.length ? around("Cause: {causes}", "causes", causesNodes(entry.causes, ctx)) : t("No registered cause")),
+      richLine(entry.reason, entry.reasonHtml, "block", "rp-reason") || mutedLine("No reason recorded"),
+      joined(h("p", { class: "rp-cause muted" }, entry.causes.length ? messageWithSlot("Cause: {causes}", {}, "causes", causesNodes(entry.causes, ctx)) : t("No registered cause"))),
     ];
   }
   if (entry.kind === "wait") {
     return [
       h("div", { class: "rp-entry-head" }, who, tag(t(entry.part === "start" ? "Wait started" : "Wait ended"), "info", "wait"), itemNode(entry.item, ctx)),
       h("p", { class: "rp-text" }, waitPhrase(entry.wait, ctx)),
-      textLine(entry.reason, "rp-reason"),
+      richLine(entry.reason, entry.reasonHtml, "inline", "rp-reason"),
     ];
   }
   if (entry.kind === "pending") {
     const raised = entry.part === "raise";
     return [
       h("div", { class: "rp-entry-head" }, who, raised ? tag(t("Needs the user"), "critical", "stop") : tag(t("Resolved"), "good", "check"), itemNode(entry.item, ctx)),
-      textLine(entry.text) || mutedLine("No text recorded"),
+      richLine(entry.text, entry.textHtml, raised ? "inline" : "block") || mutedLine("No text recorded"),
     ];
   }
   if (entry.kind === "decision") {
     const decision = entry.decision;
-    const text = decision.question && decision.choice ? `${decision.question}: ${decision.choice}` : decision.choice || decision.question;
+    const line = decision.question || decision.choice
+      ? joined(h(
+        "p",
+        { class: "rp-text rich-inline" },
+        markup(decision.questionHtml, decision.question),
+        decision.question && decision.choice ? ": " : null,
+        decision.choice ? h("span", { class: "rich-flat" }, markup(decision.choiceHtml, decision.choice)) : null,
+      ))
+      : null;
     return [
       h(
         "div",
@@ -288,8 +317,8 @@ function entryContent(entry, ctx, fold) {
         correctedTag(decision),
         itemNode(entry.item, ctx),
       ),
-      textLine(text),
-      labelled("Reason:", decision.reason),
+      line,
+      labelled("Reason:", decision.reason, decision.reasonHtml),
       correctionsNode(decision, fold),
     ];
   }
@@ -307,7 +336,7 @@ function entryContent(entry, ctx, fold) {
       tag(many ? `${label} ×${anomalies.length}` : label, raised ? "warn" : "info", raised ? "alert" : null),
       h("span", { class: "rp-item-title" }, anomalySummary(anomalies)),
     ),
-    labelled("Reason:", entry.reason),
+    labelled("Reason:", entry.reason, entry.reasonHtml),
     many
       ? h("ul", { class: "rp-members" }, anomalies.map((anomaly) => h("li", null, raw(anomaly.text) || anomalyKindName(anomaly.kind))))
       : textLine(anomalies[0].text),

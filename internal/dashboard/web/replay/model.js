@@ -87,6 +87,11 @@ function list(value) {
   return Array.isArray(value) ? value.filter(isObject) : [];
 }
 
+// The rendered HTML of a recorded text, or null when the interface sent none.
+function html(value) {
+  return typeof value === "string" ? value : null;
+}
+
 function text(value) {
   if (typeof value === "string") {
     return value;
@@ -1073,6 +1078,7 @@ function normalizeDecision(raw, clock) {
       at: when,
       by: text(correction.by),
       why: text(correction.why),
+      whyHtml: html(correction.why_html),
       before: isObject(correction.before) ? correction.before : {},
     };
   });
@@ -1082,9 +1088,12 @@ function normalizeDecision(raw, clock) {
     source: text(raw.source),
     user: raw.source === "user",
     question: text(raw.question),
+    questionHtml: html(raw.question_html),
     options: Array.isArray(raw.options) ? raw.options.map(text) : [],
     choice: text(raw.choice),
+    choiceHtml: html(raw.choice_html),
     reason: text(raw.reason),
+    reasonHtml: html(raw.reason_html),
     undo: text(raw.undo),
     by: text(raw.by),
     at,
@@ -1110,6 +1119,7 @@ function normalizeAnomaly(raw, clock) {
     dismissed: stamp(raw.dismissed_at),
     cleared: stamp(raw.cleared_at),
     dismissReason: text(raw.dismiss_reason),
+    dismissReasonHtml: html(raw.dismiss_reason_html),
     dismissDecision: hasDecisionRef(raw.dismiss_decision) ? raw.dismiss_decision : null,
   };
 }
@@ -1141,7 +1151,9 @@ function buildEntries(data, range) {
       item: event.item,
       event: event.event,
       reason: event.reason,
+      reasonHtml: event.reasonHtml,
       note: event.note,
+      noteHtml: event.noteHtml,
       commit: event.commit,
       causes: event.causes,
       backfilled: event.backfilled,
@@ -1150,15 +1162,15 @@ function buildEntries(data, range) {
   }
 
   for (const wait of data.waits) {
-    const shared = { kind: "wait", id: wait.id, item: wait.item, wait: wait.raw, reason: wait.reason };
+    const shared = { kind: "wait", id: wait.id, item: wait.item, wait: wait.raw, reason: wait.reason, reasonHtml: wait.reasonHtml };
     push({ ...shared, part: "start", at: wait.start, ns: wait.startNs, ...sessionsOf(wait.startedBy) });
     push({ ...shared, part: "end", at: wait.end, ns: wait.endNs, ...sessionsOf(wait.endedBy !== "" && wait.endedBy !== SERVICE ? wait.endedBy : wait.startedBy) });
   }
 
   for (const pending of data.pendings) {
     const shared = { kind: "pending", id: pending.id, item: pending.item, pending: pending.raw };
-    push({ ...shared, part: "raise", at: pending.raised, ns: pending.raisedNs, ...sessionsOf(pending.by), text: pending.question });
-    push({ ...shared, part: "resolve", at: pending.resolved, ns: pending.resolvedNs, ...sessionsOf(pending.resolvedBy), text: pending.resolution });
+    push({ ...shared, part: "raise", at: pending.raised, ns: pending.raisedNs, ...sessionsOf(pending.by), text: pending.question, textHtml: pending.questionHtml });
+    push({ ...shared, part: "resolve", at: pending.resolved, ns: pending.resolvedNs, ...sessionsOf(pending.resolvedBy), text: pending.resolution, textHtml: pending.resolutionHtml });
   }
 
   for (const decision of data.decisions) {
@@ -1212,6 +1224,7 @@ function buildEntries(data, range) {
         item: null,
         anomalies: group.members,
         reason: "",
+        reasonHtml: null,
         decision: null,
       });
     }
@@ -1251,8 +1264,19 @@ function buildEntries(data, range) {
       }
     }
     const who = recipientsOf(members.flatMap((member) => member.recipients));
-    const reason = (decision && decision.reason) || members.map((member) => member.dismissReason).find(Boolean) || "";
-    push({ kind: "anomaly", part: "dismissed", id: members[0].id, at, ns, ...who, item: null, anomalies: members, reason, decision });
+    let reason = "";
+    let reasonHtml = null;
+    if (decision && decision.reason) {
+      reason = decision.reason;
+      reasonHtml = decision.reasonHtml;
+    } else {
+      const member = members.find((candidate) => candidate.dismissReason);
+      if (member) {
+        reason = member.dismissReason;
+        reasonHtml = member.dismissReasonHtml;
+      }
+    }
+    push({ kind: "anomaly", part: "dismissed", id: members[0].id, at, ns, ...who, item: null, anomalies: members, reason, reasonHtml, decision });
   }
 
   out.sort(compareEntries);
@@ -1588,9 +1612,12 @@ function normalizeEvents(raw, clock) {
     clock.add(source.occurred_at, occurred);
     const name = text(source.event);
     let reason = text(source.reason);
+    let reasonHtml = html(source.reason_html);
     const note = text(source.note);
+    const noteHtml = html(source.note_html);
     if (reason === "" && NOTE_FALLBACK_EVENTS.has(name)) {
       reason = note;
+      reasonHtml = noteHtml;
     }
     const occurredBefore = Number.isFinite(occurred) && Number.isFinite(registered) &&
       before(occurred, subMillisecond(source.occurred_at), registered, subMillisecond(source.at));
@@ -1604,7 +1631,9 @@ function normalizeEvents(raw, clock) {
       item: isObject(source.item) ? source.item : null,
       event: name,
       reason,
+      reasonHtml,
       note,
+      noteHtml,
       commit: text(source.commit),
       causes: list(source.causes).map((cause) => ({
         kind: text(cause.kind),
@@ -1614,8 +1643,10 @@ function normalizeEvents(raw, clock) {
         item: isObject(cause.item) ? cause.item : null,
         event: text(cause.event),
         question: text(cause.question),
+        questionHtml: html(cause.question_html),
         wait_kind: text(cause.wait_kind),
         reason: text(cause.reason),
+        reasonHtml: html(cause.reason_html),
       })),
       backfilled: Boolean(source.backfilled) || occurredBefore,
       correctedAt: parseTime(source.corrected_at),
@@ -1638,6 +1669,7 @@ function normalizeWaits(raw, clock) {
       raw: wait,
       item: isObject(wait.item) ? wait.item : null,
       reason: text(wait.reason),
+      reasonHtml: html(wait.reason_html),
       start,
       startNs: subMillisecond(startText),
       end,
@@ -1660,7 +1692,9 @@ function normalizePendings(raw, clock) {
       raw: pending,
       item: isObject(pending.item) ? pending.item : null,
       question: text(pending.question),
+      questionHtml: html(pending.question_html),
       resolution: text(pending.resolution),
+      resolutionHtml: html(pending.resolution_html),
       raised,
       raisedNs: subMillisecond(raisedText),
       resolved,

@@ -122,6 +122,7 @@ func TestReplayModel(t *testing.T) {
 		{"TelemetryPairing", replayModelTelemetryPairing},
 		{"EntriesOrder", replayModelEntriesOrder},
 		{"EntriesAttribution", replayModelEntriesAttribution},
+		{"EntriesHTML", replayModelEntriesHTML},
 		{"AnomalyFoldRecipientSet", replayModelAnomalyFoldRecipientSet},
 		{"UnitTraces", replayModelUnitTraces},
 		{"BusyLevels", replayModelBusyLevels},
@@ -676,6 +677,65 @@ func replayModelEntriesOrder(t *testing.T, pages replayModelPages) {
 	}
 }
 
+// replayModelEntriesHTML checks that the rendered HTML of recorded text
+// follows its source into the log entries, including the fall back from a
+// missing reason to the note, and stays null where the interface gave none.
+func replayModelEntriesHTML(t *testing.T, pages replayModelPages) {
+	ctx := pages["UTC"]
+	type htmlEntry struct {
+		Key  string  `json:"key"`
+		HTML *string `json:"html"`
+		Note *string `json:"note"`
+	}
+	got := modelRun[[]htmlEntry](t, ctx, nil, `
+		const u = fx.unit(1);
+		const doc = fx.doc({
+			events: [
+				fx.event(fx.at("10:10"), "engineer-1", u, "submitted", { id: 1, reason: "done", reason_html: "<p>done</p>", note_html: "<p>other</p>" }),
+				fx.event(fx.at("10:20"), "service", u, "returned", { id: 2, note: "- a\n- b", note_html: "<ul><li>a</li><li>b</li></ul>" }),
+				fx.event(fx.at("10:30"), "service", u, "withdrawn", { id: 3, note: "plain" }),
+				fx.event(fx.at("10:40"), "service", u, "submitted", { id: 4, reason: "r" }),
+			],
+			waits: [{ id: 11, item: u, kind: "answer", reason: "which?", reason_html: "<code>which</code>?", started_at: fx.at("11:00"), started_by: "engineer-1",
+				start_occurred_at: null, ended_at: null, ended_by: null, end_occurred_at: null }],
+			pendings: [{ id: 21, item: u, question: "Deploy?", question_html: "<b>Deploy</b>?", by: "architect-a", at: fx.at("12:00"),
+				resolution: "Later", resolution_html: "<p>Later</p>", resolved_by: "engineer-1", resolved_at: fx.at("12:10") }],
+			decisions: [{ id: 31, source: "user", question: "Q", question_html: "<code>Q</code>", options: [], choice: "C", choice_html: "<p>C</p>", reason: "R",
+				reason_html: "<p>R</p>", undo: "", by: "architect-a", at: fx.at("12:30"), corrections: [] }],
+			anomalies: [{ id: 41, kind: "overdue", item: u, text: "a", recipients: ["engineer-1"], raised_at: fx.at("13:00"), dismissed_at: fx.at("13:05"),
+				dismiss_reason: "own", dismiss_reason_html: "<code>own</code>", dismiss_decision: null, cleared_at: null }],
+		});
+		const model = m.buildReplay(doc);
+		return model.entries.map((entry) => ({
+			key: entry.key,
+			html: typeof entry.reasonHtml === "string" ? entry.reasonHtml : typeof entry.textHtml === "string" ? entry.textHtml : entry.decision && typeof entry.decision.choiceHtml === "string" ? entry.decision.choiceHtml : null,
+			note: typeof entry.noteHtml === "string" ? entry.noteHtml : null,
+		}));`)
+	want := map[string]string{
+		"event::1":             "<p>done</p>",
+		"event::2":             "<ul><li>a</li><li>b</li></ul>",
+		"wait:start:11":        "<code>which</code>?",
+		"pending:raise:21":     "<b>Deploy</b>?",
+		"pending:resolve:21":   "<p>Later</p>",
+		"decision::31":         "<p>C</p>",
+		"anomaly:dismissed:41": "<code>own</code>",
+	}
+	seen := map[string]htmlEntry{}
+	for _, e := range got {
+		seen[e.Key] = e
+	}
+	for key, html := range want {
+		if e, ok := seen[key]; !ok || e.HTML == nil || *e.HTML != html {
+			t.Errorf("entry %s html = %+v, want %q", key, e, html)
+		}
+	}
+	for _, key := range []string{"event::3", "event::4"} {
+		if e := seen[key]; e.HTML != nil {
+			t.Errorf("entry %s html = %q, want none", key, *e.HTML)
+		}
+	}
+}
+
 // replayModelEntriesAttribution checks what each log entry carries and
 // whom it belongs to: events with reasons, notes, causes and backfill marks,
 // both ends of waits and pendings, decisions without the ones that dismissed
@@ -768,7 +828,7 @@ func replayModelEntriesAttribution(t *testing.T, pages replayModelPages) {
 	if !jsonEqual(got[0].Causes, []any{map[string]any{
 		"kind": "event", "id": 9, "text": "Unit 1 Boarded", "deleted": false,
 		"item":  map[string]any{"id": 1, "kind": "unit", "title": "T", "issue": "example/app#1", "status": "Boarded"},
-		"event": "boarded", "question": "", "wait_kind": "", "reason": "",
+		"event": "boarded", "question": "", "questionHtml": nil, "wait_kind": "", "reason": "", "reasonHtml": nil,
 	}}) {
 		t.Errorf("causes = %v", got[0].Causes)
 	}

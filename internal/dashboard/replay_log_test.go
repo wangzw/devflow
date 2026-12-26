@@ -1591,3 +1591,23 @@ func TestReplayLogRecordedTextStaysText(t *testing.T) {
 	}
 	p.assertClean(t)
 }
+
+func TestReplayLogRecordedMarkdown(t *testing.T) {
+	t.Parallel()
+	p := openReplayLog(t)
+	logRun[bool](t, p, nil, `
+		const unit = { id: 7, kind: "unit", title: "T", issue: "example/app#7", status: "" };
+		const doc = fx.doc({
+			items: [unit],
+			events: [fx.event(fx.at("10:10"), "service", unit, "returned", { note: "- a\n- b", note_html: "<ul><li>a</li><li>b</li></ul>" })],
+		});
+		return rl.mount(doc, { time: rl.at("2026-12-17T18:00:00Z") });`)
+	got := replayEval[map[string]int](t, p.ctx, `({
+		lists: document.querySelectorAll("#log .rp-entry .rp-text ul").length,
+		items: document.querySelectorAll("#log .rp-entry .rp-text ul > li").length,
+	})`)
+	if got["lists"] != 1 || got["items"] != 2 {
+		t.Errorf("returned note shows %d lists with %d items, want 1 with 2", got["lists"], got["items"])
+	}
+	p.assertClean(t)
+}

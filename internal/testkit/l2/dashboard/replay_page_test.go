@@ -137,7 +137,7 @@ const replayPageEntriesScript = `(() => {
     const moment = /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC[+-]\d\d:\d\d)/.exec(time ? time.getAttribute("title") || "" : "");
     const reason = article.querySelector(".rp-entry-body > .rp-reason");
     const reasonLabel = reason ? reason.querySelector(":scope > .muted") : null;
-    const plain = Array.from(article.querySelectorAll(".rp-entry-body > p.rp-text")).find((node) => !node.classList.contains("rp-reason"));
+    const plain = Array.from(article.querySelectorAll(".rp-entry-body > .rp-text")).find((node) => !node.classList.contains("rp-reason"));
     const marks = head ? Array.from(head.querySelectorAll(":scope > .pill, :scope > .tag")) : [];
     return {
       kind: key.slice(0, first),
