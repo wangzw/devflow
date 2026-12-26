@@ -58,6 +58,7 @@ func TestContractPageSamples(t *testing.T) {
 				contractCheckWaits(t, path, "task", task.Waits)
 				for _, unit := range task.Units {
 					contractCheckWaits(t, path, "unit", unit.Waits)
+					contractCheckBlocked(t, path, unit.Blocked)
 				}
 				if task.TotalUnits != len(task.AllUnits) {
 					t.Errorf("%s: task %d total_units = %d, want len(all_units) %d",
@@ -66,6 +67,7 @@ func TestContractPageSamples(t *testing.T) {
 				landed := 0
 				for i, unit := range task.AllUnits {
 					contractCheckWaits(t, path, "unit", unit.Waits)
+					contractCheckBlocked(t, path, unit.Blocked)
 					if unit.Item.Status == "Landed" {
 						landed++
 					}
@@ -85,6 +87,7 @@ func TestContractPageSamples(t *testing.T) {
 			}
 			for _, unit := range got.Active.Units {
 				contractCheckWaits(t, path, "unit", unit.Waits)
+				contractCheckBlocked(t, path, unit.Blocked)
 			}
 			for _, session := range got.Sessions {
 				contractCheckWaits(t, path, "session", session.Waits)
@@ -524,6 +527,32 @@ func contractCheckWaits(t *testing.T, path, owner string, entries []waitEntry) {
 		seen[entry.ID] = true
 		if i > 0 && entry.ID < entries[i-1].ID {
 			t.Errorf("%s: %s wait %d is out of id order after %d", path, owner, entry.ID, entries[i-1].ID)
+		}
+	}
+}
+
+func contractCheckBlocked(t *testing.T, path string, entries []blockedEntry) {
+	t.Helper()
+	for i, entry := range entries {
+		switch entry.Kind {
+		case blockedKindDependency:
+			if entry.Item == nil {
+				t.Errorf("%s: blocked[%d] dependency has no item", path, i)
+			}
+			if entry.Until == nil {
+				t.Errorf("%s: blocked[%d] dependency has no until", path, i)
+				continue
+			}
+			switch *entry.Until {
+			case ledger.EventStarted, ledger.EventSubmitted, ledger.EventApproved,
+				ledger.EventBoarded, ledger.EventLanded, ledger.EventCompleted:
+			default:
+				t.Errorf("%s: blocked[%d] until = %q, want a dependency event", path, i, *entry.Until)
+			}
+		case blockedKindPending:
+			if entry.Item != nil || entry.Until != nil {
+				t.Errorf("%s: blocked[%d] pending has item %+v or until %v, want both null", path, i, entry.Item, entry.Until)
+			}
 		}
 	}
 }

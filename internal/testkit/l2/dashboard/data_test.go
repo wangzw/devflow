@@ -45,9 +45,10 @@ type dataWaitingEntry struct {
 }
 
 type dataBlockedEntry struct {
-	Kind string        `json:"kind"`
-	Text string        `json:"text"`
-	Item *dataItemView `json:"item"`
+	Kind  string        `json:"kind"`
+	Text  string        `json:"text"`
+	Item  *dataItemView `json:"item"`
+	Until *string       `json:"until"`
 }
 
 type dataWaitEntry struct {
@@ -1090,12 +1091,18 @@ func TestDataOverview(t *testing.T) {
 			depUnit.Blocked[0].Text != dependencyText {
 			t.Fatalf("dependency blocked = %+v, want [%s: %q]", depUnit.Blocked, "dependency", dependencyText)
 		}
+		if until := depUnit.Blocked[0].Until; until == nil || *until != "landed" {
+			t.Errorf("dependency blocked until = %v, want landed", until)
+		}
 		decisionUnit := dataFindUnit(t, resp.Active, decisionBlockID)
 		decisionText := "Waiting for a decision: Choose deployment target 011?"
 		if len(decisionUnit.Blocked) != 1 ||
 			decisionUnit.Blocked[0].Kind != "pending" ||
 			decisionUnit.Blocked[0].Text != decisionText {
 			t.Fatalf("pending blocked = %+v, want [%s: %q]", decisionUnit.Blocked, "pending", decisionText)
+		}
+		if until := decisionUnit.Blocked[0].Until; until != nil {
+			t.Errorf("pending blocked until = %q, want null", *until)
 		}
 	})
 

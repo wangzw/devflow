@@ -808,10 +808,12 @@ func (d *dataRead) readBlocked(unit ledger.Item) (wireSlice[blockedEntry], error
 				view := d.itemView(target)
 				item = &view
 			}
+			until := dep.Until
 			entries = append(entries, blockedEntry{
-				Kind: blockedKindDependency,
-				Text: d.dependencyText(unit.Project, dep, target),
-				Item: item,
+				Kind:  blockedKindDependency,
+				Text:  d.dependencyText(unit.Project, dep, target),
+				Item:  item,
+				Until: &until,
 			})
 		}
 	}

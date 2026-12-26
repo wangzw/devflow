@@ -105,7 +105,8 @@
                   "title": "Statistics trend chart",
                   "issue": "example/app#17",
                   "status": "In progress"
-                }
+                },
+                "until": "landed"
               }
             ],
             "waits": []
@@ -128,7 +129,8 @@
               {
                 "kind": "pending",
                 "text": "Waiting for a decision: Deploy to the test environment?",
-                "item": null
+                "item": null,
+                "until": null
               }
             ],
             "waits": [
@@ -246,7 +248,8 @@
                   "title": "Statistics trend chart",
                   "issue": "example/app#17",
                   "status": "In progress"
-                }
+                },
+                "until": "landed"
               }
             ],
             "waits": []
@@ -269,7 +272,8 @@
               {
                 "kind": "pending",
                 "text": "Waiting for a decision: Deploy to the test environment?",
-                "item": null
+                "item": null,
+                "until": null
               }
             ],
             "waits": [

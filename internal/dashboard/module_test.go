@@ -547,7 +547,7 @@ func TestModuleRequestAllProjects(t *testing.T) {
 		t.Errorf("unit101 usual = %v/%d, want 2700/7", unit101.UsualSeconds, unit101.UsualCount)
 	}
 	dataAssertBlocked(t, "unit101 blocked", unit101.Blocked, []blockedEntry{
-		{Kind: blockedKindDependency, Text: "waiting for Unit 201 in owner/other to land"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 201 in owner/other to land", Until: dataEventPtr(ledger.EventLanded)},
 		{Kind: blockedKindPending, Text: "Waiting for a decision: app question"},
 	})
 	unit201 := dataFindUnit(t, resp.Active, 201)

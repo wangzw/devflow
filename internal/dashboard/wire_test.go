@@ -161,7 +161,7 @@ func TestWireFilledResponse(t *testing.T) {
 					UsualSeconds: wirePtr(int64(2700)),
 					UsualCount:   7,
 					Blocked: wireSlice[blockedEntry]{
-						{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land", Item: &blockedTarget},
+						{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land", Item: &blockedTarget, Until: wirePtr(ledger.EventLanded)},
 						{Kind: blockedKindPending, Text: "Waiting for a decision: Deploy to the test environment?"},
 					},
 					Waits: wireSlice[waitEntry]{
@@ -410,7 +410,7 @@ func TestWireFilledResponse(t *testing.T) {
         "item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"},
         "session": "engineer-1", "session_role": "assignee",
         "status_at": "2026-12-17T09:20:00+08:00", "usual_seconds": 2700, "usual_count": 7,
-        "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land", "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"}}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?", "item": null}],
+        "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land", "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"}, "until": "landed"}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?", "item": null, "until": null}],
         "waits": [
           {"project": "example/app", "id": 2, "kind": "load", "waited_session": null, "waited_item": null,
            "reason": "two end-to-end test runs use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": null},
@@ -583,7 +583,7 @@ func TestWireZeroValues(t *testing.T) {
 		{
 			name:  "blockedEntry",
 			value: blockedEntry{},
-			want:  `{"kind": "", "text": "", "item": null}`,
+			want:  `{"kind": "", "text": "", "item": null, "until": null}`,
 		},
 		{
 			name:  "waitEntry",

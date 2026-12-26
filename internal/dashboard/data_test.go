@@ -1061,6 +1061,9 @@ func dataAssertBlocked(t *testing.T, name string, got wireSlice[blockedEntry], w
 			t.Errorf("%s[%d] = %#v, want kind=%q text=%q", name, i, got[i], want[i].Kind, want[i].Text)
 			continue
 		}
+		if !reflect.DeepEqual(got[i].Until, want[i].Until) {
+			t.Errorf("%s[%d].Until = %v, want %v", name, i, dataEventString(got[i].Until), dataEventString(want[i].Until))
+		}
 		if want[i].Item != nil {
 			if got[i].Item == nil {
 				t.Errorf("%s[%d].Item = nil, want %+v", name, i, *want[i].Item)
@@ -1071,6 +1074,17 @@ func dataAssertBlocked(t *testing.T, name string, got wireSlice[blockedEntry], w
 			t.Errorf("%s[%d].Item = %+v, want nil for pending", name, i, got[i].Item)
 		}
 	}
+}
+
+func dataEventPtr(event ledger.Event) *ledger.Event {
+	return &event
+}
+
+func dataEventString(event *ledger.Event) string {
+	if event == nil {
+		return "null"
+	}
+	return string(*event)
 }
 
 func dataAssertStrings(t *testing.T, name string, got wireSlice[string], want []string) {
@@ -1284,7 +1298,7 @@ func TestDataWalkthrough(t *testing.T) {
 	})
 	dataAssertPtrString(t, "unit18 session", unit18.Session, "engineer-2")
 	dataAssertBlocked(t, "unit18 blocked", unit18.Blocked, []blockedEntry{
-		{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land", Item: &itemView{
+		{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land", Until: dataEventPtr(ledger.EventLanded), Item: &itemView{
 			ID: 17, Kind: ledger.KindUnit, Title: "Statistics trend chart", Issue: dataStrPtr("example/app#17"), Status: "In progress",
 		}},
 	})
@@ -2159,7 +2173,7 @@ func TestDataActiveCacheBySequence(t *testing.T) {
 
 	first := f.readOK(t, "")
 	dataAssertBlocked(t, "first blocked", dataFindUnit(t, first.Active, 11).Blocked, []blockedEntry{
-		{Kind: blockedKindDependency, Text: "waiting for Work item 40 to land"},
+		{Kind: blockedKindDependency, Text: "waiting for Work item 40 to land", Until: dataEventPtr(ledger.EventLanded)},
 	})
 	if got := f.log.count("ledger.List"); got != 4 {
 		t.Errorf("first read List calls = %d, want 4 (open, finished, stats and task children)", got)
@@ -2280,15 +2294,15 @@ func TestDataBlocked(t *testing.T) {
 	resp := f.readOK(t, "example/app")
 	unit10 := dataFindUnit(t, resp.Active, 10)
 	wantBlocked := []blockedEntry{
-		{Kind: blockedKindDependency, Text: "waiting for Unit 17 to start"},
-		{Kind: blockedKindDependency, Text: "waiting for Unit 18 to be submitted"},
-		{Kind: blockedKindDependency, Text: "waiting for Unit 19 to be approved"},
-		{Kind: blockedKindDependency, Text: "waiting for Unit 20 to board"},
-		{Kind: blockedKindDependency, Text: "waiting for Unit 21 to land"},
-		{Kind: blockedKindDependency, Text: "waiting for Task 22 to complete"},
-		{Kind: blockedKindDependency, Text: "waiting for Work item 23 to complete"},
-		{Kind: blockedKindDependency, Text: "waiting for Unit 24 in owner/other to land"},
-		{Kind: blockedKindDependency, Text: "waiting for Unit 26 to land"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 17 to start", Until: dataEventPtr(ledger.EventStarted)},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 18 to be submitted", Until: dataEventPtr(ledger.EventSubmitted)},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 19 to be approved", Until: dataEventPtr(ledger.EventApproved)},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 20 to board", Until: dataEventPtr(ledger.EventBoarded)},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 21 to land", Until: dataEventPtr(ledger.EventLanded)},
+		{Kind: blockedKindDependency, Text: "waiting for Task 22 to complete", Until: dataEventPtr(ledger.EventCompleted)},
+		{Kind: blockedKindDependency, Text: "waiting for Work item 23 to complete", Until: dataEventPtr(ledger.EventCompleted)},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 24 in owner/other to land", Until: dataEventPtr(ledger.EventLanded)},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 26 to land", Until: dataEventPtr(ledger.EventLanded)},
 		{Kind: blockedKindPending, Text: "Waiting for someone to resolve: Waiting for permission"},
 		{Kind: blockedKindPending, Text: "Waiting for a decision: Which option to choose"},
 	}
@@ -2392,7 +2406,7 @@ func TestDataBlockedItems(t *testing.T) {
 	taskUnit := dataFindUnit(t, resp.Active, 11)
 	dataAssertBlocked(t, "task unit blocked", taskUnit.Blocked, []blockedEntry{
 		{
-			Kind: blockedKindDependency, Text: "waiting for Work item 40 to complete",
+			Kind: blockedKindDependency, Text: "waiting for Work item 40 to complete", Until: dataEventPtr(ledger.EventCompleted),
 			Item: &itemView{
 				ID: 40, Kind: ledger.KindWorkItem, Title: "work item 40", Issue: nil, Status: "In progress",
 			},
@@ -2405,7 +2419,7 @@ func TestDataBlockedItems(t *testing.T) {
 	rootUnit := dataFindUnit(t, resp.Active, 21)
 	dataAssertBlocked(t, "root unit blocked", rootUnit.Blocked, []blockedEntry{
 		{
-			Kind: blockedKindDependency, Text: "waiting for Unit 30 to land",
+			Kind: blockedKindDependency, Text: "waiting for Unit 30 to land", Until: dataEventPtr(ledger.EventLanded),
 			Item: &itemView{
 				ID: 30, Kind: ledger.KindUnit, Title: "old target unit", Issue: dataStrPtr("example/app#30"), Status: "Completed",
 			},
@@ -5050,7 +5064,7 @@ func TestDataBatchReads(t *testing.T) {
 		t.Errorf("old task units = %+v, want unit 14", oldTask.Units)
 	}
 	dataAssertBlocked(t, "unit12 blocked", dataFindUnit(t, resp.Active, 12).Blocked, []blockedEntry{
-		{Kind: blockedKindDependency, Text: "waiting for Work item 40 to land"},
+		{Kind: blockedKindDependency, Text: "waiting for Work item 40 to land", Until: dataEventPtr(ledger.EventLanded)},
 	})
 	waitingItems := make(map[ledger.PendingID]*itemView)
 	for _, entry := range resp.Waiting {
@@ -5723,7 +5737,7 @@ func TestDataActiveBlockingCacheScopeAndDay(t *testing.T) {
 			t.Fatalf("BlockedMany calls after sequence change = %d, want 1", got)
 		}
 		dataAssertBlocked(t, "unit 102 blocked", dataFindUnit(t, blocked.Active, 102).Blocked, []blockedEntry{
-			{Kind: blockedKindDependency, Text: "waiting for Unit 101 to land"},
+			{Kind: blockedKindDependency, Text: "waiting for Unit 101 to land", Until: dataEventPtr(ledger.EventLanded)},
 		})
 
 		listsBefore = len(f.led.listFilters)
@@ -5739,7 +5753,7 @@ func TestDataActiveBlockingCacheScopeAndDay(t *testing.T) {
 			t.Fatalf("app BlockedMany calls = %d, want 1", got)
 		}
 		dataAssertBlocked(t, "app unit 102 blocked", dataFindUnit(t, appResp.Active, 102).Blocked, []blockedEntry{
-			{Kind: blockedKindDependency, Text: "waiting for Unit 101 to land"},
+			{Kind: blockedKindDependency, Text: "waiting for Unit 101 to land", Until: dataEventPtr(ledger.EventLanded)},
 		})
 
 		web := external.Project{ID: 3, Name: "example/web"}
