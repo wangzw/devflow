@@ -199,7 +199,51 @@ func statsFixtureJSON(t *testing.T, variant string) []byte {
 		}
 		return rows
 	}
+	windowFixture := func(days, landed, completed int) map[string]any {
+		span := dates[len(dates)-days:]
+		outcomeRows := make([]map[string]any, 0, days)
+		returnedRows := make([]map[string]any, 0, days)
+		tokenRows := make([]map[string]any, 0, days)
+		for i, date := range span {
+			row := map[string]any{
+				"date": date, "units_landed": 0, "units_completed": 0,
+				"work_items_completed": 0, "tasks_completed": 0,
+			}
+			if i == len(span)-1 {
+				row["units_landed"], row["units_completed"] = landed, completed
+			}
+			outcomeRows = append(outcomeRows, row)
+			returnedRows = append(returnedRows, map[string]any{"date": date, "count": 0})
+			tokenRows = append(tokenRows, map[string]any{
+				"date": date, "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0,
+			})
+		}
+		return map[string]any{
+			"phases":   []any{},
+			"returned": map[string]any{"count": 0, "trend": returnedRows},
+			"ci":       map[string]any{"median_seconds": 0, "count": 0, "trend": []any{}},
+			"tokens": map[string]any{
+				"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": tokenRows,
+			},
+			"reported_content": map[string]any{"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
+			"outcomes": map[string]any{
+				"units_landed": landed, "units_completed": completed,
+				"work_items_completed": 0, "tasks_completed": 0, "trend": outcomeRows,
+			},
+		}
+	}
+	windowUnits := map[string][4]int{
+		"example/app": {1, 0, 3, 1},
+		"example/web": {2, 0, 5, 1},
+	}
+	if variant == "B" {
+		windowUnits = map[string][4]int{
+			"example/app": {2, 0, 4, 1},
+			"example/web": {3, 0, 6, 1},
+		}
+	}
 	makeStats := func(project string, landed, completed, returns int, reported []int, tokens []int64, lastInput int64, phaseMedian int64, web bool) map[string]any {
+		units := windowUnits[project]
 		ciMedian := int64(120)
 		ciCount := 3
 		ciTrend := []map[string]any{
@@ -277,6 +321,10 @@ func statsFixtureJSON(t *testing.T, variant string) []byte {
 				"mismatched": reported[2], "corrected": reported[3],
 			},
 			"phases": phases,
+			"windows": map[string]any{
+				"1d": windowFixture(1, units[0], units[1]),
+				"7d": windowFixture(7, units[2], units[3]),
+			},
 		}
 	}
 	raw := map[string]any{
@@ -489,6 +537,17 @@ func statsReadPageState(t *testing.T, ctx context.Context) statsPageState {
 	})()`)
 }
 
+// statsChooseWindow clicks the window button of the Stats view and waits until
+// it shows as pressed.
+func statsChooseWindow(t *testing.T, ctx context.Context, days int) {
+	t.Helper()
+	button := fmt.Sprintf(`document.querySelector('[data-focus-key="stats-window:%d"]')`, days)
+	redesignEval[bool](t, ctx, fmt.Sprintf(`(() => { %s.click(); return true; })()`, button))
+	redesignWait(t, ctx, 10*time.Second, fmt.Sprintf("%d day window chosen", days),
+		fmt.Sprintf(`%s?.getAttribute("aria-pressed") === "true"`, button))
+	redesignSettleFrames(t, ctx)
+}
+
 func statsChartKeyPresent(keys []string, want string) bool {
 	for _, key := range keys {
 		if key == want {
@@ -512,17 +571,10 @@ func statsProjectChartKeys(project string) []string {
 	}
 }
 
-func statsZeroChartKeys(project string) []string {
-	prefix := "chart:" + project
-	return []string{
-		prefix + ":outcomes:units_landed",
-		prefix + ":outcomes:units_completed",
-		prefix + ":outcomes:work_items_completed",
-		prefix + ":outcomes:tasks_completed",
-		prefix + ":returned",
-		prefix + ":tokens",
-		prefix + ":token-classes",
-	}
+// statsOneDayChartKeys lists the charts of the one day window, which draws no
+// daily charts and keeps only the token class ranking.
+func statsOneDayChartKeys(project string) []string {
+	return []string{"chart:" + project + ":token-classes"}
 }
 
 // TestRedesignStatsIntegration checks the Stats view on the real page: the real
@@ -544,70 +596,63 @@ func TestRedesignStatsIntegration(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("GET real dashboard = %d: %s", status, body)
 		}
+		type trendDates struct {
+			Trend []struct {
+				Date string `json:"date"`
+			} `json:"trend"`
+		}
 		var raw struct {
 			Stats []struct {
-				Project  string `json:"project"`
-				Outcomes struct {
-					Trend []struct {
-						Date string `json:"date"`
-					} `json:"trend"`
-				} `json:"outcomes"`
+				Project  string     `json:"project"`
+				Outcomes trendDates `json:"outcomes"`
+				Windows  map[string]struct {
+					Outcomes trendDates `json:"outcomes"`
+				} `json:"windows"`
 			} `json:"stats"`
 		}
 		if err := json.Unmarshal(body, &raw); err != nil {
 			t.Fatalf("decoding real dashboard: %v", err)
 		}
-		if len(raw.Stats) != 1 || raw.Stats[0].Project != "example/app" || len(raw.Stats[0].Outcomes.Trend) != 30 {
-			t.Fatalf("real empty-project stats = %+v, want one zero-valued 30-day entry", raw.Stats)
+		if len(raw.Stats) != 1 || raw.Stats[0].Project != "example/app" || len(raw.Stats[0].Outcomes.Trend) != 30 ||
+			len(raw.Stats[0].Windows["1d"].Outcomes.Trend) != 1 {
+			t.Fatalf("real empty-project stats = %+v, want one zero-valued entry with 30 and 1 day trends", raw.Stats)
 		}
-		firstDate := raw.Stats[0].Outcomes.Trend[0].Date
-		lastDate := raw.Stats[0].Outcomes.Trend[29].Date
-		wantWindow := fmt.Sprintf("Window: %s to %s (last 30 local calendar days)", firstDate, lastDate)
+		today := raw.Stats[0].Windows["1d"].Outcomes.Trend[0].Date
+		wantWindow := fmt.Sprintf("Window: %s (today, local calendar day)", today)
 		zero := statsReadPageState(t, ctx)
 		if zero.PanelProject != "example/app" || zero.Window != wantWindow ||
-			zero.UnitsCaption != "Units landed · Date range: "+firstDate+" to "+lastDate ||
-			zero.UnitsCurrent != "0 per day · "+lastDate[5:] ||
 			zero.KPIUnitsValue != "0" || zero.KPIUnitsNote != "0 landed · 0 completed" ||
 			zero.KPITokensValue != "0" || zero.KPITokensNote != "0 tokens" ||
-			zero.KPICINote != "No merge train checks in the last 30 days" {
+			zero.KPICINote != "No merge train checks in this window" {
 			t.Errorf("zero Stats page state = %+v", zero)
 		}
 		if strings.Join(zero.ReportedValues, "|") != "0|0|0|0" {
 			t.Errorf("zero Reported content values = %v", zero.ReportedValues)
 		}
-		wantKeys := statsZeroChartKeys("example/app")
-		if len(zero.ChartKeys) != len(wantKeys) {
+		wantKeys := statsOneDayChartKeys("example/app")
+		if strings.Join(zero.ChartKeys, "|") != strings.Join(wantKeys, "|") {
 			t.Errorf("zero Stats chart keys = %v, want %v", zero.ChartKeys, wantKeys)
 		}
-		for _, key := range wantKeys {
-			if !statsChartKeyPresent(zero.ChartKeys, key) {
-				t.Errorf("zero Stats missing chart key %q in %v", key, zero.ChartKeys)
-			}
-		}
 		zeroTexts := redesignEval[struct {
-			UnitsEmpty   string `json:"unitsEmpty"`
-			ReturnsEmpty string `json:"returnsEmpty"`
-			TokensEmpty  string `json:"tokensEmpty"`
 			ClassesEmpty string `json:"classesEmpty"`
 			PhaseEmpty   string `json:"phaseEmpty"`
 			CIChart      int    `json:"ciChart"`
 			ClassShares  string `json:"classShares"`
-			TokensLine   string `json:"tokensLine"`
+			FlowNote     string `json:"flowNote"`
+			Sparklines   int    `json:"sparklines"`
 		}](t, ctx, `(() => ({
-			unitsEmpty: (document.querySelector('[data-chart-key="chart:example/app:outcomes:units_landed"] .chart-empty')?.textContent || "").trim(),
-			returnsEmpty: (document.querySelector('[data-chart-key="chart:example/app:returned"] .chart-empty')?.textContent || "").trim(),
-			tokensEmpty: (document.querySelector('[data-chart-key="chart:example/app:tokens"] .chart-empty')?.textContent || "").trim(),
 			classesEmpty: (document.querySelector('[data-chart-key="chart:example/app:token-classes"] .chart-empty')?.textContent || "").trim(),
 			phaseEmpty: (document.querySelector(".stats-cycle-time .phase-none")?.textContent || "").trim(),
 			ciChart: document.querySelectorAll('[data-chart-key="chart:example/app:ci"]').length,
 			classShares: Array.from(document.querySelectorAll('[data-chart-key="chart:example/app:token-classes"] .meter-row'))
 				.map((row) => row.querySelector(".meter-value").textContent + " " + row.querySelector(".meter-share").textContent).join("|"),
-			tokensLine: (document.querySelector('[data-chart-key="chart:example/app:tokens"] .chart-current')?.textContent || "").trim(),
+			flowNote: (document.querySelector(".stats-flow-quality .flow-daily-note")?.textContent || "").trim(),
+			sparklines: document.querySelectorAll(".stats-view svg.spark").length,
 		}))()`)
-		if zeroTexts.UnitsEmpty != "" || zeroTexts.ReturnsEmpty != "" || zeroTexts.TokensEmpty != "" || zeroTexts.ClassesEmpty != "" ||
-			zeroTexts.ClassShares != "0 —|0 —|0 —|0 —" || zeroTexts.TokensLine != "0 tokens · "+lastDate[5:] ||
-			zeroTexts.PhaseEmpty != "No phase durations in the last 30 days." || zeroTexts.CIChart != 0 {
-			t.Errorf("zero Stats states = %+v, want zero lines without empty-state sentences and four zero token class rows", zeroTexts)
+		if zeroTexts.ClassesEmpty != "" || zeroTexts.ClassShares != "0 —|0 —|0 —|0 —" ||
+			zeroTexts.PhaseEmpty != "No phase durations in this window." || zeroTexts.CIChart != 0 ||
+			zeroTexts.FlowNote != "Daily charts appear for 7 or 30 days." || zeroTexts.Sparklines != 0 {
+			t.Errorf("zero Stats states = %+v, want the one day note, no daily charts or trend lines and four zero token class rows", zeroTexts)
 		}
 		redesignAssertClean(t, ctx)
 	})
@@ -630,6 +675,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 		statsWaitObserveRound(t, log, []string{"example/app", "example/web"}, 1, 10*time.Second)
 		redesignSettleFrames(t, ctx)
 		log.waitIdle(t, 10*time.Second, "initial Stats page requests")
+		statsChooseWindow(t, ctx, 30)
 
 		state := statsReadPageState(t, ctx)
 		if state.Lang != "en" || state.StatusState != "ok" ||
@@ -759,6 +805,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 		if got := log.sentByPageCount(); got != beforeTab {
 			t.Errorf("opening Stats tab made %d requests, want 0", got-beforeTab)
 		}
+		statsChooseWindow(t, ctx, 30)
 		tabState := statsReadPageState(t, ctx)
 		if tabState.PanelProject != "example/app" || len(tabState.CompareRows) != 2 || tabState.KPIUnitsValue != "6" {
 			t.Errorf("Stats tab state = %+v", tabState)
@@ -813,6 +860,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 		statsWaitDashboard(t, log, base, "", 1, http.StatusOK, 10*time.Second)
 		statsWaitObserveRound(t, log, []string{"example/app", "example/web"}, 1, 10*time.Second)
 		redesignSettleFrames(t, ctx)
+		statsChooseWindow(t, ctx, 30)
 
 		redesignEval[bool](t, ctx, `(() => {
 			document.querySelector('[data-focus-key="stats-project:example/web"]').click();
@@ -1020,6 +1068,77 @@ func TestRedesignStatsIntegration(t *testing.T) {
 		redesignAssertClean(t, ctx)
 	})
 
+	t.Run("window choice is local and survives refresh, failure and view change", func(t *testing.T) {
+		proxy.setMode(1)
+		proxy.setFailing(false)
+		ctx, log := statsOpenPage(t, base, "/?view=stats", "")
+		redesignWaitStatus(t, ctx, 10*time.Second, "ok")
+		redesignWait(t, ctx, 10*time.Second, "Stats loaded", `Boolean(document.querySelector(".stats-project[data-project='example/app']"))`)
+		statsWaitDashboard(t, log, base, "", 1, http.StatusOK, 10*time.Second)
+		statsWaitObserveRound(t, log, []string{"example/app", "example/web"}, 1, 10*time.Second)
+		redesignSettleFrames(t, ctx)
+		log.waitIdle(t, 10*time.Second, "initial Stats page requests")
+
+		pressed := func() string {
+			return redesignEval[string](t, ctx, `Array.from(document.querySelectorAll(".segmented [data-key^=\"stats-window:\"][aria-pressed=true]")).map((node) => node.getAttribute("data-key")).join("|")`)
+		}
+		kpiUnits := func() string { return statsReadPageState(t, ctx).KPIUnitsValue }
+		if pressed() != "stats-window:1" || kpiUnits() != "1" {
+			t.Fatalf("default window = %q with %q units, want one day with 1", pressed(), kpiUnits())
+		}
+
+		beforeChoice := log.sentByPageCount()
+		urlBefore := redesignEval[string](t, ctx, `window.location.href`)
+		statsChooseWindow(t, ctx, 7)
+		log.waitIdle(t, 10*time.Second, "window choice requests")
+		if got := kpiUnits(); got != "4" {
+			t.Errorf("units after choosing 7 days = %q, want 4", got)
+		}
+		if got := log.sentByPageCount(); got != beforeChoice {
+			t.Errorf("choosing a window made %d requests, want 0", got-beforeChoice)
+		}
+		if got := redesignEval[string](t, ctx, `window.location.href`); got != urlBefore {
+			t.Errorf("choosing a window changed address from %q to %q", urlBefore, got)
+		}
+
+		page := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		refresh := func() {
+			for step := 0; step < 5; step++ {
+				statsAdvanceClock(t, ctx, &page, time.Second)
+			}
+		}
+		proxy.setMode(2)
+		refresh()
+		statsWaitDashboard(t, log, base, "", 2, http.StatusOK, 10*time.Second)
+		redesignWait(t, ctx, 10*time.Second, "refreshed Stats", `document.querySelector('.kpi[data-card="units-finished"] .kpi-value')?.textContent === "5"`)
+		redesignSettleFrames(t, ctx)
+		log.waitIdle(t, 10*time.Second, "refresh requests")
+		if got := pressed(); got != "stats-window:7" {
+			t.Errorf("window after an automatic refresh = %q, want 7 days", got)
+		}
+
+		proxy.setFailing(true)
+		refresh()
+		statsWaitDashboard(t, log, base, "", 1, http.StatusServiceUnavailable, 10*time.Second)
+		redesignWaitStatus(t, ctx, 10*time.Second, "stale")
+		redesignSettleFrames(t, ctx)
+		log.waitIdle(t, 10*time.Second, "failed refresh requests")
+		if got := pressed(); got != "stats-window:7" || kpiUnits() != "5" {
+			t.Errorf("after a failed read the window is %q with %q units, want 7 days with 5", got, kpiUnits())
+		}
+		proxy.setFailing(false)
+
+		redesignEval[bool](t, ctx, `(() => { document.querySelector('#views [data-focus-key="nav:work"]').click(); return true; })()`)
+		redesignWait(t, ctx, 10*time.Second, "Work view", `document.querySelector('#views [data-focus-key="nav:work"]')?.getAttribute("aria-current") === "page" && document.querySelector(".stats-project") === null`)
+		redesignEval[bool](t, ctx, `(() => { document.querySelector('#views [data-focus-key="nav:stats"]').click(); return true; })()`)
+		redesignWait(t, ctx, 10*time.Second, "Stats view again", `Boolean(document.querySelector(".stats-project[data-project='example/app']"))`)
+		redesignSettleFrames(t, ctx)
+		if got := pressed(); got != "stats-window:7" || kpiUnits() != "5" {
+			t.Errorf("after leaving and returning the window is %q with %q units, want 7 days with 5", got, kpiUnits())
+		}
+		redesignAssertClean(t, ctx)
+	})
+
 	// The browser runs eight hours behind UTC, where reading an API date as
 	// UTC midnight would show the day before.
 	t.Run("browser timezone keeps API date strings", func(t *testing.T) {
@@ -1033,6 +1152,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 		statsWaitObserveRound(t, log, []string{"example/app", "example/web"}, 1, 10*time.Second)
 		redesignSettleFrames(t, ctx)
 		log.waitIdle(t, 10*time.Second, "timezone requests")
+		statsChooseWindow(t, ctx, 30)
 		got := redesignEval[struct {
 			Offset     int      `json:"offset"`
 			Window     string   `json:"window"`
@@ -1967,10 +2087,11 @@ func statsOpenStressPage(t *testing.T, language string, width int, initSources .
 	harness := redesignHarness(t, projects...)
 	server := newStatsStressServer(t, harness.URL(), payload, projects)
 	ctx, log := statsOpenPreviewPage(t, server.URL, "/?view=stats", language, width, 900, initSources...)
+	redesignWait(t, ctx, 10*time.Second, "Stress Stats compare table", `document.querySelectorAll(".stats-projects tbody tr").length === 8`)
+	statsChooseWindow(t, ctx, 30)
 	redesignWait(t, ctx, 10*time.Second, "Stress Stats loaded", `(() => {
 		const panel = document.querySelector(".stats-project");
-		return Boolean(panel && document.querySelectorAll(".stats-projects tbody tr").length === 8 &&
-			document.querySelectorAll(".stat-chart").length >= 8);
+		return Boolean(panel && document.querySelectorAll(".stat-chart").length >= 8);
 	})()`)
 	statsWaitDashboard(t, log, server.URL, "", 1, http.StatusOK, 10*time.Second)
 	statsWaitObserveRound(t, log, projects, 1, 10*time.Second)
