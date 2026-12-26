@@ -88,6 +88,13 @@ func validToolArgs(tool string) map[string]any {
 			"target": "main",
 			"body":   map[string]any{"requested_by": "header-probe"},
 		}
+	case "train.claim":
+		return map[string]any{
+			"target": "main",
+			"body":   map[string]any{"requested_by": "header-probe"},
+		}
+	case "train.release":
+		return map[string]any{"target": "main"}
 	default:
 		return nil
 	}

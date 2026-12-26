@@ -53,11 +53,11 @@ func TestTrainContractPreflight(t *testing.T) {
 		t.Errorf("apperr.Status(InvalidArgument) = %d, want 400", got)
 	}
 
-	if len(contractFixtureOperations) != 11 {
-		t.Fatalf("contract fixtures have %d operations, want 11", len(contractFixtureOperations))
+	if len(contractFixtureOperations) != 13 {
+		t.Fatalf("contract fixtures have %d operations, want 13", len(contractFixtureOperations))
 	}
 	fixtures := make(map[string]contractOperationFixture, len(contractFixtureOperations))
-	exported := make(map[string]contractOperationFixture, 11)
+	exported := make(map[string]contractOperationFixture, 13)
 	for _, fixture := range contractFixtureOperations {
 		if _, duplicate := fixtures[fixture.ID]; duplicate {
 			t.Fatalf("contract fixture %q appears more than once", fixture.ID)
@@ -70,8 +70,8 @@ func TestTrainContractPreflight(t *testing.T) {
 			t.Errorf("%s fixture OpenAPIPath = %q, want %q", fixture.ID, fixture.OpenAPIPath, got)
 		}
 	}
-	if len(exported) != 11 {
-		t.Fatalf("contract fixtures export %d operations, want 11", len(exported))
+	if len(exported) != 13 {
+		t.Fatalf("contract fixtures export %d operations, want 13", len(exported))
 	}
 	if len(trainOperations) != len(fixtures) {
 		t.Fatalf("trainOperations has %d operations, want %d", len(trainOperations), len(fixtures))
@@ -133,8 +133,8 @@ func TestTrainContractPreflight(t *testing.T) {
 			t.Errorf("mcp/tools.json declares removed top-level %q entry", removedKey)
 		}
 	}
-	if len(manifest.Tools) != 11 {
-		t.Errorf("mcp/tools.json has %d tools, want 11", len(manifest.Tools))
+	if len(manifest.Tools) != 13 {
+		t.Errorf("mcp/tools.json has %d tools, want 13", len(manifest.Tools))
 	}
 
 	routeCounts := preflightCheckRoutes(t, fixtures)
@@ -240,8 +240,8 @@ func preflightCheckRoutes(t *testing.T, fixtures map[string]contractOperationFix
 
 func preflightCheckManifestIndex(t *testing.T, manifest toolsManifest, exported map[string]contractOperationFixture) (map[string]toolsManifestEntry, map[string]contractManifestEntryFixture) {
 	t.Helper()
-	if len(manifest.Tools) != 11 {
-		t.Errorf("mcp/tools.json has %d tools, want 11", len(manifest.Tools))
+	if len(manifest.Tools) != 13 {
+		t.Errorf("mcp/tools.json has %d tools, want 13", len(manifest.Tools))
 	}
 	byName := make(map[string]toolsManifestEntry, len(manifest.Tools))
 	var order []string

@@ -77,7 +77,7 @@ func catalogOperationValues() []string {
 	return []string{
 		"train.status", "train.submit", "train.cancel", "train.retry", "train.accept",
 		"train.segment", "train.report", "train.sync", "train.pause", "train.resume",
-		"train.config", "observe.trains", "observe.train", "observe.changes",
+		"train.claim", "train.release", "train.config", "observe.trains", "observe.train", "observe.changes",
 		"observe.report", "observe.metrics",
 	}
 }

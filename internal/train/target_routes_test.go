@@ -69,6 +69,8 @@ func TestTargetRoutesReservedTargetNamesMatchFixedRoutes(t *testing.T) {
 		{"train.sync", http.MethodPost, "sync"},
 		{"train.pause", http.MethodPost, "pause"},
 		{"train.resume", http.MethodPost, "resume"},
+		{"train.claim", http.MethodPost, "claim"},
+		{"train.release", http.MethodPost, "release"},
 	}
 	reservedTargets := []string{"segments", "submit", "config", "targets"}
 	for _, target := range reservedTargets {
@@ -118,6 +120,8 @@ func TestTargetRoutesReservedTargetNamesMatchFixedRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/trains/main/sync"},
 		{http.MethodPost, "/api/v1/trains/main/pause"},
 		{http.MethodPost, "/api/v1/trains/main/resume"},
+		{http.MethodPost, "/api/v1/trains/main/claim"},
+		{http.MethodPost, "/api/v1/trains/main/release"},
 	}
 	for _, legacy := range legacyRoutes {
 		code, _ := targetRoutesProbeRequest(t, engine, legacy.method, legacy.path)

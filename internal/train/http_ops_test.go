@@ -129,6 +129,22 @@ func opsTestTypedCalls() []opsTestCall {
 			zero: ResumeResponse{},
 		},
 		{
+			name: "train.claim",
+			call: func(ctx context.Context, o httpOperations, project string) (any, error) {
+				resp, err := o.claim(ctx, ClaimRequest{Target: "main", RequestedBy: "tester", Project: project})
+				return resp, err
+			},
+			zero: ClaimResponse{},
+		},
+		{
+			name: "train.release",
+			call: func(ctx context.Context, o httpOperations, project string) (any, error) {
+				resp, err := o.release(ctx, ReleaseRequest{Target: "main", Project: project})
+				return resp, err
+			},
+			zero: ReleaseResponse{},
+		},
+		{
 			name: "train.config",
 			call: func(ctx context.Context, o httpOperations, project string) (any, error) {
 				resp, err := o.config(ctx, ConfigRequest{Project: project})

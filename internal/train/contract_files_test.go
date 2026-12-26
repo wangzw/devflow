@@ -259,8 +259,12 @@ func TestContractFilesOpenAPI(t *testing.T) {
 		properties, _ := schema["properties"].(map[string]any)
 		for name, rawProperty := range properties {
 			prop, _ := rawProperty.(map[string]any)
-			if prop["type"] != "string" {
-				t.Errorf("%s request property %s type = %v, want string", fixture.ID, name, prop["type"])
+			wantType := "string"
+			if fixture.ID == "train.claim" && name == "segments" {
+				wantType = "integer"
+			}
+			if prop["type"] != wantType {
+				t.Errorf("%s request property %s type = %v, want %s", fixture.ID, name, prop["type"], wantType)
 			}
 		}
 	}
@@ -296,8 +300,14 @@ func TestContractFilesOpenAPI(t *testing.T) {
 		for method, rawOperation := range item {
 			operation, _ := rawOperation.(map[string]any)
 			responses, _ := operation["responses"].(map[string]any)
-			if _, ok := responses["410"]; ok {
-				t.Errorf("train.json operation %s %s declares removed 410 response", method, path)
+			operationID, _ := operation["operationId"].(string)
+			_, declares410 := responses["410"]
+			want410 := operationID == "train.claim" || operationID == "train.release"
+			if declares410 && !want410 {
+				t.Errorf("train.json operation %s %s declares unexpected 410 response", method, path)
+			}
+			if !declares410 && want410 {
+				t.Errorf("train.json operation %s %s lacks 410 response", method, path)
 			}
 			for status, rawResponse := range responses {
 				response, _ := rawResponse.(map[string]any)

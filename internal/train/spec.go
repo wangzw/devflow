@@ -32,6 +32,8 @@ const (
 	pathSync    = "/trains/targets/:target/sync"
 	pathPause   = "/trains/targets/:target/pause"
 	pathResume  = "/trains/targets/:target/resume"
+	pathClaim   = "/trains/targets/:target/claim"
+	pathRelease = "/trains/targets/:target/release"
 	pathConfig  = "/trains/config"
 
 	projectScopeDescription = " The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist."
@@ -309,6 +311,49 @@ var (
 		trainTool(false, false, false),
 	)
 
+	trainClaimOperation = speedhttp.NewOperation[ClaimRequest, ClaimResponse](
+		"train.claim",
+		http.MethodPost,
+		pathClaim,
+		"Claim a submit window on a target",
+		"Claims the calling session's submit window on the target. A session that already has an open window gets the same window unchanged without another event. When no window is held the new window is held immediately with the current next base and an expiry of the grant time plus the submit window timeout, and a submit_window_granted event is appended; otherwise the new window waits behind the holder, ordered by claim time, and a submit_window_claimed event is appended. Segments selects how many merge segments the session may submit in the window and defaults to 1; it must be from 1 to train_capacity. The target is validated like train.status and pause, breakage and capacity are not checked; train.submit checks those. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets read only the SQLite snapshot. The calling session must be identifiable; the session errors no-session-key, not-registered and taken-over are returned unchanged, unlike train.submit. Repeating the claim with the same session is idempotent. Returns 400 invalid-argument with target and allowed_targets for a disallowed target, an invalid requested_by or segments, or a malformed request, 401 no-session-key or not-registered, 404 not-found when the target or its remote branch does not exist, 409 conflict with max_targets when the target limit is reached, 410 taken-over when the calling session identifier was taken over, 502 github-error or auth-error when GitHub fails during target registration, 503 rate-limited, or 500 for an unexpected internal error."+projectScopeDescription,
+		jsonBody("The submit window to claim: optional tag, required requested_by and optional segments from 1 to train_capacity (omitted means 1)."),
+		[]speedhttp.Response{
+			jsonSuccess("The claimed submit window: held or waiting"),
+			invalidArgumentTarget("The project is invalid or cannot be resolved, the target does not match allowed_targets, requested_by is missing, segments is out of range, or the request is malformed"),
+			baseProblem(apperr.Status(apperr.NoSessionKey), "The request has no session identifier or the session is not registered"),
+			notFound("The selected project, the target or its remote branch does not exist"),
+			conflict("The registered target limit max_targets has been reached"),
+			baseProblem(apperr.Status(apperr.TakenOver), "The session identifier was taken over by another session"),
+			unsupportedMediaType(),
+			internalError(),
+			githubError(),
+			rateLimited(),
+		},
+		speedhttp.Public(),
+		trainTool(false, false, true),
+	)
+
+	trainReleaseOperation = speedhttp.NewOperation[ReleaseRequest, ReleaseResponse](
+		"train.release",
+		http.MethodPost,
+		pathRelease,
+		"Release the calling session's submit window on a target",
+		"Releases the calling session's open submit window on the target, whether it is held or waiting, and ends it with end_reason released while appending a submit_window_ended event. When the released window is held, the earliest waiting window for the same target is granted in the same transaction, receives the current next base, expires after the submit window timeout and gets a submit_window_granted event with queued true. Ending a waiting window removes it from the queue without granting another window. The calling session must be identifiable; the session errors no-session-key, not-registered and taken-over are returned unchanged. The operation updates only SQLite and performs no GitHub call. Returns 400 invalid-argument with target and allowed_targets for a disallowed target or for a malformed request, 401 no-session-key or not-registered, 404 not-found when the selected project or the target does not exist or the calling session has no open submit window, 410 taken-over when the calling session identifier was taken over, 500 for an unexpected internal error, or 503 stopping when the service is stopping."+projectScopeDescription,
+		nil,
+		[]speedhttp.Response{
+			jsonSuccess("The released submit window and its end reason"),
+			invalidArgumentTarget("The project is invalid or cannot be resolved, the target does not match allowed_targets, or the request is malformed"),
+			baseProblem(apperr.Status(apperr.NoSessionKey), "The request has no session identifier or the session is not registered"),
+			notFound("The selected project does not exist, or the target is not registered, invalid, or has no open submit window for the calling session"),
+			baseProblem(apperr.Status(apperr.TakenOver), "The session identifier was taken over by another session"),
+			internalError(),
+			stopping(),
+		},
+		speedhttp.Public(),
+		trainTool(false, false, false),
+	)
+
 	trainConfigOperation = speedhttp.NewOperation[ConfigRequest, ConfigResponse](
 		"train.config",
 		http.MethodGet,
@@ -339,5 +384,7 @@ var trainOperations = speedhttp.Operations{
 	trainSyncOperation,
 	trainPauseOperation,
 	trainResumeOperation,
+	trainClaimOperation,
+	trainReleaseOperation,
 	trainConfigOperation,
 }

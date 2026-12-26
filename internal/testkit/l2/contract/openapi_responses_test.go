@@ -3,6 +3,7 @@ package contract
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,8 +45,9 @@ func assertOpenAPIGenericGone(t *testing.T, operationID string, responses map[st
 
 // TestOpenAPIDeclarationsIncludeGone checks the merged /openapi.json document:
 // the 18 public Responses consumers and every operation with the eight legacy
-// common statuses declare the generic 410, train operations do not, and observe
-// paths and projects.register are absent.
+// common statuses declare the generic 410, only train.claim and train.release
+// declare 410 among train operations, and observe paths and projects.register
+// are absent.
 func TestOpenAPIDeclarationsIncludeGone(t *testing.T) {
 	h := startHarness(t, projectA)
 	response, err := http.Get(h.URL() + "/openapi.json")
@@ -118,11 +120,12 @@ func TestOpenAPIDeclarationsIncludeGone(t *testing.T) {
 	}
 
 	trainOperations := 0
+	var trainGone []string
 	for id, responses := range operations {
 		if strings.HasPrefix(id, "train.") {
 			trainOperations++
 			if _, ok := responses["410"]; ok {
-				t.Errorf("train operation %s declares 410", id)
+				trainGone = append(trainGone, id)
 			}
 		}
 		isConsumer := true
@@ -138,6 +141,10 @@ func TestOpenAPIDeclarationsIncludeGone(t *testing.T) {
 	}
 	if trainOperations == 0 {
 		t.Fatal("/openapi.json declares no train.* operations")
+	}
+	slices.Sort(trainGone)
+	if !slices.Equal(trainGone, []string{"train.claim", "train.release"}) {
+		t.Errorf("train operations declaring 410 = %v, want [train.claim train.release]", trainGone)
 	}
 
 	for path := range document.Paths {

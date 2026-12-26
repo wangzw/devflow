@@ -714,6 +714,146 @@
       }
     },
     {
+      "name": "train.claim",
+      "title": "Claim a submit window on a target",
+      "description": "Claims the calling session's submit window on the target. A session that already has an open window gets the same window unchanged without another event. When no window is held the new window is held immediately with the current next base and an expiry of the grant time plus the submit window timeout, and a submit_window_granted event is appended; otherwise the new window waits behind the holder, ordered by claim time, and a submit_window_claimed event is appended. Segments selects how many merge segments the session may submit in the window and defaults to 1; it must be from 1 to train_capacity. The target is validated like train.status and pause, breakage and capacity are not checked; train.submit checks those. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets read only the SQLite snapshot. The calling session must be identifiable; the session errors no-session-key, not-registered and taken-over are returned unchanged, unlike train.submit. Repeating the claim with the same session is idempotent. Returns 400 invalid-argument with target and allowed_targets for a disallowed target, an invalid requested_by or segments, or a malformed request, 401 no-session-key or not-registered, 404 not-found when the target or its remote branch does not exist, 409 conflict with max_targets when the target limit is reached, 410 taken-over when the calling session identifier was taken over, 502 github-error or auth-error when GitHub fails during target registration, 503 rate-limited, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "method": "POST",
+      "path": "/trains/targets/{target}/claim",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": false
+      },
+      "success_media_types": [
+        "application/json"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "additionalProperties": false,
+            "properties": {
+              "requested_by": {
+                "description": "Identifier of the caller.",
+                "type": "string"
+              },
+              "segments": {
+                "description": "Number of merge segments to submit in the window, from 1 to train_capacity; omitted means 1.",
+                "type": "integer"
+              },
+              "tag": {
+                "description": "Opaque caller association tag.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "requested_by"
+            ],
+            "type": "object"
+          },
+          "project": {
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
+            "type": "string"
+          },
+          "target": {
+            "description": "Target branch name; a slash is written as ~ in the path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "body"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "$defs": {
+          "SubmitWindowHolder": {
+            "properties": {
+              "expires_at": {
+                "description": "When the submit window expires, in UTC.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "requested_by": {
+                "description": "Caller that claimed the submit window.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "Opaque caller tag.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tag",
+              "requested_by",
+              "expires_at"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "expires_at": {
+            "description": "When the held window expires, or null when waiting.",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/SubmitWindowHolder"
+              }
+            ],
+            "description": "Holder of the held window when this window is waiting, or null when this window is held."
+          },
+          "next_base": {
+            "description": "Current next base when the window is held, or null when waiting.",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "position": {
+            "description": "Queue position among waiting windows, starting at 1; 0 when the window is held.",
+            "type": "integer"
+          },
+          "segments": {
+            "description": "Number of segments requested in the window.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "Window state.",
+            "enum": [
+              "held",
+              "waiting"
+            ],
+            "type": "string"
+          },
+          "window_id": {
+            "description": "Submit window identifier.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "window_id",
+          "state",
+          "segments",
+          "position",
+          "next_base",
+          "expires_at",
+          "holder"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "train.pause",
       "title": "Pause a target's intake and scheduling",
       "description": "Stops accepting new segments including urgent ones and stops starting checks and landing passed segments; checks already running continue. The first pause writes the paused state and appends target_paused; pausing an already paused target is idempotent and returns the existing state, since and reason without another event. The response includes landing_segment_id when a push started before the pause still has an unknown landing result; it is recomputed on every call, including repeated pauses, and the segment may still record segment_landed after target_paused. It updates only SQLite and performs no GitHub call. Returns 400 invalid-argument for a disallowed target, a missing or too long requested_by, or a reason longer than 1024 bytes, 404 not-found when the target is not registered or is invalid, and 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
@@ -791,6 +931,67 @@
           "state",
           "since",
           "reason"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "train.release",
+      "title": "Release the calling session's submit window on a target",
+      "description": "Releases the calling session's open submit window on the target, whether it is held or waiting, and ends it with end_reason released while appending a submit_window_ended event. When the released window is held, the earliest waiting window for the same target is granted in the same transaction, receives the current next base, expires after the submit window timeout and gets a submit_window_granted event with queued true. Ending a waiting window removes it from the queue without granting another window. The calling session must be identifiable; the session errors no-session-key, not-registered and taken-over are returned unchanged. The operation updates only SQLite and performs no GitHub call. Returns 400 invalid-argument with target and allowed_targets for a disallowed target or for a malformed request, 401 no-session-key or not-registered, 404 not-found when the selected project or the target does not exist or the calling session has no open submit window, 410 taken-over when the calling session identifier was taken over, 500 for an unexpected internal error, or 503 stopping when the service is stopping. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "method": "POST",
+      "path": "/trains/targets/{target}/release",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "readOnlyHint": false
+      },
+      "success_media_types": [
+        "application/json"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "description": "Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it.",
+            "type": "string"
+          },
+          "target": {
+            "description": "Target branch name; a slash is written as ~ in the path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "end_reason": {
+            "description": "Why the window ended.",
+            "enum": [
+              "released"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "description": "Window state after release.",
+            "enum": [
+              "ended"
+            ],
+            "type": "string"
+          },
+          "window_id": {
+            "description": "Submit window identifier.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "window_id",
+          "state",
+          "end_reason"
         ],
         "type": "object"
       }

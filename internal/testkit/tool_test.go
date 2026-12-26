@@ -117,9 +117,11 @@ func TestToolTrainManifest(t *testing.T) {
 	}{
 		{name: "train.accept", display: "mcp__devflow__train_accept"},
 		{name: "train.cancel", display: "mcp__devflow__train_cancel"},
+		{name: "train.claim", display: "mcp__devflow__train_claim"},
 		{name: "train.config", display: "mcp__devflow__train_config"},
 		{name: "train.segment", display: "mcp__devflow__train_segment"},
 		{name: "train.pause", display: "mcp__devflow__train_pause"},
+		{name: "train.release", display: "mcp__devflow__train_release"},
 		{name: "train.report", display: "mcp__devflow__train_report"},
 		{name: "train.resume", display: "mcp__devflow__train_resume"},
 		{name: "train.retry", display: "mcp__devflow__train_retry"},

@@ -73,6 +73,16 @@ var trainContractManifestExpectedOperations = []struct {
 		successMedia: "application/json",
 	},
 	{
+		id: "train.claim", method: http.MethodPost, path: "/api/v1/trains/targets/{target}/claim",
+		statuses:     []string{"200", "400", "401", "404", "409", "410", "413", "415", "500", "502", "503"},
+		successMedia: "application/json",
+	},
+	{
+		id: "train.release", method: http.MethodPost, path: "/api/v1/trains/targets/{target}/release",
+		statuses:     []string{"200", "400", "401", "404", "410", "500", "503"},
+		successMedia: "application/json",
+	},
+	{
 		id: "train.config", method: http.MethodGet, path: "/api/v1/trains/config",
 		statuses:     []string{"200", "400", "404", "500", "503"},
 		successMedia: "application/json",
@@ -91,21 +101,23 @@ var trainContractManifestExpectedSchemas = []string{
 }
 
 var trainContractManifestExpectedTools = []string{
-	"train.accept", "train.cancel", "train.config", "train.segment",
-	"train.pause", "train.report", "train.resume", "train.retry",
-	"train.status", "train.submit", "train.sync",
+	"train.accept", "train.cancel", "train.claim", "train.config",
+	"train.segment", "train.pause", "train.release", "train.report",
+	"train.resume", "train.retry", "train.status", "train.submit",
+	"train.sync",
 }
 
 var trainContractManifestBodyTools = []string{
-	"train.accept", "train.cancel", "train.pause", "train.resume",
-	"train.retry", "train.submit",
+	"train.accept", "train.cancel", "train.claim", "train.pause",
+	"train.resume", "train.retry", "train.submit",
 }
 
 var trainContractManifestExpectedDisplays = []string{
 	"mcp__devflow__train_accept", "mcp__devflow__train_cancel",
-	"mcp__devflow__train_config", "mcp__devflow__train_segment",
-	"mcp__devflow__train_pause", "mcp__devflow__train_report",
-	"mcp__devflow__train_resume", "mcp__devflow__train_retry",
+	"mcp__devflow__train_claim", "mcp__devflow__train_config",
+	"mcp__devflow__train_pause", "mcp__devflow__train_release",
+	"mcp__devflow__train_report", "mcp__devflow__train_resume",
+	"mcp__devflow__train_retry", "mcp__devflow__train_segment",
 	"mcp__devflow__train_status", "mcp__devflow__train_submit",
 	"mcp__devflow__train_sync",
 }

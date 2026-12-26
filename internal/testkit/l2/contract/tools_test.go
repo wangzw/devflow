@@ -197,6 +197,13 @@ var expectedToolSchemas = map[string]objectExpect{
 			"body": {Properties: []string{"reason", "requested_by"}, Required: []string{"reason", "requested_by"}},
 		},
 	},
+	"train.claim": {
+		Properties: []string{"body", "project", "target"},
+		Required:   []string{"body", "target"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"requested_by", "segments", "tag"}, Required: []string{"requested_by"}},
+		},
+	},
 	"train.config": {
 		Properties: []string{"project"},
 	},
@@ -206,6 +213,10 @@ var expectedToolSchemas = map[string]objectExpect{
 		Children: map[string]*objectExpect{
 			"body": {Properties: []string{"reason", "requested_by"}, Required: []string{"reason", "requested_by"}},
 		},
+	},
+	"train.release": {
+		Properties: []string{"project", "target"},
+		Required:   []string{"target"},
 	},
 	"train.report": {
 		Properties: []string{"limit", "project", "since", "target"},

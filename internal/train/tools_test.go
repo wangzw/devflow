@@ -309,8 +309,12 @@ func assertToolsInputSchemasForOperations(t *testing.T, manifest toolsManifest, 
 				}
 				for fieldName, rawProperty := range bodyProperties {
 					schema, _ := rawProperty.(map[string]any)
-					if schema["type"] != "string" {
-						t.Errorf("%s body property %s schema = %#v, want string", id, fieldName, rawProperty)
+					wantType := "string"
+					if id == "train.claim" && fieldName == "segments" {
+						wantType = "integer"
+					}
+					if schema["type"] != wantType {
+						t.Errorf("%s body property %s schema = %#v, want %s", id, fieldName, rawProperty, wantType)
 					}
 				}
 			case "id":

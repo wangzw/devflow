@@ -102,6 +102,24 @@ func (o httpOperations) resume(ctx context.Context, in ResumeRequest) (ResumeRes
 	})
 }
 
+func (o httpOperations) claim(ctx context.Context, in ClaimRequest) (ClaimResponse, error) {
+	in.Target = decodeTargetPath(in.Target)
+	project := in.Project
+	in.Project = ""
+	return withResolvedService(ctx, o.handler, project, func(svc *Service) (ClaimResponse, error) {
+		return svc.Claim(ctx, in)
+	})
+}
+
+func (o httpOperations) release(ctx context.Context, in ReleaseRequest) (ReleaseResponse, error) {
+	in.Target = decodeTargetPath(in.Target)
+	project := in.Project
+	in.Project = ""
+	return withResolvedService(ctx, o.handler, project, func(svc *Service) (ReleaseResponse, error) {
+		return svc.Release(ctx, in)
+	})
+}
+
 func (o httpOperations) config(ctx context.Context, in ConfigRequest) (ConfigResponse, error) {
 	return withResolvedService(ctx, o.handler, in.Project, func(svc *Service) (ConfigResponse, error) {
 		return svc.Config(ctx)

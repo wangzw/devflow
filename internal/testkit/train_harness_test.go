@@ -152,8 +152,8 @@ func assertNoTrainSecret(t *testing.T, h *Harness, body []byte, secrets ...strin
 // assembled and exposes exactly the repository's train MCP manifest tools.
 func TestTrainHarnessStartsWithManifestTools(t *testing.T) {
 	manifest := loadTrainToolsManifest(t)
-	if len(manifest.Tools) != 11 {
-		t.Fatalf("%s declares %d MCP tools, want 11", trainToolsManifestPath, len(manifest.Tools))
+	if len(manifest.Tools) != 13 {
+		t.Fatalf("%s declares %d MCP tools, want 13", trainToolsManifestPath, len(manifest.Tools))
 	}
 	want := trainManifestToolNames(manifest)
 	for _, name := range want {

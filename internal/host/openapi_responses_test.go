@@ -54,9 +54,10 @@ func assertHostGenericGone(t *testing.T, id string, responses []speedhttp.Respon
 
 // TestHostResponseDeclarations checks the module-level response declarations:
 // every apperr.Responses() consumer declares one generic 410, projects.register
-// declares it too, and train operations declare no 410. Observe is disabled in
-// this Config and is not part of the module surface resources; its five
-// operations are covered by TestObserveResponseDeclarations in internal/observe.
+// declares it too, and among train operations only train.claim and train.release
+// declare one 410. Observe is disabled in this Config and is not part of the
+// module surface resources; its five operations are covered by
+// TestObserveResponseDeclarations in internal/observe.
 func TestHostResponseDeclarations(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	operations := make(map[string]speedhttp.OperationDescriptor)
@@ -106,7 +107,11 @@ func TestHostResponseDeclarations(t *testing.T) {
 		counts := hostResponseStatusCounts(descriptor.Responses)
 		if strings.HasPrefix(id, "train.") {
 			trainOperations++
-			if counts[http.StatusGone] > 0 {
+			if id == "train.claim" || id == "train.release" {
+				if counts[http.StatusGone] != 1 {
+					t.Errorf("train operation %s declares %d 410 responses, want 1", id, counts[http.StatusGone])
+				}
+			} else if counts[http.StatusGone] > 0 {
 				t.Errorf("train operation %s declares 410", id)
 			}
 			continue

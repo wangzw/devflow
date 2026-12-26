@@ -60,6 +60,8 @@ func TestTrainRoutesRegisterAllOperations(t *testing.T) {
 		{http.MethodPost, "/api/v1/trains/targets/:target/sync"},
 		{http.MethodPost, "/api/v1/trains/targets/:target/pause"},
 		{http.MethodPost, "/api/v1/trains/targets/:target/resume"},
+		{http.MethodPost, "/api/v1/trains/targets/:target/claim"},
+		{http.MethodPost, "/api/v1/trains/targets/:target/release"},
 		{http.MethodGet, "/api/v1/trains/config"},
 	}
 	if len(expected) != len(trainOperations) {

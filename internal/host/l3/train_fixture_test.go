@@ -289,9 +289,10 @@ func TestTrainFixtureProcessLifecycle(t *testing.T) {
 	}
 	sort.Strings(trainTools)
 	wantTools := []string{
-		"train.accept", "train.cancel", "train.config", "train.pause",
-		"train.report", "train.resume", "train.retry", "train.segment",
-		"train.status", "train.submit", "train.sync",
+		"train.accept", "train.cancel", "train.claim", "train.config",
+		"train.pause", "train.release", "train.report", "train.resume",
+		"train.retry", "train.segment", "train.status", "train.submit",
+		"train.sync",
 	}
 	if !slices.Equal(trainTools, wantTools) {
 		t.Errorf("train tools = %v, want %v", trainTools, wantTools)

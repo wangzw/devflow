@@ -1148,9 +1148,10 @@ func TestHelperFixtureSetupAndProjectResolution(t *testing.T) {
 		byName[tool.Name] = tool
 	}
 	for _, name := range []string{
-		"train.accept", "train.cancel", "train.config", "train.segment",
-		"train.pause", "train.report", "train.resume", "train.retry",
-		"train.status", "train.submit", "train.sync",
+		"train.accept", "train.cancel", "train.claim", "train.config",
+		"train.segment", "train.pause", "train.release", "train.report",
+		"train.resume", "train.retry", "train.status", "train.submit",
+		"train.sync",
 	} {
 		if _, ok := byName[name]; !ok {
 			t.Errorf("train l2: tools/list lacks %q", name)

@@ -50,7 +50,7 @@ func goldenOperationValues() []string {
 	return []string{
 		"train.status", "train.submit", "train.cancel", "train.retry", "train.accept",
 		"train.segment", "train.report", "train.sync", "train.pause", "train.resume",
-		"train.config", "observe.trains", "observe.train", "observe.changes",
+		"train.claim", "train.release", "train.config", "observe.trains", "observe.train", "observe.changes",
 		"observe.report", "observe.metrics",
 	}
 }
@@ -499,7 +499,7 @@ func TestCatalogLabelEnumsAndProjectConstraint(t *testing.T) {
 		{"devflow_failure_wait_seconds", "action", 9},
 		{"devflow_segment_duration_seconds", "kind", 2},
 		{"devflow_segment_duration_seconds", "outcome", 2},
-		{"devflow_operation_duration_seconds", "operation", 16},
+		{"devflow_operation_duration_seconds", "operation", 18},
 		{"devflow_operation_duration_seconds", "status", 500},
 		{"devflow_events_wait_seconds", "operation", 1},
 		{"devflow_github_request_duration_seconds", "method", 19},

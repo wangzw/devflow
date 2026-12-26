@@ -188,11 +188,13 @@ func TestSpecOperationDescriptions(t *testing.T) {
 		}
 	}
 	targetRouteOperations := map[string]string{
-		"train.status": "/trains/targets/:target/status",
-		"train.report": "/trains/targets/:target/report",
-		"train.sync":   "/trains/targets/:target/sync",
-		"train.pause":  "/trains/targets/:target/pause",
-		"train.resume": "/trains/targets/:target/resume",
+		"train.status":  "/trains/targets/:target/status",
+		"train.report":  "/trains/targets/:target/report",
+		"train.sync":    "/trains/targets/:target/sync",
+		"train.pause":   "/trains/targets/:target/pause",
+		"train.resume":  "/trains/targets/:target/resume",
+		"train.claim":   "/trains/targets/:target/claim",
+		"train.release": "/trains/targets/:target/release",
 	}
 	for id, wantPath := range targetRouteOperations {
 		descriptor := operationDescriptor(t, trainOperations, id)
@@ -258,6 +260,7 @@ func TestSpecErrorContractUsesUnifiedCodes(t *testing.T) {
 		"train.status": true,
 		"train.submit": true,
 		"train.sync":   true,
+		"train.claim":  true,
 	}
 	for _, declared := range trainOperations {
 		descriptor := declared.Descriptor()

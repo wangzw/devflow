@@ -190,8 +190,28 @@ func assertOpenAPIDocumentStructure(t *testing.T, document map[string]any) {
 		if got := keysAny(content); !slices.Equal(got, []string{"application/json"}) {
 			t.Errorf("%s 200 media types = %v, want [application/json]", descriptor.ID, got)
 		}
-		if _, ok := responses["410"]; ok {
-			t.Errorf("%s declares removed 410 response", descriptor.ID)
+		wantGone := descriptor.ID == "train.claim" || descriptor.ID == "train.release"
+		declaredGone := 0
+		for _, response := range descriptor.Responses {
+			if response.Status == http.StatusGone {
+				declaredGone++
+			}
+		}
+		_, openAPIGone := responses["410"]
+		if wantGone {
+			if declaredGone != 1 {
+				t.Errorf("%s declares %d 410 responses, want 1", descriptor.ID, declaredGone)
+			}
+			if !openAPIGone {
+				t.Errorf("%s OpenAPI lacks 410 response", descriptor.ID)
+			}
+		} else {
+			if declaredGone != 0 {
+				t.Errorf("%s declares unexpected 410 responses", descriptor.ID)
+			}
+			if openAPIGone {
+				t.Errorf("%s OpenAPI declares unexpected 410 response", descriptor.ID)
+			}
 		}
 		for status, rawResponse := range responses {
 			response, _ := rawResponse.(map[string]any)

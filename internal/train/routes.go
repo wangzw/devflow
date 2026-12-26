@@ -29,6 +29,8 @@ func registerRoutes(endpoint speedhttp.Endpoint, spec speedhttp.Spec, m *Manager
 	registerOperation(endpoint, spec, trainSyncOperation, ops.sync)
 	registerOperation(endpoint, spec, trainPauseOperation, ops.pause)
 	registerOperation(endpoint, spec, trainResumeOperation, ops.resume)
+	registerOperation(endpoint, spec, trainClaimOperation, ops.claim)
+	registerOperation(endpoint, spec, trainReleaseOperation, ops.release)
 	registerOperation(endpoint, spec, trainConfigOperation, ops.config)
 	registerL3TestRoutes(endpoint, spec, m)
 }
