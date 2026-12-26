@@ -19,6 +19,7 @@ func TestEventHelpers(t *testing.T) {
 		"segment_landed", "target_breakage_opened", "target_breakage_closed",
 		"target_paused", "target_resumed", "target_changed_externally",
 		"target_missing", "target_capacity_available",
+		"submit_window_claimed", "submit_window_granted", "submit_window_ended",
 	} {
 		if !documentedEventType(eventType) {
 			t.Errorf("documentedEventType(%q) = false, want true", eventType)
@@ -288,6 +289,33 @@ func TestEventDocumentedZeroValues(t *testing.T) {
 			zeroValues:  map[string]any{"open": float64(0), "capacity": float64(0)},
 			absentKeys:  []string{"segment_id", "branch", "base", "head", "blocked_by", "detail"},
 		},
+		{
+			name:        "submit_window_claimed",
+			event:       Event{ID: 18, Type: "submit_window_claimed", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"window_id", "tag", "requested_by", "position"},
+			zeroValues:  map[string]any{"window_id": float64(0), "tag": "", "requested_by": "", "position": float64(0)},
+			absentKeys:  []string{"segment_id", "next_base", "expires_at", "queued", "end_reason", "segments", "submitted", "submitted_segment_id"},
+		},
+		{
+			name:        "submit_window_granted",
+			event:       Event{ID: 19, Type: "submit_window_granted", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"window_id", "tag", "requested_by", "next_base", "expires_at", "queued"},
+			zeroValues: map[string]any{
+				"window_id": float64(0), "tag": "", "requested_by": "", "next_base": "",
+				"expires_at": "0001-01-01T00:00:00Z", "queued": false,
+			},
+			absentKeys: []string{"segment_id", "position", "end_reason", "segments", "submitted", "submitted_segment_id"},
+		},
+		{
+			name:        "submit_window_ended",
+			event:       Event{ID: 20, Type: "submit_window_ended", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"window_id", "tag", "requested_by", "end_reason", "segments", "submitted", "submitted_segment_id"},
+			zeroValues: map[string]any{
+				"window_id": float64(0), "tag": "", "requested_by": "", "end_reason": "",
+				"segments": float64(0), "submitted": float64(0), "submitted_segment_id": nil,
+			},
+			absentKeys: []string{"segment_id", "position", "next_base", "expires_at", "queued"},
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -316,7 +344,7 @@ func TestEventDocumentedZeroValues(t *testing.T) {
 					t.Errorf("Event JSON includes absent field %q: %s", absent, encoded)
 				}
 			}
-			for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
+			for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id", "window_session_id"} {
 				if _, ok := flat[internal]; ok {
 					t.Errorf("Event JSON includes internal field %q: %s", internal, encoded)
 				}
@@ -460,7 +488,7 @@ func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 	if blockedFlat["segment_id"] != float64(42) || blockedFlat["blocked_by"] != "branch_protected" || blockedFlat["detail"] != "rejected" {
 		t.Errorf("segment_blocked Event JSON values = %v, want segment_id 42 blocked_by branch_protected detail rejected: %s", blockedFlat, blockedEncoded)
 	}
-	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
+	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id", "window_session_id"} {
 		if _, ok := blockedFlat[internal]; ok {
 			t.Errorf("segment_blocked Event JSON includes internal field %q: %s", internal, blockedEncoded)
 		}
@@ -489,9 +517,42 @@ func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
 	if capacityFlat["open"] != float64(2) || capacityFlat["capacity"] != float64(3) {
 		t.Errorf("target_capacity_available Event JSON values = %v, want open 2 capacity 3: %s", capacityFlat, capacityEncoded)
 	}
-	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
+	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id", "window_session_id"} {
 		if _, ok := capacityFlat[internal]; ok {
 			t.Errorf("target_capacity_available Event JSON includes internal field %q: %s", internal, capacityEncoded)
+		}
+	}
+
+	windowRaw := []byte(`{
+		"id":23,"type":"submit_window_ended","at":"2026-12-14T09:42:10Z","target":"main","schema_version":1,
+		"window_id":7,"tag":"batch","requested_by":"engineer-1","end_reason":"submitted",
+		"segments":2,"submitted":2,"submitted_segment_id":42,
+		"window_session_id":9,"segment_branch":"train/main/custom","segment_head":"f3a9b0c","segment_session_id":7,"actor_session_id":8
+	}`)
+	var window Event
+	if err = json.Unmarshal(windowRaw, &window); err != nil {
+		t.Fatalf("unmarshalling submit_window_ended Event: %v", err)
+	}
+	if window.WindowID != 7 || window.Tag != "batch" || window.RequestedBy != "engineer-1" ||
+		window.EndReason != "submitted" || window.Segments != 2 || window.Submitted != 2 ||
+		window.SubmittedSegmentID == nil || *window.SubmittedSegmentID != 42 {
+		t.Errorf("submit_window_ended Event decoded as %+v", window)
+	}
+	windowEncoded, err := json.Marshal(window)
+	if err != nil {
+		t.Fatalf("remarshalling submit_window_ended Event: %v", err)
+	}
+	windowFlat := wi1Decode(t, windowEncoded)
+	if got, want := wi1MapKeys(windowFlat), []string{"at", "end_reason", "id", "requested_by", "schema_version", "segments", "submitted", "submitted_segment_id", "tag", "target", "type", "window_id"}; !slices.Equal(got, want) {
+		t.Errorf("submit_window_ended Event JSON keys = %v, want %v: %s", got, want, windowEncoded)
+	}
+	if windowFlat["window_id"] != float64(7) || windowFlat["submitted_segment_id"] != float64(42) ||
+		windowFlat["end_reason"] != "submitted" || windowFlat["segments"] != float64(2) || windowFlat["submitted"] != float64(2) {
+		t.Errorf("submit_window_ended Event JSON values = %v: %s", windowFlat, windowEncoded)
+	}
+	for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id", "window_session_id"} {
+		if _, ok := windowFlat[internal]; ok {
+			t.Errorf("submit_window_ended Event JSON includes internal field %q: %s", internal, windowEncoded)
 		}
 	}
 }
@@ -519,6 +580,9 @@ func TestEventPayloadStructs(t *testing.T) {
 		{"TargetChangedExternallyPayload", TargetChangedExternallyPayload{}, []string{"target", "schema_version", "previous_head", "new_head", "voided_segments"}},
 		{"TargetMissingPayload", TargetMissingPayload{}, []string{"target", "schema_version", "last_head", "voided_segments"}},
 		{"TargetCapacityAvailablePayload", TargetCapacityAvailablePayload{}, []string{"target", "schema_version", "open", "capacity"}},
+		{"SubmitWindowClaimedPayload", SubmitWindowClaimedPayload{}, []string{"target", "schema_version", "window_id", "tag", "requested_by", "position"}},
+		{"SubmitWindowGrantedPayload", SubmitWindowGrantedPayload{}, []string{"target", "schema_version", "window_id", "tag", "requested_by", "next_base", "expires_at", "queued"}},
+		{"SubmitWindowEndedPayload", SubmitWindowEndedPayload{}, []string{"target", "schema_version", "window_id", "tag", "requested_by", "end_reason", "segments", "submitted", "submitted_segment_id"}},
 	}
 	for _, payload := range payloads {
 		got := wi1JSONFields(reflect.TypeOf(payload.value))
@@ -560,6 +624,44 @@ func TestEventPayloadStructs(t *testing.T) {
 				"SchemaVersion": "schema_version,omitempty",
 				"Open":          "open",
 				"Capacity":      "capacity",
+			},
+		},
+		{
+			value: SubmitWindowClaimedPayload{},
+			want: map[string]string{
+				"Target":        "target",
+				"SchemaVersion": "schema_version,omitempty",
+				"WindowID":      "window_id",
+				"Tag":           "tag",
+				"RequestedBy":   "requested_by",
+				"Position":      "position",
+			},
+		},
+		{
+			value: SubmitWindowGrantedPayload{},
+			want: map[string]string{
+				"Target":        "target",
+				"SchemaVersion": "schema_version,omitempty",
+				"WindowID":      "window_id",
+				"Tag":           "tag",
+				"RequestedBy":   "requested_by",
+				"NextBase":      "next_base",
+				"ExpiresAt":     "expires_at",
+				"Queued":        "queued",
+			},
+		},
+		{
+			value: SubmitWindowEndedPayload{},
+			want: map[string]string{
+				"Target":             "target",
+				"SchemaVersion":      "schema_version,omitempty",
+				"WindowID":           "window_id",
+				"Tag":                "tag",
+				"RequestedBy":        "requested_by",
+				"EndReason":          "end_reason",
+				"Segments":           "segments",
+				"Submitted":          "submitted",
+				"SubmittedSegmentID": "submitted_segment_id",
 			},
 		},
 	}
@@ -664,7 +766,7 @@ func TestEventReadRoundTripNonZeroUnionFields(t *testing.T) {
 	}
 }
 
-// TestEventTypeConstants checks the 16 train event type constants have their documented wire values and do not collide.
+// TestEventTypeConstants checks the 19 train event type constants have their documented wire values and do not collide.
 func TestEventTypeConstants(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -687,9 +789,12 @@ func TestEventTypeConstants(t *testing.T) {
 		{"eventTypeTargetChangedExternally", eventTypeTargetChangedExternally, "target_changed_externally"},
 		{"eventTypeTargetMissing", eventTypeTargetMissing, "target_missing"},
 		{"eventTypeTargetCapacityAvailable", eventTypeTargetCapacityAvailable, "target_capacity_available"},
+		{"eventTypeSubmitWindowClaimed", eventTypeSubmitWindowClaimed, "submit_window_claimed"},
+		{"eventTypeSubmitWindowGranted", eventTypeSubmitWindowGranted, "submit_window_granted"},
+		{"eventTypeSubmitWindowEnded", eventTypeSubmitWindowEnded, "submit_window_ended"},
 	}
-	if len(cases) != 16 {
-		t.Fatalf("event type constant count = %d, want 16", len(cases))
+	if len(cases) != 19 {
+		t.Fatalf("event type constant count = %d, want 19", len(cases))
 	}
 	seen := make(map[string]string, len(cases))
 	for _, testCase := range cases {
@@ -732,7 +837,7 @@ func TestEventBatchMetadataZeroValue(t *testing.T) {
 		t.Fatalf("marshalling Event: %v", err)
 	}
 	fields := wi1Decode(t, encoded)
-	for _, internal := range []string{"actor_session_id", "recheck_capacity", "segment_branch", "segment_head", "segment_session_id"} {
+	for _, internal := range []string{"actor_session_id", "recheck_capacity", "segment_branch", "segment_head", "segment_session_id", "window_session_id"} {
 		if _, ok := fields[internal]; ok {
 			t.Errorf("Event JSON includes internal field %q: %s", internal, encoded)
 		}

@@ -972,8 +972,16 @@ func TestEventStructFreeze(t *testing.T) {
 		{"Detail", reflect.TypeOf(""), "detail,omitempty"},
 		{"Open", reflect.TypeOf(int(0)), "open,omitempty"},
 		{"Capacity", reflect.TypeOf(int(0)), "capacity,omitempty"},
+		{"WindowID", reflect.TypeOf(int64(0)), "window_id,omitempty"},
+		{"Position", reflect.TypeOf(int(0)), "position,omitempty"},
+		{"Segments", reflect.TypeOf(int(0)), "segments,omitempty"},
+		{"Submitted", reflect.TypeOf(int(0)), "submitted,omitempty"},
+		{"ExpiresAt", reflect.TypeOf(time.Time{}), "expires_at,omitzero"},
+		{"Queued", reflect.TypeOf(false), "queued,omitempty"},
+		{"EndReason", reflect.TypeOf(""), "end_reason,omitempty"},
+		{"SubmittedSegmentID", reflect.TypeOf((*int64)(nil)), "submitted_segment_id,omitempty"},
 	})
-	for _, internal := range []string{"SegmentBranch", "SegmentHead", "SegmentSessionID", "ActorSessionID"} {
+	for _, internal := range []string{"SegmentBranch", "SegmentHead", "SegmentSessionID", "ActorSessionID", "WindowSessionID"} {
 		if _, ok := reflect.TypeOf(Event{}).FieldByName(internal); ok {
 			t.Errorf("Event exposes internal field %s", internal)
 		}

@@ -760,6 +760,22 @@ type Event struct {
 	Open int `json:"open,omitempty" description:"Open segments when capacity was checked."`
 	// Capacity is the effective train capacity when checked.
 	Capacity int `json:"capacity,omitempty" description:"Effective train capacity when checked."`
+	// WindowID is the submit window identifier.
+	WindowID int64 `json:"window_id,omitempty" description:"Submit window identifier."`
+	// Position is the queue position among waiting windows, starting at 1.
+	Position int `json:"position,omitempty" description:"Queue position among waiting windows, starting at 1."`
+	// Segments is the number of segments the window allows.
+	Segments int `json:"segments,omitempty" description:"Number of segments the window allows."`
+	// Submitted is the number of segments submitted in the window.
+	Submitted int `json:"submitted,omitempty" description:"Number of segments submitted in the window."`
+	// ExpiresAt is when the held window expires.
+	ExpiresAt time.Time `json:"expires_at,omitzero" description:"When the held window expires."`
+	// Queued reports whether a granted window was granted from the queue.
+	Queued bool `json:"queued,omitempty" description:"Whether a granted window was granted from the queue."`
+	// EndReason is why the window ended.
+	EndReason string `json:"end_reason,omitempty" description:"Why the window ended."`
+	// SubmittedSegmentID is the last segment submitted in the window, or nil when none was submitted.
+	SubmittedSegmentID *int64 `json:"submitted_segment_id,omitempty" description:"Last segment submitted in the window, or null when none was submitted."`
 }
 
 // EventDraft is an event to append. Payload's JSON fields are flattened into
@@ -895,6 +911,26 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	case eventTypeTargetCapacityAvailable:
 		add("open", e.Open)
 		add("capacity", e.Capacity)
+	case eventTypeSubmitWindowClaimed:
+		add("window_id", e.WindowID)
+		add("tag", e.Tag)
+		add("requested_by", e.RequestedBy)
+		add("position", e.Position)
+	case eventTypeSubmitWindowGranted:
+		add("window_id", e.WindowID)
+		add("tag", e.Tag)
+		add("requested_by", e.RequestedBy)
+		add("next_base", e.NextBase)
+		add("expires_at", e.ExpiresAt)
+		add("queued", e.Queued)
+	case eventTypeSubmitWindowEnded:
+		add("window_id", e.WindowID)
+		add("tag", e.Tag)
+		add("requested_by", e.RequestedBy)
+		add("end_reason", e.EndReason)
+		add("segments", e.Segments)
+		add("submitted", e.Submitted)
+		add("submitted_segment_id", e.SubmittedSegmentID)
 	}
 	return json.Marshal(fields)
 }
@@ -904,7 +940,8 @@ func documentedEventType(eventType string) bool {
 	case eventTypeSegmentAccepted, eventTypeSegmentRetryRequested, eventTypeRunStarted, eventTypeRunFinished,
 		eventTypeSegmentFailed, eventTypeSegmentPassed, eventTypeSegmentVoided, eventTypeSegmentBlocked,
 		eventTypeSegmentLanded, eventTypeTargetBreakageOpened, eventTypeTargetBreakageClosed, eventTypeTargetPaused,
-		eventTypeTargetResumed, eventTypeTargetChangedExternally, eventTypeTargetMissing, eventTypeTargetCapacityAvailable:
+		eventTypeTargetResumed, eventTypeTargetChangedExternally, eventTypeTargetMissing, eventTypeTargetCapacityAvailable,
+		eventTypeSubmitWindowClaimed, eventTypeSubmitWindowGranted, eventTypeSubmitWindowEnded:
 		return true
 	}
 	return false
@@ -968,6 +1005,9 @@ const (
 	eventTypeTargetChangedExternally = "target_changed_externally"
 	eventTypeTargetMissing           = "target_missing"
 	eventTypeTargetCapacityAvailable = "target_capacity_available"
+	eventTypeSubmitWindowClaimed     = "submit_window_claimed"
+	eventTypeSubmitWindowGranted     = "submit_window_granted"
+	eventTypeSubmitWindowEnded       = "submit_window_ended"
 )
 
 // SegmentAcceptedPayload is the payload of segment_accepted.
@@ -1230,4 +1270,62 @@ type TargetCapacityAvailablePayload struct {
 	Open int `json:"open" description:"Open segments when capacity was checked."`
 	// Capacity is the effective train capacity when checked.
 	Capacity int `json:"capacity" description:"Effective train capacity when checked."`
+}
+
+// SubmitWindowClaimedPayload is the payload of submit_window_claimed.
+type SubmitWindowClaimedPayload struct {
+	// Target is the target branch name.
+	Target string `json:"target" description:"Target branch name."`
+	// SchemaVersion is the payload schema version.
+	SchemaVersion int `json:"schema_version,omitempty" description:"Payload schema version."`
+	// WindowID is the submit window identifier.
+	WindowID int64 `json:"window_id" description:"Submit window identifier."`
+	// Tag is the opaque caller tag.
+	Tag string `json:"tag" description:"Opaque caller tag."`
+	// RequestedBy is the caller identifier.
+	RequestedBy string `json:"requested_by" description:"Caller identifier."`
+	// Position is the queue position among waiting windows, starting at 1.
+	Position int `json:"position" description:"Queue position among waiting windows, starting at 1."`
+}
+
+// SubmitWindowGrantedPayload is the payload of submit_window_granted.
+type SubmitWindowGrantedPayload struct {
+	// Target is the target branch name.
+	Target string `json:"target" description:"Target branch name."`
+	// SchemaVersion is the payload schema version.
+	SchemaVersion int `json:"schema_version,omitempty" description:"Payload schema version."`
+	// WindowID is the submit window identifier.
+	WindowID int64 `json:"window_id" description:"Submit window identifier."`
+	// Tag is the opaque caller tag.
+	Tag string `json:"tag" description:"Opaque caller tag."`
+	// RequestedBy is the caller identifier.
+	RequestedBy string `json:"requested_by" description:"Caller identifier."`
+	// NextBase is the next base handed to the window holder.
+	NextBase string `json:"next_base" description:"Next base handed to the window holder."`
+	// ExpiresAt is when the held window expires.
+	ExpiresAt time.Time `json:"expires_at" description:"When the held window expires."`
+	// Queued reports whether the window was granted from the queue.
+	Queued bool `json:"queued" description:"Whether the window was granted from the queue."`
+}
+
+// SubmitWindowEndedPayload is the payload of submit_window_ended.
+type SubmitWindowEndedPayload struct {
+	// Target is the target branch name.
+	Target string `json:"target" description:"Target branch name."`
+	// SchemaVersion is the payload schema version.
+	SchemaVersion int `json:"schema_version,omitempty" description:"Payload schema version."`
+	// WindowID is the submit window identifier.
+	WindowID int64 `json:"window_id" description:"Submit window identifier."`
+	// Tag is the opaque caller tag.
+	Tag string `json:"tag" description:"Opaque caller tag."`
+	// RequestedBy is the caller identifier.
+	RequestedBy string `json:"requested_by" description:"Caller identifier."`
+	// EndReason is why the window ended: submitted, released or expired.
+	EndReason string `json:"end_reason" enum:"submitted,released,expired" description:"Why the window ended: submitted, released or expired."`
+	// Segments is the number of segments the window allowed.
+	Segments int `json:"segments" description:"Number of segments the window allowed."`
+	// Submitted is the number of segments submitted in the window.
+	Submitted int `json:"submitted" description:"Number of segments submitted in the window."`
+	// SubmittedSegmentID is the last segment submitted in the window, or nil when none was submitted.
+	SubmittedSegmentID *int64 `json:"submitted_segment_id" description:"Last segment submitted in the window, or null when none was submitted."`
 }

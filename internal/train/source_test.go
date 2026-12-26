@@ -70,6 +70,7 @@ func TestSourceEvents(t *testing.T) {
 	storeTestSeedTarget(t, db, st, storeTestRepoA, "integ")
 	storeTestSeedTarget(t, db, st, storeTestRepoB, "main")
 
+	at := storeTestBaseTime
 	segASession := int64(77)
 	segA := storeTestSegmentRow(storeTestRepoA, "main", "train/main/101")
 	segA.Head = "head-101"
@@ -83,7 +84,23 @@ func TestSourceEvents(t *testing.T) {
 		t.Fatalf("insert segment B: %v", err)
 	}
 
-	at := storeTestBaseTime
+	expires := at.Add(5 * time.Minute)
+	window := submitWindowRow{
+		Repo:        storeTestRepoA,
+		Target:      "main",
+		SessionID:   64,
+		Tag:         "batch",
+		RequestedBy: "engineer-1",
+		Segments:    2,
+		State:       string(submitWindowHeld),
+		ClaimedAt:   at,
+		GrantedAt:   &at,
+		ExpiresAt:   &expires,
+	}
+	if err := db.Create(&window).Error; err != nil {
+		t.Fatalf("inserting submit window: %v", err)
+	}
+
 	aEvents, cursorA, err := st.appendEventsWithSession(db, storeTestRepoA, "main", []EventDraft{
 		{Type: eventTypeTargetPaused, At: at, Payload: map[string]any{"reason": "maintenance", "requested_by": "ops"}},
 		{Type: eventTypeSegmentAccepted, At: at.Add(time.Second), Payload: SegmentAcceptedPayload{
@@ -116,13 +133,25 @@ func TestSourceEvents(t *testing.T) {
 	if len(integEvents) != 1 {
 		t.Fatalf("project A integ append = %d events, want 1", len(integEvents))
 	}
+	windowEvents, windowCursor, err := st.appendEventsWithSession(db, storeTestRepoA, "main", []EventDraft{
+		{Type: eventTypeSubmitWindowGranted, At: at.Add(4 * time.Second), Payload: SubmitWindowGrantedPayload{
+			Target: "main", SchemaVersion: 1, WindowID: window.ID, Tag: "batch", RequestedBy: "engineer-1",
+			NextBase: "base-window", ExpiresAt: expires, Queued: true,
+		}},
+	}, session.SessionID(44))
+	if err != nil {
+		t.Fatalf("append project A main window event: %v", err)
+	}
+	if len(windowEvents) != 1 || windowCursor != 5 {
+		t.Fatalf("project A main window append = %d events cursor=%d, want 1/5", len(windowEvents), windowCursor)
+	}
 
 	verbatimPayload := `{ "segment_id" : 101, "z": 1,   "note": "keep   spaces", "a": 2 }`
 	actorSession := int64(55)
 	verbatimRow := eventRow{
 		Repo:           storeTestRepoA,
 		Target:         "main",
-		At:             at.Add(4 * time.Second),
+		At:             at.Add(5 * time.Second),
 		Type:           eventTypeSegmentBlocked,
 		Payload:        verbatimPayload,
 		SegmentBranch:  "verbatim-branch",
@@ -133,9 +162,9 @@ func TestSourceEvents(t *testing.T) {
 		t.Fatalf("insert verbatim event: %v", createErr)
 	}
 
-	wantIDs := []int64{1, 2, 3, 4, verbatimRow.ID}
-	if got := []int64{aEvents[0].ID, aEvents[1].ID, bEvents[0].ID, integEvents[0].ID, verbatimRow.ID}; !reflect.DeepEqual(got, wantIDs) || wantIDs[4] != 5 {
-		t.Fatalf("seeded event IDs = %v, want [1 2 3 4 5]", got)
+	wantIDs := []int64{1, 2, 3, 4, windowEvents[0].ID, verbatimRow.ID}
+	if got := []int64{aEvents[0].ID, aEvents[1].ID, bEvents[0].ID, integEvents[0].ID, windowEvents[0].ID, verbatimRow.ID}; !reflect.DeepEqual(got, wantIDs) || wantIDs[5] != 6 {
+		t.Fatalf("seeded event IDs = %v, want [1 2 3 4 5 6]", got)
 	}
 
 	var storedRows []eventRow
@@ -155,29 +184,33 @@ func TestSourceEvents(t *testing.T) {
 	if got == nil {
 		t.Fatal("SourceEvents returned a nil slice, want a non-nil slice")
 	}
-	if len(got) != 5 {
-		t.Fatalf("SourceEvents returned %d events, want 5", len(got))
+	if len(got) != 6 {
+		t.Fatalf("SourceEvents returned %d events, want 6", len(got))
 	}
 	want := []SourceEvent{
 		{
 			ID: 1, Project: external.ProjectID(1), Target: "main", Type: eventTypeTargetPaused, At: at,
-			SegmentID: 0, SegmentBranch: "", SegmentHead: "", SegmentSessionID: 0, ActorSessionID: session.SessionID(42),
+			SegmentID: 0, SegmentBranch: "", SegmentHead: "", SegmentSessionID: 0, ActorSessionID: session.SessionID(42), WindowSessionID: 0,
 		},
 		{
 			ID: 2, Project: external.ProjectID(1), Target: "main", Type: eventTypeSegmentAccepted, At: at.Add(time.Second),
-			SegmentID: segA.ID, SegmentBranch: "train/main/101", SegmentHead: "head-101", SegmentSessionID: session.SessionID(77), ActorSessionID: session.SessionID(42),
+			SegmentID: segA.ID, SegmentBranch: "train/main/101", SegmentHead: "head-101", SegmentSessionID: session.SessionID(77), ActorSessionID: session.SessionID(42), WindowSessionID: 0,
 		},
 		{
 			ID: 3, Project: external.ProjectID(2), Target: "main", Type: eventTypeSegmentLanded, At: at.Add(2 * time.Second),
-			SegmentID: segB.ID, SegmentBranch: "train/main/201", SegmentHead: "head-201", SegmentSessionID: 0, ActorSessionID: 0,
+			SegmentID: segB.ID, SegmentBranch: "train/main/201", SegmentHead: "head-201", SegmentSessionID: 0, ActorSessionID: 0, WindowSessionID: 0,
 		},
 		{
 			ID: 4, Project: external.ProjectID(1), Target: "integ", Type: eventTypeTargetResumed, At: at.Add(3 * time.Second),
-			SegmentID: 0, SegmentBranch: "", SegmentHead: "", SegmentSessionID: 0, ActorSessionID: session.SessionID(99),
+			SegmentID: 0, SegmentBranch: "", SegmentHead: "", SegmentSessionID: 0, ActorSessionID: session.SessionID(99), WindowSessionID: 0,
 		},
 		{
-			ID: verbatimRow.ID, Project: external.ProjectID(1), Target: "main", Type: eventTypeSegmentBlocked, At: at.Add(4 * time.Second),
-			SegmentID: 101, SegmentBranch: "verbatim-branch", SegmentHead: "verbatim-head", SegmentSessionID: 0, ActorSessionID: session.SessionID(55),
+			ID: windowEvents[0].ID, Project: external.ProjectID(1), Target: "main", Type: eventTypeSubmitWindowGranted, At: at.Add(4 * time.Second),
+			SegmentID: 0, SegmentBranch: "", SegmentHead: "", SegmentSessionID: 0, ActorSessionID: session.SessionID(44), WindowSessionID: session.SessionID(64),
+		},
+		{
+			ID: verbatimRow.ID, Project: external.ProjectID(1), Target: "main", Type: eventTypeSegmentBlocked, At: at.Add(5 * time.Second),
+			SegmentID: 101, SegmentBranch: "verbatim-branch", SegmentHead: "verbatim-head", SegmentSessionID: 0, ActorSessionID: session.SessionID(55), WindowSessionID: 0,
 		},
 	}
 	for i, event := range got {
@@ -185,7 +218,8 @@ func TestSourceEvents(t *testing.T) {
 		if event.ID != expect.ID || event.Project != expect.Project || event.Target != expect.Target ||
 			event.Type != expect.Type || !event.At.Equal(expect.At) || event.SegmentID != expect.SegmentID ||
 			event.SegmentBranch != expect.SegmentBranch || event.SegmentHead != expect.SegmentHead ||
-			event.SegmentSessionID != expect.SegmentSessionID || event.ActorSessionID != expect.ActorSessionID {
+			event.SegmentSessionID != expect.SegmentSessionID || event.ActorSessionID != expect.ActorSessionID ||
+			event.WindowSessionID != expect.WindowSessionID {
 			t.Errorf("SourceEvents[%d] = %+v, want %+v", i, event, expect)
 		}
 		if event.At.Location() != time.UTC {
@@ -195,16 +229,16 @@ func TestSourceEvents(t *testing.T) {
 			t.Errorf("SourceEvents[%d].Payload = %q, want stored %q", i, event.Payload, storedPayload[event.ID])
 		}
 	}
-	if string(got[4].Payload) != verbatimPayload {
-		t.Errorf("verbatim payload = %q, want %q", got[4].Payload, verbatimPayload)
+	if string(got[5].Payload) != verbatimPayload {
+		t.Errorf("verbatim payload = %q, want %q", got[5].Payload, verbatimPayload)
 	}
 
 	afterTwo, err := m.SourceEvents(db, 2, 10)
 	if err != nil {
 		t.Fatalf("SourceEvents(2, 10): %v", err)
 	}
-	if ids := sourceEventIDs(afterTwo); !reflect.DeepEqual(ids, []int64{3, 4, 5}) {
-		t.Errorf("SourceEvents(2, 10) ids = %v, want [3 4 5]", ids)
+	if ids := sourceEventIDs(afterTwo); !reflect.DeepEqual(ids, []int64{3, 4, 5, 6}) {
+		t.Errorf("SourceEvents(2, 10) ids = %v, want [3 4 5 6]", ids)
 	}
 	empty, err := m.SourceEvents(db, int64(verbatimRow.ID), 10)
 	if err != nil {
@@ -338,8 +372,8 @@ func TestSourceEvents(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SourceEvents after segment delete: %v", err)
 		}
-		if len(got) != 5 {
-			t.Fatalf("SourceEvents after segment delete returned %d events, want 5", len(got))
+		if len(got) != 6 {
+			t.Fatalf("SourceEvents after segment delete returned %d events, want 6", len(got))
 		}
 		segmentEvent := got[1]
 		if segmentEvent.ID != 2 || segmentEvent.SegmentID != segA.ID || segmentEvent.SegmentBranch != "train/main/101" ||
@@ -619,6 +653,7 @@ func TestSourceEventsInterfaceFreeze(t *testing.T) {
 			{"SegmentHead", reflect.TypeOf(""), ""},
 			{"SegmentSessionID", reflect.TypeOf(session.SessionID(0)), ""},
 			{"ActorSessionID", reflect.TypeOf(session.SessionID(0)), ""},
+			{"WindowSessionID", reflect.TypeOf(session.SessionID(0)), ""},
 		})
 	})
 

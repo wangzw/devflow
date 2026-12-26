@@ -436,6 +436,16 @@ func eventDraftSegmentID(payload []byte) int64 {
 	return *ref.SegmentID
 }
 
+func eventDraftWindowID(payload []byte) int64 {
+	var ref struct {
+		WindowID *int64 `json:"window_id"`
+	}
+	if err := json.Unmarshal(payload, &ref); err != nil || ref.WindowID == nil {
+		return 0
+	}
+	return *ref.WindowID
+}
+
 func (s *store) fillEventSegmentColumns(tx *gorm.DB, repo string, segmentID int64, record *eventRow) error {
 	segment, found, err := s.segmentByID(tx, repo, segmentID)
 	if err != nil {
@@ -450,6 +460,23 @@ func (s *store) fillEventSegmentColumns(tx *gorm.DB, repo string, segmentID int6
 		value := *segment.SessionID
 		record.SegmentSessionID = &value
 	}
+	return nil
+}
+
+func (s *store) fillEventWindowColumn(tx *gorm.DB, repo string, windowID int64, record *eventRow) error {
+	var window submitWindowRow
+	err := s.handle(tx).Table("train_submit_windows").
+		Select("session_id").
+		Where("repo = ? AND id = ?", repo, windowID).
+		Take(&window).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load submit window %d for event: %w", windowID, err)
+	}
+	value := window.SessionID
+	record.WindowSessionID = &value
 	return nil
 }
 
@@ -501,6 +528,11 @@ func (s *store) appendEventsWithSession(db *gorm.DB, repo, target string, drafts
 			}
 			if segmentID := eventDraftSegmentID(payload); segmentID > 0 {
 				if err = s.fillEventSegmentColumns(tx, repo, segmentID, &record); err != nil {
+					return err
+				}
+			}
+			if windowID := eventDraftWindowID(payload); windowID > 0 {
+				if err = s.fillEventWindowColumn(tx, repo, windowID, &record); err != nil {
 					return err
 				}
 			}

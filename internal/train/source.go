@@ -40,6 +40,8 @@ type SourceEvent struct {
 	SegmentSessionID session.SessionID
 	// ActorSessionID is train_events.actor_session_id; zero when NULL.
 	ActorSessionID session.SessionID
+	// WindowSessionID is train_events.window_session_id; zero when NULL.
+	WindowSessionID session.SessionID
 }
 
 // SourceEvents reads events with ID greater than after across all projects and
@@ -82,6 +84,7 @@ func (m *Manager) SourceEvents(tx *gorm.DB, after int64, limit int) ([]SourceEve
 			SegmentHead:      row.SegmentHead,
 			SegmentSessionID: sourceSessionID(row.SegmentSessionID),
 			ActorSessionID:   sourceSessionID(row.ActorSessionID),
+			WindowSessionID:  sourceSessionID(row.WindowSessionID),
 		})
 	}
 	return events, nil

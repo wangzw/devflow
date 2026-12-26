@@ -641,6 +641,9 @@ func TestChangesEventTypesAndErrors(t *testing.T) {
 		"target_changed_externally",
 		"target_missing",
 		"target_capacity_available",
+		"submit_window_claimed",
+		"submit_window_granted",
+		"submit_window_ended",
 	}
 	for _, eventType := range known {
 		if !isKnownEventType(eventType) {
@@ -700,7 +703,7 @@ func TestChangesEventTypesAndErrors(t *testing.T) {
 			t.Errorf("target_capacity_available payload = %#v, want %#v", capacity.Payload, wantCapacity)
 		}
 		for _, change := range page.Events {
-			for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"} {
+			for _, internal := range []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id", "window_session_id"} {
 				if _, exists := change.Payload[internal]; exists {
 					t.Errorf("%s payload leaks internal column %q", change.Type, internal)
 				}

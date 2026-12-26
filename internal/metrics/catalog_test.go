@@ -118,6 +118,7 @@ func goldenEventTypeValues() []string {
 		"segment_landed", "target_breakage_opened", "target_breakage_closed",
 		"target_paused", "target_resumed", "target_changed_externally",
 		"target_missing", "target_capacity_available",
+		"submit_window_claimed", "submit_window_granted", "submit_window_ended",
 	}
 }
 
@@ -506,7 +507,7 @@ func TestCatalogLabelEnumsAndProjectConstraint(t *testing.T) {
 		{"devflow_notification_delivery_seconds", "channel", 3},
 		{"devflow_observe_requests_total", "operation", 5},
 		{"devflow_observe_requests_total", "status", 500},
-		{"devflow_observe_events_delivered_total", "type", 16},
+		{"devflow_observe_events_delivered_total", "type", 19},
 	}
 	cardinalities := make(map[string]map[string]int)
 	for _, item := range wantCardinalities {

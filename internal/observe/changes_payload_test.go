@@ -277,6 +277,50 @@ func TestChangesProjectedPayloadFieldsMatchStableTable(t *testing.T) {
 				"capacity":       zero,
 			},
 		},
+		{
+			name:        "submit_window_claimed",
+			event:       targetEvent(18, "submit_window_claimed"),
+			wantKeys:    []string{"schema_version", "window_id", "tag", "requested_by", "position"},
+			wantSegment: false,
+			wantPayload: map[string]any{
+				"schema_version": 1,
+				"window_id":      zero,
+				"tag":            "",
+				"requested_by":   "",
+				"position":       zero,
+			},
+		},
+		{
+			name:        "submit_window_granted",
+			event:       targetEvent(19, "submit_window_granted"),
+			wantKeys:    []string{"schema_version", "window_id", "tag", "requested_by", "next_base", "expires_at", "queued"},
+			wantSegment: false,
+			wantPayload: map[string]any{
+				"schema_version": 1,
+				"window_id":      zero,
+				"tag":            "",
+				"requested_by":   "",
+				"next_base":      "",
+				"expires_at":     zeroTime,
+				"queued":         false,
+			},
+		},
+		{
+			name:        "submit_window_ended",
+			event:       targetEvent(20, "submit_window_ended"),
+			wantKeys:    []string{"schema_version", "window_id", "tag", "requested_by", "end_reason", "segments", "submitted", "submitted_segment_id"},
+			wantSegment: false,
+			wantPayload: map[string]any{
+				"schema_version":       1,
+				"window_id":            zero,
+				"tag":                  "",
+				"requested_by":         "",
+				"end_reason":           "",
+				"segments":             zero,
+				"submitted":            zero,
+				"submitted_segment_id": nil,
+			},
+		},
 	}
 
 	events := make([]train.Event, len(cases))
@@ -311,7 +355,7 @@ func TestChangesProjectedPayloadFieldsMatchStableTable(t *testing.T) {
 	}
 
 	envelopeForbidden := []string{"id", "type", "at", "target", "segment_id", "cursor", "schema", "known", "payload"}
-	internalForbidden := []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id"}
+	internalForbidden := []string{"segment_branch", "segment_head", "segment_session_id", "actor_session_id", "window_session_id"}
 	for i, tc := range cases {
 		change := page.Events[i]
 		t.Run(tc.name, func(t *testing.T) {

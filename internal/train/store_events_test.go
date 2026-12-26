@@ -617,6 +617,85 @@ func TestEventsStoreProjectIsolation(t *testing.T) {
 	}
 }
 
+// TestEventsStoreWindowSessionColumn checks window events fill window_session_id from the window row and leave segment columns empty.
+func TestEventsStoreWindowSessionColumn(t *testing.T) {
+	db := newStoreTestDB(t)
+	st := newStore(db)
+	storeTestSeedTarget(t, db, st, storeTestRepoA, "main")
+
+	segment := storeTestSegmentRow(storeTestRepoA, "main", "train/main/101")
+	segmentSession := int64(55)
+	segment.SessionID = &segmentSession
+	if err := st.insertSegment(db, &segment); err != nil {
+		t.Fatalf("insert segment: %v", err)
+	}
+
+	at := storeTestBaseTime.Add(time.Minute)
+	expires := at.Add(5 * time.Minute)
+	window := submitWindowRow{
+		Repo:        storeTestRepoA,
+		Target:      "main",
+		SessionID:   64,
+		Tag:         "batch",
+		RequestedBy: "engineer-1",
+		Segments:    2,
+		State:       string(submitWindowHeld),
+		ClaimedAt:   at,
+		GrantedAt:   &at,
+		ExpiresAt:   &expires,
+	}
+	if err := db.Create(&window).Error; err != nil {
+		t.Fatalf("creating submit window row: %v", err)
+	}
+
+	events, _, err := st.appendEvents(db, storeTestRepoA, "main", []EventDraft{
+		{Type: eventTypeSubmitWindowClaimed, At: at, Payload: SubmitWindowClaimedPayload{
+			Target: "main", SchemaVersion: 1, WindowID: window.ID, Tag: "batch", RequestedBy: "engineer-1", Position: 1,
+		}},
+		{Type: eventTypeSubmitWindowGranted, At: at.Add(time.Second), Payload: SubmitWindowGrantedPayload{
+			Target: "main", SchemaVersion: 1, WindowID: window.ID, Tag: "batch", RequestedBy: "engineer-1",
+			NextBase: "base-window", ExpiresAt: expires, Queued: true,
+		}},
+		{Type: eventTypeSubmitWindowEnded, At: at.Add(2 * time.Second), Payload: SubmitWindowEndedPayload{
+			Target: "main", SchemaVersion: 1, WindowID: window.ID, Tag: "batch", RequestedBy: "engineer-1",
+			EndReason: "submitted", Segments: 2, Submitted: 2, SubmittedSegmentID: &segment.ID,
+		}},
+		{Type: eventTypeTargetPaused, At: at.Add(3 * time.Second), Payload: map[string]any{"reason": "maintenance", "requested_by": "ops"}},
+		{Type: eventTypeSubmitWindowClaimed, At: at.Add(4 * time.Second), Payload: SubmitWindowClaimedPayload{
+			Target: "main", SchemaVersion: 1, WindowID: window.ID + 100, Tag: "batch", RequestedBy: "engineer-1", Position: 2,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("appendEvents: %v", err)
+	}
+	if len(events) != 5 {
+		t.Fatalf("appendEvents returned %d events, want 5", len(events))
+	}
+
+	var rows []eventRow
+	if err := db.Table("train_events").Order("id ASC").Find(&rows).Error; err != nil {
+		t.Fatalf("reading stored events: %v", err)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("stored events = %d, want 5", len(rows))
+	}
+	for i := 0; i < 3; i++ {
+		row := rows[i]
+		if row.WindowSessionID == nil || *row.WindowSessionID != window.SessionID {
+			t.Errorf("window event %d window_session_id = %v, want %d", i, row.WindowSessionID, window.SessionID)
+		}
+		if row.SegmentBranch != "" || row.SegmentHead != "" || row.SegmentSessionID != nil {
+			t.Errorf("window event %d segment columns = %q/%q/%v, want empty", i, row.SegmentBranch, row.SegmentHead, row.SegmentSessionID)
+		}
+	}
+	if rows[3].WindowSessionID != nil {
+		t.Errorf("non-window event window_session_id = %d, want NULL", *rows[3].WindowSessionID)
+	}
+	if rows[4].WindowSessionID != nil {
+		t.Errorf("event with missing window window_session_id = %d, want NULL", *rows[4].WindowSessionID)
+	}
+}
+
 // TestStoreConcurrentAppends checks concurrent event appends preserve every event and cursor order.
 func TestStoreConcurrentAppends(t *testing.T) {
 	db := newWALStoreTestDB(t)

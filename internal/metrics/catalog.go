@@ -145,6 +145,7 @@ func catalogEventTypeValues() []string {
 		"segment_landed", "target_breakage_opened", "target_breakage_closed",
 		"target_paused", "target_resumed", "target_changed_externally",
 		"target_missing", "target_capacity_available",
+		"submit_window_claimed", "submit_window_granted", "submit_window_ended",
 	}
 }
 

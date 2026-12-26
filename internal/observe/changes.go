@@ -449,7 +449,8 @@ func isKnownEventType(eventType string) bool {
 	case "segment_accepted", "segment_retry_requested", "run_started", "run_finished",
 		"segment_failed", "segment_passed", "segment_voided", "segment_blocked", "segment_landed",
 		"target_breakage_opened", "target_breakage_closed", "target_paused",
-		"target_resumed", "target_changed_externally", "target_missing", "target_capacity_available":
+		"target_resumed", "target_changed_externally", "target_missing", "target_capacity_available",
+		"submit_window_claimed", "submit_window_granted", "submit_window_ended":
 		return true
 	default:
 		return false
