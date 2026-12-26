@@ -1,6 +1,7 @@
 package train
 
 import (
+	"fmt"
 	"sort"
 	"time"
 
@@ -76,4 +77,135 @@ func (s *store) openSubmitWindows(tx *gorm.DB, repo, target string) ([]submitWin
 		return rows[i].ID < rows[j].ID
 	})
 	return rows, nil
+}
+
+func submitWindowNullableString(value *string) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+func (s *store) insertSubmitWindow(tx *gorm.DB, row *submitWindowRow) error {
+	if err := requireRepo(row.Repo); err != nil {
+		return err
+	}
+	*row = canonicalSubmitWindow(*row)
+	return s.handle(tx).Table("train_submit_windows").Create(row).Error
+}
+
+func (s *store) updateSubmitWindow(tx *gorm.DB, row submitWindowRow) error {
+	if err := requireRepo(row.Repo); err != nil {
+		return err
+	}
+	row = canonicalSubmitWindow(row)
+	updates := map[string]any{
+		"tag":          row.Tag,
+		"requested_by": row.RequestedBy,
+		"segments":     row.Segments,
+		"submitted":    row.Submitted,
+		"state":        row.State,
+		"end_reason":   submitWindowNullableString(row.EndReason),
+		"claimed_at":   row.ClaimedAt,
+		"granted_at":   timeValue(row.GrantedAt),
+		"expires_at":   timeValue(row.ExpiresAt),
+		"ended_at":     timeValue(row.EndedAt),
+		"segment_id":   int64Value(row.SegmentID),
+	}
+	res := s.handle(tx).Table("train_submit_windows").
+		Where("repo = ? AND id = ?", row.Repo, row.ID).
+		Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("update submit window %d: %w", row.ID, gorm.ErrRecordNotFound)
+	}
+	return nil
+}
+
+func (s *Service) handOverSubmitWindowTx(tx *gorm.DB, b *eventBatch, repo, target string, now time.Time) error {
+	open, err := s.store.openSubmitWindows(tx, repo, target)
+	if err != nil {
+		return err
+	}
+	var next *submitWindowRow
+	for i := range open {
+		if open[i].State == string(submitWindowWaiting) {
+			next = &open[i]
+			break
+		}
+	}
+	if next == nil {
+		return nil
+	}
+	targetInfo, found, err := s.store.targetByKey(tx, repo, target)
+	if err != nil {
+		return err
+	}
+	if !found || targetInfo.InvalidAt != nil {
+		return newNotFoundProblem("target not found", "target is not registered or is invalid")
+	}
+	openSegments, err := s.store.openSegments(tx, repo, target)
+	if err != nil {
+		return err
+	}
+	now = now.UTC()
+	expiresAt := now.Add(s.cfg.SubmitWindowTimeout)
+	next.State = string(submitWindowHeld)
+	next.GrantedAt = &now
+	next.ExpiresAt = &expiresAt
+	if err := s.store.updateSubmitWindow(tx, *next); err != nil {
+		return err
+	}
+	if b != nil {
+		b.Add(EventDraft{
+			Type: eventTypeSubmitWindowGranted,
+			At:   now,
+			Payload: SubmitWindowGrantedPayload{
+				Target:        target,
+				SchemaVersion: storeEventSchemaVersion,
+				WindowID:      next.ID,
+				Tag:           next.Tag,
+				RequestedBy:   next.RequestedBy,
+				NextBase:      nextBaseFor(targetInfo, openSegments),
+				ExpiresAt:     expiresAt,
+				Queued:        true,
+			},
+		})
+	}
+	return nil
+}
+
+func (s *Service) endSubmitWindowTx(tx *gorm.DB, b *eventBatch, row submitWindowRow, reason submitWindowEndReason, now time.Time) error {
+	wasHeld := row.State == string(submitWindowHeld)
+	now = now.UTC()
+	reasonValue := string(reason)
+	row.State = string(submitWindowEnded)
+	row.EndReason = &reasonValue
+	row.EndedAt = &now
+	if err := s.store.updateSubmitWindow(tx, row); err != nil {
+		return err
+	}
+	if b != nil {
+		b.Add(EventDraft{
+			Type: eventTypeSubmitWindowEnded,
+			At:   now,
+			Payload: SubmitWindowEndedPayload{
+				Target:             row.Target,
+				SchemaVersion:      storeEventSchemaVersion,
+				WindowID:           row.ID,
+				Tag:                row.Tag,
+				RequestedBy:        row.RequestedBy,
+				EndReason:          reasonValue,
+				Segments:           row.Segments,
+				Submitted:          row.Submitted,
+				SubmittedSegmentID: row.SegmentID,
+			},
+		})
+	}
+	if wasHeld {
+		return s.handOverSubmitWindowTx(tx, b, row.Repo, row.Target, now)
+	}
+	return nil
 }

@@ -240,6 +240,66 @@ type SubmitWindowWaiter struct {
 	ClaimedAt time.Time `json:"claimed_at" required:"true" description:"When the submit window was claimed, in UTC."`
 }
 
+// SubmitWindowHolder identifies the session holding a submit window.
+type SubmitWindowHolder struct {
+	// Tag is the opaque caller tag.
+	Tag string `json:"tag" required:"true" description:"Opaque caller tag."`
+	// RequestedBy is the caller that claimed the submit window.
+	RequestedBy string `json:"requested_by" required:"true" description:"Caller that claimed the submit window."`
+	// ExpiresAt is when the submit window expires, in UTC.
+	ExpiresAt time.Time `json:"expires_at" required:"true" description:"When the submit window expires, in UTC."`
+}
+
+// ClaimRequest is the request of train.claim.
+type ClaimRequest struct {
+	// Target is the target branch name; a slash is written as ~ in the path.
+	Target string `path:"target" description:"Target branch name; a slash is written as ~ in the path."`
+	// Tag is the opaque caller association tag.
+	Tag string `json:"tag,omitempty" description:"Opaque caller association tag."`
+	// RequestedBy is the identifier of the caller.
+	RequestedBy string `json:"requested_by" required:"true" description:"Identifier of the caller."`
+	// Segments is the number of merge segments to submit in the window, from 1 to train_capacity; omitted means 1.
+	Segments *int `json:"segments,omitempty" description:"Number of merge segments to submit in the window, from 1 to train_capacity; omitted means 1."`
+	// Project is the project full name owner/repo; omitted uses the current session's default project.
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
+}
+
+// ClaimResponse is the answer of train.claim.
+type ClaimResponse struct {
+	// WindowID is the submit window identifier.
+	WindowID int64 `json:"window_id" required:"true" description:"Submit window identifier."`
+	// State is the window state.
+	State string `json:"state" required:"true" enum:"held,waiting" description:"Window state."`
+	// Segments is the number of segments requested in the window.
+	Segments int `json:"segments" required:"true" description:"Number of segments requested in the window."`
+	// Position is the queue position among waiting windows, starting at 1; 0 when the window is held.
+	Position int `json:"position" required:"true" description:"Queue position among waiting windows, starting at 1; 0 when the window is held."`
+	// NextBase is the current next base when the window is held, or null when waiting.
+	NextBase *string `json:"next_base" required:"true" nullable:"true" description:"Current next base when the window is held, or null when waiting."`
+	// ExpiresAt is when the held window expires, or null when waiting.
+	ExpiresAt *time.Time `json:"expires_at" required:"true" nullable:"true" description:"When the held window expires, or null when waiting."`
+	// Holder is the holder of the held window when this window is waiting, or null when this window is held.
+	Holder *SubmitWindowHolder `json:"holder" required:"true" nullable:"true" description:"Holder of the held window when this window is waiting, or null when this window is held."`
+}
+
+// ReleaseRequest is the request of train.release.
+type ReleaseRequest struct {
+	// Target is the target branch name; a slash is written as ~ in the path.
+	Target string `path:"target" description:"Target branch name; a slash is written as ~ in the path."`
+	// Project is the project full name owner/repo; omitted uses the current session's default project.
+	Project string `query:"project" description:"Project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it."`
+}
+
+// ReleaseResponse is the answer of train.release.
+type ReleaseResponse struct {
+	// WindowID is the submit window identifier.
+	WindowID int64 `json:"window_id" required:"true" description:"Submit window identifier."`
+	// State is the window state after release.
+	State string `json:"state" required:"true" enum:"ended" description:"Window state after release."`
+	// EndReason is why the window ended.
+	EndReason string `json:"end_reason" required:"true" enum:"released" description:"Why the window ended."`
+}
+
 // ResourceStatus reports capacity for one pool. Hosted pools set MaxConcurrentJobs
 // and InProgress; self-hosted pools set Online and Busy.
 type ResourceStatus struct {
