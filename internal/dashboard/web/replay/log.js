@@ -219,7 +219,7 @@ function entryContent(entry, ctx, fold) {
   if (entry.kind === "wait") {
     return [
       h("div", { class: "rp-entry-head" }, who, tag(t(entry.part === "start" ? "Wait started" : "Wait ended"), "info", "wait"), itemNode(entry.item, ctx)),
-      h("p", { class: "rp-text" }, waitPhrase(entry.wait)),
+      h("p", { class: "rp-text" }, waitPhrase(entry.wait, ctx)),
       textLine(entry.reason, "rp-reason"),
     ];
   }

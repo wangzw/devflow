@@ -609,7 +609,7 @@ export function createTimeline(root, model, options) {
         parts.push(tn(values.toolFailures, "{n} tool failure", "{n} tool failures", { n: num(values.toolFailures) }));
       }
       if (state.wait) {
-        parts.push(waitPhrase(state.wait));
+        parts.push(waitPhrase(state.wait, ctx));
       }
       return { title: `${rangeText(state.bucket.start, state.bucket.end)} · ${t("active")}`, text: parts.join(" · ") };
     }
@@ -622,7 +622,7 @@ export function createTimeline(root, model, options) {
       case "unknown":
         return { title, text: t("Unknown: the service was not running") };
       case "waiting":
-        return { title, text: t("{what}: {reason}", { what: waitPhrase(state.wait), reason: text(state.wait.reason) || t("no reason") }) };
+        return { title, text: t("{what}: {reason}", { what: waitPhrase(state.wait, ctx), reason: text(state.wait.reason) || t("no reason") }) };
       case "decision":
         return { title, text: t("Waiting for the user's decision: {question}", { question: text(state.pending.question) }) };
       default:
@@ -839,7 +839,7 @@ export function createTimeline(root, model, options) {
     }
     for (const entry of sessionLabels.values()) {
       const state = sessionStateAt(model, entry.lane, time);
-      const label = state.kind === "waiting" ? waitPhrase(state.wait) : t(STATE_LABELS[state.kind]);
+      const label = state.kind === "waiting" ? waitPhrase(state.wait, ctx) : t(STATE_LABELS[state.kind]);
       const actionable = state.kind === "busy" || state.kind === "day";
       setText(entry.node, label);
       if (entry.node.dataset.kind !== state.kind) {

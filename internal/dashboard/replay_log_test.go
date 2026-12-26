@@ -368,7 +368,7 @@ func TestReplayLogEntries(t *testing.T) {
 		},
 		{
 			Key: "wait:end:1", Time: "11:00:00", Head: "engineer-2 | Wait ended | #16 Legacy chart cleanup",
-			Lines: []string{"Waiting because of a conflict with Embed web files", "Both units change webfs.go."}, Href: "https://github.com/example/app/issues/16",
+			Lines: []string{"Waiting because of a conflict with #12", "Both units change webfs.go."}, Href: "https://github.com/example/app/issues/16",
 		},
 		{
 			Key: "decision::1", Time: "10:20:00", Head: "architect-a | Agent decision | #17 Statistics trend chart",

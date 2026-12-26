@@ -3,6 +3,7 @@
 // and the model both regions read. Every timestamp is parsed once, here.
 
 import { t } from "/shared/i18n.js";
+import { issueLabel } from "/shared/ui.js";
 import { parseTime } from "/shared/time.js";
 
 /** Path of the replay data interface. */
@@ -1019,20 +1020,12 @@ export function countsAt(model, time) {
 
 // ---- the log ---------------------------------------------------------------------
 
-/** Returns the title of item, or its kind and id when it has none. */
-export function itemLabel(item) {
-  if (!isObject(item)) {
-    return "";
-  }
-  return text(item.title) || `${text(item.kind) || "item"} ${text(item.id)}`;
-}
-
 /**
  * Describes a wait record ({kind, waited_session, waited_item}) in the
  * current interface language: who or what it waits for. Recorded names and
  * titles stay as recorded.
  */
-export function waitPhrase(wait) {
+export function waitPhrase(wait, ctx) {
   const source = isObject(wait) ? wait : {};
   const kind = text(source.kind);
   if (kind === "answer") {
@@ -1042,7 +1035,7 @@ export function waitPhrase(wait) {
     return t("Waiting for machine load");
   }
   if (kind === "conflict") {
-    return t("Waiting because of a conflict with {item}", { item: itemLabel(source.waited_item) || t("an item") });
+    return t("Waiting because of a conflict with {item}", { item: isObject(source.waited_item) ? issueLabel(source.waited_item, ctx) : t("an item") });
   }
   if (kind === "external") {
     return t("Waiting for an external condition");
