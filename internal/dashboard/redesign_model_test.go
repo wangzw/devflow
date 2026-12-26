@@ -811,7 +811,7 @@ eq(attentionModel.attention.map((item) => item.label), [
   { key: "{n} shelved notification changes", one: "{n} shelved notification change", count: 3, params: {} },
 ], "full attention label descriptors");
 eq(attentionModel.attention.map((item) => item.tone), ["critical", "critical", "warn", "warn", "warn", "warn", "warn", "warn", "warn", "warn", "warn"], "full attention tones");
-eq(attentionModel.attention[1].target, { view: "now", anchor: "trains" }, "train attention target");
+eq(attentionModel.attention[1].target, { view: "work", anchor: "trains" }, "train attention target");
 eq(attentionModel.attention[10].target, { view: "audit", anchor: "anomalies" }, "shelved attention target");
 
 const singleAttention = mod.buildModel(attentionRaw, "example/app", attentionObserve, {});

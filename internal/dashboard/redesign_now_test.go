@@ -2184,6 +2184,315 @@ func TestRedesignNowOptionalFields(t *testing.T) {
 `)
 }
 
+// TestRedesignNowMergeTrainSummary covers the Merge train summary on Now: one
+// row per visible target, the last landing, the Details link and banner
+// attention navigation to Work's Merge train panel.
+func TestRedesignNowMergeTrainSummary(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1400, 900)); err != nil {
+		t.Fatalf("emulate summary viewport: %v", err)
+	}
+	evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const landingAt = (id, tag, seconds) => ({
+    segment_id: id, tag, base: "b", head: "h", landed_at: at(seconds), duration_seconds: 60,
+  });
+  let webFleetFails = false;
+  let webReportFails = false;
+  const appFleet = () => fleetBody([
+    fleetTarget("idle-1", 0, 0, { phase: "idle" }),
+    fleetTarget("down", 0, 0, { phase: "failed", source: "configured", head: "down-head" }),
+    fleetTarget("paused", 0, 0, { phase: "paused", paused: true }),
+    fleetTarget("runner", 3, 1, { phase: "running", source: "configured", head: "runner-head" }),
+  ]);
+  const webFleet = () => fleetBody([
+    fleetTarget("main", 0, 0, { phase: "running" }),
+  ]);
+  const appReport = reportBody([
+    reportTarget("down", [
+      landingAt(11, "v1", -7200),
+      landingAt(12, "v2", -1800),
+    ]),
+    reportTarget("runner", [landingAt(21, "v3", -3600)]),
+  ]);
+  const webReport = reportBody([reportTarget("main", [])]);
+  const h = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        return jsonResponse(200, baseRaw({ projects: ["example/app", "example/web"] }));
+      }
+      if (url.startsWith("/api/v1/observe/trains/")) return pendingResponse(call);
+      if (url.startsWith("/api/v1/observe/trains?")) {
+        const project = urlProject(url);
+        if (project === "example/web" && webFleetFails) {
+          return Promise.reject(new Error("down"));
+        }
+        return jsonResponse(200, project === "example/app" ? appFleet() : webFleet());
+      }
+      if (url.startsWith("/api/v1/observe/report?")) {
+        if (urlProject(url) === "example/web" && webReportFails) {
+          return Promise.reject(new Error("down"));
+        }
+        return jsonResponse(200, urlProject(url) === "example/app" ? appReport : webReport);
+      }
+      return jsonResponse(404, {});
+    },
+  });
+  const workMod = await import("/redesign/views/work.js");
+  const controller = h.create({
+    views: [
+      nowMod.nowView,
+      workMod.workView,
+      ...h.views.filter((view) => view.key !== "now" && view.key !== "work"),
+    ],
+  });
+  controller.start();
+  await h.flush();
+
+  const panel = document.getElementById("trains");
+  check(Boolean(panel), "trains summary panel exists");
+  eq(panel.querySelector(".panel-head h2").textContent, "Merge train", "summary panel title");
+  const detailsButton = panel.querySelector('[data-key="trains:open-work"]');
+  check(Boolean(detailsButton), "summary Details control exists");
+  eq(detailsButton ? detailsButton.textContent : "", "Details", "summary Details label");
+  eq(panel.querySelectorAll("details").length, 0, "summary has no expansion controls");
+  eq(panel.querySelectorAll(".train-queue").length, 0, "summary has no queue");
+  eq(panel.querySelectorAll(".trains-report").length, 0, "summary has no recent landings");
+  check(!panel.textContent.includes("Source:"), "summary omits Source");
+  check(!panel.textContent.includes("Head:"), "summary omits Head");
+  check(!panel.textContent.includes("Observed:"), "summary omits Observed");
+  eq(h.trainCalls().length, 0, "Now summary requests no TrainView on load");
+
+  const row = (project, target) =>
+    panel.querySelector('.train-line[data-render-key="train-line:' + project + ':' + target + '"]');
+  eq(Array.from(panel.querySelectorAll(".train-project")).map((node) => node.textContent),
+    ["example/app", "example/web"], "summary project group order");
+  eq(Array.from(panel.querySelectorAll(".train-line")).map((node) => node.getAttribute("data-render-key")), [
+    "train-line:example/app:down",
+    "train-line:example/app:paused",
+    "train-line:example/app:runner",
+    "train-line:example/web:main",
+  ], "summary target rows for each project");
+  const appGroup = panel.querySelector('.train-group[data-render-key="train-group:example/app"]');
+  check(appGroup && appGroup.querySelector(".train-idle").textContent.includes("1 idle target"),
+    "summary folds idle target into one line");
+  eq(row("example/app", "idle-1"), null, "folded idle target has no row");
+
+  const down = row("example/app", "down");
+  eq(down ? down.querySelector(".train-name").textContent : null, "down", "failed target name");
+  eq(down ? down.querySelector(".train-name").getAttribute("title") : null, "down", "target full name title");
+  eq(down ? down.querySelector(".state").textContent : null, "Failed", "failed target status text");
+  check(down && (down.querySelector(".state").getAttribute("data-tone") || "") !== "",
+    "failed target status tone is set");
+  check(down && down.textContent.includes("0 open, 0 failed"), "failed target queue counts");
+  check(down && down.textContent.includes("Last landed: 30m ago"), "failed target latest landing time");
+  const downTime = down ? down.querySelector("time") : null;
+  check(Boolean(downTime), "last landed time element exists");
+  eq(downTime ? downTime.textContent : null, "30m ago", "last landed relative time");
+  eq(downTime ? downTime.getAttribute("title") : null, ui.absTime(Date.parse(at(-1800))),
+    "last landed full local time in title");
+
+  const paused = row("example/app", "paused");
+  eq(paused ? paused.querySelector(".train-name").textContent : null, "paused", "paused target name");
+  eq(paused ? paused.querySelector(".state").textContent : null, "Paused", "paused target status text");
+  check(paused && (paused.querySelector(".state").getAttribute("data-tone") || "") !== "",
+    "paused target status tone is set");
+  check(paused && paused.textContent.includes("0 open, 0 failed"), "paused target queue counts");
+  check(paused && paused.textContent.includes("Last landed: —"), "target without landing shows a dash");
+  eq(paused ? paused.querySelector("time") : null, null, "target without landing has no time element");
+
+  const runner = row("example/app", "runner");
+  eq(runner ? runner.querySelector(".train-name").textContent : null, "runner", "running target name");
+  eq(runner ? runner.querySelector(".state").textContent : null, "Running", "running target status text");
+  check(runner && (runner.querySelector(".state").getAttribute("data-tone") || "") !== "",
+    "running target status tone is set");
+  check(runner && runner.textContent.includes("3 open, 1 failed"), "running target queue counts");
+  check(runner && runner.textContent.includes("Last landed: 1h ago"), "running target landing time");
+
+  const webMain = row("example/web", "main");
+  eq(webMain ? webMain.querySelector(".train-name").textContent : null, "main", "second project target name");
+  eq(webMain ? webMain.querySelector(".state").textContent : null, "Running", "second project target status");
+  check(webMain && webMain.textContent.includes("Last landed: —"), "second project target without landing");
+
+  webFleetFails = true;
+  await controller.refreshNow();
+  await h.flush();
+  const webGroup = panel.querySelector('.train-group[data-render-key="train-group:example/web"]');
+  check(Boolean(webGroup), "second project group stays after fleet failure");
+  check(webGroup ? webGroup.textContent.includes("Train status unavailable: Request failed") : false,
+    "second project fleet failure text");
+  check(webGroup ? webGroup.textContent.includes("Stale data, last updated " + ui.absTime(h.fakeNow)) : false,
+    "fleet failure marks the summary stale with the update time");
+  const staleWebMain = panel.querySelector('.train-line[data-render-key="train-line:example/web:main"]');
+  check(Boolean(staleWebMain) && staleWebMain.textContent.includes("Running") &&
+    staleWebMain.textContent.includes("0 open, 0 failed") &&
+    staleWebMain.textContent.includes("Last landed: —"),
+    "fleet failure keeps the old summary row content");
+  eq(document.getElementById("status").dataset.state, "ok", "fleet failure keeps the header ok");
+  eq(document.getElementById("status").textContent, "Updated", "fleet failure keeps the header text");
+  eq(h.trainCalls().length, 0, "fleet failure on Now requests no TrainView");
+
+  webFleetFails = false;
+  await controller.refreshNow();
+  await h.flush();
+  const recoveredGroup = panel.querySelector('.train-group[data-render-key="train-group:example/web"]');
+  check(recoveredGroup && !recoveredGroup.textContent.includes("Train status unavailable"),
+    "second project fleet error clears");
+  check(recoveredGroup && !recoveredGroup.textContent.includes("Stale data"),
+    "second project fleet recovery clears the stale note");
+
+  webReportFails = true;
+  await controller.refreshNow();
+  await h.flush();
+  const reportFailedGroup = panel.querySelector('.train-group[data-render-key="train-group:example/web"]');
+  check(reportFailedGroup &&
+    reportFailedGroup.textContent.includes("Recent landings unavailable: Request failed"),
+    "second project report failure text");
+  check(reportFailedGroup &&
+    reportFailedGroup.textContent.includes("Stale data, last updated " + ui.absTime(h.fakeNow)),
+    "report failure marks the summary stale with the update time");
+  const reportFailedRow = panel.querySelector('.train-line[data-render-key="train-line:example/web:main"]');
+  check(Boolean(reportFailedRow) && reportFailedRow.textContent.includes("Running") &&
+    reportFailedRow.textContent.includes("0 open, 0 failed"),
+    "report failure keeps the old summary row content");
+  eq(document.getElementById("status").dataset.state, "ok", "report failure keeps the header ok");
+  eq(document.getElementById("status").textContent, "Updated", "report failure keeps the header text");
+  webReportFails = false;
+  await controller.refreshNow();
+  await h.flush();
+  const reportRecoveredGroup = panel.querySelector('.train-group[data-render-key="train-group:example/web"]');
+  check(reportRecoveredGroup &&
+    !reportRecoveredGroup.textContent.includes("Recent landings unavailable") &&
+    !reportRecoveredGroup.textContent.includes("Stale data"),
+    "second project report recovery clears the error and stale note");
+
+  check(Boolean(detailsButton), "summary Details control available for navigation");
+  if (detailsButton) {
+    const historyBefore = h.history.calls.length;
+    detailsButton.click();
+    await h.flush();
+    eq(h.history.calls.length, historyBefore + 1, "Details adds one history entry");
+    eq(h.history.calls.slice(-1)[0], "./?view=work", "Details writes the Work Board URL");
+    eq(document.querySelector('[data-view="work"]').getAttribute("aria-current"), "page",
+      "Details opens the Work view");
+    check(Boolean(document.querySelector("#work .board")), "Details shows Work Board");
+    const workTrains = document.getElementById("trains");
+    eq(document.activeElement, workTrains, "Details focuses Work Merge train panel");
+    eq(document.activeElement.id, "trains", "Details focus lands on #trains");
+    check(Boolean(workTrains.querySelector(".trains-report")), "Work shows the full Merge train panel");
+
+    const detailCall = h.trainCalls().slice(-1)[0];
+    check(Boolean(detailCall && typeof detailCall.resolve === "function"),
+      "Work Board requests busy target detail");
+    eq(detailCall ? urlTarget(detailCall.url) : "", "runner", "busy target detail URL");
+    if (detailCall && typeof detailCall.resolve === "function") {
+      detailCall.resolve(jsonResponse(500, {
+        type: "urn:devflow:internal", title: "Internal error", status: 500, detail: "detail failed",
+      }));
+      await h.flush();
+      const workText = document.getElementById("trains").textContent;
+      check(workText.includes("Train details unavailable"), "Work shows failed target detail");
+      check(workText.includes("Stale data"), "Work panel becomes stale on target detail failure");
+    }
+
+    const trainCallsOnWork = h.trainCalls().length;
+    document.querySelector('#views [data-focus-key="nav:now"]').click();
+    await h.flush();
+    eq(document.querySelector('[data-view="now"]').getAttribute("aria-current"), "page",
+      "returning shows the Now view");
+    const nowText = document.getElementById("trains").textContent;
+    check(!nowText.includes("Stale data"), "target detail failure does not mark Now summary stale");
+    check(!nowText.includes("Train details unavailable"), "Now summary omits target detail failure");
+    eq(h.trainCalls().length, trainCallsOnWork, "returning to Now requests no TrainView");
+
+    const chip = document.querySelector('[data-key="attention:train-down"]');
+    check(Boolean(chip), "banner has a Merge train attention item");
+    if (chip) {
+      const chipHistoryBefore = h.history.calls.length;
+      chip.click();
+      await h.flush();
+      eq(h.history.calls.length, chipHistoryBefore + 1, "banner attention adds one history entry");
+      eq(h.history.calls.slice(-1)[0], "./?view=work", "banner attention writes the Work Board URL");
+      eq(document.querySelector('[data-view="work"]').getAttribute("aria-current"), "page",
+        "banner attention opens Work");
+      check(Boolean(document.querySelector("#work .board")), "banner attention shows Work Board");
+      eq(document.activeElement, document.getElementById("trains"),
+        "banner attention focuses Work Merge train panel");
+      eq(document.activeElement.id, "trains", "banner attention focus lands on #trains");
+    }
+  }
+  await h.cleanup();
+
+  const manyProjects = ["p/a", "p/b", "p/c", "p/d"];
+  let fleetPhase = "running";
+  let fleetPaused = false;
+  const h2 = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) {
+        return jsonResponse(200, baseRaw({ projects: manyProjects }));
+      }
+      if (url.startsWith("/api/v1/observe/trains/")) return jsonResponse(200, trainBody(urlTarget(url)));
+      if (url.startsWith("/api/v1/observe/trains?")) {
+        return jsonResponse(200, fleetBody([
+          fleetTarget("main", 0, 0, { phase: fleetPhase, paused: fleetPaused }),
+        ]));
+      }
+      if (url.startsWith("/api/v1/observe/report?")) {
+        return jsonResponse(200, reportBody([reportTarget("main", [])]));
+      }
+      return jsonResponse(404, {});
+    },
+  });
+  const controller2 = h2.create({
+    views: [
+      nowMod.nowView,
+      workMod.workView,
+      ...h2.views.filter((view) => view.key !== "now" && view.key !== "work"),
+    ],
+  });
+  controller2.start();
+  await h2.flush();
+  const groupNames = () => Array.from(document.querySelectorAll("#content #trains .train-project"))
+    .map((node) => node.textContent);
+  eq(groupNames(), ["p/a", "p/b", "p/c"], "summary shows the first page of project groups");
+  check(Boolean(document.querySelector('#content [data-focus-key="pager:trains-summary"]')),
+    "summary pager control uses its own key");
+  document.querySelector('#content [data-focus-key="pager:trains-summary"]').click();
+  await h2.flush();
+  eq(groupNames(), manyProjects, "summary pager shows the remaining project group");
+
+  document.querySelector('#views [data-focus-key="nav:work"]').click();
+  await h2.flush();
+  eq(groupNames(), ["p/a", "p/b", "p/c"], "Work panel starts on its own first page");
+  check(Boolean(document.querySelector('#content [data-focus-key="pager:trains"]')),
+    "Work panel pager control uses the trains key");
+  eq(document.querySelector('#content [data-focus-key="pager:trains-summary"]'), null,
+    "Work panel has no summary pager control");
+  document.querySelector('#content [data-focus-key="pager:trains"]').click();
+  await h2.flush();
+  eq(groupNames(), manyProjects, "Work panel pager shows the remaining project group");
+
+  fleetPhase = "paused";
+  fleetPaused = true;
+  await controller2.refreshNow();
+  await h2.flush();
+  eq(groupNames(), manyProjects, "Work panel page survives a refresh that rebuilds it");
+  check(document.querySelector("#content #trains").textContent.includes("Paused"),
+    "Work panel shows the refreshed target status");
+  document.querySelector('#views [data-focus-key="nav:now"]').click();
+  await h2.flush();
+  eq(groupNames(), manyProjects, "summary page survives Work paging and shows the refreshed data");
+  check(document.querySelector("#content #trains").textContent.includes("Paused"),
+    "summary shows the refreshed target status");
+  eq(document.querySelector('#content [data-focus-key="pager:trains-summary"]'), null,
+    "summary keeps its own expanded page without a pager control");
+  await h2.cleanup();
+`)
+}
+
 // TestRedesignWorkMergeTrain covers the Merge train panel in the Board layout
 // of Work: busy queues, detail loading, idle folding, group ordering, recent
 // landings and observe errors.
@@ -2394,6 +2703,14 @@ func TestRedesignWorkMergeTrain(t *testing.T) {
   check(longBlocker.textContent.endsWith("…"), "truncated blocker ellipsis");
   eq(longBlocker.getAttribute("title"), longDetail, "long blocker full title");
   eq(rows[4].querySelector(".segment-note"), null, "no blocker or failure note when absent");
+  eq(mainQueue.querySelectorAll('li.segment .tag[data-tone="critical"]').length, 2, "failed segments first");
+  const segmentPager = mainQueue.querySelector('[data-render-key="pager:segments:example/app:main"]');
+  check(Boolean(segmentPager), "segment queue pager exists");
+  if (segmentPager) {
+    segmentPager.querySelector(".pager-more").click();
+    eq(mainQueue.querySelectorAll("li.segment").length, 15, "segment queue next page to total");
+    eq(mainQueue.querySelector(".pager-more"), null, "segment queue pager finished");
+  }
 
   const quietDetails = quiet.querySelector("details");
   const quietSummary = quietDetails.querySelector("summary");
@@ -4203,7 +4520,7 @@ func TestRedesignNowAccessibility(t *testing.T) {
   const required = [
     ".banner .chip", "#needs details.disclosure summary", "#flight .row-toggle",
     "#tasks .row-toggle", "#queue .row-toggle", "#sessions .session summary",
-    "#trains .train summary", "#needs .pager-more", "#anomalies-now .link",
+    "#trains [data-key=\"trains:open-work\"]", "#needs .pager-more", "#anomalies-now .link",
   ];
   for (const selector of required) {
     const control = content.querySelector(selector);
@@ -4221,10 +4538,6 @@ func TestRedesignNowAccessibility(t *testing.T) {
   eq(sessionSummary.getAttribute("aria-expanded"), "false", "session summary starts collapsed");
   check(Boolean(document.getElementById(sessionSummary.getAttribute("aria-controls"))),
     "session summary controls detail body");
-  const targetSummary = content.querySelector("#trains .train summary");
-  eq(targetSummary.getAttribute("aria-expanded"), "false", "target summary starts collapsed");
-  check(Boolean(document.getElementById(targetSummary.getAttribute("aria-controls"))),
-    "target summary controls detail body");
   globalThis.__nowA11y = { h, controller };
 `)
 	focus := func(selector string) {
@@ -4283,12 +4596,6 @@ func TestRedesignNowAccessibility(t *testing.T) {
 	flush()
 	expect(`document.querySelector("#sessions .session details").open === true && document.querySelector("#sessions .session summary").getAttribute("aria-expanded") === "true"`,
 		"Enter opens the focused session")
-
-	focus("#trains .train summary")
-	press("\r")
-	flush()
-	expect(`document.querySelector("#trains .train details").open === true && document.querySelector("#trains .train summary").getAttribute("aria-expanded") === "true"`,
-		"Enter opens the focused train target")
 
 	homepageEval[bool](t, ctx, `(async () => {
   await globalThis.__nowA11y.h.cleanup();

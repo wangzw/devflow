@@ -1383,6 +1383,33 @@ main#content > .block-group[data-block-group="main"] > .panel:not(:first-child) 
   margin-top: 10px;
 }
 
+.now-block .train-line {
+  min-width: 0;
+}
+
+.now-block .train-line .train-head {
+  min-width: 0;
+}
+
+.now-block .train-line .train-line-queue {
+  margin-left: auto;
+}
+
+.now-block .train-line .train-line-landed {
+  margin-left: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 520px) {
+  .now-block .train-line .train-line-queue {
+    margin-left: 0;
+  }
+
+  .now-block .train-line .train-line-landed {
+    flex: 1 0 100%;
+  }
+}
+
 .now-block .train-project {
   overflow-wrap: anywhere;
 }

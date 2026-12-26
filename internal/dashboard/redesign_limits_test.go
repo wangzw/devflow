@@ -218,16 +218,6 @@ func TestRedesignNowLimits(t *testing.T) {
   trainsPager.click();
   eq(trainsPanel.querySelectorAll(".train-group").length, 6, "trains final groups");
   eq(trainsPanel.querySelector(":scope > .pager > .pager-more"), null, "trains pager finished");
-  const busyQueue = trainsPanel.querySelector('.train[data-target="busy"] .train-queue');
-  check(Boolean(busyQueue), "busy queue present");
-  eq(busyQueue.querySelectorAll("li.segment").length, 3, "multi-project queue head and failures");
-  eq(busyQueue.querySelectorAll("li.segment .tag[data-tone=\"critical\"]").length, 2, "failed segments first");
-  const segmentPager = busyQueue.querySelector('[data-render-key="pager:segments:example/p0:busy"]');
-  segmentPager.querySelector(".pager-more").click();
-  eq(busyQueue.querySelectorAll("li.segment").length, 13, "segment queue next page");
-  segmentPager.querySelector(".pager-more").click();
-  eq(busyQueue.querySelectorAll("li.segment").length, 20, "segment queue final page");
-  eq(segmentPager.querySelector(".pager-more"), null, "segment queue pager finished");
 
   const anomalyPanel = document.getElementById("anomalies-now");
   eq(anomalyPanel.querySelectorAll(".anomaly-groups > li").length, 6, "anomaly groups capped");

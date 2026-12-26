@@ -122,19 +122,10 @@ func TestRedesignNowPagerKeyboardFocus(t *testing.T) {
       owner: null, waits: [], units: [], all_units: [], total_units: 0, landed_units: 0,
     });
   }
-  const segments = [];
-  for (let id = 1; id <= 8; id += 1) {
-    segments.push({
-      id, position: id, kind: "fix", state: "accepted", phase: "queued", tag: "t" + id,
-      requested_by: "eng", accepted_at: at(60), age_seconds: 60,
-      blocker: { reason: "", detail: null }, failure: null,
-    });
-  }
   const h = makeHarness({
     responder: baseResponder({
       raw: baseRaw({ projects: ["example/app"], active: { tasks, units } }),
       fleetBody: fleetBody([fleetTarget("main", 8, 0)]),
-      train: () => jsonResponse(200, trainBody("main", segments)),
     }),
   });
   const controller = h.create({ views: nowViews(h) });
@@ -143,7 +134,6 @@ func TestRedesignNowPagerKeyboardFocus(t *testing.T) {
   await h.flush();
   check(document.querySelector("#flight .pager-more") !== null, "flight pager present");
   check(document.querySelector("#tasks .pager-more") !== null, "tasks pager present");
-  check(document.querySelector("#trains ol.train-queue .pager-more") !== null, "queue pager present");
   globalThis.__pagerFocus = { h, controller };
 `)
 	focus := func(selector string) {
@@ -198,10 +188,6 @@ func TestRedesignNowPagerKeyboardFocus(t *testing.T) {
 	focus("#tasks .pager-more")
 	press(" ")
 	expectFocus("#tasks article.task", 6, ".row-toggle", "Space on Tasks Show more focuses the toggle of task 7")
-
-	focus("#trains ol.train-queue .pager-more")
-	press("\r")
-	expectFocus("#trains ol.train-queue li.segment", 3, "", "Enter on the queue Show more focuses segment 4")
 
 	revealed := homepageEval[bool](t, ctx, `(async () => {
   const h = globalThis.__pagerFocus.h;

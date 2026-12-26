@@ -663,7 +663,7 @@ function buildAttention(model) {
     { view: "now", anchor: "needs" },
   );
 
-  const where = { view: "now", anchor: "trains" };
+  const where = { view: "work", anchor: "trains" };
   const targets = model.trains.flatMap((group) =>
     group.targets.map((target) => ({ target, project: group.project })),
   );
