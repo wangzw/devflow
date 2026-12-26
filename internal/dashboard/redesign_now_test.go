@@ -2635,14 +2635,22 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	t.Run("recent landings cross project ordering fields and totals", func(t *testing.T) {
 		evaluateRedesignNowKernelChecks(t, ctx, `
   const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
-  const mkLanding = (id, tag, seconds, duration) => ({
+  const mkLanding = (id, tag, seconds, duration, checkPr) => ({
     segment_id: id, tag, base: "b", head: "h",
     landed_at: seconds === null ? "bad" : at(seconds), duration_seconds: duration,
+    check_pr: checkPr,
   });
+  const landingSegment = (row) => {
+    const node = row.querySelector(".train-landing-segment");
+    const link = node.querySelector("a");
+    return link
+      ? [node.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")]
+      : [node.textContent];
+  };
   const singleFleet = fleetBody([fleetTarget("main", 0, 0, { phase: "running" })]);
   const singleReport = reportBody([{
     ...reportTarget("main", [
-      mkLanding(11, "v1.1", -60, 90),
+      mkLanding(11, "v1.1", -60, 90, 101),
       mkLanding(12, "", -120, 30),
       mkLanding(13, "#41", -180, 3600),
       mkLanding(14, "t4", -240, 5),
@@ -2665,9 +2673,10 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(singleRows.length, 5, "recent landings show five");
   eq(singlePanel.querySelector(".trains-report-heading").textContent,
     "Recent landings7 in the report window", "single project window total");
-  eq(singleRows.map((row) => row.querySelector(".train-landing-segment").textContent),
-    ["segment 11", "segment 12", "segment 13", "segment 14", "segment 15"],
-    "single landings newest first");
+  eq(singleRows.map(landingSegment),
+    [["PR #101", "https://github.com/example/app/pull/101", "_blank", "noopener"],
+      ["segment 12"], ["segment 13"], ["segment 14"], ["segment 15"]],
+    "single landings newest first, a checked landing linked to its pull request");
   const landingTag = (row) => {
     const node = row.querySelector(".train-landing-tag");
     const link = node.querySelector("a");
@@ -2685,7 +2694,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 
   const appReport = reportBody([{
     ...reportTarget("main", [
-      mkLanding(21, "#7", -30, 60),
+      mkLanding(21, "#7", -30, 60, 201),
       mkLanding(22, "", -200, 15),
       mkLanding(23, "app3", -500, 20),
       mkLanding(24, "app-invalid", null, 5),
@@ -2693,7 +2702,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   }], [{ target: "main", cause: "boom" }, { target: "", cause: "x" }]);
   const webReport = reportBody([{
     ...reportTarget("main", [
-      mkLanding(31, "#7", -10, 30),
+      mkLanding(31, "#7", -10, 30, 301),
       mkLanding(32, "web2", -90, 40),
       mkLanding(33, "web3", -150, 50),
       mkLanding(34, "web4", -400, 60),
@@ -2721,9 +2730,11 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(multiPanel.querySelector(".trains-report-heading").textContent,
     "Recent landings8 in the report window", "cross project window total");
   const multiRows = Array.from(multiPanel.querySelectorAll(".landings .train-landing"));
-  eq(multiRows.map((row) => row.querySelector(".train-landing-segment").textContent),
-    ["segment 31", "segment 21", "segment 32", "segment 33", "segment 22"],
-    "cross project landings newest first");
+  eq(multiRows.map(landingSegment),
+    [["PR #301", "https://github.com/example/web/pull/301", "_blank", "noopener"],
+      ["PR #201", "https://github.com/example/app/pull/201", "_blank", "noopener"],
+      ["segment 32"], ["segment 33"], ["segment 22"]],
+    "cross project landings newest first, each pull request linked in its own project");
   eq(multiRows.map((row) => row.querySelector(".landing-where").textContent),
     ["web · main", "app · main", "web · main", "web · main", "app · main"],
     "cross project landing project and target");

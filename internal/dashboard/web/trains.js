@@ -1048,6 +1048,7 @@ export function collectRecentLandings(report) {
         tag: landing.tag,
         landed_at: landing.landed_at,
         duration_seconds: landing.duration_seconds,
+        check_pr: landing.check_pr,
       });
     }
   }
@@ -1233,6 +1234,7 @@ function normalizeTargetReport(value) {
         head: textValue(landed.head),
         landed_at: timeValue(landed.landed_at),
         duration_seconds: countValue(landed.duration_seconds),
+        check_pr: positiveIntegerOrNull(landed.check_pr),
       };
     }),
     voided: arrayValue(entry.voided),

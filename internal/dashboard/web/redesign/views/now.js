@@ -2703,6 +2703,9 @@ function landingSnapshot(landing, group, single, now, index) {
     whereTitle,
     segmentText: segmentIdText === "—" ? "—" : t("segment {id}", { id: segmentIdText }),
     segmentTitle: t("segment {id}", { id: segmentIdText }),
+    project,
+    checkPr: checkPrNumber(entry.check_pr),
+    prFocusKey: `landing-pr:${project}:${target}:${segmentIdText}`,
     landed: timeInfo(entry.landed_at, now, "—"),
     durationText: durationText(entry.duration_seconds),
     durationTitle:
@@ -3239,11 +3242,17 @@ function buildRecentLandings(snapshot, rctx) {
             { class: "landing-where muted", title: item.whereTitle },
             raw(item.whereText),
           ),
-          h(
-            "span",
-            { class: "train-landing-segment mono", title: item.segmentTitle },
-            raw(item.segmentText),
-          ),
+          item.checkPr !== null
+            ? h(
+                "span",
+                { class: "train-landing-segment mono" },
+                addFocusKey(pullRef(item.project, item.checkPr), item.prFocusKey),
+              )
+            : h(
+                "span",
+                { class: "train-landing-segment mono", title: item.segmentTitle },
+                raw(item.segmentText),
+              ),
           h("span", { class: "train-landing-time" }, timeNode(item.landed, "—")),
           h(
             "span",

@@ -267,7 +267,7 @@ func TestSharedReuse(t *testing.T) {
 				recentTargets: recent.map((entry) => entry.target),
 				recentShape: recent.every((entry) =>
 					JSON.stringify(Object.keys(entry).sort()) ===
-					JSON.stringify(["duration_seconds", "landed_at", "segment_id", "tag", "target"]),
+					JSON.stringify(["check_pr", "duration_seconds", "landed_at", "segment_id", "tag", "target"]),
 				),
 				durations: Object.fromEntries(
 					Object.entries(durationInputs).map(([key, value]) => [key, trains.formatTrainDuration(value)]),

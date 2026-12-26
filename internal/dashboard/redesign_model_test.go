@@ -257,14 +257,14 @@ const fleetApp = trainsMod.normalizeFleetView({
     { target: "failed", source: "", phase: "failed", cursor: 0, head: "", next_base: "", open_segments: 0, failed_segments: 0, broken: false, paused: false, observed_at: "" },
   ],
 });
-const landing = (segment, tag, secondsAgo, duration) => ({
+const landing = (segment, tag, secondsAgo, duration, checkPr) => ({
   segment_id: segment, tag: tag, base: "b", head: "h",
-  landed_at: iso(-secondsAgo), duration_seconds: duration,
+  landed_at: iso(-secondsAgo), duration_seconds: duration, check_pr: checkPr,
 });
 const reportApp = trainsMod.normalizeReportView({
   schema: "devflow.observe.report/v1", from: iso(-7200), to: nowIso,
   targets: [
-    { target: "main", landed: [landing(1, "t1", 600, 10), landing(6, "t6", 60, 65), landing(2, "t2", 500, 20), landing(5, "t5", 120, 30), landing(3, "t3", 400, 40), landing(4, "t4", 200, 50)] },
+    { target: "main", landed: [landing(1, "t1", 600, 10), landing(6, "t6", 60, 65, 101), landing(2, "t2", 500, 20), landing(5, "t5", 120, 30), landing(3, "t3", 400, 40), landing(4, "t4", 200, 50)] },
     { target: "release/1", landed: [landing(7, "t7", 900, 5)] },
   ],
   total: { landed: 7 },
@@ -720,7 +720,14 @@ eq([brokenTarget.busy, failedTarget.busy], [true, false], "busy flags");
 eq(appGroup.landings.length, 5, "recent landings capped at five");
 eq(appGroup.landingsTotal, 7, "landings total counts raw report window before cap");
 eq(appGroup.landings, trainsMod.collectRecentLandings(reportApp), "landings reuse trains.js");
-eq(appGroup.landings[0], { target: "main", segment_id: 6, tag: "t6", landed_at: iso(-60), duration_seconds: 65 }, "first landing");
+eq(appGroup.landings[0], { target: "main", segment_id: 6, tag: "t6", landed_at: iso(-60), duration_seconds: 65, check_pr: 101 }, "first landing");
+const checkPrReport = trainsMod.normalizeReportView({
+  schema: "devflow.observe.report/v1", from: iso(-7200), to: nowIso,
+  targets: [{ target: "main", landed: [101, undefined, null, 0, -4, 1.5, "102"].map((value, index) => landing(index + 1, "t", 60, 1, value)) }],
+  total: { landed: 7 }, errors: [],
+});
+eq(checkPrReport.targets[0].landed.map((entry) => entry.check_pr), [101, null, null, null, null, null, null],
+  "landed check_pr keeps a positive integer and turns a missing or invalid value into null");
 eq(appGroup.reportErrors, [{ target: "main", cause: "boom" }, { target: "release/1", cause: "" }], "report errors preserved");
 eq([webGroup.targets, webGroup.landings, webGroup.landingsTotal, webGroup.fleetError, webGroup.reportError, webGroup.stale, webGroup.unavailable, webGroup.updatedAt], [[], [], 0, "Request timed out", "Recent landings unavailable: unavailable", true, false, ""], "failed project group");
 
