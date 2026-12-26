@@ -609,6 +609,10 @@ export const ZH = {
   // ---- Replay ----
   "devflow Replay": "devflow 回放",
   "Choose a project": "请选一个项目",
+  "Choose a project to replay": "选择要回放的项目",
+  "Choose a registered project": "选择一个已登记的项目",
+  "Replay plays one project's history over a time range: sessions busy and idle, unit stages, decisions and questions, waits and anomalies. Click an active stretch on a session row to see its telemetry.": "回放按时间播放一个项目在一段时间里的经过：会话忙闲、单元阶段、决策和待定事项、等待和异常。点会话行上有活动的一段，可以看那段时间的遥测明细。",
+  "Time range played: {range}. Change it in the time range bar above.": "打开后播放的时间段：{range}。可以在上方的时间段工具栏修改。",
   "The time range is not valid": "时间段不合法",
   "{n} entries": "{n} 条经过",
   "Time range": "时间段",

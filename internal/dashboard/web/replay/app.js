@@ -2,7 +2,7 @@
 // and the wiring between the bars, the timeline and the log.
 
 import { applyDocumentLanguage, locale, setLocale, t, tn } from "/shared/i18n.js";
-import { absTime, h, icon, localDate, num } from "/shared/ui.js";
+import { absTime, dur, h, icon, localDate, num } from "/shared/ui.js";
 import { createLog } from "./log.js";
 import { buildReplay, fetchTelemetry, loadReplay } from "./model.js";
 import { SPEEDS, ZOOMS, createControls, createTimeline } from "./timeline.js";
@@ -13,6 +13,7 @@ const DEFAULT_SPEED = 3;
 // way under the test harness's manual timers.
 const TICK_MS = 16;
 const LABEL_MS = 140;
+const DAY_MS = 86400000;
 const PROJECT_LINKS = 4;
 // The header chooses between project links and the select by the main page's
 // rule: links at most PROJECT_LINKS, wider than NARROW_PROJECT_WIDTH, with at
@@ -327,13 +328,13 @@ function failureText() {
   }
 }
 
-function projectLink(project, place) {
+function projectLink(project, place, className = "nav-link", content = [project]) {
   const link = h("a", {
-    class: "nav-link",
+    class: className,
     href: addressFor({ project }),
     "aria-current": project === state.project ? "page" : null,
     "data-focus-key": `${place}:${project}`,
-  }, project);
+  }, content);
   link.addEventListener("click", (event) => {
     if (plainClick(event)) {
       event.preventDefault();
@@ -537,17 +538,43 @@ function renderDrops() {
   drops.hidden = false;
 }
 
+// The same span as the range bar's note before a replay is read.
+function addressSpan() {
+  const now = Date.now();
+  const from = Date.parse(state.from);
+  const to = Date.parse(state.to);
+  return (Number.isFinite(to) ? to : now) - (Number.isFinite(from) ? from : now - DAY_MS);
+}
+
+function renderChoose(shown) {
+  const choose = $("choose");
+  choose.hidden = !shown;
+  if (!shown) {
+    choose.replaceChildren();
+    return;
+  }
+  const title = state.status === "unknown-project" ? t("Choose a registered project") : t("Choose a project to replay");
+  const range = t("{d}, times in your local zone, at most 31 days", { d: dur(addressSpan() / 1000) });
+  const cards = state.projects.map((project) => h("li", null, projectLink(project, "choose", "nav-link rp-choose-card", [
+    h("span", { class: "rp-choose-name" }, project),
+    icon("arrow"),
+  ])));
+  choose.replaceChildren(
+    h("h2", { id: "choose-title" }, icon("play"), title),
+    h("p", { class: "rp-choose-about" }, t("Replay plays one project's history over a time range: sessions busy and idle, unit stages, decisions and questions, waits and anomalies. Click an active stretch on a session row to see its telemetry.")),
+    h("p", { class: "rp-choose-range" }, t("Time range played: {range}. Change it in the time range bar above.", { range })),
+    h("ul", { class: "rp-choose-list" }, cards),
+  );
+}
+
 function renderStage() {
   const loaded = state.model !== null;
   const notice = $("notice");
-  const choose = $("choose");
-  notice.hidden = loaded;
-  if (!loaded) {
+  notice.hidden = loaded || state.status === "no-project";
+  if (!notice.hidden) {
     setText(notice, state.status === "loading" ? t("Loading…") : failureText());
   }
-  const links = !loaded && state.status === "no-project" && state.projects.length > 1 && state.projects.length <= PROJECT_LINKS;
-  choose.replaceChildren(...(links ? state.projects.map((project) => projectLink(project, "choose")) : []));
-  choose.hidden = !links;
+  renderChoose(!loaded && (state.status === "no-project" || state.status === "unknown-project") && state.projects.length > 0);
   $("stage").hidden = !loaded;
   $("log").hidden = !loaded;
   renderDrops();

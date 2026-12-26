@@ -327,6 +327,10 @@ body.rp main {
   padding: 12px 24px 16px;
 }
 
+body.rp main:has(> .rp-main[hidden]) {
+  align-content: start;
+}
+
 body.rp main > .notice,
 body.rp main > .rp-choose {
   grid-column: 1 / -1;
@@ -339,8 +343,77 @@ body.rp main > .rp-choose {
 
 .rp-choose {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px 20px;
+}
+
+.rp-choose h2 {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.rp-choose h2 .icon {
+  color: var(--accent);
+}
+
+.rp-choose-about,
+.rp-choose-range {
+  max-width: 80ch;
+  color: var(--ink-2);
+}
+
+.rp-choose-range {
+  font-size: 13px;
+}
+
+.rp-choose-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.rp-choose-list > li {
+  display: flex;
+}
+
+.rp-choose-card {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.rp-choose-card .icon {
+  color: var(--ink-2);
+}
+
+.rp-choose-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.rp-choose-card:hover .icon {
+  color: var(--accent);
+}
+
+.rp-choose-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .rp-main {

@@ -82,6 +82,7 @@ type replayHeaderView struct {
 		Text string `json:"text"`
 		Href string `json:"href"`
 	} `json:"choose"`
+	ChooseTitle  string `json:"chooseTitle"`
 	ChooseHidden bool   `json:"chooseHidden"`
 	StageHidden  bool   `json:"stageHidden"`
 	LogHidden    bool   `json:"logHidden"`
@@ -136,6 +137,7 @@ const replayHeaderScript = `(() => {
     notice: textOf(q("#notice")),
     noticeHidden: q("#notice").hidden,
     choose: Array.from(document.querySelectorAll("#choose a")).map((node) => ({ text: textOf(node), href: node.getAttribute("href") || "" })),
+    chooseTitle: textOf(q("#choose h2")),
     chooseHidden: q("#choose").hidden,
     stageHidden: q("#stage").hidden,
     logHidden: q("#log").hidden,
@@ -280,7 +282,8 @@ func TestReplayAppHeader(t *testing.T) {
 
 // TestReplayAppProjectSwitchForms checks that one registered project is a
 // label unless the address names an unregistered one, that more than four
-// become a select with a choice prompt, that links become a select at 760px
+// become a select with a choice prompt while the stage still lists them all,
+// that links become a select at 760px
 // and below or when they do not fit in the header, as on the main page, and
 // that a project chosen from the keyboard keeps the focus on the switch.
 func TestReplayAppProjectSwitchForms(t *testing.T) {
@@ -343,8 +346,12 @@ func TestReplayAppProjectSwitchForms(t *testing.T) {
 		if !slices.Equal(view.Options, want) || view.Selected != "" {
 			t.Errorf("project select = %q (%q), want %q", view.Options, view.Selected, want)
 		}
-		if len(view.Choose) != 0 {
-			t.Errorf("choice links with a select = %+v, want none", view.Choose)
+		var choose []string
+		for _, link := range view.Choose {
+			choose = append(choose, link.Text)
+		}
+		if wantChoose := []string{"a/one", "a/two", "a/three", "a/four", "a/five"}; !slices.Equal(choose, wantChoose) {
+			t.Errorf("choice links with a select = %q, want all %q", choose, wantChoose)
 		}
 		// The select keeps the focus while an option is chosen, as when it is
 		// chosen with the arrow keys.
@@ -377,10 +384,12 @@ func TestReplayAppProjectSwitchForms(t *testing.T) {
 
 // TestReplayAppFailureStates checks what the page shows when no project is
 // chosen, the project is unknown, the service fails on the first or a
-// continuation page or cannot be reached: the message in the status and the
-// stage, which is the service's own explanation when it gave one, no regions,
-// and no playback. No registered project and a refused range are checked
-// against the real service in the L2 tests.
+// continuation page or cannot be reached: the message in the status and,
+// unless no project is chosen, in the stage, which is the service's own
+// explanation when it gave one; the panel choosing among all registered
+// projects when none is chosen or the project is unknown; no regions, and no
+// playback. No registered project and a refused range are checked against the
+// real service in the L2 tests.
 func TestReplayAppFailureStates(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -393,14 +402,18 @@ func TestReplayAppFailureStates(t *testing.T) {
 		abort  bool
 		state  string
 		text   string
-		choose []string
+		// noNotice is set when the stage shows the project choice without the
+		// warning notice.
+		noNotice    bool
+		choose      []string
+		chooseTitle string
 	}{
 		{name: "no project", location: "/replay/", status: http.StatusBadRequest, body: map[string]any{
 			"type": "urn:devflow:invalid-argument", "detail": "project is required", "projects": []any{"example/app", "example/lib"},
-		}, state: "no-project", text: "Choose a project", choose: []string{"example/app /replay/?project=example%2Fapp", "example/lib /replay/?project=example%2Flib"}},
+		}, state: "no-project", text: "Choose a project", noNotice: true, choose: []string{"example/app /replay/?project=example%2Fapp", "example/lib /replay/?project=example%2Flib"}, chooseTitle: "Choose a project to replay"},
 		{name: "unknown project", location: "/replay/?project=example%2Fmissing", status: http.StatusNotFound, body: map[string]any{
 			"type": "urn:devflow:unknown-project", "detail": "project example/missing is not registered", "projects": []any{"example/app"},
-		}, state: "unknown-project", text: "Project example/missing is not registered."},
+		}, state: "unknown-project", text: "Project example/missing is not registered.", choose: []string{"example/app /replay/?project=example%2Fapp"}, chooseTitle: "Choose a registered project"},
 		{name: "internal error", location: "/replay/?project=example%2Fapp", status: http.StatusInternalServerError, body: map[string]any{
 			"type": "urn:devflow:internal", "detail": "Internal service error; the ledger was not changed",
 		}, state: "error", text: "Internal service error; the ledger was not changed"},
@@ -424,8 +437,8 @@ func TestReplayAppFailureStates(t *testing.T) {
 			}
 			p.waitState(t, tc.state)
 			view := replayHeader(t, p)
-			if view.StatusText != tc.text || view.Notice != tc.text || view.NoticeHidden {
-				t.Errorf("status %q notice %q (hidden %v), want %q", view.StatusText, view.Notice, view.NoticeHidden, tc.text)
+			if view.StatusText != tc.text || view.NoticeHidden != tc.noNotice || (!tc.noNotice && view.Notice != tc.text) {
+				t.Errorf("status %q notice %q (hidden %v), want %q (notice hidden %v)", view.StatusText, view.Notice, view.NoticeHidden, tc.text, tc.noNotice)
 			}
 			if !view.StageHidden || !view.LogHidden || !view.DropsHidden {
 				t.Errorf("regions shown in %s: stage hidden %v log hidden %v", tc.state, view.StageHidden, view.LogHidden)
@@ -434,8 +447,8 @@ func TestReplayAppFailureStates(t *testing.T) {
 			for _, link := range view.Choose {
 				choose = append(choose, link.Text+" "+link.Href)
 			}
-			if !slices.Equal(choose, tc.choose) || view.ChooseHidden != (len(tc.choose) == 0) {
-				t.Errorf("choice links = %q hidden %v, want %q", choose, view.ChooseHidden, tc.choose)
+			if !slices.Equal(choose, tc.choose) || view.ChooseHidden != (len(tc.choose) == 0) || view.ChooseTitle != tc.chooseTitle {
+				t.Errorf("project choice %q links %q hidden %v, want %q links %q", view.ChooseTitle, choose, view.ChooseHidden, tc.chooseTitle, tc.choose)
 			}
 			p.key(t, " ")
 			p.advance(t, 5*time.Second)
@@ -642,7 +655,8 @@ func TestReplayAppNoRelativeTimes(t *testing.T) {
 
 // TestReplayAppLanguageSwitch checks that switching to Chinese translates
 // the page's own text, keeps ledger names, stores the choice and sends no
-// request, and that a stored choice applies when the page opens.
+// request, that a stored choice applies when the page opens, and that the
+// project choice shown without a project follows the switch.
 func TestReplayAppLanguageSwitch(t *testing.T) {
 	t.Parallel()
 	p := openWideReplayPage(t, "/replay/?project=example%2Fapp")
@@ -691,6 +705,21 @@ func TestReplayAppLanguageSwitch(t *testing.T) {
 		t.Errorf("stored Chinese: lang %q status %q title %q", view.Lang, view.StatusText, view.Title)
 	}
 	stored.assertClean(t)
+
+	choice := openWideReplayPage(t, "/replay/")
+	choice.api.Expect(t, "/api/v1/replay").JSON(t, http.StatusBadRequest, map[string]any{
+		"type": "urn:devflow:invalid-argument", "detail": "project is required", "projects": []any{"example/app", "example/lib"},
+	})
+	choice.waitState(t, "no-project")
+	choice.click(t, `#language button[lang="zh-CN"]`)
+	if view := replayHeader(t, choice); view.ChooseTitle != "选择要回放的项目" || len(view.Choose) != 2 || view.Choose[0].Text != "example/app" {
+		t.Errorf("project choice in Chinese: title %q links %+v, want the title translated and the names as registered", view.ChooseTitle, view.Choose)
+	}
+	if missing := replayEval[[]string](t, choice.ctx, `import("/shared/i18n.js").then((mod) => Array.from(mod.missingKeys()))`); len(missing) != 0 {
+		t.Errorf("project choice in Chinese: untranslated messages %q", missing)
+	}
+	choice.api.Quiet(t)
+	choice.assertClean(t)
 }
 
 // TestReplayAppReload checks that Reload reads the same address again while
