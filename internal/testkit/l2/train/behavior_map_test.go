@@ -356,6 +356,14 @@ var behaviorMap = []behaviorEntry{
 		Notes:     "train.claim and train.release over MCP grant, queue, hand over and release a submit window, train.status submit_window lists the holder and waiter, and an HTTP claim without a session key returns no-session-key",
 	},
 	{
+		ID:        "L2-submit-window-submit",
+		WI:        4,
+		Tests:     []string{"TestSubmitWindowSubmitL2"},
+		PRD:       []string{"REQ-queue-019"},
+		Reference: "design-testing submit window submit L2 row",
+		Notes:     "a held submit window rejects another session's normal submit over MCP and HTTP with window_holder and next_base, the holder's accepted segments count against the window, and the last segment hands the window to the waiting session which then submits",
+	},
+	{
 		ID:        "L2-target-routes-reserved-names",
 		WI:        4,
 		Tests:     []string{"TestTargetRoutesReservedNamesL2"},
@@ -430,6 +438,7 @@ var expectedL2Tests = []string{
 	"TestGivenUpCanceledSubmitStillAccepted",
 	"TestSegmentQueryL2",
 	"TestSubmitWindowClaimReleaseL2",
+	"TestSubmitWindowSubmitL2",
 	"TestTargetRoutesReservedNamesL2",
 }
 
