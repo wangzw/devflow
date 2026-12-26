@@ -217,7 +217,7 @@ observe 接口是公开的只读 `GET` 接口，不需要会话标识，与网�
 | 请求 | 参数 | 响应和用途 |
 |---|---|---|
 | `GET /api/v1/observe/trains?project=<owner/repo>` | `project` 必填，写项目全名 | FleetView，`schema` 为 `devflow.observe.fleet/v1`，`targets[]` 按 target 名排序，每项含 `target`、`source`、`phase`、`cursor`、`head`、`next_base`、`open_segments`、`failed_segments`、`broken`、`paused`、`observed_at`。单个 target 读取失败时该项 `phase` 为 `unknown` 且其他字段为零值；全部 target 或配置读取失败返回 apperr（例如 502 `urn:devflow:external-unavailable`）；项目未登记返回 404 `urn:devflow:unknown-project`。用于项目内 target 行 |
-| `GET /api/v1/observe/trains/<target~encoded>?project=<owner/repo>` | 路径 `target` 中的 `/` 替换为 `~` 后再 URL 编码；`project` 必填 | TrainView，`schema` 为 `devflow.observe.train/v1`，成功响应带弱 ETag `ETag` 和 `X-Devflow-Observe-Cursor`；面板不发送 `If-None-Match`，每次展开或刷新展开中的 target 都取完整响应。字段见下文“Merge train” |
+| `GET /api/v1/observe/trains/<target~encoded>?project=<owner/repo>` | 路径 `target` 中的 `/` 替换为 `~` 后再 URL 编码；`project` 必填 | TrainView，`schema` 为 `devflow.observe.train/v1`，成功响应带弱 ETag `ETag` 和 `X-Devflow-Observe-Cursor`；面板记下每个 target 上次应答的 `ETag`，再读同一 target 时带 `If-None-Match`，应答 `304` 时沿用上次的视图，不当作失败，不重画。字段见下文“Merge train” |
 | `GET /api/v1/observe/report?project=<owner/repo>` | `project` 必填；面板不传 `target` 和 `since`，使用服务端 `observe.report-window`（默认 24 小时） | ReportView，`schema` 为 `devflow.observe.report/v1`，`targets[].landed[]` 每项含 `segment_id`、`tag`、`base`、`head`、`landed_at`、`duration_seconds`；`errors[]` 每项含 `target`、`cause`。部分 target 失败时成功目标仍在 `targets[]`，失败目标记在 `errors[]`；全部 target 失败返回 502 `urn:devflow:external-unavailable`。面板只使用 `targets[].target`、`landed[]` 和 `errors[]` |
 
 请求固定为 `GET`，`cache: "no-store"`，只设置 `Accept: application/vnd.devflow.observe+json; version=1` 请求头，不带 Cookie、Authorization 或自定义会话头，10 秒后由 `AbortController` 中止。HTTP 状态为 200 且 JSON 的 `schema` 正好是目标 schema 时才接受响应；其他状态下非 200 只把 `urn:devflow:` 开头的 problem `type` 和 `detail` 作为安全文字显示，没有时写 `Observe request failed (HTTP <状态码>)`；JSON 无法解析或 schema 不匹配写“Unexpected observe response”，不按错误结构渲染。404 单独作为不可用处理：显式关闭 observe 的部署（`observe.enabled=false`；观察面缺省启用）不装配 observe 模块，所有 `/api/v1/observe/*` 返回 404，面板显示安全不可用状态而不是错误细节（REQ-dashboard-051、REQ-dashboard-052）。
@@ -309,22 +309,22 @@ sequenceDiagram
     B->>W: GET /，带 view、layout、project
     W-->>B: 四视图网页文件、共享样式、语言资源和分页组件（含 favicon）
     Note over B: 页头第五个 Replay 标签指向 /replay/，回放页面使用共享样式、语言资源和组件；切换视图、语言或分页不请求接口
-    loop 每 5 秒（可暂停，也可点 Refresh now 发一次 GET）
+    loop 每 5 秒（可暂停，也可点 Refresh now 发一次 GET；页面隐藏时自动刷新不发请求，重新可见且未手动暂停时立即刷一次）
         B->>D: GET /api/v1/dashboard，带 project
         D->>M: 一个只读事务，读取四视图数据和结构化字段
         M-->>D: 同一时刻的内容
         D-->>B: JSON
         B->>B: 按视图和面板的规范化数据、当前语言与显示文字计算签名；签名相同的跳过，变化的面板先离线构建，全部成功后按稳定键局部更新并保持焦点、滚动、展开、分页页码、筛选、Plan 选择、Stats 对比表选中项目和提示；任一失败则回滚并显示 stale
-        alt 当前在 Now 且 dashboard 数据成功
+        alt 四个视图下 dashboard 数据成功（Now 标签的关注徽标要用合并列车状态）
             B->>O: GET /api/v1/observe/trains 和 /api/v1/observe/report，带 project
             O-->>B: FleetView 和 ReportView（按项目和数据类型保留上次内容）
             opt target 有 open_segments 或 failed_segments，或已展开
-                B->>O: GET /api/v1/observe/trains/<target>，带 project
-                O-->>B: TrainView（队列直接显示或刷新已展开详情）
+                B->>O: GET /api/v1/observe/trains/<target>，带 project 和上次的 If-None-Match
+                O-->>B: TrainView 或 304（队列直接显示或刷新已展开详情；304 沿用上次的视图）
             end
             opt 用户展开其他 target 时
                 B->>O: GET /api/v1/observe/trains/<target>，带 project
-                O-->>B: TrainView
+                O-->>B: TrainView 或 304（已有上次的 ETag 时带 If-None-Match）
             end
         end
     end
@@ -701,7 +701,7 @@ Other 列使用灰暗中性色（演示令牌 `#8a929e` / `#6b7480`），仍须�
 
 ### 刷新
 
-页面每 5 秒自动刷新一次（REQ-dashboard-004），上一次请求没有返回时不发下一次，一次读取 10 秒没有返回按失败处理。页头刷新控件组提供暂停/恢复和手动刷新：`#refresh-toggle` 在 `Pause refresh` 和 `Resume refresh` 之间切换，暂停只跳过自动刷新发出的新请求，已在进行的请求继续按原语义完成，恢复后不立即请求、等下一个周期；`#refresh-now` 在任何状态下都可用，没有进行中的请求时立即发一次带项目参数的 `GET /api/v1/dashboard`（`cache: "no-store"`、10 秒超时和 `AbortController` 与自动刷新相同），已有请求进行中时点击不叠加，不改变暂停状态和周期。暂停状态只保存在内存里，不写存储（REQ-dashboard-045）。切换视图或布局不重新请求 `/api/v1/dashboard`，只按当前视图重画/恢复已有模型；切换项目请求新项目的数据；切换界面语言不改变地址、查询参数和请求，也不重置刷新周期。
+页面每 5 秒自动刷新一次（REQ-dashboard-004），上一次请求没有返回时不发下一次；`document.visibilityState` 为 `hidden` 时自动刷新的那一轮直接跳过，不发 `/api/v1/dashboard`，也就不触发随后的 observe 请求，重新可见时若用户没有手动暂停则立即刷新一次，之后照 5 秒周期继续，手动暂停的保持暂停，手动刷新不受影响；一次读取 10 秒没有返回按失败处理。页头刷新控件组提供暂停/恢复和手动刷新：`#refresh-toggle` 在 `Pause refresh` 和 `Resume refresh` 之间切换，暂停只跳过自动刷新发出的新请求，已在进行的请求继续按原语义完成，恢复后不立即请求、等下一个周期；`#refresh-now` 在任何状态下都可用，没有进行中的请求时立即发一次带项目参数的 `GET /api/v1/dashboard`（`cache: "no-store"`、10 秒超时和 `AbortController` 与自动刷新相同），已有请求进行中时点击不叠加，不改变暂停状态和周期。暂停状态只保存在内存里，不写存储（REQ-dashboard-045）。切换视图或布局不重新请求 `/api/v1/dashboard`，只按当前视图重画/恢复已有模型；切换项目请求新项目的数据；切换界面语言不改变地址、查询参数和请求，也不重置刷新周期。
 
 刷新按视图和面板的规范化数据、当前界面语言与实际显示文字签名决定是否更新。每个面板或视图区块（Now 的状态横幅、Needs you、流转条、In flight、Tasks、Up next、Sessions、Merge train、Agent anomalies 简表、Latest；Work 的 Board 列、Plan 任务和步骤列；Audit 的 Decisions 分组/批次/行、Agent anomalies 的当前分组/收敛/原因/信号；Stats 的项目对比表、每个项目关键数字、Cycle time、Flow and quality、Token usage、Reported content 和每张图）的签名只由影响该区块显示结果的规范化输入、当前语言、排序/过滤/选中状态以及该区块实际显示的相对时间文字组成，不直接包含原始 `now`；两次刷新只推进 `now` 而没有跨过任何显示时长文字边界时签名相同，字段、顺序、过滤结果、当前语言或显示时长文字变化时签名不同。签名相同的面板直接跳过，不构建候选 DOM、不调用 `cloneNode`、不分配节点，也不改动 `hidden`、`aria-expanded` 或其他属性；签名变化的面板先在文档之外构建，全部成功后才提交，任一区块渲染抛错时不修改线上任何 DOM、状态、焦点和滚动，保留上一次的内容和时间，页头状态显示 `stale`。切换界面语言只改变签名中的语言和受影响面板的显示文字，不重新请求数据；分页页码是页面状态，不因签名相同或语言切换重置。不再使用整区克隆快照（REQ-dashboard-044、REQ-dashboard-059、REQ-dashboard-060）。
 

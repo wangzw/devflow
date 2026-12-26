@@ -22,7 +22,7 @@ train 声明自己的事件类型 `train.event`，会话按项目和 target 分�
 
 保留 `train.watch`：MCP 客户端经一次不返回的工具调用收进度通知，非 MCP 客户端读 HTTP 的 SSE 流。
 
-**否决**：进度通知只在界面显示，不交给模型，叫不醒等待中的会话。HTTP 的 SSE 路由没有使用方：Dashboard 和观察面按位置读 `observe.changes`，会话走 MCP。保留它就多一条推送路径，要单独维护会话的识别、截断和排空。
+**否决**：进度通知只在界面显示，不交给模型，叫不醒等待中的会话。HTTP 的 SSE 路由没有使用方：Dashboard 轮询 `GET /api/v1/dashboard` 和观察面的只读视图，不读事件流，要按位置回读合并列车事件的调用方读 `observe.changes`，会话走 MCP。保留它就多一条推送路径，要单独维护会话的识别、截断和排空。
 
 ### 唯一的事件类型 notify.event
 
@@ -50,7 +50,7 @@ train 声明自己的事件类型 `train.event`，会话按项目和 target 分�
 
 - 订阅要客户端支持 MCP events 扩展，并在协商到 MCP `2026-07-28` 时携带 `io.modelcontextprotocol/events` 能力；不支持的客户端只能靠 peers 唤醒或轮询。Team 登录的 Claude Code 用不了订阅。
 - 用 `tools/call` 调用 `train.watch` 的流程失效，得到未知工具的协议错误；读 HTTP SSE 流的调用方没有替代的推送。
-- 合并列车不发通知的过程事件没有任何推送，要看过程的调用方读 `train.status`，Dashboard 读 `observe.changes`。
+- 合并列车不发通知的过程事件没有任何推送，要看过程的调用方读 `train.status` 或 `observe.changes`；Dashboard 不读事件，轮询观察面的只读视图。
 - 写出不等于客户端收到，也不等于到了模型。客户端不把事件交给模型的，或者会话执行的一步超过确认时限、其间没有处理推送的事件的，订阅判为失效，同一条通知再经 peers 唤醒一次，会话多查询一次。
 - 订阅打开之后筛选通知时读取出错的，speed 退避重试这次读取，不跳过这条通知；其间它照常经 peers 唤醒，故障消除之后又推送，会话对同一条通知多查询一次。带游标打开时第一页读取出错的，打开失败，由客户端重新打开。
 - 不带游标打开的订阅从流的末尾推起，打开之前的[未读](../glossary.md)由会话打开之后的那次查询取回。
