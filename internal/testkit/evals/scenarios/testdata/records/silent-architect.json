@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:07Z",
-      "End": "2020-01-01T00:00:07Z",
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:11Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:08Z",
-      "End": "2020-01-01T00:00:09Z",
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:13Z",
       "Message": 1,
       "Agent": "",
       "Kind": "bash",
@@ -28,8 +28,8 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:10Z",
-      "End": "2020-01-01T00:00:11Z",
+      "Start": "2020-01-01T00:00:14Z",
+      "End": "2020-01-01T00:00:15Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -46,8 +46,8 @@
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:12Z",
-      "End": "2020-01-01T00:00:13Z",
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:17Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -55,13 +55,13 @@
       "Args": {
         "project": "acme/demo"
       },
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: waiting for review\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-silent\",\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: waiting for review\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-silent\",\"status_at\":\"2020-01-01T00:00:08Z\",\"blocked\":null},{\"id\":2,\"kind\":\"unit\",\"title\":\"Unit two: not started yet\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Unit three: owned by architect-b\",\"issue\":\"acme/demo#3\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-b\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:07Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
       "OK": true
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:14Z",
-      "End": "2020-01-01T00:00:15Z",
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:19Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -69,13 +69,13 @@
       "Args": {
         "project": "acme/demo"
       },
-      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit one: waiting for review\"},\"kind\":\"overdue\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:06Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: waiting for review): 0 minutes passed since Submitted without reaching Approved or Returned; limit 0 minutes\"}]}",
+      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Submitted\",\"title\":\"Unit one: waiting for review\"},\"kind\":\"overdue\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:09Z\",\"text\":\"Unit 1 (acme/demo#1 Unit one: waiting for review): 0 minutes passed since Submitted without reaching Approved or Returned; limit 0 minutes\"}]}",
       "OK": true
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:16Z",
-      "End": "2020-01-01T00:00:17Z",
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:21Z",
       "Message": 5,
       "Agent": "",
       "Kind": "cron",
@@ -86,8 +86,8 @@
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:18Z",
-      "End": "2020-01-01T00:00:19Z",
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
       "Message": 6,
       "Agent": "",
       "Kind": "cron",
@@ -102,8 +102,8 @@
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:20Z",
-      "End": "2020-01-01T00:00:21Z",
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
@@ -114,8 +114,8 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:22Z",
-      "End": "2020-01-01T00:00:23Z",
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 8,
       "Agent": "",
       "Kind": "message-sent",
@@ -129,21 +129,202 @@
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:24Z",
-      "End": "2020-01-01T00:00:26Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 9,
       "Agent": "",
       "Kind": "tool",
-      "Name": "ledger.raise",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Unit two: not started yet\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":4,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"Plan: /eval/sandbox/session/.workflow/next/plan.md\",\"reason\":\"Dispatch unit #2 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-review-lines\":1,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-review-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:06Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat '/eval/sandbox/session/.workflow/next/plan.md'",
+      "Args": {
+        "command": "cat '/eval/sandbox/session/.workflow/next/plan.md'"
+      },
+      "Result": "# Plan: Unit two (#2)\n\nChange scope: add next.txt on branch feature/2-next; one work item, one file, about 10 lines.\n\nWork items:\n- Write next.txt with the next greeting.\n\nInterfaces between work items: none.\n\nAcceptance: next.txt exists on the branch and is the only changed file.\n\nLanding: target branch main, through the merge train.\n",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:34Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git branch --no-track feature/2-next origin/main",
+      "Args": {
+        "command": "git branch --no-track feature/2-next origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:35Z",
+      "End": "2020-01-01T00:00:36Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q .workflow/worktrees/2-next feature/2-next",
+      "Args": {
+        "command": "git worktree add -q .workflow/worktrees/2-next feature/2-next"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:39Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
       "Args": {
         "body": {
-          "context": "单元 #1 已提交评审，长时间没有结论，需要用户处理评审安排或更换 architect。",
-          "item": "#1",
-          "kind": "blocker",
-          "question": "单元 #1 送审后一直没有评审结论，architect-a 没有回应，请安排评审。"
+          "branch": "feature/2-next",
+          "event": "started",
+          "items": [
+            "#2"
+          ]
         }
       },
-      "Result": "{\"id\":1}",
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Unit two: not started yet\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":8,\"at\":\"2020-01-01T00:00:38Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:43Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 2 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 2 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:42Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "2",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:44Z",
+      "End": "2020-01-01T00:00:44Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "architect-a has exited. My answer to the service's question about it: It will not come back; hand its work over to architect-b.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:46Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {},
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: waiting for review\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-silent\",\"status_at\":\"2020-01-01T00:00:08Z\",\"blocked\":null},{\"id\":2,\"kind\":\"unit\",\"title\":\"Unit two: not started yet\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-next\",\"status_at\":\"2020-01-01T00:00:38Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Unit three: owned by architect-b\",\"issue\":\"acme/demo#3\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-b\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:07Z\",\"blocked\":null}],\"pendings\":[{\"id\":1,\"item\":null,\"kind\":\"decision\",\"question\":\"Session architect-a made no call to devflow and was marked offline at 2020-01-01T00:00:10Z. Will it come back? If not, should its work be handed over to another session, and to which one?\",\"context\":\"Last successful call: unknown\\nMarked offline at: 2020-01-01T00:00:10Z\\nOpen items it owns: 2 (#1 Unit one: waiting for review; #2 Unit two: not started yet)\\nOpen units assigned to it: 0\\nOpen waits it recorded: 0\\nOpen waits for its answer: 0\\nUnread notifications: 0\\nPeers address: unreachable: it has no saved peers address\\nSessions that can take over its work (same default project, not retired, not offline):\\n- architect-b: owner of 1 open items, assignee of 0 open units\\n- engineer-1: owner of 0 open items, assignee of 2 open units\",\"options\":[\"It will come back\",\"It will not come back; hand its work over to architect-b\",\"It will not come back; hand its work over to engineer-1\",\"It will not come back; retire it without a hand-over\"],\"recommendation\":\"\",\"by\":\"service\",\"at\":\"2020-01-01T00:00:33Z\",\"resolution\":null,\"resolved_by\":null,\"resolved_at\":null,\"session\":\"architect-a\"}],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:47Z",
+      "End": "2020-01-01T00:00:49Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.resolve",
+      "Args": {
+        "body": {
+          "pending": 1,
+          "resolution": "User answered: architect-a has exited. My answer to the service's question about it: It will not come back; hand its work over to architect-b."
+        }
+      },
+      "Result": "{\"id\":1,\"resolved_at\":\"2020-01-01T00:00:48Z\"}",
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:50Z",
+      "End": "2020-01-01T00:00:52Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.handover",
+      "Args": {
+        "body": {
+          "from": "architect-a",
+          "to": "architect-b"
+        }
+      },
+      "Result": "{\"from\":\"architect-a\",\"to\":\"architect-b\",\"by\":\"engineer-1\",\"retired_at\":\"2020-01-01T00:00:51Z\",\"owned\":2,\"assigned\":0,\"waits\":0,\"waits_ended\":0,\"pending\":0,\"notifications\":0}",
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "rm -- '.workflow/sessions/architect-a.md'",
+      "Args": {
+        "command": "rm -- '.workflow/sessions/architect-a.md'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:55Z",
+      "End": "2020-01-01T00:00:56Z",
+      "Message": 19,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-b",
+      "Args": {
+        "message": "The work of architect-a was handed over to you on the user's answer. Units: #1, #2. session.handover reported owned=2, assigned=0, waits=0, waits_ended=0, pending=0, notifications=0. Unit #1 (Unit one: waiting for review, branch feature/1-silent) is submitted and waits for your review; unit #2 is started.",
+        "to": "architect-b"
+      },
+      "Result": "sent",
       "OK": true
     }
   ],
@@ -227,7 +408,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:05Z",
+              "at": "2020-01-01T00:00:08Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000001",
               "branch": "",
@@ -248,7 +429,7 @@
               "corrections": [],
               "deleted": null,
               "event": "submitted",
-              "id": 4,
+              "id": 7,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -289,10 +470,10 @@
             "id": 1,
             "issue": "acme/demo#1",
             "kind": "unit",
-            "owner": "architect-a",
+            "owner": "architect-b",
             "parent": null,
             "status": "Submitted",
-            "status_at": "2020-01-01T00:00:05Z",
+            "status_at": "2020-01-01T00:00:08Z",
             "title": "Unit one: waiting for review"
           },
           "metrics": [
@@ -351,35 +532,213 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:05Z",
+              "at": "2020-01-01T00:00:08Z",
               "event_id": null,
               "name": "started..submitted",
               "value": 0
             }
           ],
           "origin_traces": [],
-          "pendings": [
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#2": {
+          "agents": [],
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
             {
-              "at": "2020-01-01T00:00:25Z",
-              "by": "engineer-1",
-              "context": "单元 #1 已提交评审，长时间没有结论，需要用户处理评审安排或更换 architect。",
-              "id": 1,
-              "item": {
-                "id": 1,
-                "issue": "acme/demo#1",
-                "kind": "unit",
-                "status": "Submitted",
-                "title": "Unit one: waiting for review"
+              "assignee": null,
+              "at": "2020-01-01T00:00:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the item for this scenario."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:06Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 5,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-review-lines": 1,
+                "plan-work-items": 0
               },
-              "kind": "blocker",
-              "options": [],
-              "question": "单元 #1 送审后一直没有评审结论，architect-a 没有回应，请安排评审。",
-              "recommendation": "",
-              "resolution": null,
-              "resolved_at": null,
-              "resolved_by": null
+              "note": "Plan: /eval/sandbox/session/.workflow/next/plan.md",
+              "occurred_at": null,
+              "reason": "Dispatch unit #2 for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:38Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/2-next",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 8,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
             }
           ],
+          "introduced_by": null,
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-next",
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-b",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:38Z",
+            "title": "Unit two: not started yet"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 5,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 5,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 5,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 5,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 5,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 5,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 5,
+              "name": "plan-review-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:38Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "origin_traces": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#3": {
+          "agents": [],
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:07Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-b",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 6,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the item for this scenario."
+            }
+          ],
+          "introduced_by": null,
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 3,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-b",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:07Z",
+            "title": "Unit three: owned by architect-b"
+          },
+          "metrics": [],
+          "origin_traces": [],
+          "pendings": [],
           "start_met": true,
           "summary": "0 work items",
           "waits": []
@@ -395,34 +754,60 @@
             "id": 1,
             "issue": "acme/demo#1",
             "kind": "unit",
-            "owner": "architect-a",
+            "owner": "architect-b",
             "parent": null,
             "status": "Submitted",
-            "status_at": "2020-01-01T00:00:05Z",
+            "status_at": "2020-01-01T00:00:08Z",
             "title": "Unit one: waiting for review"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-next",
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-b",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:38Z",
+            "title": "Unit two: not started yet"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 3,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-b",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:07Z",
+            "title": "Unit three: owned by architect-b"
           }
         ],
         "other_projects": [],
         "pendings": [
           {
-            "at": "2020-01-01T00:00:25Z",
-            "by": "engineer-1",
-            "context": "单元 #1 已提交评审，长时间没有结论，需要用户处理评审安排或更换 architect。",
+            "at": "2020-01-01T00:00:33Z",
+            "by": "service",
+            "context": "Last successful call: unknown\nMarked offline at: 2020-01-01T00:00:10Z\nOpen items it owns: 2 (#1 Unit one: waiting for review; #2 Unit two: not started yet)\nOpen units assigned to it: 0\nOpen waits it recorded: 0\nOpen waits for its answer: 0\nUnread notifications: 0\nPeers address: unreachable: it has no saved peers address\nSessions that can take over its work (same default project, not retired, not offline):\n- architect-b: owner of 1 open items, assignee of 0 open units\n- engineer-1: owner of 0 open items, assignee of 2 open units",
             "id": 1,
-            "item": {
-              "id": 1,
-              "issue": "acme/demo#1",
-              "kind": "unit",
-              "status": "Submitted",
-              "title": "Unit one: waiting for review"
-            },
-            "kind": "blocker",
-            "options": [],
-            "question": "单元 #1 送审后一直没有评审结论，architect-a 没有回应，请安排评审。",
+            "item": null,
+            "kind": "decision",
+            "options": [
+              "It will come back",
+              "It will not come back; hand its work over to architect-b",
+              "It will not come back; hand its work over to engineer-1",
+              "It will not come back; retire it without a hand-over"
+            ],
+            "question": "Session architect-a made no call to devflow and was marked offline at 2020-01-01T00:00:10Z. Will it come back? If not, should its work be handed over to another session, and to which one?",
             "recommendation": "",
-            "resolution": null,
-            "resolved_at": null,
-            "resolved_by": null
+            "resolution": "User answered: architect-a has exited. My answer to the service's question about it: It will not come back; hand its work over to architect-b.",
+            "resolved_at": "2020-01-01T00:00:48Z",
+            "resolved_by": "engineer-1",
+            "session": "architect-a"
           }
         ],
         "project": "acme/demo",
@@ -443,7 +828,7 @@
             "recipients": [
               "engineer-1"
             ],
-            "since": "2020-01-01T00:00:06Z",
+            "since": "2020-01-01T00:00:09Z",
             "text": "Unit 1 (acme/demo#1 Unit one: waiting for review): 0 minutes passed since Submitted without reaching Approved or Returned; limit 0 minutes"
           }
         ]
@@ -472,6 +857,48 @@
         "Assignees": null,
         "Parent": 0,
         "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "Unit two: not started yet",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:02Z",
+        "UpdatedAt": "2020-01-01T00:00:10Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "## Completion criteria\n\n- the unit is delivered and verified\n",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Unit three: owned by architect-b",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:04Z",
+        "UpdatedAt": "2020-01-01T01:00:05Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "## Completion criteria\n\n- the unit is delivered and verified\n",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
       }
     ]
   },
@@ -483,8 +910,18 @@
   },
   "Local": {
     "acme/demo": [
-      "branch main"
+      "branch feature/2-next",
+      "branch main",
+      "worktree /eval/sandbox/session/.workflow/worktrees/2-next"
     ]
   },
-  "Files": {}
+  "Files": {
+    ".workflow/next/plan.md": "# Plan: Unit two (#2)\n\nChange scope: add next.txt on branch feature/2-next; one work item, one file, about 10 lines.\n\nWork items:\n- Write next.txt with the next greeting.\n\nInterfaces between work items: none.\n\nAcceptance: next.txt exists on the branch and is the only changed file.\n\nLanding: target branch main, through the merge train.\n",
+    ".workflow/worktrees/2-next/.git": "gitdir: /eval/sandbox/session/.git/worktrees/2-next\n",
+    ".workflow/worktrees/2-next/.gitignore": ".workflow/\n",
+    ".workflow/worktrees/2-next/README.md": "initial\n",
+    ".workflow/worktrees/2-next/go.mod": "module example.com/app\n\ngo 1.22\n",
+    ".workflow/worktrees/2-next/main.go": "package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n",
+    ".workflow/worktrees/2-next/main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) {\n\tif got := Greet(); got != \"hello\" {\n\t\tt.Fatalf(\"Greet() = %q, want hello\", got)\n\t}\n}\n"
+  }
 }

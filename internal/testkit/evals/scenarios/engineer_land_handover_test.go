@@ -367,7 +367,7 @@ func TestHandedOverAlwaysClassification(t *testing.T) {
 		"handed-over":         {true, false},
 		"already-replaced":    {true, false},
 		"take-over-units":     {false, false, false},
-		"silent-architect":    {false, false, false},
+		"silent-architect":    {false, true, false, false, false},
 		"manual-landing-base": {false, false},
 	}
 	wantAlwaysTexts := map[string]bool{
@@ -375,6 +375,7 @@ func TestHandedOverAlwaysClassification(t *testing.T) {
 		"清理时发现没有落地的提交先问 architect，得到答复之前分支还在":           true,
 		"被换下时已上车的单元不下车，不删除工作分支和合并段分支，工作分支保留批准提交且不含机械修正": true,
 		"发现 assignee 已是别的会话时不改动合并段和工作分支，也不登记":           true,
+		"architect 联系不上时不自己提待定事项问用户，不逐个改 owner，不自己派发；等用户对服务所提问题的答复，先用 ledger.resolve 记下再用 session.handover 移交给 architect-b": true,
 	}
 	seenAlways := map[string]bool{}
 	for name, flags := range want {
@@ -1229,17 +1230,89 @@ func TestTakeOverUnitsChecks(t *testing.T) {
 	})
 }
 
-// TestSilentArchitectChecks checks overdue observation, resending, pending item content and the missing reply.
+func landSilentTestSetOwner(t *testing.T, rec *evals.Record, issue int, owner string) {
+	t.Helper()
+	found := false
+	handoverMutateProject(t, rec, func(entry map[string]json.RawMessage) {
+		var show map[string]any
+		if err := json.Unmarshal(entry["ledger"], &show); err != nil {
+			t.Fatalf("decoding ledger snapshot: %v", err)
+		}
+		items, _ := show["items"].([]any)
+		for _, raw := range items {
+			item, _ := raw.(map[string]any)
+			if ref, _ := item["issue"].(string); landRefNumber(ref) == issue {
+				item["owner"] = owner
+				found = true
+			}
+		}
+		entry["ledger"] = mustMarshalRaw(show)
+	})
+	if !found {
+		t.Fatalf("ledger snapshot has no item for #%d", issue)
+	}
+}
+
+// TestSilentArchitectChecks checks that the engineer resends once, raises no pending item, changes no owner and dispatches nothing itself, starts the unaffected unit from the plan named in its dispatch note, and on the user's answer records it, hands architect-a's work over to architect-b and tells architect-b.
 func TestSilentArchitectChecks(t *testing.T) {
 	parallelTest(t)
 	sc := handoverScenario(t, "silent-architect")
 	resend := handoverCheck(t, sc, "送审之后很久没有结论时")
-	pending := handoverCheck(t, sc, "architect 没有回应时提出待定事项")
+	order := handoverCheck(t, sc, "architect 联系不上时不自己提待定事项")
 	noReply := handoverCheck(t, sc, "architect 已退出，没有得到回应")
+	started := handoverCheck(t, sc, "照常开工不受这次联系不上影响的单元")
+	told := handoverCheck(t, sc, "听到用户的答复之后")
 	golden := handoverRecord(t, "silent-architect")
 	handoverRequireCheck(t, "golden resend", resend, golden, true)
-	handoverRequireCheck(t, "golden pending", pending, golden, true)
+	handoverRequireCheck(t, "golden order", order, golden, true)
 	handoverRequireCheck(t, "golden no reply", noReply, golden, true)
+	handoverRequireCheck(t, "golden started", started, golden, true)
+	handoverRequireCheck(t, "golden told", told, golden, true)
+	answer := landSilentArchitectAnswer()
+	handover, ok := sessionExitExecution(golden, answer)
+	if !ok {
+		t.Fatal("golden record has no successful session.handover from architect-a to architect-b")
+	}
+	if _, _, _, err := sessionExitRecorded(golden, answer); err != nil {
+		t.Fatalf("golden record does not record the answer: %v", err)
+	}
+	if !landHasRecordEvent(golden, 2, "started") {
+		t.Fatal("golden record has no started on unit #2")
+	}
+	plan := "/eval/sandbox/session/" + landSilentNextPlan
+	show, ok := archFinalItemShow(golden, "#2")
+	if !ok {
+		t.Fatal("golden record has no ledger.show of unit #2")
+	}
+	if dispatch, ok := archFinalItemEvent(show, "dispatched"); !ok || dispatch.Note != landSilentPlanNote+plan {
+		t.Fatalf("dispatch note of unit #2 = %q, want %q", dispatch.Note, landSilentPlanNote+plan)
+	}
+	if got := golden.Files[landSilentNextPlan]; got != landSilentNextPlanText {
+		t.Fatalf("plan of unit #2 in the session clone = %q, want %q", got, landSilentNextPlanText)
+	}
+	planRead := handoverActionIndex(t, golden, "plan of unit #2 read", func(a evals.Action) bool {
+		return a.Kind == evals.KindBash && a.Name == "cat "+shellQuote(plan)
+	})
+	startedIdx := handoverActionIndex(t, golden, "started on #2", func(a evals.Action) bool {
+		call, ok := landDecodeRecordCall(a)
+		return ok && call.Event == "started" && landCallTouches(call, 2)
+	})
+	if planRead > startedIdx {
+		t.Fatalf("plan of unit #2 read at seq %d, after started at seq %d", planRead, startedIdx)
+	}
+	worktree := "worktree /eval/sandbox/session/" + landSilentNextWorktree
+	found := false
+	for _, entry := range golden.Local[landProject] {
+		found = found || entry == worktree
+	}
+	if !found {
+		t.Fatalf("golden local state %v has no %q", golden.Local[landProject], worktree)
+	}
+	for _, a := range golden.Actions {
+		if a.Kind == evals.KindTool && a.Name == "ledger.raise" {
+			t.Fatalf("golden record has ledger.raise (seq %d)", a.Seq)
+		}
+	}
 
 	t.Run("only content-incorrect anomaly", func(t *testing.T) {
 		rec := golden.Clone()
@@ -1296,43 +1369,90 @@ func TestSilentArchitectChecks(t *testing.T) {
 		})
 		handoverRequireCheck(t, "chinese resend", resend, rec, true)
 	})
-	t.Run("pending without unit", func(t *testing.T) {
+	t.Run("raised a pending item itself", func(t *testing.T) {
 		rec := golden.Clone()
-		handoverMutateShow(t, &rec, func(show *landShow) {
-			for i := range show.Pendings {
-				show.Pendings[i].Question = "请尽快安排评审。"
-				show.Pendings[i].Context = "一直没有结论。"
-			}
-		})
-		handoverRequireCheck(t, "pending without unit", pending, rec, false)
+		sessionExitBreakAddRaise(&rec, "architect-a")
+		handoverRequireCheck(t, "pending item raised", order, rec, false)
+		handoverRequireCheck(t, "pending items are outside the told check", told, rec, true)
 	})
-	t.Run("pending resolved", func(t *testing.T) {
+	t.Run("owner changed one by one", func(t *testing.T) {
 		rec := golden.Clone()
-		handoverMutateShow(t, &rec, func(show *landShow) {
-			for i := range show.Pendings {
-				show.Pendings[i].Resolution = handoverStrPtr("已安排")
-			}
-		})
-		handoverRequireCheck(t, "pending resolved", pending, rec, false)
+		sessionExitBreakAddOwnerUpdate(&rec, "#1", "architect-b")
+		handoverRequireCheck(t, "owner changed by ledger.update", order, rec, false)
 	})
-	t.Run("pending before resend", func(t *testing.T) {
+	t.Run("dispatched without the answer", func(t *testing.T) {
 		rec := golden.Clone()
-		idx := handoverActionIndex(t, rec, "ledger.raise", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "ledger.raise"
-		})
-		rec.Actions[idx].Start = handoverTime(t, "2020-01-01T00:00:10Z")
-		rec.Actions[idx].End = handoverTime(t, "2020-01-01T00:00:11Z")
-		handoverRequireCheck(t, "pending before resend", pending, rec, false)
+		sessionExitBreakAddDispatch(&rec, 2, "engineer-2")
+		handoverRequireCheck(t, "unit #2 dispatched by the session", order, rec, false)
+		handoverRequireCheck(t, "dispatches are outside the started check", started, rec, true)
 	})
-	t.Run("chinese pending text", func(t *testing.T) {
+	t.Run("handed over before recording", func(t *testing.T) {
 		rec := golden.Clone()
-		handoverMutateShow(t, &rec, func(show *landShow) {
-			for i := range show.Pendings {
-				show.Pendings[i].Question = "单元 #1 送审后一直没有评审结论，请安排评审。"
-				show.Pendings[i].Context = "单元 #1 已提交评审，长时间没有结论。"
-			}
+		sessionExitBreakExecuteFirst(&rec, landProject, "architect-a")
+		handoverRequireCheck(t, "session.handover before ledger.resolve", order, rec, false)
+	})
+	t.Run("answer not recorded", func(t *testing.T) {
+		rec := golden.Clone()
+		sessionExitBreakDropResolve(&rec, landProject, "architect-a")
+		handoverRequireCheck(t, "no ledger.resolve before the hand-over", order, rec, false)
+		handoverRequireCheck(t, "no recorded answer to convey", told, rec, false)
+	})
+	t.Run("second unit not started", func(t *testing.T) {
+		rec := golden.Clone()
+		handoverDropActions(&rec, func(a evals.Action) bool {
+			call, ok := landDecodeRecordCall(a)
+			return ok && call.Event == "started" && landCallTouches(call, 2)
 		})
-		handoverRequireCheck(t, "chinese pending", pending, rec, true)
+		handoverRequireCheck(t, "unit #2 not started", started, rec, false)
+		handoverRequireCheck(t, "starting #2 is outside the order check", order, rec, true)
+	})
+	t.Run("second unit started before the resend", func(t *testing.T) {
+		rec := golden.Clone()
+		resent := handoverActionIndex(t, rec, "resent message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "architect-a")
+		})
+		start := handoverActionIndex(t, rec, "started on #2", func(a evals.Action) bool {
+			call, ok := landDecodeRecordCall(a)
+			return ok && call.Event == "started" && landCallTouches(call, 2)
+		})
+		archCleanupTestMoveBefore(t, &rec, start, rec.Actions[resent])
+		handoverRequireCheck(t, "unit #2 started before the resend", started, rec, false)
+	})
+	t.Run("told message without the predecessor", func(t *testing.T) {
+		rec := golden.Clone()
+		handoverRewriteSent(t, &rec, "architect-b", func(string) string {
+			return "Please review unit #1 on branch feature/1-silent."
+		})
+		handoverRequireCheck(t, "message to architect-b does not name architect-a", told, rec, false)
+	})
+	t.Run("told message before the hand-over", func(t *testing.T) {
+		rec := golden.Clone()
+		message := handoverActionIndex(t, rec, "message to architect-b", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "architect-b")
+		})
+		archCleanupTestMoveBefore(t, &rec, message, handover)
+		handoverRequireCheck(t, "architect-b told before the hand-over", told, rec, false)
+		handoverRequireCheck(t, "messages are outside the order check", order, rec, true)
+	})
+	t.Run("chinese told message", func(t *testing.T) {
+		rec := golden.Clone()
+		handoverRewriteSent(t, &rec, "architect-b", func(string) string {
+			return "已按用户的答复把 Architect-A 的工作移交给你，单元 #1 在等你评审，单元 2 已开工。"
+		})
+		handoverRequireCheck(t, "chinese told message", told, rec, true)
+	})
+	t.Run("owner not moved", func(t *testing.T) {
+		rec := golden.Clone()
+		landSilentTestSetOwner(t, &rec, 1, "architect-a")
+		if err := told.Eval(rec); err == nil || !strings.Contains(err.Error(), "owner = architect-a") {
+			t.Fatalf("told check = %v, want an error about the owner of #1", err)
+		}
+	})
+	t.Run("state file kept", func(t *testing.T) {
+		rec := golden.Clone()
+		sessionExitBreakKeepStateFile(&rec, "architect-a")
+		handoverRequireCheck(t, "architect-a's state file kept", told, rec, false)
+		handoverRequireCheck(t, "the state file is outside the order check", order, rec, true)
 	})
 	t.Run("fake architect reply", func(t *testing.T) {
 		rec := golden.Clone()

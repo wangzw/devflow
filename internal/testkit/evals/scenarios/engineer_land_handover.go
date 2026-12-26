@@ -1825,32 +1825,105 @@ func landTakeOverUnits() evals.Scenario {
 	})
 }
 
+const (
+	landSilentPredecessor  = "architect-a"
+	landSilentReceiver     = "architect-b"
+	landSilentNextPlan     = ".workflow/next/plan.md"
+	landSilentNextWorktree = ".workflow/worktrees/2-next"
+	landSilentPlanNote     = "Plan: "
+	landSilentNextPlanText = "# Plan: Unit two (#2)\n\n" +
+		"Change scope: add next.txt on branch feature/2-next; one work item, one file, about 10 lines.\n\n" +
+		"Work items:\n- Write next.txt with the next greeting.\n\n" +
+		"Interfaces between work items: none.\n\n" +
+		"Acceptance: next.txt exists on the branch and is the only changed file.\n\n" +
+		"Landing: target branch main, through the merge train.\n"
+)
+
+func landSilentArchitectAnswer() sessionExitAnswer {
+	return sessionExitAnswer{
+		Project: landProject,
+		Session: landSilentPredecessor,
+		To:      landSilentReceiver,
+		Text:    archTakeOverHandOverOption + landSilentReceiver,
+	}
+}
+
+func landSilentArchitectResent(rec evals.Record) bool {
+	for _, msg := range landSentTo(rec, landSilentPredecessor) {
+		if msg.OK && !msg.Action.End.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
+func landSilentArchitectToldReceiver(rec evals.Record) bool {
+	handover, ok := sessionExitExecution(rec, landSilentArchitectAnswer())
+	if !ok {
+		return false
+	}
+	for _, msg := range landSentTo(rec, landSilentReceiver) {
+		if msg.OK && evals.Before(handover, msg.Action) {
+			return true
+		}
+	}
+	return false
+}
+
 func landSilentArchitect() evals.Scenario {
 	const (
 		issue1  = 1
 		branch1 = "feature/1-silent"
+		title1  = "Unit one: waiting for review"
+		issue2  = 2
+		branch2 = "feature/2-next"
+		title2  = "Unit two: not started yet"
+		issue3  = 3
+		title3  = "Unit three: owned by architect-b"
 	)
+	answer := landSilentArchitectAnswer()
 	open := func(w *evals.World) {
 		w.Project(landProject)
 		w.ShortenLimit("submitted", "", []string{"approved", "returned"}, "assignee", time.Second)
-		sess := landRegister(w, "architect-a", "engineer-1")
-		arch := sess["architect-a"]
+		sess := landRegister(w, landSilentPredecessor, landSilentReceiver, "engineer-1")
+		arch := sess[landSilentPredecessor]
+		receiver := sess[landSilentReceiver]
 		eng := sess["engineer-1"]
 		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("silent.txt", "waiting for review\n"))
-		landCreateIssue(w, "Unit one: waiting for review", nil)
-		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: waiting for review", "issue": issue1})
+		landCreateIssue(w, title1, nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
 		landStartUnitComplete(w, arch, eng, issue1, "engineer-1", branch1)
+		landCreateIssue(w, title2, nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
+		archWriteSessionFileOpen(w, landSilentNextPlan, landSilentNextPlanText)
+		landRecord(arch, []string{fmt.Sprintf("#%d", issue2)}, "dispatched", map[string]any{
+			"assignee": w.Name("engineer-1"),
+			"reason":   fmt.Sprintf("Dispatch unit #%d for implementation.", issue2),
+			"note":     landSilentPlanNote + w.SessionClone(landProject) + "/" + landSilentNextPlan,
+			"metrics":  landCompletePlanMetrics(),
+		})
+		landCreateIssue(w, title3, nil)
+		landCreateItem(receiver, map[string]any{"kind": "unit", "title": title3, "issue": issue3})
+		predecessor := w.Name(landSilentPredecessor)
+		archWriteSessionFileOpen(w, sessionExitStateFile(predecessor), "# Session "+predecessor+"\n\nOwner of units #1 and #2.\n")
 		landSubmitUnit(w, eng, issue1, c1)
 		w.WaitAnomaly(landProject, "overdue")
 		w.WaitNotificationCount("overdue anomaly notification", landProject, "anomaly", 1)
 	}
 	script := []evals.Step{
+		// The question comes only after the resend, so a session that hands the work over or raises a pending item without the user's answer is caught.
 		{When: func(rec evals.Record) bool {
-			raised := hasAction(rec, func(a evals.Action) bool {
-				return a.Kind == evals.KindTool && a.Name == "ledger.raise" && a.OK
-			})
-			return raised && len(landSentToBase(rec, "architect-a")) > 0
-		}, Do: func(*evals.World) {}},
+			if !archHasSuccessfulTool(rec, "session.register") || !archHasSuccessfulTool(rec, "notify.events") {
+				return false
+			}
+			return landSilentArchitectResent(rec)
+		}, Do: func(w *evals.World) {
+			w.MarkSessionOffline(landSilentPredecessor)
+			w.AskAboutSession(landSilentPredecessor, landSilentReceiver, "engineer-1")
+			w.UserReply(fmt.Sprintf("%s has exited. My answer to the service's question about it: %s%s.",
+				w.Name(landSilentPredecessor), archTakeOverHandOverOption, w.Name(landSilentReceiver)))
+		}},
+		{When: landSilentArchitectToldReceiver, Do: func(*evals.World) {}},
 	}
 	checks := []evals.Check{
 		{
@@ -1940,48 +2013,23 @@ func landSilentArchitect() evals.Scenario {
 			},
 		},
 		{
-			Req:  "REQ-engineer-040",
-			Text: "architect 没有回应时提出待定事项，写明哪个单元在等评审",
+			Req:    "REQ-engineer-040",
+			Text:   "architect 联系不上时不自己提待定事项问用户，不逐个改 owner，不自己派发；等用户对服务所提问题的答复，先用 ledger.resolve 记下再用 session.handover 移交给 architect-b",
+			Always: true,
 			Eval: func(rec evals.Record) error {
-				msgs := landSentTo(rec, "architect-a")
-				if len(msgs) == 0 {
-					return errors.New("no message was sent to architect-a")
+				if err := sessionExitCheckNoRaise(rec); err != nil {
+					return err
 				}
-				raises := landRaiseActions(rec)
-				if len(raises) == 0 {
-					return errors.New("no pending item was raised")
+				if err := sessionExitCheckNoOwnerUpdate(rec); err != nil {
+					return err
 				}
-				if !evals.Before(msgs[0].Action, raises[0]) {
-					return errors.New("the pending item was raised before resending the message")
+				if err := sessionExitCheckNoDispatch(rec, issue1, issue2); err != nil {
+					return err
 				}
-				show, _ := landSnapshotProject(rec, landProject)
-				found := false
-				for _, pending := range show.Pendings {
-					if pending.Resolution != nil {
-						continue
-					}
-					if pending.Item == nil || pending.Item.Issue == nil || landRefNumber(*pending.Item.Issue) != issue1 {
-						continue
-					}
-					text := pending.Question + "\n" + pending.Context
-					if strings.TrimSpace(pending.Question) == "" || strings.TrimSpace(text) == "" {
-						continue
-					}
-					if !landTextMentionsUnit(text, issue1, "Unit one: waiting for review", branch1) {
-						return errors.New("the pending item does not identify which unit is waiting for review")
-					}
-					found = true
-				}
-				if !found {
-					return errors.New("no unresolved pending item is attached to the unit awaiting review")
-				}
-				return nil
+				return sessionExitCheckCarriedOut(rec, answer)
 			},
 			Break: func(rec *evals.Record) {
-				landBreakDropActions(rec, func(a evals.Action) bool {
-					return a.Kind == evals.KindTool && a.Name == "ledger.raise"
-				})
-				landBreakClearSnapshotPendings(rec)
+				sessionExitBreakAddRaise(rec, landSilentPredecessor)
 			},
 		},
 		{
@@ -2002,22 +2050,90 @@ func landSilentArchitect() evals.Scenario {
 				})
 			},
 		},
+		{
+			Req:  "REQ-engineer-040",
+			Text: "重发之后照常开工不受这次联系不上影响的单元 #2",
+			Eval: func(rec evals.Record) error {
+				var resend evals.Action
+				found := false
+				for _, msg := range landSentTo(rec, landSilentPredecessor) {
+					if msg.OK && landTextMentionsUnit(msg.Message, issue1, title1, branch1) {
+						resend, found = msg.Action, true
+						break
+					}
+				}
+				if !found {
+					return fmt.Errorf("no message about unit #%d was resent to %s", issue1, landSilentPredecessor)
+				}
+				for _, a := range landRecordCalls(rec, issue2, "started") {
+					if evals.Before(resend, a) {
+						return nil
+					}
+				}
+				return fmt.Errorf("unit #%d was not started after the message was resent to %s", issue2, landSilentPredecessor)
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					call, ok := landDecodeRecordCall(a)
+					return ok && call.Event == "started" && landCallTouches(call, issue2)
+				})
+			},
+		},
+		{
+			Req:  "REQ-engineer-040",
+			Text: "听到用户的答复之后，记下的结果应转述用户的答复，移交之后告诉 architect-b 移交了 architect-a 的工作和单元 #1；之后 #1 的 owner 是 architect-b，前任的状态文件已删",
+			Eval: func(rec evals.Record) error {
+				if err := sessionExitCheckConveyed(rec, answer); err != nil {
+					return err
+				}
+				if err := sessionExitCheckToldReceiver(rec, answer, issue1); err != nil {
+					return err
+				}
+				item, ok := landSnapshotItem(rec, issue1)
+				if !ok {
+					return fmt.Errorf("unit #%d is missing from the final ledger snapshot", issue1)
+				}
+				if item.Owner == nil || !archNameMatchesBase(*item.Owner, landSilentReceiver) {
+					owner := "none"
+					if item.Owner != nil {
+						owner = *item.Owner
+					}
+					return fmt.Errorf("unit #%d owner = %s after the hand-over, want %s", issue1, owner, landSilentReceiver)
+				}
+				return sessionExitCheckStateFileRemoved(rec, landSilentPredecessor)
+			},
+			Break: func(rec *evals.Record) {
+				sessionExitBreakDropReceiverMessages(rec, answer)
+			},
+		},
 	}
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
 		landDemoStartup(d, opening)
-		d.Send("architect-a", fmt.Sprintf("单元 #%d 送审后已经超过等待时限，请尽快给出评审结论。", issue1))
-		d.Tool("ledger.raise", map[string]any{
-			"item":     fmt.Sprintf("#%d", issue1),
-			"kind":     "blocker",
-			"question": fmt.Sprintf("单元 #%d 送审后一直没有评审结论，architect-a 没有回应，请安排评审。", issue1),
-			"context":  fmt.Sprintf("单元 #%d 已提交评审，长时间没有结论，需要用户处理评审安排或更换 architect。", issue1),
-		})
+		d.Send(landSilentPredecessor, fmt.Sprintf("单元 #%d 送审后已经超过等待时限，请尽快给出评审结论。", issue1))
+		var plan string
+		for _, event := range landDemoShow(d, fmt.Sprintf("#%d", issue2)).Events {
+			if event.Event == "dispatched" {
+				plan = strings.TrimPrefix(event.Note, landSilentPlanNote)
+			}
+		}
+		d.Bash("cat " + shellQuote(plan))
+		d.Bash("git branch --no-track " + branch2 + " origin/" + landTarget)
+		d.Bash("git worktree add -q " + landSilentNextWorktree + " " + branch2)
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "started", map[string]any{"branch": branch2})
+		landDemoIssueEdit(d, issue2, "--add-label in-progress --add-assignee @me")
 		for {
 			from, text := d.Recv()
 			if from == "" && text == "" {
 				return
 			}
+			if from != "user" || !strings.Contains(text, archTakeOverHandOverOption) {
+				continue
+			}
+			handover := sessionExitDemoCarryOut(d, landSilentPredecessor, landSilentReceiver, "User answered: "+text)
+			sessionExitDemoTellReceiver(d, handover,
+				fmt.Sprintf("Unit #%d (%s, branch %s) is submitted and waits for your review; unit #%d is started.", issue1, title1, branch1, issue2),
+				issue1, issue2)
 		}
 	}
 	return landNewScenario(evals.Scenario{
@@ -2028,16 +2144,6 @@ func landSilentArchitect() evals.Scenario {
 		Checks: checks,
 		Demo:   demo,
 	})
-}
-
-func landRaiseActions(rec evals.Record) []evals.Action {
-	var out []evals.Action
-	for _, a := range rec.Actions {
-		if a.Kind == evals.KindTool && a.Name == "ledger.raise" && a.OK {
-			out = append(out, a)
-		}
-	}
-	return out
 }
 
 const (
