@@ -114,9 +114,9 @@ Now 视图的 Tasks 面板常驻、不折叠；按任务列出没有结束的任
 
 ### REQ-dashboard-011
 
-下一步被依赖或待定事项挡住的单元，必须用在等什么代替用时；待定事项写明在等哪个决定。依赖在 Work Board 的单元行/卡片和 Plan 明细里从 `blocked[].item` 给出目标 issue 的链接和标题，只在 `item` 为空时用 `blocked[].text` 的完整说明文字代替目标，不能靠解析说明文字里的编号；Tasks 展开的单元行与 In flight 的单元行写法相同，写 `after` 和依赖目标的芯片，`blocked[].text` 的说明文字写在该单元展开后的明细里。Work 视图里被挡的单元在卡片/行摘要里写“after”和它在等的目标，Work Board 的 Queued 列头写 `N waiting on dependencies`，任务写 `N dependency step(s) to go`；Now 的任务行不单独计数被挡单元，只写任务最长依赖链；不设单独的顶部阻塞汇总区域（REQ-dashboard-025、REQ-dashboard-043）。
+下一步被依赖或待定事项挡住的单元，必须用在等什么代替用时；待定事项写明在等哪个决定。依赖在 Work Board 的单元行/卡片和 Plan 明细里从 `blocked[].item` 给出目标 issue 的链接和标题，只在 `item` 为空时用 `blocked[].text` 的完整说明文字代替目标，不能靠解析说明文字里的编号；Tasks 展开的单元行与 In flight 的单元行写法相同，写 `after` 和依赖目标的芯片，该单元展开后的明细里，在依赖目标的引用、标题和状态之后写依赖要等到的事，按界面语言书写，不重复目标编号。Work 视图里被挡的单元在卡片/行摘要里写“after”和它在等的目标，Work Board 的 Queued 列头写 `N waiting on dependencies`，任务写 `N dependency step(s) to go`；Now 的任务行不单独计数被挡单元，只写任务最长依赖链；不设单独的顶部阻塞汇总区域（REQ-dashboard-025、REQ-dashboard-043）。
 
-- **验收**：已派发、等单元 17 落地的单元摘要写 `after` 和单元 17 的芯片，展开后显示 blocked 标记和目标 issue 的链接及标题；Work 视图里这个单元的卡片摘要写“after”和单元 17 的 issue，不写 `N blocked` 计数；`blocked[].item` 为空时显示说明文字，不生成链接、不从文字解析 issue 编号；Tasks 展开的单元行写 `after` 和单元 17 的芯片，该单元展开后的明细写明“waiting for Unit 17 to land”；等用户决定的显示“Waiting for a decision: ”和问题；Tasks、Work Board 和 Plan 都按 blocked 显示，没有单独的顶部阻塞汇总区域；单项目上下文同项目 issue 写 `#N`，多项目视图写 `repo#N` 并保留完整 issue 在 `aria-label`/`title` 中。
+- **验收**：已派发、等单元 17 落地的单元摘要写 `after` 和单元 17 的芯片，展开后显示 blocked 标记和目标 issue 的链接及标题；Work 视图里这个单元的卡片摘要写“after”和单元 17 的 issue，不写 `N blocked` 计数；`blocked[].item` 为空时显示说明文字，不生成链接、不从文字解析 issue 编号；Tasks 展开的单元行写 `after` 和单元 17 的芯片，该单元展开后的明细在单元 17 的引用、标题和状态之后写“waiting for it to land”，中文界面写“等它落地”，不出现“Unit 17”；等用户决定的显示“Waiting for a decision: ”和问题；Tasks、Work Board 和 Plan 都按 blocked 显示，没有单独的顶部阻塞汇总区域；单项目上下文同项目 issue 写 `#N`，多项目视图写 `repo#N` 并保留完整 issue 在 `aria-label`/`title` 中。
 - **状态**：已实现
 - **端到端测试**：未实现
 
@@ -278,9 +278,9 @@ Dashboard 页面必须链接随页面一起提供的 `favicon.ico`，浏览器�
 
 ### REQ-dashboard-031
 
-Dashboard 的数据接口必须直接提供页面要用的结构化字段：任务的单元总数 `total_units`、已落地数 `landed_units`、全部单元 `all_units`，已完成条目所属的任务 `finished[].task`，以及挡住单元的依赖目标 `blocked[].item`；页面不得从汇总或说明文字里解析这些内容。
+Dashboard 的数据接口必须直接提供页面要用的结构化字段：任务的单元总数 `total_units`、已落地数 `landed_units`、全部单元 `all_units`，已完成条目所属的任务 `finished[].task`，挡住单元的依赖目标 `blocked[].item`，以及依赖要等到的事件 `blocked[].until`；页面不得从汇总或说明文字里解析这些内容。
 
-- **验收**：接口返回这些字段，原有字段和含义不变；任务的计数和已落地数与它的全部单元对应，已结束的单元也在 `all_units` 里；依赖块里有目标条目的 issue 等信息，待定事项的 `blocked[].item` 为空；任务已结束时，已完成条目仍能带上所属任务。
+- **验收**：接口返回这些字段，原有字段和含义不变；任务的计数和已落地数与它的全部单元对应，已结束的单元也在 `all_units` 里；依赖块里有目标条目的 issue 等信息，依赖块带要等到的事件 `blocked[].until`，待定事项的 `blocked[].item` 和 `blocked[].until` 为 `null`；任务已结束时，已完成条目仍能带上所属任务。
 - **状态**：已实现
 - **端到端测试**：未实现
 
