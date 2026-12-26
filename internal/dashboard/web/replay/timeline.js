@@ -765,8 +765,8 @@ export function createTimeline(root, model, options) {
       });
     }
     const note = ranked.length > SESSIONS_SHOWN && !allSessions
-      ? t("the {n} most active; darker is busier, the thin bars are open waits and questions to the user", { n: SESSIONS_SHOWN })
-      : t("activity from telemetry; darker is busier, the thin bars are open waits and questions to the user");
+      ? t("the {n} most active; busier periods stand out more, the thin bars are open waits and questions to the user", { n: SESSIONS_SHOWN })
+      : t("activity from telemetry; busier periods stand out more, the thin bars are open waits and questions to the user");
     return [
       group(t("Sessions"), num(model.sessions.length), note, toggle),
       ...(shown.length ? shown.map(sessionRow) : [emptyRow(t("No session in this range"))]),

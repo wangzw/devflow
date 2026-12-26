@@ -85,6 +85,12 @@ func timelineMarks(t *testing.T, ctx context.Context, selector string) []timelin
 		}));`)
 }
 
+// sessionsNote reads the explanation beside the sessions group title.
+func sessionsNote(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	return regionRun[string](t, ctx, nil, `return document.querySelector("#timeline .rp-rows .rp-group .rp-group-track .muted").textContent;`)
+}
+
 func rowsOfKind(rows []timelineRow, kind string) []timelineRow {
 	var out []timelineRow
 	for _, row := range rows {
@@ -841,6 +847,9 @@ func TestReplayTimelineToggles(t *testing.T) {
 	if group.Count != "8" || group.Toggle != "Show all 8" || group.Expanded != "false" {
 		t.Errorf("sessions group = %+v", group)
 	}
+	if note := sessionsNote(t, ctx); !strings.Contains(note, "busier periods stand out more") || strings.Contains(note, "darker") {
+		t.Errorf("sessions note with the most active shown = %q, want a legend true in both themes", note)
+	}
 	shown := sessionNames(rows)
 	if len(shown) != 6 || slices.Contains(shown, "quiet-5") {
 		t.Errorf("sessions shown = %q, want the six most active", shown)
@@ -883,6 +892,9 @@ func TestReplayTimelineToggles(t *testing.T) {
 	}
 	if focused := regionRun[string](t, ctx, nil, `return document.activeElement.className;`); !strings.Contains(focused, "rp-inline-toggle") {
 		t.Errorf("focus after showing all = %q, want the toggle", focused)
+	}
+	if note := sessionsNote(t, ctx); !strings.Contains(note, "busier periods stand out more") || strings.Contains(note, "darker") {
+		t.Errorf("sessions note with all shown = %q, want a legend true in both themes", note)
 	}
 
 	regionRun[bool](t, ctx, nil, `document.querySelector("#timeline .rp-rows .pager-more").click(); return true;`)
@@ -932,6 +944,19 @@ func TestReplayTimelineToggles(t *testing.T) {
 		}
 	}
 	regionClean(t, ctx)
+}
+
+// TestReplayTimelineLegendChinese checks that the sessions note reads the
+// same in Chinese: the busier the period, the more it stands out.
+func TestReplayTimelineLegendChinese(t *testing.T) {
+	t.Parallel()
+	ctx := openReplayRegion(t, replayCrowdedDoc(), replaySampleProject)
+	regionRun[bool](t, ctx, nil, `r.i18n.setLocale("zh"); return r.mount();`)
+	note := sessionsNote(t, ctx)
+	regionRun[bool](t, ctx, nil, `r.i18n.setLocale("en"); return true;`)
+	if !strings.Contains(note, "越忙颜色越醒目") || strings.Contains(note, "越深") {
+		t.Errorf("sessions note in Chinese = %q, want the legend true in both themes", note)
+	}
 }
 
 // TestReplayTimelineRecreate checks that the view state survives a
