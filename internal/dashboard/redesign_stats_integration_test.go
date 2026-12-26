@@ -569,7 +569,7 @@ func TestRedesignStatsIntegration(t *testing.T) {
 			zero.UnitsCurrent != "0 per day · "+lastDate[5:] ||
 			zero.KPIUnitsValue != "0" || zero.KPIUnitsNote != "0 landed · 0 completed" ||
 			zero.KPITokensValue != "0" || zero.KPITokensNote != "0 tokens" ||
-			zero.KPICINote != "No CI records in the last 30 days" {
+			zero.KPICINote != "No merge train checks in the last 30 days" {
 			t.Errorf("zero Stats page state = %+v", zero)
 		}
 		if strings.Join(zero.ReportedValues, "|") != "0|0|0|0" {

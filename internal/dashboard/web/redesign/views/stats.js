@@ -11,7 +11,7 @@ const METHOD_KEYS = [
   "Phase durations and returns count ended items in that window" +
     ". Units count Landed and Completed; work items and tasks count Completed only. Withdrawn and unfinished items are excluded.",
   "Token usage counts tokens attributed to sessions recorded in the ledger, grouped by local calendar day.",
-  "CI duration uses the target-ci metric, grouped by local calendar day.",
+  "CI duration is the merge train check time: each merge segment counts once, from the earliest start to the latest end of its first check attempt, grouped by the local calendar day it ended.",
   "Reported content is the current snapshot and has no history.",
 ];
 
@@ -645,7 +645,7 @@ function normalizeKpiCards(data) {
     );
   } else if (ci.state === "none") {
     ciValue = t("None");
-    ciNote = t("No CI records in the last 30 days");
+    ciNote = t("No merge train checks in the last 30 days");
   }
   return [
     {

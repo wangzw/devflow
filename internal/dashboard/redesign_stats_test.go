@@ -735,13 +735,13 @@ func TestRedesignStats(t *testing.T) {
   eq(missingCI[4].spark, null, "missing ci sparkline");
   const noCIRecords = kpiCards(rootFor({ ci: { count: 0, median_seconds: null, trend: [] } }));
   eq(noCIRecords[4].value, "None", "ci count zero value");
-  eq(noCIRecords[4].note, "No CI records in the last 30 days", "ci count zero note");
+  eq(noCIRecords[4].note, "No merge train checks in the last 30 days", "ci count zero note");
   eq(noCIRecords[4].spark, null, "ci count zero sparkline");
   const noCIMedian = kpiCards(rootFor({
     ci: { count: 4, median_seconds: null, trend: [{ date: lastDate, median_seconds: 120, count: 4 }] },
   }));
   eq(noCIMedian[4].value, "None", "ci missing median value");
-  eq(noCIMedian[4].note, "No CI records in the last 30 days", "ci missing median note");
+  eq(noCIMedian[4].note, "No merge train checks in the last 30 days", "ci missing median note");
   eq(noCIMedian[4].spark, null, "ci missing median sparkline");
 
   const zeroCards = kpiCards(rootFor({
@@ -787,7 +787,7 @@ func TestRedesignStats(t *testing.T) {
   eq(zeroCards[3].note, "on finished units", "zero returns note");
   eq(zeroCards[3].spark, "Returns per day", "zero returns sparkline");
   eq(zeroCards[4].value, "None", "zero ci value");
-  eq(zeroCards[4].note, "No CI records in the last 30 days", "zero ci note");
+  eq(zeroCards[4].note, "No merge train checks in the last 30 days", "zero ci note");
   eq(zeroCards[4].spark, null, "zero ci sparkline");
   eq(zeroCards[5].value, "0", "zero tokens value");
   eq(zeroCards[5].note, "0 tokens", "zero tokens note");
@@ -1419,8 +1419,8 @@ func TestRedesignStats(t *testing.T) {
     eq(noTrendCI.querySelector(".chart-empty"), null, "no-trend ci lays no message over the plot");
     eq(tableRows(noTrendCI.querySelector("details.trend-details")).length, 0, "no-trend ci table rows");
     eq(noTrendCI.querySelector(".chart-plot").getAttribute("aria-label"), "CI duration, Median duration, 2026-11-21 to 2026-12-20. No records", "no-trend ci aria");
-    check(!noTrendCIRoot.querySelector(".stats-flow-quality").textContent.includes("No CI records in the last 30 days"),
-      "No CI records in the last 30 days stays on the key number card");
+    check(!noTrendCIRoot.querySelector(".stats-flow-quality").textContent.includes("No merge train checks in the last 30 days"),
+      "No merge train checks in the last 30 days stays on the key number card");
   }
   const zeroDurationCI = buildStats({ ci: { count: 2, median_seconds: 0, trend: [{ date: "2026-12-20", median_seconds: 0, count: 2 }] } });
   const zeroCILine = keyFor(zeroDurationCI, "chart:example/app:ci");
@@ -2168,7 +2168,7 @@ func TestRedesignStats(t *testing.T) {
     reported_content: { required: 0, missing: 0, mismatched: 0, corrected: 0 },
     phases: [],
   })]), patch.createUiStore(), "zh");
-  eq(textOf(zeroRootZh, ".kpi[data-card=ci-duration] .kpi-note"), "近 30 天没有 CI 记录", "zh zero ci note");
+  eq(textOf(zeroRootZh, ".kpi[data-card=ci-duration] .kpi-note"), "近 30 天没有合并列车的检查", "zh zero ci note");
   eq(zeroRootZh.querySelectorAll(".stat-chart .chart-empty").length, 0, "zh all-zero charts lay no empty-state sentence over the plot");
   eq(textOf(zeroRootZh, '[data-chart-key="chart:example/app:outcomes:units_landed"] .chart-current'), "0 个/天 · 12-20", "zh zero outcomes caption");
   eq(textOf(zeroRootZh, '[data-chart-key="chart:example/app:returned"] .chart-current'), "0 次/天 · 12-20", "zh zero returns caption");
