@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -314,6 +315,21 @@ func (s *service) startWait(ctx context.Context, in ledgerStartWaitInput) (ledge
 		})
 		if createErr != nil {
 			return createErr
+		}
+		if !duplicate {
+			data, dataErr := json.Marshal(WaitStartedData{Kind: created.Kind})
+			if dataErr != nil {
+				return fmt.Errorf("ledger: encoding wait-started change data: %w", dataErr)
+			}
+			if noteErr := w.note(Change{
+				Project: created.Project,
+				Item:    created.Item,
+				Kind:    ChangeWaitStarted,
+				Ref:     int64(created.ID),
+				Data:    data,
+			}); noteErr != nil {
+				return noteErr
+			}
 		}
 		shown, wireErr := s.wireWaits(w.tx, []Wait{created})
 		if wireErr != nil {

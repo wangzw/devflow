@@ -307,6 +307,7 @@ type WaitFilter struct {
 	Open      *bool              // nil selects all, true only open, false only ended.
 	From      time.Time          // start of [From, To); must be set together with To.
 	To        time.Time          // end of [From, To); must be set together with From.
+	ID        WaitID             // wait ID; zero does not filter.
 }
 
 // Agent link kinds.
@@ -413,6 +414,7 @@ const (
 	ChangeItemUpdated       = "item-updated"
 	ChangeAgentLinked       = "agent-linked"
 	ChangeAgentUnlinked     = "agent-unlinked"
+	ChangeWaitStarted       = "wait-started"
 )
 
 // Change is one entry in the ledger change stream, or the recorded change
@@ -423,7 +425,7 @@ type Change struct {
 	Project      external.ProjectID // project the change belongs to.
 	Item         ItemID             // item the change belongs to.
 	Kind         string             // one of the Change* constants.
-	Ref          int64              // event ID for event, event-corrected, event-sized, event-identified, and event-deleted; decision ID for decision-corrected; pending item ID for pending-raised and pending-resolved; agent link ID for agent-linked and agent-unlinked; zero for other kinds.
+	Ref          int64              // event ID for event, event-corrected, event-sized, event-identified, and event-deleted; decision ID for decision-corrected; pending item ID for pending-raised and pending-resolved; agent link ID for agent-linked and agent-unlinked; wait ID for wait-started; zero for other kinds.
 	At           time.Time          // when the change was recorded.
 	By           session.SessionID  // zero means the service.
 	Data         json.RawMessage    // data for Kind; empty when Kind carries none.
@@ -484,6 +486,11 @@ type ItemUpdatedData struct {
 type AgentLinkData struct {
 	Kind string `json:"kind"` // link kind.
 	Ref  string `json:"ref"`  // identifier given by Claude Code.
+}
+
+// WaitStartedData is the data of wait-started changes.
+type WaitStartedData struct {
+	Kind string `json:"kind"` // wait kind.
 }
 
 // Service is the ledger's in-process interface. Methods that take a tx join the

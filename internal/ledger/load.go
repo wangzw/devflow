@@ -1150,6 +1150,9 @@ func loadWaitRows(tx *gorm.DB, f WaitFilter, now time.Time) ([]waitRow, error) {
 
 func waitFilterQuery(tx *gorm.DB, f WaitFilter, now time.Time) *gorm.DB {
 	query := tx.Model(&waitRow{})
+	if f.ID != 0 {
+		query = query.Where("id = ?", f.ID)
+	}
 	if f.Project != 0 {
 		query = query.Where("project_id = ?", f.Project)
 	}

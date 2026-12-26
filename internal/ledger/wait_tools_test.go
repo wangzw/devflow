@@ -501,8 +501,8 @@ func TestStartWaitKindsAndResponseShape(t *testing.T) {
 	if got := wtWaitCount(t, e); got != 5 {
 		t.Errorf("wait count = %d, want 5", got)
 	}
-	if got := wtChangeCount(t, e); got != changes {
-		t.Errorf("start_wait changed ledger_changes count from %d to %d", changes, got)
+	if got := wtChangeCount(t, e); got != changes+5 {
+		t.Errorf("start_wait ledger_changes count = %d, want %d after five new waits", got, changes+5)
 	}
 	waits := waitsQuery(t, e.f, WaitFilter{})
 	for i := 1; i < len(waits); i++ {
@@ -941,8 +941,8 @@ func TestEndWaitPermissionsAndEndedHow(t *testing.T) {
 	wtFail(t, e, "web-architect", "ledger.end_wait", map[string]any{"wait": refusedConflict.Wait.ID},
 		apperr.InvalidArgument, "recorder", "engineer-1", "owner", "architect", "assignee", "engineer-2")
 
-	if got := wtChangeCount(t, e); got != changes {
-		t.Errorf("wait start/end changed ledger_changes count from %d to %d", changes, got)
+	if got := wtChangeCount(t, e); got != changes+11 {
+		t.Errorf("wait start/end ledger_changes count = %d, want %d after eleven new waits and their ends", got, changes+11)
 	}
 }
 
@@ -1376,8 +1376,8 @@ func TestWaitToolsConcurrentDuplicateAndEnd(t *testing.T) {
 	}
 }
 
-// TestWaitStartEndLastRecordedAndNoChanges checks tool writes count toward LastRecorded and add no ledger changes.
-func TestWaitStartEndLastRecordedAndNoChanges(t *testing.T) {
+// TestWaitStartEndLastRecordedAndChanges checks tool writes count toward LastRecorded, start appends one wait-started change and end adds none.
+func TestWaitStartEndLastRecordedAndChanges(t *testing.T) {
 	t.Parallel()
 	e := newShowEnv(t)
 	unit := wtUnit(t, e, "architect", "Unit")
@@ -1390,8 +1390,8 @@ func TestWaitStartEndLastRecordedAndNoChanges(t *testing.T) {
 	if recorded := waitsLastRecorded(t, e.f, e.sid("engineer-1")); !recorded.Equal(startAt) {
 		t.Errorf("LastRecorded after start = %v, want %v", recorded, startAt)
 	}
-	if got := wtChangeCount(t, e); got != changes {
-		t.Errorf("start wait added ledger changes: %d -> %d", changes, got)
+	if got := wtChangeCount(t, e); got != changes+1 {
+		t.Errorf("start wait ledger_changes count = %d, want %d", got, changes+1)
 	}
 	e.f.clock.Advance(time.Minute)
 	endAt := e.f.clock.Now()
@@ -1402,8 +1402,8 @@ func TestWaitStartEndLastRecordedAndNoChanges(t *testing.T) {
 	if recorded := waitsLastRecorded(t, e.f, e.sid("engineer-1")); !recorded.Equal(startAt) {
 		t.Errorf("LastRecorded of starter after other end = %v, want %v", recorded, startAt)
 	}
-	if got := wtChangeCount(t, e); got != changes {
-		t.Errorf("end wait added ledger changes: %d -> %d", changes, got)
+	if got := wtChangeCount(t, e); got != changes+1 {
+		t.Errorf("end wait ledger_changes count = %d, want unchanged %d", got, changes+1)
 	}
 }
 
