@@ -341,19 +341,6 @@ main#content > .block-group[data-block-group="main"] > .panel:not(:first-child) 
   border-top-width: 0;
 }
 
-main#content > .block-group[data-block-group="side"] {
-  gap: 24px;
-}
-
-main#content > .block-group[data-block-group="side"] > .panel {
-  padding-right: 0;
-  padding-left: 0;
-  border: 0;
-  border-top: 2px solid var(--ink);
-  border-radius: 0;
-  background: none;
-}
-
 @media (max-width: 1080px) {
   main#content:has(> .block-group) {
     grid-template-columns: minmax(0, 1fr);
