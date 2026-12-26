@@ -90,5 +90,6 @@ type judgeInput struct {
 	Origins           map[ledger.ItemID]ledger.DefectOrigin  // recorded introduced-by per unit; absent when not recorded
 	Traces            map[ledger.ItemID][]ledger.OriginTrace // recorded code traces per unit in landing order
 	Waits             []ledger.Wait                          // open waits of the checked project ordered by ID
+	ItemWaits         map[ledger.ItemID][]ledger.Wait        // waits of the checked project grouped by item, including ended ones, ordered by ID; used only to subtract untimed periods
 	InProgress        bool                                   // whether any unit or work item across all projects is in progress
 }

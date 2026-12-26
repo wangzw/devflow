@@ -79,8 +79,8 @@ func TestCheckWaitConflictEnded(t *testing.T) {
 	if len(waitCalls) != 1 {
 		t.Fatalf("Waits calls = %+v, want one per check", waitCalls)
 	}
-	if waitCalls[0].WaitFilter.Project != 1 || waitCalls[0].WaitFilter.Open == nil || !*waitCalls[0].WaitFilter.Open {
-		t.Errorf("Waits filter = %+v, want project 1 open waits", waitCalls[0].WaitFilter)
+	if waitCalls[0].WaitFilter.Project != 1 || waitCalls[0].WaitFilter.Open != nil {
+		t.Errorf("Waits filter = %+v, want all waits of project 1", waitCalls[0].WaitFilter)
 	}
 
 	rows := loadCheckAnomalies(t, f.db)
@@ -267,7 +267,8 @@ func TestCheckWaitConflictEndedCrossProjectWorkItemParent(t *testing.T) {
 }
 
 // TestCheckWaitLoadIdle checks load waits raised after continuous grace, shared
-// InProgress calls, errors, work starting within grace and service gaps.
+// InProgress calls, errors, work starting within grace, service gaps, and ended
+// waits raising no wait anomalies.
 func TestCheckWaitLoadIdle(t *testing.T) {
 	t.Parallel()
 
@@ -448,6 +449,44 @@ func TestCheckWaitLoadIdle(t *testing.T) {
 		}
 		if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
 			t.Errorf("anomalies after Waits error = %+v, want none", rows)
+		}
+	})
+
+	t.Run("ended waits raise no wait anomalies", func(t *testing.T) {
+		t.Parallel()
+		now := checkBase
+		f := newCheckFixture(t, now, Options{Interval: time.Minute, Grace: 0})
+		f.addProject(1, "example/app")
+		f.led.putItem(ledger.Item{ID: 15, Project: 1, Kind: ledger.KindUnit, Issue: 44, Title: "Export to CSV", Status: ledger.EventCreated, Owner: 1, Assignee: 2})
+		f.led.putItem(ledger.Item{ID: 16, Project: 1, Kind: ledger.KindUnit, Issue: 41, Title: "Landing work", Status: ledger.EventLanded, Ended: true, EndedAt: now.Add(-time.Hour), Owner: 5, Assignee: 6})
+		f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+		f.led.putInProgress(false)
+		ended := now.Add(-time.Minute)
+		f.led.putWaits(
+			ledger.Wait{ID: 5, Project: 1, Item: 15, Kind: ledger.WaitLoad, StartedAt: now.Add(-8 * time.Hour), StartedBy: 3, EndedAt: ended, EndedHow: "service"},
+			ledger.Wait{ID: 6, Project: 1, Item: 15, Kind: ledger.WaitConflict, WaitedItem: 16, StartedAt: now.Add(-30 * time.Hour), StartedBy: 3, EndedAt: ended, EndedBy: 3, EndedHow: "self"},
+			ledger.Wait{ID: 7, Project: 1, Item: 15, Kind: ledger.WaitAnswer, WaitedSession: 4, StartedAt: now.Add(-3 * time.Hour), StartedBy: 3, EndedAt: ended, EndedBy: 4, EndedHow: "other"},
+		)
+		r := waitCheckRules(t,
+			rules.Wait{Kind: ledger.WaitAnswer, Limit: 2 * time.Hour},
+			rules.Wait{Kind: ledger.WaitConflict, Limit: 24 * time.Hour},
+			rules.Wait{Kind: ledger.WaitLoad, Limit: 6 * time.Hour},
+		)
+
+		f.led.calls = nil
+		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: r}); err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if got := len(gatherCallsByMethod(f.led.calls, "Waits")); got != 1 {
+			t.Errorf("Waits calls = %d, want 1", got)
+		}
+		if got := len(gatherCallsByMethod(f.led.calls, "InProgress")); got != 0 {
+			t.Errorf("InProgress calls = %d, want none when the only load wait has ended", got)
+		}
+		for _, row := range loadCheckAnomalies(t, f.db) {
+			if isWaitKind(row.Kind) {
+				t.Errorf("wait anomaly for an ended wait: %+v", row)
+			}
 		}
 	})
 }
@@ -872,48 +911,211 @@ func TestCheckWaitInvalidRulesAndMissingWaits(t *testing.T) {
 	waitCheckRowByKey(t, rows, KindWaitLoadIdle, "wait/9")
 }
 
-// TestCheckWaitDoesNotPauseTiming checks an open wait does not pause existing
-// within timers.
-func TestCheckWaitDoesNotPauseTiming(t *testing.T) {
-	t.Parallel()
+func waitCheckAt(t *testing.T, f *checkFixture, now time.Time, rs *rules.Rules) {
+	t.Helper()
+	f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now)})
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: rs}); err != nil {
+		t.Fatalf("check at %v: %v", now, err)
+	}
+}
 
-	now := checkBase
-	f := newCheckFixture(t, now, Options{Interval: time.Minute, Grace: 20 * time.Minute})
-	f.addProject(1, "example/app")
-	f.led.putItem(ledger.Item{
-		ID: 15, Project: 1, Kind: ledger.KindUnit, Issue: 44, Title: "Export to CSV",
-		Status: ledger.EventDispatched, StepStartedAt: now.Add(-40 * time.Minute), Owner: 1, Assignee: 2,
-	})
-	f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
-	f.led.putInProgress(false)
-	f.led.putWaits(ledger.Wait{ID: 5, Project: 1, Item: 15, Kind: ledger.WaitLoad, StartedAt: now.Add(-40 * time.Minute), StartedBy: 3})
-	r := checkEmptyRules(t)
-	r.Within = []rules.Within{{
+func waitCheckLive(rows []anomalyRow, kind Kind, key string) []anomalyRow {
+	var live []anomalyRow
+	for _, row := range rows {
+		if row.Kind == kind && row.Key == key && row.ClearedAt == nil && row.DismissedAt == nil {
+			live = append(live, row)
+		}
+	}
+	return live
+}
+
+func waitCheckBasis(t *testing.T, row anomalyRow) string {
+	t.Helper()
+	decoded, err := decodeBasis(row.Basis)
+	if err != nil {
+		t.Fatalf("decode basis %q: %v", row.Basis, err)
+	}
+	return decoded.Basis
+}
+
+func waitCheckStartRule() rules.Within {
+	return rules.Within{
 		After:  string(ledger.EventDispatched),
 		Kind:   ledger.KindUnit,
 		Expect: []string{string(ledger.EventStarted)},
-		Limit:  rules.Limit{Fixed: 30 * time.Minute},
+		Limit:  rules.Limit{Fixed: 5 * time.Minute},
 		Tell:   []rules.Role{rules.RoleOwner, rules.RoleAssignee},
-	}}
+	}
+}
 
-	req := checkRequest{Project: 1, Now: now, Rules: r}
-	if err := f.svc.check(t.Context(), req); err != nil {
-		t.Fatalf("check: %v", err)
+func waitCheckDispatchedUnit(id ledger.ItemID, issue int, title string, at time.Time) ledger.Item {
+	return ledger.Item{
+		ID: id, Project: 1, Kind: ledger.KindUnit, Issue: issue, Title: title,
+		Status: ledger.EventDispatched, StatusAt: at, StepStartedAt: at, Owner: 1, Assignee: 2,
 	}
+}
+
+// TestCheckWaitPausesItemTiming checks an open wait on a unit pauses the
+// unit's start limit, the count resumes after the wait ends, and the wait's
+// own limit is still checked.
+func TestCheckWaitPausesItemTiming(t *testing.T) {
+	t.Parallel()
+
+	start := checkBase
+	f := newCheckFixture(t, start, Options{Interval: time.Minute, Grace: 20 * time.Minute})
+	f.addProject(1, "example/app")
+	f.led.putItem(waitCheckDispatchedUnit(15, 44, "Export to CSV", start))
+	wait := ledger.Wait{ID: 59, Project: 1, Item: 15, Kind: ledger.WaitExternal, Reason: "upstream release", StartedAt: start.Add(3 * time.Minute), StartedBy: 2}
+	f.led.putWaits(wait)
+	rule := waitCheckStartRule()
+	r := waitCheckRules(t, rules.Wait{Kind: ledger.WaitExternal, Limit: 20 * time.Minute})
+	r.Within = []rules.Within{rule}
+	key := timingKey(rule, 15)
+
+	waitCheckAt(t, f, start.Add(15*time.Minute), r)
+	if live := waitCheckLive(loadCheckAnomalies(t, f.db), KindOverdue, key); len(live) != 0 {
+		t.Fatalf("overdue at T+15m = %+v, want none while wait 59 is open", live)
+	}
+
+	at30 := start.Add(30 * time.Minute)
+	waitCheckAt(t, f, at30, r)
 	rows := loadCheckAnomalies(t, f.db)
-	var overdue, idle *anomalyRow
-	for i := range rows {
-		switch rows[i].Kind {
-		case KindOverdue:
-			overdue = &rows[i]
-		case KindWaitLoadIdle:
-			idle = &rows[i]
+	if live := waitCheckLive(rows, KindOverdue, key); len(live) != 0 {
+		t.Fatalf("overdue at T+30m = %+v, want none while wait 59 is open", live)
+	}
+	waitOverdue := waitCheckRowByKey(t, rows, KindWaitOverdue, "wait/59")
+	if waitOverdue.RaisedAt == nil || !waitOverdue.RaisedAt.Equal(at30) || waitOverdue.ClearedAt != nil {
+		t.Errorf("wait-overdue at T+30m = %+v, want raised at %v", waitOverdue, at30)
+	}
+
+	wait.EndedAt = at30
+	wait.EndedBy = 2
+	wait.EndedHow = "self"
+	f.led.putWaits(wait)
+	at31 := start.Add(31 * time.Minute)
+	waitCheckAt(t, f, at31, r)
+	rows = loadCheckAnomalies(t, f.db)
+	if live := waitCheckLive(rows, KindOverdue, key); len(live) != 0 {
+		t.Fatalf("overdue at T+31m = %+v, want none with 4 minutes counted", live)
+	}
+	cleared := waitCheckRowByKey(t, rows, KindWaitOverdue, "wait/59")
+	if cleared.ID != waitOverdue.ID || cleared.ClearedAt == nil || !cleared.ClearedAt.Equal(at31) {
+		t.Errorf("wait-overdue after the wait ended = %+v, want original cleared at %v", cleared, at31)
+	}
+
+	at33 := start.Add(33 * time.Minute)
+	waitCheckAt(t, f, at33, r)
+	overdue := waitCheckRowByKey(t, loadCheckAnomalies(t, f.db), KindOverdue, key)
+	wantText := "Unit example/app#44 (Export to CSV): 6 minutes passed since Dispatched without reaching start; limit 5 minutes"
+	if overdue.RaisedAt == nil || !overdue.RaisedAt.Equal(at33) || overdue.ItemID == nil || *overdue.ItemID != 15 || overdue.Text != wantText {
+		t.Errorf("overdue at T+33m = %+v, want item 15 raised at %v with text %q", overdue, at33, wantText)
+	}
+	if basis, want := waitCheckBasis(t, overdue), "from:"+start.UTC().Format(time.RFC3339Nano); basis != want {
+		t.Errorf("overdue basis = %q, want %q", basis, want)
+	}
+}
+
+// TestCheckWaitRecomputesRaisedOverdue checks a raised overdue is cleared by a
+// wait recorded before the limit, and kept by one recorded after the limit,
+// staying quiet after a dismissal until that wait ends.
+func TestCheckWaitRecomputesRaisedOverdue(t *testing.T) {
+	t.Parallel()
+
+	start := checkBase
+	rule := waitCheckStartRule()
+
+	t.Run("wait before the limit clears the raised overdue", func(t *testing.T) {
+		t.Parallel()
+		f := newCheckFixture(t, start, Options{Interval: time.Minute, Grace: 20 * time.Minute})
+		f.addProject(1, "example/app")
+		f.led.putItem(waitCheckDispatchedUnit(15, 44, "Export to CSV", start))
+		f.led.putWaits(ledger.Wait{ID: 60, Project: 1, Item: 15, Kind: ledger.WaitExternal, StartedAt: start.Add(4 * time.Minute), StartedBy: 2})
+		r := checkEmptyRules(t)
+		r.Within = []rules.Within{rule}
+
+		raisedAt := start.Add(6 * time.Minute)
+		item := int64(15)
+		existing := anomalyRow{
+			ProjectID: 1, Kind: KindOverdue, Key: timingKey(rule, 15), ItemID: &item, Since: raisedAt,
+			Text:     "Unit example/app#44 (Export to CSV): 6 minutes passed since Dispatched without reaching start; limit 5 minutes",
+			Tell:     listTestTell(t, rules.RoleOwner, rules.RoleAssignee),
+			Basis:    listTestBasis(t, "from:"+start.UTC().Format(time.RFC3339Nano)),
+			RaisedAt: &raisedAt, NotifiedAt: &raisedAt,
 		}
-	}
-	if overdue == nil || overdue.RaisedAt == nil || !overdue.RaisedAt.Equal(now) || overdue.ItemID == nil || *overdue.ItemID != 15 {
-		t.Errorf("overdue anomaly = %+v, want raised for item 15 despite open wait", overdue)
-	}
-	if idle == nil || idle.RaisedAt != nil {
-		t.Errorf("wait-load-idle anomaly = %+v, want watching within grace", idle)
-	}
+		if err := f.db.Create(&existing).Error; err != nil {
+			t.Fatalf("insert existing overdue row: %v", err)
+		}
+
+		at10 := start.Add(10 * time.Minute)
+		waitCheckAt(t, f, at10, r)
+		rows := loadCheckAnomalies(t, f.db)
+		cleared := waitCheckRowByKey(t, rows, KindOverdue, existing.Key)
+		if cleared.ID != existing.ID || cleared.ClearedAt == nil || !cleared.ClearedAt.Equal(at10) {
+			t.Errorf("existing overdue row = %+v, want cleared at %v", cleared, at10)
+		}
+		for _, row := range rows {
+			if row.Kind == KindOverdue && row.ItemID != nil && *row.ItemID == 15 && row.ClearedAt == nil {
+				t.Errorf("active overdue for item 15 after the check: %+v", row)
+			}
+		}
+	})
+
+	t.Run("wait after the limit keeps the raised overdue", func(t *testing.T) {
+		t.Parallel()
+		f := newCheckFixture(t, start, Options{Interval: time.Minute, Grace: 20 * time.Minute})
+		f.addProject(1, "example/app")
+		f.led.putItem(waitCheckDispatchedUnit(16, 45, "Import from CSV", start))
+		r := checkEmptyRules(t)
+		r.Within = []rules.Within{rule}
+		key := timingKey(rule, 16)
+
+		at6 := start.Add(6 * time.Minute)
+		waitCheckAt(t, f, at6, r)
+		raised := waitCheckRowByKey(t, loadCheckAnomalies(t, f.db), KindOverdue, key)
+		if raised.RaisedAt == nil || !raised.RaisedAt.Equal(at6) {
+			t.Fatalf("overdue at T+6m = %+v, want raised at %v", raised, at6)
+		}
+
+		wait := ledger.Wait{ID: 61, Project: 1, Item: 16, Kind: ledger.WaitExternal, StartedAt: start.Add(7 * time.Minute), StartedBy: 2}
+		f.led.putWaits(wait)
+		at10 := start.Add(10 * time.Minute)
+		waitCheckAt(t, f, at10, r)
+		kept := waitCheckRowByKey(t, loadCheckAnomalies(t, f.db), KindOverdue, key)
+		wantKept := "Unit example/app#45 (Import from CSV): 7 minutes passed since Dispatched without reaching start; limit 5 minutes"
+		if kept.ID != raised.ID || kept.ClearedAt != nil || kept.Text != wantKept {
+			t.Fatalf("overdue at T+10m = %+v, want row %d kept with text %q", kept, raised.ID, wantKept)
+		}
+
+		waitCheckDismiss(t, f, kept.ID, at10)
+		notices := len(loadStandInNotices(t, f.db))
+		for _, at := range []time.Time{start.Add(20 * time.Minute), start.Add(40 * time.Minute)} {
+			waitCheckAt(t, f, at, r)
+			if live := waitCheckLive(loadCheckAnomalies(t, f.db), KindOverdue, key); len(live) != 0 {
+				t.Fatalf("overdue at %v = %+v, want none while wait 61 is open after the dismissal", at, live)
+			}
+		}
+
+		wait.EndedAt = start.Add(40 * time.Minute)
+		wait.EndedBy = 2
+		wait.EndedHow = "self"
+		f.led.putWaits(wait)
+		waitCheckAt(t, f, start.Add(45*time.Minute), r)
+		if live := waitCheckLive(loadCheckAnomalies(t, f.db), KindOverdue, key); len(live) != 0 {
+			t.Fatalf("overdue at T+45m = %+v, want none with 5 minutes counted", live)
+		}
+
+		at46 := start.Add(46 * time.Minute)
+		waitCheckAt(t, f, at46, r)
+		live := waitCheckLive(loadCheckAnomalies(t, f.db), KindOverdue, key)
+		wantText := "Unit example/app#45 (Import from CSV): 6 minutes passed since Dispatched without reaching start; limit 5 minutes"
+		if len(live) != 1 || live[0].ID == raised.ID || live[0].RaisedAt == nil || !live[0].RaisedAt.Equal(at46) || live[0].Text != wantText {
+			t.Fatalf("overdue at T+46m = %+v, want a new row raised at %v with text %q", live, at46, wantText)
+		}
+		if basis, want := waitCheckBasis(t, live[0]), "from:"+at10.UTC().Format(time.RFC3339Nano); basis != want {
+			t.Errorf("re-raised basis = %q, want %q", basis, want)
+		}
+		if got := len(loadStandInNotices(t, f.db)); got != notices+1 {
+			t.Errorf("notices after re-raise = %d, want %d", got, notices+1)
+		}
+	})
 }

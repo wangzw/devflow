@@ -717,19 +717,28 @@ func (s *service) gatherOtherChildren(tx *gorm.DB, in *judgeInput, depIDs []ledg
 }
 
 func (s *service) gatherWaits(tx *gorm.DB, project external.ProjectID, in *judgeInput) error {
-	open := true
-	waits, err := s.ledger.Waits(tx, ledger.WaitFilter{Project: project, Open: &open})
+	waits, err := s.ledger.Waits(tx, ledger.WaitFilter{Project: project})
 	if err != nil {
 		return err
 	}
-	in.Waits = waits
+	open := make([]ledger.Wait, 0, len(waits))
 	needProgress := false
 	for _, wait := range waits {
+		if wait.Item != 0 {
+			if in.ItemWaits == nil {
+				in.ItemWaits = make(map[ledger.ItemID][]ledger.Wait)
+			}
+			in.ItemWaits[wait.Item] = append(in.ItemWaits[wait.Item], wait)
+		}
+		if !wait.EndedAt.IsZero() {
+			continue
+		}
+		open = append(open, wait)
 		if wait.Kind == ledger.WaitLoad {
 			needProgress = true
-			break
 		}
 	}
+	in.Waits = open
 	if !needProgress {
 		return nil
 	}

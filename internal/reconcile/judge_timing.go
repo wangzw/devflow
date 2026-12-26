@@ -328,6 +328,11 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 			for _, s := range timingUnitStartBlocked(in, r, *it) {
 				add(s.from, s.to, false)
 			}
+			for _, w := range in.ItemWaits[it.ID] {
+				if timingWaitPauses(r, w.Kind) {
+					add(w.StartedAt, w.EndedAt, false)
+				}
+			}
 		}
 	}
 
@@ -357,6 +362,17 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 		}
 	}
 	return spans, targetExcluded
+}
+
+func timingWaitPauses(r rules.Within, kind string) bool {
+	switch kind {
+	case ledger.WaitLoad, ledger.WaitConflict, ledger.WaitExternal:
+		return timingContains(r.Expect, string(ledger.EventStarted))
+	case ledger.WaitAnswer:
+		return true
+	default:
+		return false
+	}
 }
 
 func timingUnitStartBlocked(in judgeInput, r rules.Within, it ledger.Item) []timingSpan {

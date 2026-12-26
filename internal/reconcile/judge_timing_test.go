@@ -1256,6 +1256,267 @@ func TestJudgeTimingUntimedOverlapAllFour(t *testing.T) {
 	}
 }
 
+func timingTestWait(f *judgeFixture, id ledger.WaitID, item ledger.ItemID, kind string, from, to time.Time) {
+	f.in.ItemWaits[item] = append(f.in.ItemWaits[item], ledger.Wait{
+		ID: id, Project: f.in.Project.ID, Item: item, Kind: kind, StartedAt: from, StartedBy: 3, EndedAt: to,
+	})
+}
+
+// TestJudgeTimingUntimedWaits checks which waits on an item pause its event
+// rules, how their spans are clipped and merged, and the resulting text.
+func TestJudgeTimingUntimedWaits(t *testing.T) {
+	t.Parallel()
+	now := timingTestNow()
+
+	t.Run("kinds and rules", func(t *testing.T) {
+		t.Parallel()
+		type kindCase struct {
+			status  ledger.Event
+			expect  []string
+			kind    string
+			deducts bool
+		}
+		var cases []kindCase
+		for _, kind := range []string{ledger.WaitLoad, ledger.WaitConflict, ledger.WaitExternal, ledger.WaitAnswer} {
+			cases = append(cases,
+				kindCase{ledger.EventDispatched, timingTestNames(ledger.EventStarted), kind, true},
+				kindCase{ledger.EventCreated, timingTestNames(ledger.EventDispatched), kind, kind == ledger.WaitAnswer},
+			)
+		}
+		cases = append(cases,
+			kindCase{ledger.EventReturned, timingTestNames(ledger.EventStarted), ledger.WaitExternal, true},
+			kindCase{ledger.EventUnboarded, timingTestNames(ledger.EventStarted, ledger.EventBoarded), ledger.WaitExternal, true},
+			kindCase{ledger.EventSubmitted, timingTestNames(ledger.EventApproved, ledger.EventReturned), ledger.WaitAnswer, true},
+			kindCase{ledger.EventSubmitted, timingTestNames(ledger.EventApproved, ledger.EventReturned), ledger.WaitExternal, false},
+		)
+		for _, tc := range cases {
+			t.Run(string(tc.status)+" "+tc.kind, func(t *testing.T) {
+				t.Parallel()
+				f := newJudgeFixture(now)
+				unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+				if tc.status != ledger.EventCreated {
+					f.record(unit, ledger.EventRecord{Event: tc.status})
+				}
+				timingTestWait(f, 1, unit, tc.kind, now.Add(10*time.Minute), now.Add(20*time.Minute))
+				rule := timingTestFixed(tc.status, ledger.KindUnit, tc.expect, 30*time.Minute, rules.RoleAssignee)
+				f.advance(40 * time.Minute)
+				got := timingTestRun(f, rule)
+				if !tc.deducts {
+					c := timingTestSingle(t, got)
+					if !strings.Contains(c.Text, "40 minutes passed") {
+						t.Errorf("Text = %q, want 40 minutes without deduction", c.Text)
+					}
+					return
+				}
+				if len(got.Found) != 0 {
+					t.Fatalf("40m minus 10m wait = 30m exact: got %+v", got)
+				}
+				f.advance(time.Minute)
+				timingTestSingle(t, timingTestRun(f, rule))
+			})
+		}
+	})
+
+	t.Run("open wait counts to now", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		timingTestWait(f, 1, unit, ledger.WaitExternal, now.Add(10*time.Minute), time.Time{})
+		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(3 * time.Hour)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("open wait at 3h: got %+v, want none", got)
+		}
+		f.in.ItemWaits[unit][0].EndedAt = now.Add(20 * time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if !strings.Contains(c.Text, "2 hours 50 minutes passed") {
+			t.Errorf("ended wait text = %q, want elapsed 2h50m", c.Text)
+		}
+	})
+
+	t.Run("clipped at the start", func(t *testing.T) {
+		t.Parallel()
+		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
+
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		timingTestWait(f, 1, unit, ledger.WaitExternal, now.Add(-10*time.Minute), now.Add(5*time.Minute))
+		f.advance(35 * time.Minute)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("35m minus 5m after start = 30m exact: got %+v", got)
+		}
+		f.advance(time.Minute)
+		timingTestSingle(t, timingTestRun(f, rule))
+
+		g := newJudgeFixture(now)
+		u := g.item(ledger.KindUnit, 0, 7, "Unit")
+		g.record(u, ledger.EventRecord{Event: ledger.EventDispatched})
+		timingTestWait(g, 1, u, ledger.WaitExternal, now.Add(-20*time.Minute), now.Add(-10*time.Minute))
+		g.advance(31 * time.Minute)
+		timingTestSingle(t, timingTestRun(g, rule))
+	})
+
+	t.Run("overlap counted once", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		timingTestWait(f, 1, unit, ledger.WaitLoad, now.Add(10*time.Minute), now.Add(30*time.Minute))
+		f.in.Pendings[unit] = []ledger.Span{{From: now.Add(20 * time.Minute), To: now.Add(40 * time.Minute)}}
+		f.in.Gaps = []ledger.Span{{From: now.Add(25 * time.Minute), To: now.Add(35 * time.Minute)}}
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{
+			ledger.StepStart: {{From: now.Add(35 * time.Minute), To: now.Add(45 * time.Minute)}},
+		}
+		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(65 * time.Minute)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("merged untimed 35m at 65m leaves 30m exact: got %+v", got)
+		}
+		f.advance(time.Minute)
+		timingTestSingle(t, timingTestRun(f, rule))
+	})
+
+	t.Run("work item wait does not pause its unit", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "Work item")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted})
+		timingTestWait(f, 1, wi, ledger.WaitAnswer, now.Add(10*time.Minute), now.Add(20*time.Minute))
+		rule := timingTestFixed(ledger.EventStarted, ledger.KindUnit, timingTestNames(ledger.EventSubmitted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(31 * time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if c.Item != unit {
+			t.Errorf("Item = %d, want unit %d", c.Item, unit)
+		}
+	})
+
+	t.Run("unit wait does not pause its work item", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "Work item")
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted})
+		timingTestWait(f, 1, unit, ledger.WaitAnswer, now.Add(10*time.Minute), now.Add(20*time.Minute))
+		rule := timingTestFixed(ledger.EventStarted, ledger.KindWorkItem, timingTestNames(ledger.EventCompleted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(31 * time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if c.Item != wi {
+			t.Errorf("Item = %d, want work item %d", c.Item, wi)
+		}
+	})
+
+	t.Run("item-less and other items' waits", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		other := f.item(ledger.KindUnit, 0, 8, "Other")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		f.in.ItemWaits[0] = []ledger.Wait{{ID: 1, Project: f.in.Project.ID, Kind: ledger.WaitAnswer, StartedAt: now.Add(10 * time.Minute), StartedBy: 3}}
+		timingTestWait(f, 2, other, ledger.WaitAnswer, now.Add(10*time.Minute), time.Time{})
+		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(31 * time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if c.Item != unit {
+			t.Errorf("Item = %d, want unit %d", c.Item, unit)
+		}
+	})
+
+	t.Run("derived and project rules", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		f.in.Blocking[unit] = &ledger.Blocking{Step: ledger.StepStart, Since: now}
+		timingTestWait(f, 1, unit, ledger.WaitAnswer, now.Add(10*time.Minute), now.Add(20*time.Minute))
+		depRule := timingTestFixed(rules.DependencyWaiting, ledger.KindUnit, timingTestNames(rules.DependenciesMet), 30*time.Minute, rules.RoleOwner)
+		f.advance(31 * time.Minute)
+		timingTestSingle(t, timingTestRun(f, depRule))
+
+		g := newJudgeFixture(now)
+		task := g.item(ledger.KindTask, 0, 8, "Task")
+		u := g.item(ledger.KindUnit, task, 9, "u")
+		g.advance(time.Minute)
+		g.record(u, ledger.EventRecord{Event: ledger.EventCompleted})
+		endedAt := g.in.Now
+		timingTestWait(g, 1, task, ledger.WaitAnswer, endedAt.Add(10*time.Minute), endedAt.Add(20*time.Minute))
+		childrenRule := timingTestFixed(rules.ChildrenEnded, ledger.KindTask, timingTestNames(ledger.EventCompleted), time.Hour, rules.RoleOwner)
+		g.advance(time.Hour + time.Minute)
+		timingTestSingle(t, timingTestRun(g, childrenRule))
+
+		h := newJudgeFixture(now)
+		hu := h.item(ledger.KindUnit, 0, 7, "Unit")
+		h.record(hu, ledger.EventRecord{Event: ledger.EventDispatched})
+		h.in.Facts.CI = &external.CIRound{Commit: "abcdef1234567", StartedAt: now}
+		timingTestWait(h, 1, hu, ledger.WaitAnswer, now.Add(10*time.Minute), now.Add(20*time.Minute))
+		ciRule := timingTestFixed(rules.TargetCIStarted, "", timingTestNames(rules.TargetCIFinished), 30*time.Minute, rules.RoleOwner)
+		h.advance(31 * time.Minute)
+		timingTestSingle(t, timingTestRun(h, ciRule))
+	})
+
+	t.Run("dismissal restarts from the dismissal", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(31 * time.Minute)
+		timingTestSingle(t, timingTestRun(f, rule))
+
+		dismissedAt := f.in.Now
+		f.in.Dismissed[candidateKey{Kind: KindOverdue, Key: timingKey(rule, unit)}] = dismissedAt
+		timingTestWait(f, 1, unit, ledger.WaitAnswer, now.Add(20*time.Minute), dismissedAt.Add(20*time.Minute))
+		f.in.Now = dismissedAt.Add(50 * time.Minute)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("50m after dismissal minus 20m wait = 30m exact: got %+v", got)
+		}
+		f.in.Now = dismissedAt.Add(51 * time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if c.Basis != "from:"+dismissedAt.UTC().Format(time.RFC3339Nano) {
+			t.Errorf("Basis = %q, want dismissal %v", c.Basis, dismissedAt)
+		}
+		if !strings.Contains(c.Text, "31 minutes passed") {
+			t.Errorf("Text = %q, want 31 minutes counted after the dismissal", c.Text)
+		}
+	})
+
+	t.Run("recorded times only", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		f.in.ItemWaits[unit] = []ledger.Wait{{
+			ID: 1, Project: f.in.Project.ID, Item: unit, Kind: ledger.WaitExternal, StartedBy: 3,
+			StartedAt: now.Add(10 * time.Minute), StartOccurredAt: now,
+			EndedAt: now.Add(20 * time.Minute), EndOccurredAt: now.Add(30 * time.Minute),
+		}}
+		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(40 * time.Minute)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("40m minus 10m recorded wait = 30m exact: got %+v", got)
+		}
+		f.advance(time.Minute)
+		timingTestSingle(t, timingTestRun(f, rule))
+	})
+
+	t.Run("text shows the deducted elapsed time", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Validate new config item")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		timingTestWait(f, 1, unit, ledger.WaitExternal, now.Add(10*time.Minute), now.Add(20*time.Minute))
+		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleOwner, rules.RoleAssignee)
+		f.in.Now = now.Add(52*time.Minute + 45*time.Second)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		want := "Unit example/app#7 (Validate new config item): 42 minutes passed since Dispatched without reaching start; limit 30 minutes"
+		if c.Text != want {
+			t.Errorf("Text = %q\nwant %q", c.Text, want)
+		}
+	})
+}
+
 // TestJudgeTimingOutageExtension checks source-specific outages, interval
 // extension, outages before start, and freezing while the source is unreadable.
 func TestJudgeTimingOutageExtension(t *testing.T) {
