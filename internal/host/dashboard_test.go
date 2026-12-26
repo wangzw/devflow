@@ -76,7 +76,8 @@ func dashboardStart(t *testing.T, opts ...testkit.Option) (*testkit.Harness, *ht
 
 // TestDashboardPage checks that the running service serves the four-view entry
 // document at / with the page headers and no-cache caching, that the entry
-// document links the icon, and that its style sheet and the icon are served.
+// document links the icon, and that its style sheet, the icon and the bundled
+// fonts are served.
 func TestDashboardPage(t *testing.T) {
 	h, client := dashboardStart(t)
 
@@ -116,6 +117,8 @@ func TestDashboardPage(t *testing.T) {
 	}{
 		{"/redesign/style.css", "text/css"},
 		{"/favicon.ico", ""},
+		{"/shared/fonts/atkinson-hyperlegible-next.woff2", "font/woff2"},
+		{"/shared/fonts/atkinson-hyperlegible-mono.woff2", "font/woff2"},
 	}
 	for _, asset := range assets {
 		url := h.URL() + asset.path
