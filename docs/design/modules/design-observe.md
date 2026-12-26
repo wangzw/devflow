@@ -259,7 +259,7 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `target` | string | target 分支名 |
-| `landed` | array | 每项含 `segment_id`、`tag`、`base`、`head`、`landed_at`、`duration_seconds` |
+| `landed` | array | 每项含 `segment_id`、`tag`、`base`、`head`、`landed_at`、`duration_seconds`、`check_pr`；`check_pr` 是检查请求号，必有，没有检查请求时为 `null`，原样取自 `train.report` |
 | `voided` | array | 每项含 `segment_id`、`tag`、`reason`、`reason_detail`、`voided_at` |
 | `checks` | object | `runs`、`passed`、`failed`、`median_run_seconds` |
 | `rates` | object | `first_pass`、`first_pass_numerator`、`first_pass_denominator`、`median_time_to_land_seconds` |
