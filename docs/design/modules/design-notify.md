@@ -936,6 +936,8 @@ notify 在自己的 `Start` 里先登记回调，再把启动时的补发交给�
 | 够不着 | 服务已经登记到 Broker，而保存的地址不在成员里，或者没有保存地址 | 够不着 |
 | 不知道 | 没有装配 peers、服务没有登记到 Broker，或者列话题失败 | 不知道 |
 
+`context` 是 Markdown：上面每一项事实各写成一个 `- ` 列表项；空一行，接一段候选说明，没有候选会话时在冒号后写 `none`；有候选会话时再空一行，接候选会话的 `- ` 列表。这样渲染出来每项事实、每个候选会话各占一行（[账上文字的格式](design-ledger.md#账上文字的格式)）。服务自己写的问题不受字数上限约束。
+
 `options` 有 `It will come back`；候选的接收会话每个一项，`It will not come back; hand its work over to <名字>`；不论名下有没有没结束的东西，最后都加上 `It will not come back; retire it without a hand-over`。候选的接收会话是默认项目与它相同、没有注销、没有标为离线的会话，各附名下没结束的条目里是 owner 的和是 assignee 的各多少。`recommendation` 留空，服务分不出会话会不会回来。
 
 问题不通知任何会话：提出人为空，结果的通知名单为空；记下答复的会话就是执行答复的会话。

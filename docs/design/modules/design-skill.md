@@ -595,6 +595,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 派给 Workflow 和 subagent 的提示词写明边界：只在给它的 worktree、导出的副本和提示词指定的目录里写文件和运行命令，项目根目录的工作树只读，即不改那里检出的文件、暂存区、`HEAD` 和检出的分支，这里不含嵌在其中的 worktree 和根目录的 `.workflow/`；提示词交给它的、只改共用的引用和 worktree 记录的命令可以在那里运行，例如相对路径的 `git worktree add`，`git stash drop` 只删提示词写明的；动过的如实交回（REQ-workflow-083） | “主会话和后台工作” | 看不出；项目根目录的 `git status` 出现不是会话自己做的改动 |
 | 后台工作只停止和删除自己启动的进程、容器、网络和卷，按启动时记下的编号或名字找（REQ-workflow-084） | “主会话和后台工作” | 看不出；别的运行的进程或容器中途消失 |
 | 后台工作抓取和克隆不用浅抓取：几个 worktree 共用一个仓库，浅抓取会截断共同的历史（REQ-workflow-085） | “主会话和后台工作” | 仓库变成浅克隆，之后变基或落地报历史不相关 |
+| 写进账的文字按字段写 Markdown，不超过上限（REQ-ledger-105） | “动作的次序” | 工具返回 `invalid-argument`，写明哪个字段的哪一部分 |
 | 写进账的文字用与用户交流的语言，字段名、事件名、状态名、异常的种类、工具名、错误码、提交、分支、issue 号、路径、命令、代码里的标识符和用户的原话照原样（REQ-workflow-086） | “动作的次序” | 看不出；用户在 Dashboard 上读到另一种语言 |
 | worktree 建在 `.workflow/worktrees/` 下，名字以 issue 号开头，不用隔离；建它的会话删除，失败和放弃也删，不留给用户，不带 `--force`，被拒绝时查明原因（REQ-workflow-095） | “主会话和后台工作”“工作文件的位置”，以及 `references/engineer.md` 的“删除 worktree” | 分离检出的临时 worktree 超过宽限时间，提出 `ref-unrecorded`；结束的单元的 worktree 提出 `ref-left-behind`；建在 `.claude/` 下的看不出 |
 

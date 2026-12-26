@@ -548,6 +548,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 登记、重复登记与补登 | L1 | REQ-ledger-005、REQ-ledger-008、REQ-ledger-009、REQ-ledger-011、REQ-ledger-012、REQ-ledger-013、REQ-ledger-014、REQ-ledger-015、REQ-ledger-016、REQ-ledger-017 |
 | 删除登记错的事 | L1 | REQ-ledger-044、REQ-ledger-045、REQ-ledger-046 |
 | 自报内容的登记与更正 | L1 | REQ-ledger-047、REQ-ledger-048、REQ-ledger-049、REQ-ledger-050、REQ-ledger-051、REQ-ledger-052、REQ-ledger-053、REQ-ledger-054、REQ-ledger-061、REQ-ledger-063、REQ-ledger-064、REQ-ledger-065 |
+| 账上文字的格式和长度 | L1 | REQ-ledger-105 |
 | 改动规模与计划规模 | L1 | REQ-ledger-055、REQ-ledger-056、REQ-ledger-057、REQ-ledger-058、REQ-ledger-059、REQ-ledger-060、REQ-ledger-099、REQ-ledger-100 |
 | 决策、待定事项与统计 | L1 | REQ-ledger-027、REQ-ledger-028、REQ-ledger-029、REQ-ledger-030、REQ-ledger-032 |
 | 等待记录的登记与结束 | L1 | REQ-ledger-066、REQ-ledger-067、REQ-ledger-068、REQ-ledger-069、REQ-ledger-070、REQ-ledger-071、REQ-ledger-072、REQ-ledger-073、REQ-ledger-074、REQ-ledger-075、REQ-ledger-076、REQ-ledger-077、REQ-ledger-078 |
@@ -748,6 +749,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 |---|---|---|
 | 时钟 | 已实现 | `internal/clock`、`internal/testkit/testclock` |
 | 替身与沙箱仓库 | 已实现 | `internal/testkit`、`internal/testkit/fakegithub`、`internal/testkit/sandbox`、`internal/testkit/dbtest` |
+| 账上文字的校验和渲染 | 已实现 | `internal/mdtext` 的测试 |
 | train 与 observe 的测试基础设施 | 已实现 | `internal/testkit/fakegithub`、`internal/testkit/scenarios`、`internal/testkit/l1/train`、`internal/testkit/l2/{train,observe}`、`internal/observe`、`internal/metrics`、`internal/host/l3` 测试；生产缺省启用、显式关闭、休眠 train schema 与 Harness 显式基线关闭测试；完整行为覆盖表见上文覆盖映射；Task 3 3.4 至 3.6、3.10 只补测试/Harness；生产属 #420/#468 |
 | 随机组合与故障注入 | 已实现 | `internal/ledger`、`internal/notify/recipients`、`internal/reconcile`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/host/l3` |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go`、`internal/reconcile/recipient_fallback_test.go`、`internal/reconcile/module_test.go` |
