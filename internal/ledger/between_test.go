@@ -189,8 +189,9 @@ func TestEventsBetweenPaginationAndDeleted(t *testing.T) {
 	}
 }
 
-// TestEventsBetweenCausesMatchShow checks all cause kinds, exact text and
-// deletion flags, empty causes, and that Events/EventsSince leave text empty.
+// TestEventsBetweenCausesMatchShow checks all cause kinds, exact text, deletion
+// flags and what each cause points to, empty causes, and that Events/EventsSince
+// fill only kind and ID.
 func TestEventsBetweenCausesMatchShow(t *testing.T) {
 	t.Parallel()
 	e := newShowEnv(t)
@@ -260,12 +261,16 @@ func TestEventsBetweenCausesMatchShow(t *testing.T) {
 		fmt.Sprintf("Wait %d: load, tests use all cores", waitID),
 		"Unit example/app#9 Submitted",
 	}
-	wantDeleted := []bool{false, false, false, false, true}
+	wantCauses := []Cause{
+		{Kind: causeKindDecision, ID: int64(decisionID), Text: wantTexts[0], Question: "Use CSV?"},
+		{Kind: causeKindEvent, ID: int64(outsideEvent), Text: wantTexts[1], Item: targetUnit, Event: EventApproved},
+		{Kind: causeKindPending, ID: int64(pendingID), Text: wantTexts[2], Question: "Deploy?"},
+		{Kind: causeKindWait, ID: int64(waitID), Text: wantTexts[3], WaitKind: WaitLoad, Reason: "tests use all cores"},
+		{Kind: causeKindEvent, ID: int64(deletedTarget), Text: wantTexts[4], Deleted: true, Item: deletedUnit, Event: EventSubmitted},
+	}
 	for i, cause := range gotStart.Causes {
-		if cause.Kind != causes[i].Kind || cause.ID != causes[i].ID ||
-			cause.Text != wantTexts[i] || cause.Deleted != wantDeleted[i] {
-			t.Errorf("cause[%d] = %+v, want kind %s id %d text %q deleted %v",
-				i, cause, causes[i].Kind, causes[i].ID, wantTexts[i], wantDeleted[i])
+		if cause != wantCauses[i] {
+			t.Errorf("cause[%d] = %+v, want %+v", i, cause, wantCauses[i])
 		}
 	}
 	if records[1].Causes == nil || len(records[1].Causes) != 0 {
@@ -307,7 +312,7 @@ func TestEventsBetweenCausesMatchShow(t *testing.T) {
 		t.Fatalf("Events causes = %+v, want %d causes", plainEventsRecord, len(causes))
 	}
 	for i, cause := range plainEventsRecord.Causes {
-		if cause.Kind != causes[i].Kind || cause.ID != causes[i].ID || cause.Text != "" || cause.Deleted {
+		if cause != causes[i] {
 			t.Errorf("Events cause[%d] = %+v, want only kind and ID", i, cause)
 		}
 	}
@@ -319,7 +324,7 @@ func TestEventsBetweenCausesMatchShow(t *testing.T) {
 		t.Fatalf("EventsSince = %+v, want started event %d", since, started)
 	}
 	for i, cause := range since[0].Causes {
-		if cause.Kind != causes[i].Kind || cause.ID != causes[i].ID || cause.Text != "" || cause.Deleted {
+		if cause != causes[i] {
 			t.Errorf("EventsSince cause[%d] = %+v, want only kind and ID", i, cause)
 		}
 	}

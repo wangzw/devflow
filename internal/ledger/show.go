@@ -923,7 +923,7 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 			if !ok {
 				return nil, fmt.Errorf("ledger: cause %s %d was not resolved", cause.Kind, cause.ID)
 			}
-			list = append(list, ledgerCause(shown))
+			list = append(list, ledgerCause{Kind: shown.Kind, ID: shown.ID, Text: shown.Text, Deleted: shown.Deleted})
 		}
 		out[id] = list
 	}
@@ -1081,6 +1081,8 @@ func (s *service) resolveEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEv
 				ID:      cause.ID,
 				Text:    fmt.Sprintf("%s %s", itemText, target.Event.Label()),
 				Deleted: target.DeletedAt != nil,
+				Item:    item.ID,
+				Event:   target.Event,
 			}
 		case causeKindDecision:
 			target, ok := decisionTargets[cause.ID]
@@ -1088,9 +1090,10 @@ func (s *service) resolveEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEv
 				return nil, fmt.Errorf("ledger: cause decision %d does not exist", cause.ID)
 			}
 			resolved[cause] = Cause{
-				Kind: cause.Kind,
-				ID:   cause.ID,
-				Text: fmt.Sprintf("Decision %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
+				Kind:     cause.Kind,
+				ID:       cause.ID,
+				Text:     fmt.Sprintf("Decision %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
+				Question: target.Question,
 			}
 		case causeKindPending:
 			target, ok := pendingTargets[cause.ID]
@@ -1098,9 +1101,10 @@ func (s *service) resolveEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEv
 				return nil, fmt.Errorf("ledger: cause pending item %d does not exist", cause.ID)
 			}
 			resolved[cause] = Cause{
-				Kind: cause.Kind,
-				ID:   cause.ID,
-				Text: fmt.Sprintf("Pending %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
+				Kind:     cause.Kind,
+				ID:       cause.ID,
+				Text:     fmt.Sprintf("Pending %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
+				Question: target.Question,
 			}
 		case causeKindWait:
 			target, ok := waitTargets[cause.ID]
@@ -1108,9 +1112,11 @@ func (s *service) resolveEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEv
 				return nil, fmt.Errorf("ledger: cause wait %d does not exist", cause.ID)
 			}
 			resolved[cause] = Cause{
-				Kind: cause.Kind,
-				ID:   cause.ID,
-				Text: fmt.Sprintf("Wait %d: %s, %s", cause.ID, target.Kind, target.Reason),
+				Kind:     cause.Kind,
+				ID:       cause.ID,
+				Text:     fmt.Sprintf("Wait %d: %s, %s", cause.ID, target.Kind, target.Reason),
+				WaitKind: target.Kind,
+				Reason:   target.Reason,
 			}
 		}
 	}
