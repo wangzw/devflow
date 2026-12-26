@@ -278,9 +278,19 @@ body.rp > .rp-bar {
   align-items: center;
   gap: 8px 14px;
   padding: 8px 24px;
-  background: var(--surface);
+  background: var(--page);
   border-bottom: 1px solid var(--line);
   font-size: 13px;
+}
+
+/* Without a replay loaded the playback bar is empty; on the page background
+   it would show only as a second rule. */
+.rp-bar:empty {
+  display: none;
+}
+
+.rp-bar button {
+  border-radius: 4px;
 }
 
 .rp-field {
@@ -295,7 +305,7 @@ body.rp > .rp-bar {
   min-height: 28px;
   padding: 2px 8px;
   border: 1px solid var(--line-strong);
-  border-radius: 7px;
+  border-radius: 4px;
   background: var(--surface);
   color: var(--ink);
   font: inherit;
@@ -338,6 +348,7 @@ body.rp main > .rp-choose {
 }
 
 .notice {
+  border-radius: 4px;
   overflow-wrap: anywhere;
 }
 
@@ -353,7 +364,7 @@ body.rp main > .rp-choose {
   align-items: center;
   gap: 8px;
   font-size: 16px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .rp-choose h2 .icon {
@@ -386,20 +397,15 @@ body.rp main > .rp-choose {
   flex: 1 1 auto;
   min-width: 0;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
   min-height: 44px;
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--surface);
   color: var(--ink);
   font-weight: 600;
   text-decoration: none;
-}
-
-.rp-choose-card .icon {
-  color: var(--ink-2);
 }
 
 .rp-choose-card:hover {
@@ -407,8 +413,8 @@ body.rp main > .rp-choose {
   background: var(--accent-wash);
 }
 
-.rp-choose-card:hover .icon {
-  color: var(--accent);
+.rp-choose-card:hover .rp-choose-name {
+  text-decoration: underline;
 }
 
 .rp-choose-name {
@@ -430,6 +436,7 @@ body.rp main > .rp-choose {
   min-height: 0;
   padding: 0;
   overflow: hidden;
+  border-radius: var(--radius);
 }
 
 .rp-drops {
@@ -442,6 +449,7 @@ body.rp main > .rp-choose {
   min-height: 0;
   padding: 0;
   overflow: hidden;
+  border-radius: var(--radius);
 }
 
 /* The replay page's hover tip has no gap between its lines and no width cap
