@@ -23,7 +23,9 @@ const (
 
 var trainTestAt = time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
 
-// TestTrainEventNames checks the ten train notification event names are distinct expected hyphenated strings.
+var trainTestExpiresAt = time.Date(2026, 12, 26, 7, 4, 5, 0, time.UTC)
+
+// TestTrainEventNames checks the eleven train notification event names are distinct expected hyphenated strings.
 func TestTrainEventNames(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -41,6 +43,7 @@ func TestTrainEventNames(t *testing.T) {
 		{"target-changed-externally", recipients.EventTargetChangedExternally, "target-changed-externally"},
 		{"target-missing", recipients.EventTargetMissing, "target-missing"},
 		{"target-capacity-available", recipients.EventTargetCapacityAvailable, "target-capacity-available"},
+		{"submit-window-granted", recipients.EventSubmitWindowGranted, "submit-window-granted"},
 	}
 	seen := make(map[string]string, len(cases))
 	for _, tc := range cases {
@@ -52,8 +55,30 @@ func TestTrainEventNames(t *testing.T) {
 		}
 		seen[tc.value] = tc.name
 	}
-	if len(cases) != 10 {
-		t.Fatalf("event case count = %d, want 10", len(cases))
+	if len(cases) != 11 {
+		t.Fatalf("event case count = %d, want 11", len(cases))
+	}
+	windowCases := []struct {
+		eventType string
+		want      string
+	}{
+		{"submit_window_granted", recipients.EventSubmitWindowGranted},
+		{"submit_window_claimed", ""},
+		{"submit_window_ended", ""},
+	}
+	for _, tc := range windowCases {
+		tc := tc
+		t.Run(tc.eventType, func(t *testing.T) {
+			t.Parallel()
+			ev := trainTestEvent(tc.eventType, trainTestPayloadFor(tc.eventType), false)
+			ev.WindowSessionID = 105
+			got := recipients.FromTrain(ev, recipients.Facts{})
+			if tc.want == "" {
+				checkLookup(t, got)
+				return
+			}
+			checkLookup(t, got, lookupWant{event: tc.want, recipients: []session.SessionID{105}})
+		})
 	}
 }
 
@@ -123,12 +148,26 @@ func trainTestPayloadFor(eventType string) any {
 		return train.TargetCapacityAvailablePayload{
 			Target: "main", Open: 2, Capacity: 4,
 		}
+	case "submit_window_claimed":
+		return train.SubmitWindowClaimedPayload{
+			Target: "main", WindowID: 42, Tag: "#42", RequestedBy: "user-b", Position: 1,
+		}
+	case "submit_window_granted":
+		return train.SubmitWindowGrantedPayload{
+			Target: "main", WindowID: 41, Tag: "#41", RequestedBy: "user-a",
+			NextBase: trainTestCommit, ExpiresAt: trainTestExpiresAt, Queued: true,
+		}
+	case "submit_window_ended":
+		return train.SubmitWindowEndedPayload{
+			Target: "main", WindowID: 43, Tag: "#43", RequestedBy: "user-c",
+			EndReason: "released", Segments: 2, Submitted: 1,
+		}
 	default:
 		panic("unknown train test event type " + eventType)
 	}
 }
 
-// TestFromTrainMapping checks the ten event mappings, the six process and landing events, and unknown types.
+// TestFromTrainMapping checks the eleven notification mappings, window events that notify nobody, the six process and landing events, and unknown types.
 func TestFromTrainMapping(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
@@ -175,6 +214,55 @@ func TestFromTrainMapping(t *testing.T) {
 				OpenAssignees: []session.SessionID{102},
 			})
 			checkLookup(t, got, lookupWant{event: tc.want, recipients: []session.SessionID{101, 102}})
+		})
+	}
+	windowFacts := recipients.Facts{
+		Project:       project,
+		Owners:        []session.SessionID{101},
+		OpenAssignees: []session.SessionID{102},
+	}
+	t.Run("submit_window_granted queued sends to window session only", func(t *testing.T) {
+		t.Parallel()
+		ev := trainTestEvent("submit_window_granted", trainTestPayloadFor("submit_window_granted"), false)
+		ev.WindowSessionID = 105
+		ev.ActorSessionID = 106
+		got := recipients.FromTrain(ev, windowFacts)
+		checkLookup(t, got, lookupWant{event: recipients.EventSubmitWindowGranted, recipients: []session.SessionID{105}})
+	})
+	t.Run("submit_window_granted keeps actor matching window session", func(t *testing.T) {
+		t.Parallel()
+		ev := trainTestEvent("submit_window_granted", trainTestPayloadFor("submit_window_granted"), false)
+		ev.WindowSessionID = 105
+		ev.ActorSessionID = 105
+		got := recipients.FromTrain(ev, windowFacts)
+		checkLookup(t, got, lookupWant{event: recipients.EventSubmitWindowGranted, recipients: []session.SessionID{105}})
+	})
+	t.Run("submit_window_granted queued false produces nothing", func(t *testing.T) {
+		t.Parallel()
+		payload := train.SubmitWindowGrantedPayload{
+			Target: "main", WindowID: 41, Tag: "#41", RequestedBy: "user-a",
+			NextBase: trainTestCommit, ExpiresAt: trainTestExpiresAt, Queued: false,
+		}
+		ev := trainTestEvent("submit_window_granted", payload, false)
+		ev.WindowSessionID = 105
+		got := recipients.FromTrain(ev, windowFacts)
+		checkLookup(t, got)
+	})
+	t.Run("submit_window_granted zero window session produces nothing", func(t *testing.T) {
+		t.Parallel()
+		ev := trainTestEvent("submit_window_granted", trainTestPayloadFor("submit_window_granted"), false)
+		ev.WindowSessionID = 0
+		got := recipients.FromTrain(ev, windowFacts)
+		checkLookup(t, got)
+	})
+	for _, eventType := range []string{"submit_window_claimed", "submit_window_ended"} {
+		eventType := eventType
+		t.Run(eventType, func(t *testing.T) {
+			t.Parallel()
+			ev := trainTestEvent(eventType, trainTestPayloadFor(eventType), false)
+			ev.WindowSessionID = 105
+			got := recipients.FromTrain(ev, windowFacts)
+			checkLookup(t, got)
 		})
 	}
 	processTypes := []string{
@@ -249,11 +337,15 @@ func TestFromTrainPayloadDecode(t *testing.T) {
 		{"target_changed_externally", "TargetChangedExternallyPayload", false},
 		{"target_missing", "TargetMissingPayload", false},
 		{"target_capacity_available", "TargetCapacityAvailablePayload", false},
+		{"submit_window_granted", "SubmitWindowGrantedPayload", false},
 	}
 	for _, tc := range eventTypes {
 		t.Run(tc.eventType, func(t *testing.T) {
 			t.Parallel()
 			valid := trainTestEvent(tc.eventType, trainTestPayloadFor(tc.eventType), tc.segment)
+			if tc.eventType == "submit_window_granted" {
+				valid.WindowSessionID = 105
+			}
 			got := recipients.FromTrain(valid, recipients.Facts{
 				Units:         []ledger.Item{{ID: 12, Kind: ledger.KindUnit, Owner: 101, Assignee: 102}},
 				Owners:        []session.SessionID{101},
@@ -305,6 +397,15 @@ func TestFromTrainPayloadDecode(t *testing.T) {
 			Payload: json.RawMessage(`{"target":"main","open":1}`),
 		}
 		checkTrainPanic(t, ev, "TargetCapacityAvailablePayload")
+	})
+	t.Run("granted misses queued", func(t *testing.T) {
+		t.Parallel()
+		ev := train.SourceEvent{
+			Type: "submit_window_granted",
+			Payload: json.RawMessage(`{"target":"main","window_id":41,"tag":"#41",` +
+				`"requested_by":"user-a","next_base":"a1b2c3d","expires_at":"2026-12-26T07:04:05Z"}`),
+		}
+		checkTrainPanic(t, ev, "SubmitWindowGrantedPayload")
 	})
 }
 

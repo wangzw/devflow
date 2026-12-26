@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -27,6 +28,8 @@ const (
 )
 
 var trainHandleAt = time.Date(2026, 12, 17, 14, 1, 0, 0, time.FixedZone("CST", 8*3600))
+
+var trainHandleWindowExpiresAt = time.Date(2026, 12, 26, 7, 4, 5, 0, time.UTC)
 
 func trainStringPtr(value string) *string {
 	return &value
@@ -146,6 +149,16 @@ func trainHandlePayload(eventType string) any {
 			Open:     2,
 			Capacity: 4,
 		}
+	case "submit_window_granted":
+		return train.SubmitWindowGrantedPayload{
+			Target:      "main",
+			WindowID:    41,
+			Tag:         "#41",
+			RequestedBy: "user-a",
+			NextBase:    trainHandleHead,
+			ExpiresAt:   trainHandleWindowExpiresAt,
+			Queued:      true,
+		}
 	default:
 		panic("unknown train handle test event type " + eventType)
 	}
@@ -255,7 +268,21 @@ func trainHandleTargetEvent(t *testing.T, eventType string, actor session.Sessio
 	}
 }
 
-// TestHandleTrainNotifications checks each of the ten train notification
+func trainHandleWindowEvent(t *testing.T, eventType string, actor session.SessionID) train.SourceEvent {
+	t.Helper()
+	return train.SourceEvent{
+		ID:              71,
+		Project:         2,
+		Target:          "main",
+		Type:            eventType,
+		At:              trainHandleAt,
+		Payload:         handleData(t, trainHandlePayload(eventType)),
+		WindowSessionID: 50,
+		ActorSessionID:  actor,
+	}
+}
+
+// TestHandleTrainNotifications checks each of the eleven train notification
 // events saves its event, body, recipients, time, project and train metadata.
 func TestHandleTrainNotifications(t *testing.T) {
 	t.Parallel()
@@ -264,6 +291,7 @@ func TestHandleTrainNotifications(t *testing.T) {
 		eventType      string
 		wantEvent      string
 		segment        bool
+		window         bool
 		wantText       string
 		wantRecipients []session.SessionID
 	}{
@@ -343,6 +371,16 @@ func TestHandleTrainNotifications(t *testing.T) {
 			wantText:       "Target main has free capacity again\nOpen segments: 2 of 4",
 			wantRecipients: []session.SessionID{10, 20, 30},
 		},
+		{
+			eventType: "submit_window_granted",
+			wantEvent: recipients.EventSubmitWindowGranted,
+			window:    true,
+			wantText: "Submit window on main granted\n" +
+				"Tag: #41\n" +
+				"Next base a1b2c3d\n" +
+				"Expires at " + clock.Local(trainHandleWindowExpiresAt).Format(time.RFC3339),
+			wantRecipients: []session.SessionID{50},
+		},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -354,11 +392,16 @@ func TestHandleTrainNotifications(t *testing.T) {
 			var ev train.SourceEvent
 			wantItem := ledger.ItemID(0)
 			actor := session.SessionID(30)
-			if tc.segment {
+			switch {
+			case tc.segment:
 				f.led.putSegmentUnits(2, trainHandleBranch, trainHandleHead, item.ID)
 				ev = trainHandleSegmentEvent(t, tc.eventType, 60)
 				wantItem = item.ID
-			} else {
+			case tc.window:
+				f.led.putOwners(2, 30, 10)
+				f.led.putOpenAssignees(2, 20, 30)
+				ev = trainHandleWindowEvent(t, tc.eventType, 60)
+			default:
 				f.led.putOwners(2, 30, 10)
 				f.led.putOpenAssignees(2, 20, 30)
 				ev = trainHandleTargetEvent(t, tc.eventType, actor)
@@ -388,11 +431,15 @@ func TestHandleTrainNotifications(t *testing.T) {
 				if got := f.led.getManyKeys(); len(got) != 0 {
 					t.Errorf("GetMany calls = %+v, want none", got)
 				}
-				if got := f.led.ownersCount(); got != 1 {
-					t.Errorf("Owners calls = %d, want 1", got)
+				wantOwnerCalls, wantOpenAssigneeCalls := 1, 1
+				if tc.window {
+					wantOwnerCalls, wantOpenAssigneeCalls = 0, 0
 				}
-				if got := f.led.openAssigneesCount(); got != 1 {
-					t.Errorf("OpenUnitAssignees calls = %d, want 1", got)
+				if got := f.led.ownersCount(); got != wantOwnerCalls {
+					t.Errorf("Owners calls = %d, want %d", got, wantOwnerCalls)
+				}
+				if got := f.led.openAssigneesCount(); got != wantOpenAssigneeCalls {
+					t.Errorf("OpenUnitAssignees calls = %d, want %d", got, wantOpenAssigneeCalls)
 				}
 			}
 			var wantItemPtr *ledger.Item

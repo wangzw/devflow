@@ -51,6 +51,9 @@ const (
 	EventTargetMissing = "target-missing"
 	// EventTargetCapacityAvailable notifies that a target has free capacity.
 	EventTargetCapacityAvailable = "target-capacity-available"
+	// EventSubmitWindowGranted notifies that a queued session was granted a
+	// submit window.
+	EventSubmitWindowGranted = "submit-window-granted"
 	// EventAnomaly notifies about reconcile anomalies.
 	EventAnomaly = "anomaly"
 )

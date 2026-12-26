@@ -167,6 +167,7 @@ func validNotificationEvent(event string) bool {
 		recipients.EventTargetChangedExternally,
 		recipients.EventTargetMissing,
 		recipients.EventTargetCapacityAvailable,
+		recipients.EventSubmitWindowGranted,
 		recipients.EventAnomaly:
 		return true
 	default:

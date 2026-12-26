@@ -498,6 +498,7 @@ func TestPublishAcceptsEveryEvent(t *testing.T) {
 		recipients.EventTargetCIFailed,
 		recipients.EventTargetCIRecovered,
 		recipients.EventWaitLoadStarted,
+		recipients.EventSubmitWindowGranted,
 		recipients.EventAnomaly,
 	}
 	for i, event := range events {
@@ -873,7 +874,7 @@ func TestIssueCommentsBeforePublish(t *testing.T) {
 	}
 }
 
-// TestPublishAcceptsTrainNotifications checks the ten train event names are
+// TestPublishAcceptsTrainNotifications checks the eleven train event names are
 // accepted by public Publish without writing train metadata and unknown events
 // are still rejected.
 func TestPublishAcceptsTrainNotifications(t *testing.T) {
@@ -891,6 +892,7 @@ func TestPublishAcceptsTrainNotifications(t *testing.T) {
 		recipients.EventTargetChangedExternally,
 		recipients.EventTargetMissing,
 		recipients.EventTargetCapacityAvailable,
+		recipients.EventSubmitWindowGranted,
 	}
 	for i, event := range events {
 		if !validNotificationEvent(event) {

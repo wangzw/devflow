@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/train"
 )
 
@@ -49,6 +51,9 @@ func trainText(event string, ev train.SourceEvent, p trainPayload, f Facts) stri
 		first = fmt.Sprintf("Target %s has free capacity again", ev.Target)
 		lines = append(lines, fmt.Sprintf("Open segments: %d of %d",
 			p.CapacityAvailable.Open, p.CapacityAvailable.Capacity))
+	case EventSubmitWindowGranted:
+		first = fmt.Sprintf("Submit window on %s granted", ev.Target)
+		lines = appendGrantedLines(lines, p.Granted)
 	default:
 		panic(fmt.Sprintf("recipients: unknown notification event %q", event))
 	}
@@ -144,4 +149,12 @@ func appendVoidedSegments(lines []string, ids []int64) []string {
 		parts[i] = strconv.FormatInt(id, 10)
 	}
 	return append(lines, "Voided segments: "+strings.Join(parts, ", "))
+}
+
+func appendGrantedLines(lines []string, p *train.SubmitWindowGrantedPayload) []string {
+	if p.Tag != "" {
+		lines = append(lines, "Tag: "+p.Tag)
+	}
+	lines = append(lines, "Next base "+shortCommit(p.NextBase))
+	return append(lines, "Expires at "+clock.Local(p.ExpiresAt).Format(time.RFC3339))
 }

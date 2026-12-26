@@ -25,7 +25,8 @@ func (h *changeHandler) handleTrainChange(tx *gorm.DB, ev train.SourceEvent) err
 	}
 	facts := recipients.Facts{Project: project}
 	var itemID ledger.ItemID
-	if isTrainSegmentEvent(event) {
+	switch {
+	case isTrainSegmentEvent(event):
 		ids, err := h.m.ledger.UnitsOfSegment(tx, ev.Project, ev.SegmentBranch, ev.SegmentHead)
 		if err != nil {
 			return err
@@ -47,7 +48,8 @@ func (h *changeHandler) handleTrainChange(tx *gorm.DB, ev train.SourceEvent) err
 		if len(ids) == 1 {
 			itemID = ids[0]
 		}
-	} else {
+	case event == recipients.EventSubmitWindowGranted:
+	default:
 		owners, err := h.m.ledger.Owners(tx, ev.Project)
 		if err != nil {
 			return err
@@ -102,6 +104,8 @@ func trainNotificationEvent(eventType string) (string, bool) {
 		return recipients.EventTargetMissing, true
 	case "target_capacity_available":
 		return recipients.EventTargetCapacityAvailable, true
+	case "submit_window_granted":
+		return recipients.EventSubmitWindowGranted, true
 	default:
 		return "", false
 	}

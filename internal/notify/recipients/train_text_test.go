@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -413,6 +414,45 @@ func TestTrainTextCapacity(t *testing.T) {
 			checkTrainText(t, trainTextOf(t, ev, facts), tc.want)
 		})
 	}
+}
+
+// TestTrainTextSubmitWindowGranted checks the granted window body lines and
+// that an empty tag omits its line.
+func TestTrainTextSubmitWindowGranted(t *testing.T) {
+	oldLocal := time.Local
+	time.Local = time.FixedZone("CST", 8*3600)
+	t.Cleanup(func() { time.Local = oldLocal })
+	facts := recipients.Facts{
+		Project: external.Project{ID: 1, Name: "example/app", Target: "main"},
+		Owners:  []session.SessionID{101},
+	}
+	t.Run("all lines", func(t *testing.T) {
+		payload := train.SubmitWindowGrantedPayload{
+			Target: "main", WindowID: 41, Tag: "#41", RequestedBy: "user-a",
+			NextBase: trainTestCommit, ExpiresAt: trainTestExpiresAt, Queued: true,
+		}
+		ev := trainTestEvent("submit_window_granted", payload, false)
+		ev.WindowSessionID = 105
+		got := trainTextOf(t, ev, facts)
+		checkTrainText(t, got,
+			"Submit window on main granted\n"+
+				"Tag: #41\n"+
+				"Next base a1b2c3d\n"+
+				"Expires at 2026-12-26T15:04:05+08:00")
+	})
+	t.Run("empty tag omits line", func(t *testing.T) {
+		payload := train.SubmitWindowGrantedPayload{
+			Target: "main", WindowID: 41, Tag: "", RequestedBy: "user-a",
+			NextBase: trainTestCommit, ExpiresAt: trainTestExpiresAt, Queued: true,
+		}
+		ev := trainTestEvent("submit_window_granted", payload, false)
+		ev.WindowSessionID = 105
+		got := trainTextOf(t, ev, facts)
+		checkTrainText(t, got,
+			"Submit window on main granted\n"+
+				"Next base a1b2c3d\n"+
+				"Expires at 2026-12-26T15:04:05+08:00")
+	})
 }
 
 // TestTrainTextProcessEventsSkipBody checks process, landing and unknown events produce no result or text even with malformed payloads.

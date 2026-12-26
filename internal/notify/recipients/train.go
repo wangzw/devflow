@@ -19,6 +19,9 @@ func FromTrain(ev train.SourceEvent, f Facts) []Result {
 		return out
 	}
 	p := decodeTrainPayload(ev, event)
+	if event == EventSubmitWindowGranted && !p.Granted.Queued {
+		return out
+	}
 	recipients := trainRecipients(event, ev, f)
 	if len(recipients) == 0 {
 		return out
@@ -52,6 +55,8 @@ func trainEventName(eventType string) string {
 		return EventTargetMissing
 	case "target_capacity_available":
 		return EventTargetCapacityAvailable
+	case "submit_window_granted":
+		return EventSubmitWindowGranted
 	default:
 		return ""
 	}
@@ -89,6 +94,9 @@ func decodeTrainPayload(ev train.SourceEvent, event string) trainPayload {
 	case EventTargetCapacityAvailable:
 		return trainPayload{CapacityAvailable: decodeTrainData[train.TargetCapacityAvailablePayload](ev,
 			"TargetCapacityAvailablePayload", "target", "open", "capacity")}
+	case EventSubmitWindowGranted:
+		return trainPayload{Granted: decodeTrainData[train.SubmitWindowGrantedPayload](ev,
+			"SubmitWindowGrantedPayload", "target", "window_id", "tag", "requested_by", "next_base", "expires_at", "queued")}
 	default:
 		panic("recipients: unknown train notification event " + event)
 	}
@@ -119,17 +127,22 @@ type trainPayload struct {
 	ChangedExternally *train.TargetChangedExternallyPayload
 	Missing           *train.TargetMissingPayload
 	CapacityAvailable *train.TargetCapacityAvailablePayload
+	Granted           *train.SubmitWindowGrantedPayload
 }
 
 func trainRecipients(event string, ev train.SourceEvent, f Facts) []session.SessionID {
 	removeActor := true
 	ids := make([]session.SessionID, 0, 2)
-	if isSegmentEvent(event) {
+	switch {
+	case isSegmentEvent(event):
 		for i := range f.Units {
 			ids = append(ids, f.Units[i].Owner, f.Units[i].Assignee)
 		}
 		ids = append(ids, ev.SegmentSessionID)
-	} else {
+	case event == EventSubmitWindowGranted:
+		ids = append(ids, ev.WindowSessionID)
+		removeActor = false
+	default:
 		ids = append(ids, f.Owners...)
 		ids = append(ids, f.OpenAssignees...)
 		if event == EventTargetCapacityAvailable {
