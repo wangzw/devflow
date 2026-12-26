@@ -152,7 +152,7 @@ description: >-
 ## 只在用户安排时做的事
 
 - 有计划的重启、升级 devflow 或 skill。不自作主张；用户安排时，先让会话自己选一个合适的时点。重启一个会话的做法：告诉它原因，停掉 `watch.py`，等它空闲后用 `ds.py say` 打 `/exit`（它有定时任务时会再问一次，见 screens.md），会话退出后 `ds.py resume <session>:<会话名> --planned`，再启动 `watch.py`。`--planned` 表明这是用户安排的重启，不计入“连续意外退出”，并且会带上项目最新的沙箱放行项。恢复用的是同一个会话编号和名字，不带 `--model`，会话沿用它自己换好的模型；启动命令、补充提示词文件和设置文件都取自这个 window 记下的路径，所以要换设置就先改好那个文件。
-- 关闭会话。用户说关才关：先让会话把手头的事收好，再 `ds.py close <session>:<会话名>`。
+- 关闭会话，即让一个会话永久退出。用户说关才关：先告诉它是用户安排它退出、不再回来，请它照 devflow-workflow 的“主动退出”注销自己，确认注销成功再 `ds.py close <session>:<会话名>` 关掉它的 pane。确认的办法是它回复已经注销，或者 Dashboard 的会话列表里已经没有它。它没有注销的，不关它的 pane，把它说的告诉用户，由用户决定。有计划的重启不这样做，照上一条。
 - 放宽 engineer 的沙箱。engineer 报告某个正当操作在沙箱里做不成时，对照 [sandbox.md](references/sandbox.md) 弄清缺的是哪一项，报给用户。用户同意后，写进 `~/.local/state/devflow-sessions/<项目>/sandbox-extra.json`。这个文件的内容就是 Claude Code 设置里 `sandbox` 对象的内容，会并进这个项目每个 engineer 的设置；沙箱的三项开关它改不了。所有项目共有的默认设置见 sandbox.md，这个文件只放这个项目或这台机器特有的需要。它在下一次 `ds.py resume <session>:<会话名> --planned` 时生效，而重启要用户安排。拿不准某一项有没有用时，先照 sandbox.md 的办法在临时克隆上试通再重启会话：会话每重启一次都要重新登记、重读规定，代价不小。
 
 ## 给会话带话
