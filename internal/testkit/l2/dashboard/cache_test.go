@@ -22,6 +22,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/testkit"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func cacheSetBaseline(t *testing.T, h *testkit.Harness, baseline int64) {
@@ -836,7 +837,7 @@ func TestReportedContentQueryFailureDoesNotCache(t *testing.T) {
 	var mu sync.Mutex
 	corrections := 0
 	sentinel := errors.New("injected corrections failure")
-	if err := serviceDB.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, serviceDB.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table != "corrections" {
 			return
 		}
@@ -846,13 +847,6 @@ func TestReportedContentQueryFailureDoesNotCache(t *testing.T) {
 		mu.Unlock()
 		if n == 2 {
 			tx.AddError(sentinel)
-		}
-	}); err != nil {
-		t.Fatalf("registering corrections failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := serviceDB.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing corrections failure: %v", err)
 		}
 	})
 
