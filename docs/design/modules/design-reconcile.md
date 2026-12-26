@@ -61,11 +61,11 @@
 
 返回 `{anomalies: [{id, since, kind, item, text, recipients}]}`，按 `since` 从早到晚。`kind` 是[异常的种类](#异常的种类)，`item` 没有时为空，`recipients` 是会话名。结果截至最近一次核对，改正之后要等下一次核对才消失。
 
-`text` 写明对不上的是什么，只有事实，也不含会话名，因为会话会改名。例如：
+`text` 写明对不上的是什么，只有事实，也不含会话名，因为会话会改名。说明里的条目有 issue 时写种类和带项目的 issue，标题放在括号里，不写条目编号，写成 `Unit example/app#44 (Export to CSV)`，标题为空时省去括号；没有 issue 的写种类和编号。事件和等待记录写种类和编号，事件写成 `submitted event 118`、`returned event 320`，等待记录写成 `Wait 8`。例如：
 
 ```text
 31  16:20  issue example/app#51 (Export loses time zone) is open and has no recorded item
-35  16:45  Unit 15 (example/app#44 Validate new config item): 9 minutes passed since Dispatched without reaching start; limit 5 minutes
+35  16:45  Unit example/app#44 (Validate new config item): 9 minutes passed since Dispatched without reaching start; limit 5 minutes
 ```
 
 ### `reconcile.dismiss`
@@ -668,7 +668,7 @@ flowchart TB
 - 比较发生时间时，前后的事有发生时间的用发生时间，没有的用登记时间；补登而没有写发生时间的跳过，再往前后取，因为登记的时刻不是发生的时刻。提交时间取事件的 `CommitAt`，没有的不核对这一项。
 - 改动规模存的是 `pending`、`unavailable` 或 `no-commits` 的，依赖它的几项不核对；例外是基点写晚了把各次送审相加时，没写提交的送审按 0 行计，不看它的改动规模。单元最近一次建立或重新开始之后、落地之前没有送审，或者送审都没写提交的，不核对基点写晚了。读取改动规模失败时整次核对失败，清单和位置都不变。
 
-同一件事有几处不对的合成一条（REQ-reconcile-049），接收者是各处的接收者和登记人合在一起，说明文字逐条写明是什么、两边各是多少，例如“Unit 20 (example/app#57): submission 118 handled 2 items, return 115 reported 3”。`key` 是事件编号，`basis` 是这几处的集合。说明过原因之后，`basis` 里出现 `dismissed_basis` 没有的一处才重新提出；改掉其中几处、剩下的都说明过的，不重新提出。全部改正，或者这件事已经删除的，在下一次核对时消失。
+同一件事有几处不对的合成一条（REQ-reconcile-049），接收者是各处的接收者和登记人合在一起，说明文字逐条写明是什么、两边各是多少，例如“Unit example/app#57: submitted event 118 handled 2 items, returned event 115 reported 3”。`key` 是事件编号，`basis` 是这几处的集合。说明过原因之后，`basis` 里出现 `dismissed_basis` 没有的一处才重新提出；改掉其中几处、剩下的都说明过的，不重新提出。全部改正，或者这件事已经删除的，在下一次核对时消失。
 
 受核对的事件从升级之后的第一件算起（REQ-reconcile-050）：服务第一次以有 `content` 的规则文件核对时，把账上最大的事件编号记进 `reconcile_positions`，上表的各项都只核对编号更大的。这个编号对全部项目只有一个，记下之后不再改变，规则文件里的 `content` 去掉之后又加回来也一样。核对的范围与次序和条件相同，`event-corrected`、`event-sized` 和 `event-deleted` 也算新的变化，所以落地之后才算出的规模能引起核对。`content` 冻结时同样不前移处理位置。
 
@@ -703,7 +703,7 @@ flowchart TB
 - 条目的 owner 和 assignee 按现在的得出，单元换了 engineer，接手的会话也收到，登记人可能已经不在了；登记人和被问的会话取自等待记录。几处是同一个会话的只算一次。
 - `wait-conflict-ended` 和 `wait-load-idle` 说明原因之后，不再为这条等待记录提出（REQ-reconcile-056）。仍要核对的，会话结束它，再登记一条。
 
-说明文字写明是哪条等待记录、等的是什么和对不上的事实，例如“Wait 8 (Unit 15, example/app#44 Export to CSV): waiting for an answer for 2 hours 5 minutes; limit 2 hours”“Wait 9 (Unit 16, example/app#45 Import from CSV): waiting because of a conflict with Unit 12 (example/app#41), which has Landed”。
+说明文字写明是哪条等待记录、等的是什么和对不上的事实，例如“Wait 8 (Unit example/app#44, Export to CSV): waiting for an answer for 2 hours 5 minutes; limit 2 hours”“Wait 9 (Unit example/app#45, Import from CSV): waiting because of a conflict with Unit example/app#41, which has Landed”。
 
 ### 缺陷来源
 
@@ -721,7 +721,7 @@ flowchart TB
 - 追溯是 `pending` 或 `unavailable`，还没有追溯，或者 `ready` 而只追溯到对不上单元的提交，都不提出冲突（REQ-reconcile-059）：没有可以比较的单元，算不上冲突。
 - `origin-conflict` 没有宽限时间，因为两边都是存好的结果，不会因为两步之间的间隔暂时对不上。引入于改到与追溯有共同的单元，或者改为未查明，下一次核对冲突消失（REQ-reconcile-058）。
 - `origin-unrecorded` 有宽限时间，因为建立单元和登记引入于可以是先后两次调用。`origin-unknown` 从送审算起，给 architect 留出评审之前补上的时间。
-- 说明文字写两边和证据，例如“Unit 75 (example/app#65 Fix export rounding): introduced by Unit 18 (example/app#47); code trace of fix 1d0: 6 lines from 77e of Unit 12 (example/app#41)”。几个修复提交、几个单元的，逐个写出，写入的提交最多列出 10 个，其余写明还有几个（REQ-reconcile-057）。另两种写成“Unit 72 (example/app#62 Fix import encoding): bug-fix unit has no introduced-by record”“Unit 71 (example/app#61 Fix date parsing): submitted while introduced-by is unknown: logs incomplete”。
+- 说明文字写两边和证据，例如“Unit example/app#65 (Fix export rounding): introduced by Unit example/app#47; code trace of fix 1d0: 6 lines from 77e of Unit example/app#41”。几个修复提交、几个单元的，逐个写出，写入的提交最多列出 10 个，其余写明还有几个（REQ-reconcile-057）。另两种写成“Unit example/app#62 (Fix import encoding): bug-fix unit has no introduced-by record”“Unit example/app#61 (Fix date parsing): submitted while introduced-by is unknown: logs incomplete”。
 
 ### 规模上限
 
@@ -743,7 +743,7 @@ flowchart TB
 - 受核对的事从升级之后的第一件算起（REQ-reconcile-068）：服务第一次以有 `limits` 的规则文件核对时，把账上最大的事件编号记进 `reconcile_positions`，只比较编号更大的派发、计划变更和送审。单元最近一件可比较的事早于这个编号的，这一种不核对，直到它有了新的。这个编号记下之后不再改变，与自报内容的起点做法相同。
 - 每次核对检查全部没有结束的单元，读取的只是每个单元最近一次派发或计划变更的统计信息和最近一次送审的规模。
 
-说明文字写明上限的名字、上限值、实际值和来自哪件事，例如“Unit 15 (example/app#44 Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)”“Unit 16 (example/app#45 Import from CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)”。
+说明文字写明上限的名字、上限值、实际值和来自哪件事，例如“Unit example/app#44 (Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)”“Unit example/app#45 (Import from CSV): submission changed 4200 lines of code; limit 3000 (submitted, event 330)”。
 
 ### 复查提示
 
@@ -761,7 +761,7 @@ flowchart TB
 
 配置 `size-drift` 时，`gather` 为每个未结束单元读取当前生命周期最近一次 `submitted` 的改动规模，不受 `LimitsBaseline` 限制；同时配置 `submitted-code-lines` 上限时，所需事件合并去重后只调用一次 `SizeOfMany`，读取出错使本次核对失败且不留下部分规模；未配置且没有该上限时不额外读取。
 
-依据由当前生命周期的起点和超标的维度组成：先写 `life:<起点>`，起点是最近一次 `reopened` 的事件编号，没有重新开始过写 `0`；再按固定顺序（`code`、`review`、`files`）为每个超标的维度接上 `;<维度>:<计划值>`，例如 `life:0;code:200;files:10`。计划值按与计划阈值文字相同的写法；依据不含实际值、计划和送审的事件编号、阈值、时间、会话名、发送者、单元最近事件或依赖理由。说明原因之后，与清单比较时 `size-drift` 单独比较依据：`life` 不同、出现说明时没有的维度，或者同一维度的计划值不同，算依据变了，清除旧行并作为新的一次提出；超标的维度变少、实际值变化、换了送审或计划事件而计划值不变，都算没变。阈值不进依据，但决定哪些维度超标，所以只改阈值而超标的维度不变时不重提，使新的维度超标时重提。说明时记下的依据是旧格式（以 `plan:` 开头，后面是 `submitted:<送审事件编号>` 和每个有计划的维度的 `<维度>:<计划>:<实际>`）的，先比较起点：新候选的 `life` 不是 `0`，而旧依据里 `plan:` 后的计划事件编号小于这个起点的，说明记在单元重新开始之前，算依据变了；事件编号按登记先后递增，说明之后才登记的 `reopened`（补记的也算）编号都大于说明时的计划事件，这样比较就能认出说明之后单元有没有重新开始。没有重新开始的，新候选的每个超标维度都以相同的计划值出现在旧依据里就算没变，升级因此不会只因为换了格式而重提；旧依据列的是所有有计划的维度，说明时没有超标、后来以相同计划值超标的维度，对这样的旧说明不重提，直到单元重新开始或计划值变了。说明文字只列超标维度的事实、阈值和两个事件编号，例如 `Unit 15 (example/app#44 Export to CSV): plan estimated 200 code lines, submitted changed 727; thresholds: ratio 2, min-code-lines 500, min-review-lines 1000, min-files 10 (plan event 312, submitted event 330)`，不写会话名或改动建议。接收者只包含单元的当前 owner，owner 改名或更换后下一次核对按新 owner 解析；同一依据只提出一次并通知一次。规则文件无效时冻结整种 `size-drift`，已有行不变；规则文件有效但没有写 `size-drift` 时不冻结也不产生候选，还没有说明原因的行按条件消失清除。已说明原因的 `size-drift` 在条件消失时不标为消失：不论是改了计划还没有新送审、送审回到阈值之内、规模得不出、单元结束，还是规则文件去掉了这一项，已说明的行都保留，仍不出现在清单里，条件再次成立时照上面比较；单元结束之后它一直留在异常表里，每个单元至多一行。判定只读 `judgeInput` 快照，提出、说明原因、清除和重现不修改账、依赖、条目、计划指标或外部系统，也不要求提前结束单元或更改计划；`size-drift` 不进入 `limits`，不沿用 `over-limit` 的粘住策略，stats API 不因这项需求扩展。
+依据由当前生命周期的起点和超标的维度组成：先写 `life:<起点>`，起点是最近一次 `reopened` 的事件编号，没有重新开始过写 `0`；再按固定顺序（`code`、`review`、`files`）为每个超标的维度接上 `;<维度>:<计划值>`，例如 `life:0;code:200;files:10`。计划值按与计划阈值文字相同的写法；依据不含实际值、计划和送审的事件编号、阈值、时间、会话名、发送者、单元最近事件或依赖理由。说明原因之后，与清单比较时 `size-drift` 单独比较依据：`life` 不同、出现说明时没有的维度，或者同一维度的计划值不同，算依据变了，清除旧行并作为新的一次提出；超标的维度变少、实际值变化、换了送审或计划事件而计划值不变，都算没变。阈值不进依据，但决定哪些维度超标，所以只改阈值而超标的维度不变时不重提，使新的维度超标时重提。说明时记下的依据是旧格式（以 `plan:` 开头，后面是 `submitted:<送审事件编号>` 和每个有计划的维度的 `<维度>:<计划>:<实际>`）的，先比较起点：新候选的 `life` 不是 `0`，而旧依据里 `plan:` 后的计划事件编号小于这个起点的，说明记在单元重新开始之前，算依据变了；事件编号按登记先后递增，说明之后才登记的 `reopened`（补记的也算）编号都大于说明时的计划事件，这样比较就能认出说明之后单元有没有重新开始。没有重新开始的，新候选的每个超标维度都以相同的计划值出现在旧依据里就算没变，升级因此不会只因为换了格式而重提；旧依据列的是所有有计划的维度，说明时没有超标、后来以相同计划值超标的维度，对这样的旧说明不重提，直到单元重新开始或计划值变了。说明文字只列超标维度的事实、阈值和两个事件编号，例如 `Unit example/app#44 (Export to CSV): plan estimated 200 code lines, submitted changed 727; thresholds: ratio 2, min-code-lines 500, min-review-lines 1000, min-files 10 (plan event 312, submitted event 330)`，不写会话名或改动建议。接收者只包含单元的当前 owner，owner 改名或更换后下一次核对按新 owner 解析；同一依据只提出一次并通知一次。规则文件无效时冻结整种 `size-drift`，已有行不变；规则文件有效但没有写 `size-drift` 时不冻结也不产生候选，还没有说明原因的行按条件消失清除。已说明原因的 `size-drift` 在条件消失时不标为消失：不论是改了计划还没有新送审、送审回到阈值之内、规模得不出、单元结束，还是规则文件去掉了这一项，已说明的行都保留，仍不出现在清单里，条件再次成立时照上面比较；单元结束之后它一直留在异常表里，每个单元至多一行。判定只读 `judgeInput` 快照，提出、说明原因、清除和重现不修改账、依赖、条目、计划指标或外部系统，也不要求提前结束单元或更改计划；`size-drift` 不进入 `limits`，不沿用 `over-limit` 的粘住策略，stats API 不因这项需求扩展。
 
 五种提示与已有核对和 #474、#467 的关系：
 

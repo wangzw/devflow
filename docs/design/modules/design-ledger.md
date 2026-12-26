@@ -443,7 +443,7 @@ agent 归属写成 `{id, item, kind, ref, at, by, removed_at, removed_by, remove
 
 事件里这几项的写法：
 
-- `causes` 的每一项是 `{kind, id, text, deleted}`，`text` 是它指向的事件、决策、待定事项或等待记录的一句话说明，例如“Unit 19 (example/app#44) Landed”“Wait 7: load, two end-to-end test runs use all cores”。
+- `causes` 的每一项是 `{kind, id, text, deleted}`，`text` 是它指向的事件、决策、待定事项或等待记录的一句话说明，例如“Unit example/app#44 Landed”“Wait 7: load, two end-to-end test runs use all cores”。指向的条目没有 issue 时，写种类、编号和括号里的项目，例如“Unit 19 (example/app) Landed”。
 - `size` 只在送审和落地上有，是 `{state, commits, base, base_derived, code, test, docs, generated}`，后四项各是 `{files, added, deleted}`。`state` 取 `ready`、`pending`、`no-commits` 或 `unavailable`，后三种没有数值，不写成零（REQ-ledger-057）。
 - `change` 只在 `submitted`、`approved` 和 `boarded` 事件有 `event_changes` 行时出现。
 
