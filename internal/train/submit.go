@@ -325,7 +325,7 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 				segmentID := seg.ID
 				window.SegmentID = &segmentID
 				if window.Submitted >= window.Segments {
-					if err := s.endSubmitWindowTx(tx, b, window, submitWindowEndReasonSubmitted, now); err != nil {
+					if err := s.endSubmitWindowTx(tx, b, window, submitWindowEndReasonSubmitted, now, s.cfg.SubmitWindowTimeout); err != nil {
 						return err
 					}
 				} else if err := s.store.updateSubmitWindow(tx, window); err != nil {

@@ -51,7 +51,7 @@ func (s *Service) Claim(ctx context.Context, in ClaimRequest) (ClaimResponse, er
 			return err
 		}
 		if !submitWindowOpenHasState(open, submitWindowHeld) && submitWindowOpenHasState(open, submitWindowWaiting) {
-			if handOverErr := s.handOverSubmitWindowTx(tx, b, repo, target, now); handOverErr != nil {
+			if handOverErr := s.handOverSubmitWindowTx(tx, b, repo, target, now, s.cfg.SubmitWindowTimeout); handOverErr != nil {
 				return handOverErr
 			}
 			open, err = s.store.openSubmitWindows(tx, repo, target)
@@ -210,7 +210,7 @@ func (s *Service) Release(ctx context.Context, in ReleaseRequest) (ReleaseRespon
 		if window == nil {
 			return newNotFoundProblem("submit window not found", "the calling session has no open submit window for this target")
 		}
-		if err := s.endSubmitWindowTx(tx, b, *window, submitWindowEndReasonReleased, now); err != nil {
+		if err := s.endSubmitWindowTx(tx, b, *window, submitWindowEndReasonReleased, now, s.cfg.SubmitWindowTimeout); err != nil {
 			return err
 		}
 		response = ReleaseResponse{

@@ -349,6 +349,14 @@ var behaviorMap = []behaviorEntry{
 		Reference: "reference train linear_test.go missing hostile-config case",
 		Notes:     "real-git linear validation ignores hostile user/system config and ambient GIT_ environment",
 	},
+	{
+		ID:        "L1-submit-window-expires-on-tick",
+		WI:        7,
+		Tests:     []string{"TestSubmitWindowExpiresOnTick"},
+		PRD:       []string{"REQ-queue-020"},
+		Reference: "design-testing submit window expiry L1 row",
+		Notes:     "a held submit window with one of two segments submitted expires on a real tick, hands over to the waiting session, and the handed-over holder submits while the expired holder gets submit window is held",
+	},
 }
 
 var t3Absorptions = []t3Absorption{

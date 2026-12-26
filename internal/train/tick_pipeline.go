@@ -12,10 +12,11 @@ import (
 )
 
 type pipelineDeps struct {
-	svc            *Service
-	arb            failureArbiterRuntime
-	act            actionRuntime
-	failureTimeout time.Duration
+	svc                 *Service
+	arb                 failureArbiterRuntime
+	act                 actionRuntime
+	failureTimeout      time.Duration
+	submitWindowTimeout time.Duration
 }
 
 // ExtendTick runs the post-commit tick stages for one target in their fixed order.
@@ -37,6 +38,9 @@ func (d *pipelineDeps) ExtendTick(ctx context.Context, a *targetActor, st *tickS
 		}
 	}
 	if _, err := stageFailureTimeout(ctx, d.svc, d.arb, d.act, a, st, now, d.failureTimeout); err != nil {
+		return err
+	}
+	if err := stageSubmitWindowExpiry(ctx, d.svc, d.arb, d.act, a, st, now, d.submitWindowTimeout); err != nil {
 		return err
 	}
 	landErr := stageLandAndBreakage(ctx, d.svc, d.arb, d.act, a, st)
@@ -451,10 +455,11 @@ func newPipelineDeps(s *Service, arb failureArbiterRuntime, act actionRuntime) t
 		return nil
 	}
 	return &pipelineDeps{
-		svc:            s,
-		arb:            arb,
-		act:            act,
-		failureTimeout: s.cfg.FailureTimeout,
+		svc:                 s,
+		arb:                 arb,
+		act:                 act,
+		failureTimeout:      s.cfg.FailureTimeout,
+		submitWindowTimeout: s.cfg.SubmitWindowTimeout,
 	}
 }
 
