@@ -509,10 +509,15 @@ type EventRecord struct {
 }
 
 type Cause struct {
-    Kind    string // event、decision、pending、wait
-    ID      int64
-    Text    string // 写法与 ledger.show 的 causes 相同，只由 EventsBetween 填写
-    Deleted bool   // 指向的事件已经删除，只由 EventsBetween 填写
+    Kind     string // event、decision、pending、wait
+    ID       int64
+    Text     string // 写法与 ledger.show 的 causes 相同，只由 EventsBetween 填写
+    Deleted  bool   // 指向的事件已经删除，只由 EventsBetween 填写
+    Item     ItemID // Kind 是 event 时起因事件所属的条目，只由 EventsBetween 填写
+    Event    Event  // Kind 是 event 时起因事件的事件名，只由 EventsBetween 填写
+    Question string // Kind 是 decision 或 pending 时的问题，只由 EventsBetween 填写
+    WaitKind string // Kind 是 wait 时的等待种类，只由 EventsBetween 填写
+    Reason   string // Kind 是 wait 时的等待原因，只由 EventsBetween 填写
 }
 
 type Wait struct {
