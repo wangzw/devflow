@@ -113,6 +113,11 @@ fail=0
 
 ds() { python3 -I "$skill/scripts/ds.py" "$@"; }
 watch() { python3 -I "$skill/scripts/watch.py" "$@"; }
+retry_log="$DS_STATE_DIR/limit-retry.log"
+arch_in="$CLAUDE_CONFIG_DIR/projects/$(printf '%s' "$proj" | sed 's/[^A-Za-z0-9]/-/g')/demo-proj-architect-default.input.txt"
+retry_text='Please continue where you stopped. This line is an automatic retry typed by the devflow-sessions watcher while a usage limit is on screen; it is not input from the user.'
+retry_lines() { if [ -f "$retry_log" ]; then wc -l <"$retry_log" | tr -d ' '; else echo 0; fi; }
+retry_new() { if [ -f "$retry_log" ] && [ "$(retry_lines)" -gt "$1" ]; then tail -n "+$(( $1 + 1 ))" "$retry_log"; fi; }
 ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
 bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; }
 has() { case "$1" in *"$2"*) ok "$3" ;; *) bad "$3" "wanted: $2 | got: $(printf '%s' "$1" | head -c 300)" ;; esac; }
@@ -224,13 +229,74 @@ ds say "$A" --text normal >/dev/null; sleep 1
 # A usage limit is not an error the watcher raises, nor is an old limit notice
 # above a working session; an expired login is still an error.
 ds say "$A" --text limit >/dev/null; sleep 1
-watch --interval 1 --max-seconds 5 --stuck-seconds 2 --startup-seconds 1 >"$root/w2g.out" 2>&1; code $? 0 "a usage limit on screen is not an alarm"
+watch --interval 1 --max-seconds 5 --stuck-seconds 2 --startup-seconds 1 >"$root/w2g.out" 2>&1 &
+wp=$!
+sleep 3
+ds say "$A" --text normal >/dev/null
+wait "$wp"; code $? 0 "a usage limit on screen is not an alarm"
+before=$(retry_lines)
 ds say "$A" --text limit-old >/dev/null; sleep 1
-watch --interval 1 --max-seconds 5 --stuck-seconds 2 --startup-seconds 1 >"$root/w2h.out" 2>&1; code $? 0 "an old limit notice is not a limit while the session works"
+watch --interval 1 --max-seconds 5 --stuck-seconds 2 --startup-seconds 1 --retry-seconds 1 >"$root/w2h.out" 2>&1; code $? 0 "an old limit notice is not a limit while the session works"
+code "$(retry_lines)" "$before" "an old limit notice writes no retry"
 ds say "$A" --text login >/dev/null; sleep 1
 watch --interval 1 --max-seconds 30 --stuck-seconds 2 --startup-seconds 1 >"$root/w2i.out" 2>&1; code $? 3 "an expired login still raises an alarm"
 has "$(cat "$root/w2i.out")" "ALERT console-error target=$A" "the alarm for an expired login names the window"
 ds say "$A" --text normal >/dev/null; sleep 1
+
+ds say "$A" --text limit >/dev/null; sleep 1
+: >"$arch_in"
+before=$(retry_lines)
+watch --interval 1 --max-seconds 3 --retry-seconds 2 --startup-seconds 1 >"$root/w2j.out" 2>&1 &
+wp=$!
+for _ in $(seq 40); do
+  [ "$(retry_lines)" -gt "$before" ] && break
+  kill -0 "$wp" 2>/dev/null || break
+  sleep 0.25
+done
+ds say "$A" --text normal >/dev/null
+wait "$wp"; code $? 0 "during a usage limit the watcher types the retry into an empty input box"
+has "$(cat "$arch_in")" "$retry_text" "the retry line reaches the session"
+has "$(retry_new "$before")" "$A typed" "the retry is logged as typed"
+case "$(cat "$root/w2j.out")" in *typed*|*skipped*) bad "the retry is logged and not printed" ;; *) ok "the retry is logged and not printed" ;; esac
+
+ds say "$A" --text limit-hint >/dev/null; sleep 1
+: >"$arch_in"
+before=$(retry_lines)
+watch --interval 1 --max-seconds 3 --retry-seconds 2 --startup-seconds 1 >"$root/w2k.out" 2>&1 &
+wp=$!
+for _ in $(seq 40); do
+  [ "$(retry_lines)" -gt "$before" ] && break
+  kill -0 "$wp" 2>/dev/null || break
+  sleep 0.25
+done
+ds say "$A" --text normal >/dev/null
+wait "$wp"; code $? 0 "grey suggestion text counts as an empty input box"
+has "$(cat "$arch_in")" "$retry_text" "the watcher typed the retry over the grey suggestion"
+has "$(retry_new "$before")" "$A typed" "the grey suggestion retry is logged as typed"
+
+ds say "$A" --text limit-typed >/dev/null; sleep 1
+: >"$arch_in"
+before=$(retry_lines)
+watch --interval 1 --max-seconds 3 --retry-seconds 2 --startup-seconds 1 >"$root/w2l.out" 2>&1 &
+wp=$!
+for _ in $(seq 40); do
+  [ "$(retry_lines)" -gt "$before" ] && break
+  kill -0 "$wp" 2>/dev/null || break
+  sleep 0.25
+done
+ds say "$A" --text normal >/dev/null
+wait "$wp"; code $? 0 "the retry is skipped and logged while the input box holds the user's text"
+if [ -s "$arch_in" ]; then bad "the watcher leaves the input box alone while it holds the user's text" "got: $(cat "$arch_in")"; else ok "the watcher leaves the input box alone while it holds the user's text"; fi
+has "$(retry_new "$before")" "$A skipped" "the skipped retry is logged"
+
+ds say "$A" --text limit >/dev/null; sleep 1
+watch --interval 1 --max-seconds 2 --retry-seconds 60 --startup-seconds 1 >"$root/w2m.out" 2>&1 &
+wp=$!
+sleep 4
+if kill -0 "$wp" 2>/dev/null; then ok "the watch window does not expire while a session is in a usage limit"; else bad "the watch window does not expire while a session is in a usage limit" "watcher exited before the limit was gone"; fi
+ds say "$A" --text normal >/dev/null
+wait "$wp"; code $? 0 "the watch ends by its window once the limit is gone"
+has "$(cat "$root/w2m.out")" "WINDOW-ENDED" "the watch reports its window ended after the limit"
 
 ds say "$E" --text 'exit 7' >/dev/null; sleep 2
 watch --interval 1 --max-seconds 20 >"$root/w3.out" 2>&1; code $? 3 "watch raises an alarm when a session exits"

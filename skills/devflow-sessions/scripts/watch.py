@@ -3,16 +3,19 @@
 one needs attention: it is showing a dialog, it has an unanswered question, its
 session exited, a login, credit, API, context or spend limit message stays on
 screen, or its screen stopped changing while it claims to be working. A usage
-limit on screen is not an alarm. Run it in the background; its exit is the
-alarm. It only reads: it never types into a pane.
+limit on screen is not an alarm: while it stays, the watcher logs an attempt
+and types a continue line into an empty input box every --retry-seconds. Run it
+in the background; its exit is the alarm. Apart from that retry line it only
+reads: it never types into a pane.
 
 Panes are found through the tmux markers that ds.py sets, at every sample, so
 a session started later is watched without restarting this script.
 
 Exit codes: 0 the watch window ended (start it again), 3 an alert, 4 tmux
-could not be read for several samples in a row.
+could not be read for several samples in a row. The window does not end while
+a managed session is in a usage limit.
 
-usage: watch.py [--max-seconds N] [--interval N] [--ignore KEY]...
+usage: watch.py [--max-seconds N] [--interval N] [--retry-seconds N] [--ignore KEY]...
   KEY is pane:<tmux session>:<session name> or ask:<first 8 characters of a
   transcript id>, for a state that is already being handled.
 """
@@ -22,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -65,6 +69,9 @@ BOTTOM_LINES = 16
 FOOTER_SEARCH_LINES = 80
 TAIL_BYTES = 6 * 1024 * 1024
 RECENT_SECONDS = 2 * 3600
+ANSI_SEQ = re.compile(r"\x1b\[([0-9;?]*)([A-Za-z])")
+RETRY_TEXT = ("Please continue where you stopped. This line is an automatic retry typed by the "
+              "devflow-sessions watcher while a usage limit is on screen; it is not input from the user.")
 
 
 def stamp():
@@ -104,6 +111,76 @@ def limit_on_screen(screen):
         return None
     found = LIMIT_PAT.search(recent)
     return found.group(0) if found else None
+
+
+def all_grey_or_empty(rest):
+    """Whether the text after the prompt is empty or only a grey suggestion."""
+    if not ANSI_SEQ.sub("", rest).strip():
+        return True
+    grey = seen = False
+    pos = 0
+    for m in ANSI_SEQ.finditer(rest):
+        if any(not c.isspace() for c in rest[pos:m.start()]):
+            if not grey:
+                return False
+            seen = True
+        pos = m.end()
+        if m.group(2) != "m":
+            continue
+        params = [p for p in m.group(1).split(";") if p]
+        if not params:
+            grey = False
+            continue
+        i = 0
+        while i < len(params):
+            p = params[i]
+            if p in ("38", "48") and i + 2 < len(params) and params[i + 1] == "5":
+                if p == "38":
+                    grey = params[i + 2] == "240"
+                i += 3
+                continue
+            if p in ("38", "48") and i + 4 < len(params) and params[i + 1] == "2":
+                if p == "38":
+                    grey = False
+                i += 5
+                continue
+            if p in ("39", "0") or (p.isdigit() and 30 <= int(p) <= 37) or (p.isdigit() and 90 <= int(p) <= 97):
+                grey = False
+            i += 1
+    if any(not c.isspace() for c in rest[pos:]):
+        if not grey:
+            return False
+        seen = True
+    return seen
+
+
+def input_line_free(raw):
+    """Whether the input box has one line and holds nothing the user typed."""
+    lines = raw.split("\n")
+    plain = [ANSI_SEQ.sub("", line).rstrip() for line in lines]
+    at = input_box(plain)
+    if at is None or at + 1 >= len(plain) or not plain[at + 1].startswith("─"):
+        return False
+    _, sep, rest = lines[at].partition("❯")
+    return bool(sep) and all_grey_or_empty(rest)
+
+
+def log_retry(target, action, limit):
+    with open(os.path.join(ds.STATE_DIR, "limit-retry.log"), "a", encoding="utf-8") as f:
+        f.write("%s %s %s %s\n" % (stamp(), target, action, limit))
+
+
+def retry(target, pane_id, limit):
+    rc, raw = ds.tmux("capture-pane", "-p", "-e", "-t", pane_id, check=False)
+    if rc != 0 or not input_line_free(raw):
+        log_retry(target, "skipped", limit)
+        return
+    try:
+        ds.type_line(pane_id, RETRY_TEXT)
+    except (RuntimeError, subprocess.TimeoutExpired, OSError):
+        log_retry(target, "skipped", limit)
+        return
+    log_retry(target, "typed", limit)
 
 
 def probe(session, w, now):
@@ -244,6 +321,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--max-seconds", type=int, default=604800)
     ap.add_argument("--interval", type=int, default=15)
+    ap.add_argument("--retry-seconds", type=int, default=300,
+                    help="seconds a usage limit stays before a retry and between retries")
     ap.add_argument("--ignore", action="append", default=[])
     ap.add_argument("--absent-after", type=int, default=120,
                     help="seconds without a key press after which nobody is at that tmux session")
@@ -262,13 +341,15 @@ def main():
     samples = fails = 0
     waiting = {}       # target -> time the screen first looked like it waits on a person
     stuck_since = {}
+    limit_since = {}   # target -> time the usage limit first showed on its screen
+    last_attempt = {}  # target -> time of the last retry attempt
     frozen = {}        # target -> (hash, since)
     known = set()      # targets seen in an earlier sample
     os.makedirs(ds.STATE_DIR, mode=0o700, exist_ok=True)
     heartbeat = os.path.join(ds.STATE_DIR, "watch.heartbeat")
 
     while True:
-        if time.time() - started >= args.max_seconds:
+        if time.time() - started >= args.max_seconds and not limit_since:
             print("WINDOW-ENDED at %s after %d samples; start the watch again" % (stamp(), samples))
             return 0
         now = time.time()
@@ -288,9 +369,15 @@ def main():
             f.write("%s samples=%d sessions=%d\n" % (stamp(), samples, sum(len(s["members"]) for s in sessions)))
 
         infos = {}
+        panes = {}
         for s in sessions:
             for w in s["members"]:
                 infos[w["target"]] = (s, probe(s["session"], w, now))
+                panes[w["target"]] = w["pane_id"]
+        for target in list(limit_since):
+            if target not in infos:
+                limit_since.pop(target, None)
+                last_attempt.pop(target, None)
 
         # A session that was there and is not any more: its pane was closed, or
         # moved out of the managed tmux session, or that tmux session was renamed.
@@ -322,6 +409,19 @@ def main():
             born = max([info["started"]] + info["resumes"])
             young = now - born < args.startup_seconds
             absent = info["client_idle"] is None or info["client_idle"] >= args.absent_after
+
+            limit = info.get("limit")
+            if limit:
+                limit_since.setdefault(target, now)
+                last = last_attempt.get(target)
+                due = (now - last >= args.retry_seconds if last is not None
+                       else now - limit_since[target] >= args.retry_seconds)
+                if due:
+                    last_attempt[target] = now
+                    retry(target, panes[target], limit)
+            else:
+                limit_since.pop(target, None)
+                last_attempt.pop(target, None)
 
             if info["dialog"] or (not info["normal"] and not young):
                 waiting.setdefault(target, now)

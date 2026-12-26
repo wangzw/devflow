@@ -8,14 +8,17 @@
 #   tasks-dialog  the same list with the text of a dialog below it
 #   tasks-more    the same list with a folded "↓ 1 more" row in the middle, and a "main" row
 #   limit     show a usage limit notice with the input box and the usual footer
+#   limit-typed  the same limit notice with the user's text in the input box
+#   limit-hint   the same limit notice with a grey suggestion in the input box
 #   limit-old show the limit notice above the input box while the session works
 #   login     show an expired login notice above the input box
 #   exit N    exit with status N
-# It also leaves a transcript with the session title, as claude does, so that
-# resuming by title can be tested. It never talks to a model. The system prompt
-# text it was given, from --append-system-prompt and from the file named by
-# --append-system-prompt-file, is saved as <title>.prompt.txt beside the
-# transcript.
+# Any other line typed into it is saved as <title>.input.txt beside the
+# transcript. It also leaves a transcript with the session title, as claude
+# does, so that resuming by title can be tested. It never talks to a model. The
+# system prompt text it was given, from --append-system-prompt and from the file
+# named by --append-system-prompt-file, is saved as <title>.prompt.txt beside
+# the transcript.
 set -u
 
 name=
@@ -45,6 +48,8 @@ done
 dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')
 mkdir -p "$dir"
 printf '%s' "$prompt" > "$dir/$name.prompt.txt"
+input="$dir/$name.input.txt"
+: > "$input"
 if [ -n "$resume" ]; then
   id=$resume
   state="resumed $resume"
@@ -87,18 +92,21 @@ draw_tasks_more() {
   for i in $(seq 1 20); do printf '  ◯ unit-work-items-%d  running   %dm\n' "$i" "$i"; done
 }
 
-draw_limit() {
+draw_limit_with() {
   clear
   printf 'fake claude: %s, title %s\n\n' "$state" "$name"
   printf "You've hit your 5-hour limit · resets 5:50pm (Asia/Shanghai)\n"
   printf '∷ Usage limit reached · set to continue automatically at 5:50pm\n\n'
   printf '────────────────────────────────────────────────\n'
-  printf '❯ \n'
+  printf '❯ %s\n' "$1"
   printf '────────────────────────────────────────────────\n'
   printf '⚠ Usage limit reached · limit resets 5:50pm · clau.de/wrap-up\n'
   printf 'Continuing automatically at 5:50pm · esc to cancel\n\n'
   printf '  ⏵⏵ %s (shift+tab to cycle)\n' "$mode"
 }
+draw_limit() { draw_limit_with ''; }
+draw_limit_typed() { draw_limit_with 'Please run the tests and tell me what failed'; }
+draw_limit_hint() { draw_limit_with $'\033[38;5;240mTry "how do I ..."\033[39m'; }
 draw_limit_old() {
   clear
   printf 'fake claude: %s, title %s\n\n' "$state" "$name"
@@ -119,19 +127,23 @@ draw_login() {
   printf '  ⏵⏵ %s (shift+tab to cycle)\n' "$mode"
 }
 
-draw_normal
+current=draw_normal
+"$current"
 while IFS= read -r line; do
   case "$line" in
-    dialog) draw_dialog ;;
-    normal) draw_normal ;;
-    agents) draw_agents ;;
-    tasks) draw_tasks ;;
-    tasks-dialog) draw_tasks_dialog ;;
-    tasks-more) draw_tasks_more ;;
-    limit) draw_limit ;;
-    limit-old) draw_limit_old ;;
-    login) draw_login ;;
+    dialog) current=draw_dialog ;;
+    normal) current=draw_normal ;;
+    agents) current=draw_agents ;;
+    tasks) current=draw_tasks ;;
+    tasks-dialog) current=draw_tasks_dialog ;;
+    tasks-more) current=draw_tasks_more ;;
+    limit) current=draw_limit ;;
+    limit-typed) current=draw_limit_typed ;;
+    limit-hint) current=draw_limit_hint ;;
+    limit-old) current=draw_limit_old ;;
+    login) current=draw_login ;;
     exit\ *) exit "${line#exit }" ;;
-    *) draw_normal ;;
+    *) printf '%s\n' "$line" >> "$input" ;;
   esac
+  "$current"
 done

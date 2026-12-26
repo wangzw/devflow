@@ -514,11 +514,15 @@ def cmd_keys(a):
     out({"sent": a.keys, "to": a.target})
 
 
+def type_line(pane_id, text):
+    tmux("send-keys", "-l", "-t", pane_id, text)
+    time.sleep(0.3)
+    tmux("send-keys", "-t", pane_id, "Enter")
+
+
 def cmd_say(a):
     m = find_member(a.target)
-    tmux("send-keys", "-l", "-t", m["pane_id"], a.text)
-    time.sleep(0.3)
-    tmux("send-keys", "-t", m["pane_id"], "Enter")
+    type_line(m["pane_id"], a.text)
     out({"typed": len(a.text), "to": a.target})
 
 
