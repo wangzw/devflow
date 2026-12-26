@@ -978,7 +978,7 @@ function planNode(unit, nctx, plan, ctx) {
     );
   }
   const refNode = ref(isObject(unit) && isObject(unit.item) ? unit.item : {}, nctx, { link: false });
-  refNode.classList.add("plan-node-ref", "mono");
+  refNode.classList.add("plan-node-ref");
   refNode.removeAttribute("title");
   const node = h(
     "button",
