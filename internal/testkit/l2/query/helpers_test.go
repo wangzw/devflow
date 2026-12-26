@@ -186,6 +186,9 @@ type waitWire struct {
 	EndedBy         *string    `json:"ended_by"`
 	EndedHow        *string    `json:"ended_how"`
 	EndOccurredAt   *time.Time `json:"end_occurred_at"`
+	HostLoad1       *float64   `json:"host_load1"`
+	HostCPUs        *int       `json:"host_cpus"`
+	HostMemRatio    *float64   `json:"host_mem_available_ratio"`
 }
 
 type waitWriteResponse struct {

@@ -537,6 +537,12 @@ func TestDefaultModulesOptions(t *testing.T) {
 		if captured.reconcile.Grace != wantGrace {
 			t.Errorf("reconcile.Grace = %s, want %s", captured.reconcile.Grace, wantGrace)
 		}
+		if captured.ledger.HostLoad == nil {
+			t.Fatal("ledger.HostLoad = nil, want a host load sampler")
+		}
+		if captured.reconcile.HostLoad == nil {
+			t.Fatal("reconcile.HostLoad = nil, want a host load sampler")
+		}
 		if captured.stats.Clock != clock.Clock(clk) {
 			t.Errorf("stats.Clock is not the supplied clock")
 		}

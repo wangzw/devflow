@@ -10,6 +10,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dashboard"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/observe"
@@ -115,9 +116,11 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 			ConfigFor: c.EffectiveTrainConfig,
 		}))
 	}
+	hostLoad := hostload.System()
 	modules = append(modules,
 		ctors.ledger(ledger.Options{
-			Clock: clk,
+			Clock:    clk,
+			HostLoad: hostLoad,
 		}),
 		ctors.changelogDB(),
 		ctors.notify(notify.Options{
@@ -130,6 +133,7 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 			Rules:    c.Reconcile.Rules,
 			Interval: c.Reconcile.Interval,
 			Grace:    c.Reconcile.Grace,
+			HostLoad: hostLoad,
 		}),
 		ctors.telemetry(telemetry.Options{
 			Clock:     clk,

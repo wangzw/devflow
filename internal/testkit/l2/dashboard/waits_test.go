@@ -184,6 +184,28 @@ func waitsRequireDuration(t *testing.T, what string, resp dataDashboard, entry d
 	}
 }
 
+func waitsAssertSampledHostLoad(t *testing.T, what string, entry dataWaitEntry) {
+	t.Helper()
+	if entry.HostLoad1 == nil || entry.HostCPUs == nil || entry.HostMemRatio == nil {
+		t.Fatalf("%s host load = load1 %v, cpus %v, ratio %v, want all sampled",
+			what, entry.HostLoad1, entry.HostCPUs, entry.HostMemRatio)
+	}
+	if *entry.HostCPUs <= 0 {
+		t.Errorf("%s host_cpus = %d, want positive", what, *entry.HostCPUs)
+	}
+	if *entry.HostMemRatio < 0 || *entry.HostMemRatio > 1 {
+		t.Errorf("%s host_mem_available_ratio = %v, want between 0 and 1", what, *entry.HostMemRatio)
+	}
+}
+
+func waitsAssertNullHostLoad(t *testing.T, what string, entry dataWaitEntry) {
+	t.Helper()
+	if entry.HostLoad1 != nil || entry.HostCPUs != nil || entry.HostMemRatio != nil {
+		t.Errorf("%s host load = load1 %v, cpus %v, ratio %v, want all null",
+			what, entry.HostLoad1, entry.HostCPUs, entry.HostMemRatio)
+	}
+}
+
 // TestDataWaits covers REQ-dashboard-020 and REQ-dashboard-021 through the
 // dashboard data API: waits on tasks, units, work items and itemless waits,
 // every wait kind, a cross-project waited item, project filtering, and ended
@@ -208,6 +230,7 @@ func TestDataWaits(t *testing.T) {
 	dataRequireStringPtr(t, "task wait waited_session", taskWait.WaitedSession, "architect-waits")
 	dataRequireTime(t, "task wait started_at", taskWait.StartedAt, f.taskAnswerAt)
 	waitsRequireDuration(t, "task wait", resp, taskWait, 15*time.Minute)
+	waitsAssertNullHostLoad(t, "task answer wait", taskWait)
 
 	unit := dataFindUnit(t, resp.Active, f.unit)
 	wantUnitIDs := []int64{f.loadID, f.unitAnswerID, f.conflictID, f.externalID, f.workAnswerID}
@@ -222,6 +245,7 @@ func TestDataWaits(t *testing.T) {
 	}
 	dataRequireTime(t, "load wait started_at", loadWait.StartedAt, f.loadAt)
 	waitsRequireDuration(t, "load wait", resp, loadWait, 20*time.Minute)
+	waitsAssertSampledHostLoad(t, "load wait", loadWait)
 
 	answerWait, _ := waitsFindEntry(unit.Waits, f.unitAnswerID)
 	if answerWait.Project != dataApp || answerWait.Kind != "answer" || answerWait.Reason != "Which API shape?" ||
@@ -230,6 +254,7 @@ func TestDataWaits(t *testing.T) {
 	}
 	dataRequireStringPtr(t, "unit answer waited_session", answerWait.WaitedSession, "architect-waits")
 	waitsRequireDuration(t, "unit answer wait", resp, answerWait, 19*time.Minute)
+	waitsAssertNullHostLoad(t, "unit answer wait", answerWait)
 
 	conflictWait, _ := waitsFindEntry(unit.Waits, f.conflictID)
 	if conflictWait.Project != dataApp || conflictWait.Kind != "conflict" || conflictWait.Reason != "Conflicts with web unit" ||

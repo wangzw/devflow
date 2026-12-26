@@ -178,6 +178,7 @@ func TestShowProjectWaits(t *testing.T) {
 	if loadStarted.Duplicate || loadStarted.Wait.ID == 0 || loadStarted.Wait.Kind != "load" {
 		t.Fatalf("started load wait = %+v, want new load wait", loadStarted)
 	}
+	assertSampledHostLoad(t, "started load wait", loadStarted.Wait.HostLoad1, loadStarted.Wait.HostCPUs, loadStarted.Wait.HostMemRatio)
 	tLoadEnd := advanceShowClock(t, h)
 	recordEvents(t, engineer, "started", []int64{unit}, map[string]any{"branch": "work/waits-079"})
 
@@ -227,7 +228,10 @@ func TestShowProjectWaits(t *testing.T) {
 	requireSameLocalTime(t, "item answer started_at", itemAnswer.StartedAt, tAnswerStart)
 	itemAnswerObj := rawObject(t, projectWaitsRaw[0])
 	assertKeys(t, "ledgerWait item answer item", itemAnswerObj["item"], "id", "kind", "title", "issue", "status")
-	for _, key := range []string{"waited_item", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at"} {
+	for _, key := range []string{
+		"waited_item", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at",
+		"host_load1", "host_cpus", "host_mem_available_ratio",
+	} {
 		assertNull(t, "item answer wait."+key, itemAnswerObj[key])
 	}
 
@@ -241,7 +245,10 @@ func TestShowProjectWaits(t *testing.T) {
 	requireStringPtr(t, "itemless waited_session", itemless.WaitedSession, "architect-079")
 	requireSameLocalTime(t, "itemless answer started_at", itemless.StartedAt, tItemlessStart)
 	itemlessObj := rawObject(t, projectWaitsRaw[1])
-	for _, key := range []string{"item", "waited_item", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at"} {
+	for _, key := range []string{
+		"item", "waited_item", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at",
+		"host_load1", "host_cpus", "host_mem_available_ratio",
+	} {
 		assertNull(t, "itemless wait."+key, itemlessObj[key])
 	}
 	for _, wait := range projectShow.Waits {
@@ -290,6 +297,7 @@ func TestShowProjectWaits(t *testing.T) {
 		t.Errorf("item load wait = %+v, want service-ended at %v", loadWait, tLoadEnd)
 	}
 	requireSameLocalTime(t, "item load started_at", loadWait.StartedAt, tLoadStart)
+	assertSampledHostLoad(t, "item load wait", loadWait.HostLoad1, loadWait.HostCPUs, loadWait.HostMemRatio)
 	loadObj := rawObject(t, itemWaitsRaw[0])
 	assertNull(t, "service-ended load wait ended_by", loadObj["ended_by"])
 	if got := strings.TrimSpace(string(loadObj["ended_how"])); got != `"service"` {
@@ -305,6 +313,10 @@ func TestShowProjectWaits(t *testing.T) {
 	}
 	requireStringPtr(t, "item open answer waited_session", openAnswer.WaitedSession, "architect-079")
 	requireSameLocalTime(t, "item open answer started_at", openAnswer.StartedAt, tAnswerStart)
+	answerObj := rawObject(t, itemWaitsRaw[1])
+	for _, key := range []string{"host_load1", "host_cpus", "host_mem_available_ratio"} {
+		assertNull(t, "item open answer wait."+key, answerObj[key])
+	}
 }
 
 func assertWaitKeys(t *testing.T, label string, raw json.RawMessage) map[string]json.RawMessage {
@@ -312,7 +324,21 @@ func assertWaitKeys(t *testing.T, label string, raw json.RawMessage) map[string]
 	return assertKeys(t, label, raw,
 		"id", "item", "kind", "waited_session", "waited_item", "reason",
 		"started_at", "started_by", "start_occurred_at",
-		"ended_at", "ended_by", "ended_how", "end_occurred_at")
+		"ended_at", "ended_by", "ended_how", "end_occurred_at",
+		"host_load1", "host_cpus", "host_mem_available_ratio")
+}
+
+func assertSampledHostLoad(t *testing.T, label string, load1 *float64, cpus *int, ratio *float64) {
+	t.Helper()
+	if load1 == nil || cpus == nil || ratio == nil {
+		t.Fatalf("%s host load = load1 %v, cpus %v, ratio %v, want all sampled", label, load1, cpus, ratio)
+	}
+	if *cpus <= 0 {
+		t.Errorf("%s host_cpus = %d, want positive", label, *cpus)
+	}
+	if *ratio < 0 || *ratio > 1 {
+		t.Errorf("%s host_mem_available_ratio = %v, want between 0 and 1", label, *ratio)
+	}
 }
 
 func callWaitWrite(t *testing.T, s *testkit.FakeSession, tool string, args map[string]any) waitWriteResponse {

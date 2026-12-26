@@ -173,12 +173,15 @@ func TestWireFilledResponse(t *testing.T) {
 					},
 					Waits: wireSlice[waitEntry]{
 						{
-							Project:    "example/app",
-							ID:         ledger.WaitID(2),
-							Kind:       ledger.WaitLoad,
-							Reason:     "two end-to-end test runs use all cores",
-							ReasonHTML: "two end-to-end test runs use all cores",
-							StartedAt:  waitLoadAt,
+							Project:      "example/app",
+							ID:           ledger.WaitID(2),
+							Kind:         ledger.WaitLoad,
+							Reason:       "two end-to-end test runs use all cores",
+							ReasonHTML:   "two end-to-end test runs use all cores",
+							StartedAt:    waitLoadAt,
+							HostLoad1:    wirePtr(13.2),
+							HostCPUs:     wirePtr(128),
+							HostMemRatio: wirePtr(0.92),
 						},
 						{
 							Project:       "example/app",
@@ -438,7 +441,8 @@ func TestWireFilledResponse(t *testing.T) {
       "total_units": 6, "landed_units": 2, "all_units": [],
       "waits": [{
         "project": "example/app", "id": 1, "kind": "answer", "waited_session": "architect", "waited_item": null,
-        "reason": "Which page layout?", "reason_html": "Which page layout?", "started_at": "2026-12-17T09:30:00+08:00", "work_item": null
+        "reason": "Which page layout?", "reason_html": "Which page layout?", "started_at": "2026-12-17T09:30:00+08:00", "work_item": null,
+        "host_load1": null, "host_cpus": null, "host_mem_available_ratio": null
       }],
       "units": [{
         "project": "example/app",
@@ -448,10 +452,12 @@ func TestWireFilledResponse(t *testing.T) {
         "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land", "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"}, "until": "landed"}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?", "item": null, "until": null}],
         "waits": [
           {"project": "example/app", "id": 2, "kind": "load", "waited_session": null, "waited_item": null,
-           "reason": "two end-to-end test runs use all cores", "reason_html": "two end-to-end test runs use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": null},
+           "reason": "two end-to-end test runs use all cores", "reason_html": "two end-to-end test runs use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": null,
+           "host_load1": 13.2, "host_cpus": 128, "host_mem_available_ratio": 0.92},
           {"project": "example/app", "id": 3, "kind": "answer", "waited_session": "architect", "waited_item": null,
            "reason": "Which columns?", "reason_html": "Which columns?", "started_at": "2026-12-17T09:40:00+08:00",
-           "work_item": {"id": 15, "kind": "work-item", "title": "Export CSV", "issue": null, "status": ""}}
+           "work_item": {"id": 15, "kind": "work-item", "title": "Export CSV", "issue": null, "status": ""},
+           "host_load1": null, "host_cpus": null, "host_mem_available_ratio": null}
         ]
       }]
     }],
@@ -539,7 +545,8 @@ func TestWireFilledResponse(t *testing.T) {
     "waits": [{
       "project": "example/app", "id": 4, "kind": "conflict", "waited_session": null,
       "waited_item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"},
-      "reason": "Conflicting deployment", "reason_html": "Conflicting deployment", "started_at": "2026-12-17T09:45:00+08:00", "work_item": null
+      "reason": "Conflicting deployment", "reason_html": "Conflicting deployment", "started_at": "2026-12-17T09:45:00+08:00", "work_item": null,
+      "host_load1": null, "host_cpus": null, "host_mem_available_ratio": null
     }],
     "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00",
     "offline_since": "2026-12-17T09:30:00+08:00", "last_call_at": "2026-12-17T09:00:00+08:00",
@@ -736,7 +743,8 @@ func TestWireZeroValues(t *testing.T) {
 			value: waitEntry{},
 			want: `{
   "project": "", "id": 0, "kind": "", "waited_session": null, "waited_item": null,
-  "reason": "", "reason_html": "", "started_at": "` + zeroTime + `", "work_item": null
+  "reason": "", "reason_html": "", "started_at": "` + zeroTime + `", "work_item": null,
+  "host_load1": null, "host_cpus": null, "host_mem_available_ratio": null
 }`,
 		},
 		{

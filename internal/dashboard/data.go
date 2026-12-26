@@ -1165,6 +1165,17 @@ func (d *dataRead) waitView(wait ledger.Wait, workItem *itemView) (waitEntry, er
 		name := d.sessionName(wait.WaitedSession)
 		waitedSession = &name
 	}
+	var hostLoad1 *float64
+	var hostCPUs *int
+	var hostMemRatio *float64
+	if wait.HostLoad != nil {
+		load1 := math.Round(wait.HostLoad.Load1*100) / 100
+		cpus := wait.HostLoad.CPUs
+		ratio := math.Round(wait.HostLoad.MemAvailableRatio*1000) / 1000
+		hostLoad1 = &load1
+		hostCPUs = &cpus
+		hostMemRatio = &ratio
+	}
 	return waitEntry{
 		Project:       d.projectNames[wait.Project],
 		ID:            wait.ID,
@@ -1175,6 +1186,9 @@ func (d *dataRead) waitView(wait ledger.Wait, workItem *itemView) (waitEntry, er
 		ReasonHTML:    mdtext.RenderInline(wait.Reason),
 		StartedAt:     clock.Local(wait.StartedAt),
 		WorkItem:      workItem,
+		HostLoad1:     hostLoad1,
+		HostCPUs:      hostCPUs,
+		HostMemRatio:  hostMemRatio,
 	}, nil
 }
 

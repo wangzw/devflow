@@ -48,7 +48,10 @@
             "reason": "Which deployment environment?",
             "reason_html": "Which deployment environment?",
             "started_at": "2026-12-17T09:40:00+08:00",
-            "work_item": null
+            "work_item": null,
+            "host_load1": null,
+            "host_cpus": null,
+            "host_mem_available_ratio": null
           }
         ],
         "units": [
@@ -154,7 +157,10 @@
                   "title": "Verify deployment checklist",
                   "issue": null,
                   "status": "In progress"
-                }
+                },
+                "host_load1": null,
+                "host_cpus": null,
+                "host_mem_available_ratio": null
               }
             ]
           }
@@ -298,7 +304,10 @@
                   "title": "Verify deployment checklist",
                   "issue": null,
                   "status": "In progress"
-                }
+                },
+                "host_load1": null,
+                "host_cpus": null,
+                "host_mem_available_ratio": null
               }
             ]
           }
@@ -331,7 +340,10 @@
             "reason": "two end-to-end test runs use all cores",
             "reason_html": "two end-to-end test runs use all cores",
             "started_at": "2026-12-17T09:35:00+08:00",
-            "work_item": null
+            "work_item": null,
+            "host_load1": 13.2,
+            "host_cpus": 128,
+            "host_mem_available_ratio": 0.92
           }
         ]
       }
@@ -920,7 +932,10 @@
           "reason": "Which deployment window should we use?",
           "reason_html": "Which deployment window should we use?",
           "started_at": "2026-12-17T09:30:00+08:00",
-          "work_item": null
+          "work_item": null,
+          "host_load1": null,
+          "host_cpus": null,
+          "host_mem_available_ratio": null
         }
       ],
       "last_recorded": "2026-12-17T09:55:00+08:00",

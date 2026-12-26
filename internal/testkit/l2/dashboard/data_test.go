@@ -65,6 +65,9 @@ type dataWaitEntry struct {
 	ReasonHTML    string        `json:"reason_html"`
 	StartedAt     time.Time     `json:"started_at"`
 	WorkItem      *dataItemView `json:"work_item"`
+	HostLoad1     *float64      `json:"host_load1"`
+	HostCPUs      *int          `json:"host_cpus"`
+	HostMemRatio  *float64      `json:"host_mem_available_ratio"`
 }
 
 type dataUnitEntry struct {
