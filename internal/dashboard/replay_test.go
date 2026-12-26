@@ -27,6 +27,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
@@ -1772,7 +1773,7 @@ func TestReplayDecisionCorrections(t *testing.T) {
 		t.Fatalf("raw corrections = %v, want 2", correctionsRaw)
 	}
 	for i, value := range correctionsRaw {
-		replayAssertObjectKeys(t, replayObject(t, value), "at", "by", "why", "before")
+		replayAssertObjectKeys(t, replayObject(t, value), "at", "by", "why", "why_html", "before")
 		if i == 0 {
 			before := replayObject(t, replayObject(t, value)["before"])
 			if before["question"] != "Ship it?" {
@@ -2338,26 +2339,39 @@ func TestReplayEventPagination(t *testing.T) {
 		makeView := func(id ledger.EventID, at time.Time, note string) replayEvent {
 			return replayEvent{
 				ID: id, At: clock.Local(at), DisplayAt: clock.Local(at), By: "alice", Item: viewItem,
-				Event: ledger.EventStarted, Note: note, Causes: make(wireSlice[replayCause], 0),
+				Event: ledger.EventStarted, Note: note, NoteHTML: mdtext.RenderBlock(note), Causes: make(wireSlice[replayCause], 0),
 			}
 		}
 		firstAt := base
 		secondAt := base.Add(time.Second)
-		firstRaw, err := json.Marshal(makeView(1, firstAt, "a"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		secondBaseRaw, err := json.Marshal(makeView(2, secondAt, "b"))
-		if err != nil {
-			t.Fatal(err)
+		// The note appears twice in the page (plain and rendered), so each note
+		// byte costs two bytes; an emphasised first note shifts the size by an
+		// odd amount so the remaining space can always be filled exactly.
+		const probeLen = 100
+		var firstNote string
+		var firstRaw, secondProbeRaw []byte
+		for _, candidate := range []string{"a", "*a*"} {
+			firstNote = candidate
+			var err error
+			firstRaw, err = json.Marshal(makeView(1, firstAt, firstNote))
+			if err != nil {
+				t.Fatal(err)
+			}
+			secondProbeRaw, err = json.Marshal(makeView(2, secondAt, strings.Repeat("x", probeLen)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (1<<20-(3+len(firstRaw)+len(secondProbeRaw)))%2 == 0 {
+				break
+			}
 		}
 		// Array bytes: '[' + first + ',' + second + ']' must equal exactly 1 MiB.
-		noteLen := 1<<20 - (2 + len(firstRaw) + len(secondBaseRaw))
+		noteLen := probeLen + (1<<20-(3+len(firstRaw)+len(secondProbeRaw)))/2
 		if noteLen < 0 {
 			t.Fatalf("note length %d is negative; first event too large %d", noteLen, len(firstRaw))
 		}
 		note := strings.Repeat("x", noteLen)
-		f.addEvent(1, ledger.EventRecord{ID: 1, Item: 1, At: firstAt, By: 1, Event: ledger.EventStarted, Note: "a"})
+		f.addEvent(1, ledger.EventRecord{ID: 1, Item: 1, At: firstAt, By: 1, Event: ledger.EventStarted, Note: firstNote})
 		f.addEvent(1, ledger.EventRecord{ID: 2, Item: 1, At: secondAt, By: 1, Event: ledger.EventStarted, Note: note})
 		f.addEvent(1, ledger.EventRecord{
 			ID: 3, Item: 999, At: secondAt.Add(time.Second), By: 99,

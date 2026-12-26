@@ -45,15 +45,17 @@ type replayStateWire struct {
 }
 
 type replayCauseWire struct {
-	Kind     string              `json:"kind"`
-	ID       int64               `json:"id"`
-	Text     string              `json:"text"`
-	Deleted  bool                `json:"deleted"`
-	Item     *replayItemViewWire `json:"item"`
-	Event    *string             `json:"event"`
-	Question *string             `json:"question"`
-	WaitKind *string             `json:"wait_kind"`
-	Reason   *string             `json:"reason"`
+	Kind         string              `json:"kind"`
+	ID           int64               `json:"id"`
+	Text         string              `json:"text"`
+	Deleted      bool                `json:"deleted"`
+	Item         *replayItemViewWire `json:"item"`
+	Event        *string             `json:"event"`
+	Question     *string             `json:"question"`
+	QuestionHTML *string             `json:"question_html"`
+	WaitKind     *string             `json:"wait_kind"`
+	Reason       *string             `json:"reason"`
+	ReasonHTML   *string             `json:"reason_html"`
 }
 
 func (c replayCauseWire) showFields() replayCauseWire {
@@ -82,7 +84,9 @@ type replayEventWire struct {
 	Event       string             `json:"event"`
 	Commit      string             `json:"commit"`
 	Note        string             `json:"note"`
+	NoteHTML    string             `json:"note_html"`
 	Reason      string             `json:"reason"`
+	ReasonHTML  string             `json:"reason_html"`
 	Causes      []replayCauseWire  `json:"causes"`
 	CorrectedAt *time.Time         `json:"corrected_at"`
 	Backfilled  bool               `json:"backfilled"`
@@ -100,6 +104,7 @@ type replayWaitWire struct {
 	WaitedSession   *string             `json:"waited_session"`
 	WaitedItem      *replayItemViewWire `json:"waited_item"`
 	Reason          string              `json:"reason"`
+	ReasonHTML      string              `json:"reason_html"`
 	StartedAt       time.Time           `json:"started_at"`
 	StartedBy       string              `json:"started_by"`
 	StartOccurredAt *time.Time          `json:"start_occurred_at"`
@@ -114,47 +119,54 @@ type replayPendingWire struct {
 	Item           *replayItemViewWire `json:"item"`
 	Kind           string              `json:"kind"`
 	Question       string              `json:"question"`
+	QuestionHTML   string              `json:"question_html"`
 	Context        string              `json:"context"`
 	Options        []string            `json:"options"`
 	Recommendation string              `json:"recommendation"`
 	By             string              `json:"by"`
 	At             time.Time           `json:"at"`
 	Resolution     *string             `json:"resolution"`
+	ResolutionHTML *string             `json:"resolution_html"`
 	ResolvedBy     *string             `json:"resolved_by"`
 	ResolvedAt     *time.Time          `json:"resolved_at"`
 }
 
 type replayCorrectionWire struct {
-	At     time.Time                  `json:"at"`
-	By     string                     `json:"by"`
-	Why    string                     `json:"why"`
-	Before map[string]json.RawMessage `json:"before"`
+	At      time.Time                  `json:"at"`
+	By      string                     `json:"by"`
+	Why     string                     `json:"why"`
+	WhyHTML string                     `json:"why_html"`
+	Before  map[string]json.RawMessage `json:"before"`
 }
 
 type replayDecisionWire struct {
-	ID          int64                  `json:"id"`
-	Source      string                 `json:"source"`
-	Question    string                 `json:"question"`
-	Options     []string               `json:"options"`
-	Choice      string                 `json:"choice"`
-	Reason      string                 `json:"reason"`
-	Undo        string                 `json:"undo"`
-	By          string                 `json:"by"`
-	At          time.Time              `json:"at"`
-	Corrections []replayCorrectionWire `json:"corrections"`
+	ID           int64                  `json:"id"`
+	Source       string                 `json:"source"`
+	Question     string                 `json:"question"`
+	QuestionHTML string                 `json:"question_html"`
+	Options      []string               `json:"options"`
+	Choice       string                 `json:"choice"`
+	ChoiceHTML   string                 `json:"choice_html"`
+	Reason       string                 `json:"reason"`
+	ReasonHTML   string                 `json:"reason_html"`
+	Undo         string                 `json:"undo"`
+	By           string                 `json:"by"`
+	At           time.Time              `json:"at"`
+	Corrections  []replayCorrectionWire `json:"corrections"`
 }
 
 type replayAnomalyWire struct {
-	ID              int64               `json:"id"`
-	Kind            string              `json:"kind"`
-	Item            *replayItemViewWire `json:"item"`
-	Text            string              `json:"text"`
-	Recipients      []string            `json:"recipients"`
-	RaisedAt        time.Time           `json:"raised_at"`
-	DismissedAt     *time.Time          `json:"dismissed_at"`
-	DismissReason   *string             `json:"dismiss_reason"`
-	DismissDecision *int64              `json:"dismiss_decision"`
-	ClearedAt       *time.Time          `json:"cleared_at"`
+	ID                int64               `json:"id"`
+	Kind              string              `json:"kind"`
+	Item              *replayItemViewWire `json:"item"`
+	Text              string              `json:"text"`
+	Recipients        []string            `json:"recipients"`
+	RaisedAt          time.Time           `json:"raised_at"`
+	DismissedAt       *time.Time          `json:"dismissed_at"`
+	DismissReason     *string             `json:"dismiss_reason"`
+	DismissReasonHTML *string             `json:"dismiss_reason_html"`
+	DismissDecision   *int64              `json:"dismiss_decision"`
+	ClearedAt         *time.Time          `json:"cleared_at"`
 }
 
 type replayGapWire struct {
@@ -234,7 +246,9 @@ type replayShowEventWire struct {
 	Event      string            `json:"event"`
 	Commit     string            `json:"commit"`
 	Note       string            `json:"note"`
+	NoteHTML   string            `json:"note_html"`
 	Reason     string            `json:"reason"`
+	ReasonHTML string            `json:"reason_html"`
 	Causes     []replayCauseWire `json:"causes"`
 	OccurredAt *time.Time        `json:"occurred_at"`
 	Backfilled bool              `json:"backfilled"`

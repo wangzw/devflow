@@ -2665,9 +2665,9 @@ func TestDataAnomalySummary(t *testing.T) {
 						{Kind: reconcile.KindRulesInvalid, Raised: 1, Dismissed: 1},
 					},
 					TopDismissReasons: wireSlice[anomalyReasonSummary]{
-						{Reason: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
-						{Reason: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
-						{Reason: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
+						{Reason: "known upstream", ReasonHTML: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
+						{Reason: "alpha reason", ReasonHTML: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
+						{Reason: "beta reason", ReasonHTML: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
 					},
 				},
 				Days7: anomalyWindow{
@@ -2682,9 +2682,9 @@ func TestDataAnomalySummary(t *testing.T) {
 						{Kind: reconcile.KindRulesInvalid, Raised: 1, Dismissed: 1},
 					},
 					TopDismissReasons: wireSlice[anomalyReasonSummary]{
-						{Reason: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
-						{Reason: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
-						{Reason: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
+						{Reason: "known upstream", ReasonHTML: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
+						{Reason: "alpha reason", ReasonHTML: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
+						{Reason: "beta reason", ReasonHTML: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
 					},
 				},
 				Days30: anomalyWindow{
@@ -2701,29 +2701,29 @@ func TestDataAnomalySummary(t *testing.T) {
 						{Kind: reconcile.KindRulesInvalid, Raised: 1, Dismissed: 1},
 					},
 					TopDismissReasons: wireSlice[anomalyReasonSummary]{
-						{Reason: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
-						{Reason: "old repeated", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginUnrecorded}},
-						{Reason: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
-						{Reason: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
-						{Reason: "old dismissed", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindCommitMismatch}},
+						{Reason: "known upstream", ReasonHTML: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
+						{Reason: "old repeated", ReasonHTML: "old repeated", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginUnrecorded}},
+						{Reason: "alpha reason", ReasonHTML: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
+						{Reason: "beta reason", ReasonHTML: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
+						{Reason: "old dismissed", ReasonHTML: "old dismissed", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindCommitMismatch}},
 					},
 				},
 			},
 			ImprovementSignals: wireSlice[anomalyImprovementSignal]{
 				{
-					Reason: "known upstream", Dismissed: 3,
+					Reason: "known upstream", ReasonHTML: "known upstream", Dismissed: 3,
 					Kinds:  wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch},
 					LastAt: clock.Local(now.Add(-10 * time.Minute)),
 				},
 				{
-					Reason: "old repeated", Dismissed: 2,
+					Reason: "old repeated", ReasonHTML: "old repeated", Dismissed: 2,
 					Kinds:  wireSlice[reconcile.Kind]{reconcile.KindOriginUnrecorded},
 					LastAt: clock.Local(now.Add(-9 * 24 * time.Hour)),
 				},
 			},
 			ActiveDetails: wireSlice[anomalyActiveDetail]{
 				{ID: 6},
-				{ID: 18, Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementDismissed: 3},
+				{ID: 18, Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissReasonHTML: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementReasonHTML: "known upstream", ImprovementDismissed: 3},
 			},
 		}
 		if !reflect.DeepEqual(resp.AnomalySummary, want) {
@@ -2745,8 +2745,8 @@ func TestDataAnomalySummary(t *testing.T) {
 		}
 		wantAllDetails := wireSlice[anomalyActiveDetail]{
 			{ID: 6},
-			{ID: 18, Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementDismissed: 3},
-			{ID: 30, RelatedDismissReason: "other reason", RelatedDismissCount: 1, ImprovementReason: "known upstream", ImprovementDismissed: 3},
+			{ID: 18, Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissReasonHTML: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementReasonHTML: "known upstream", ImprovementDismissed: 3},
+			{ID: 30, RelatedDismissReason: "other reason", RelatedDismissReasonHTML: "other reason", RelatedDismissCount: 1, ImprovementReason: "known upstream", ImprovementReasonHTML: "known upstream", ImprovementDismissed: 3},
 		}
 		if !reflect.DeepEqual(all.AnomalySummary.ActiveDetails, wantAllDetails) {
 			t.Errorf("all active details = %#v, want %#v", all.AnomalySummary.ActiveDetails, wantAllDetails)
@@ -2775,23 +2775,23 @@ func TestDataAnomalySummary(t *testing.T) {
 
 		resp := f.readOK(t, app.Name)
 		wantReasons := wireSlice[anomalyReasonSummary]{
-			{Reason: "a", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindRulesInvalid}},
-			{Reason: "b", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindCommitMismatch, reconcile.KindPreviousMismatch}},
-			{Reason: "c", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
-			{Reason: "d", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
-			{Reason: "e", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
+			{Reason: "a", ReasonHTML: "a", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindRulesInvalid}},
+			{Reason: "b", ReasonHTML: "b", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindCommitMismatch, reconcile.KindPreviousMismatch}},
+			{Reason: "c", ReasonHTML: "c", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
+			{Reason: "d", ReasonHTML: "d", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
+			{Reason: "e", ReasonHTML: "e", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}},
 		}
 		if !reflect.DeepEqual(resp.AnomalySummary.Windows.Days7.TopDismissReasons, wantReasons) {
 			t.Errorf("top reasons = %#v, want %#v", resp.AnomalySummary.Windows.Days7.TopDismissReasons, wantReasons)
 		}
 		wantSignals := wireSlice[anomalyImprovementSignal]{
 			{
-				Reason: "a", Dismissed: 2,
+				Reason: "a", ReasonHTML: "a", Dismissed: 2,
 				Kinds:  wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindRulesInvalid},
 				LastAt: clock.Local(dismissed),
 			},
 			{
-				Reason: "b", Dismissed: 2,
+				Reason: "b", ReasonHTML: "b", Dismissed: 2,
 				Kinds:  wireSlice[reconcile.Kind]{reconcile.KindCommitMismatch, reconcile.KindPreviousMismatch},
 				LastAt: clock.Local(dismissed),
 			},

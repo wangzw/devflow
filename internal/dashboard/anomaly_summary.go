@@ -7,6 +7,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/reconcile"
 )
 
@@ -159,9 +160,10 @@ func (d *dataRead) anomalyWindowSummary(bounds anomalyWindowBounds, earlier []bo
 	}
 	for _, aggregate := range ranked[:limit] {
 		window.TopDismissReasons = append(window.TopDismissReasons, anomalyReasonSummary{
-			Reason:    aggregate.reason,
-			Dismissed: aggregate.dismissed,
-			Kinds:     sortedAnomalyKinds(aggregate.kinds),
+			Reason:     aggregate.reason,
+			ReasonHTML: mdtext.RenderInline(aggregate.reason),
+			Dismissed:  aggregate.dismissed,
+			Kinds:      sortedAnomalyKinds(aggregate.kinds),
 		})
 	}
 
@@ -171,10 +173,11 @@ func (d *dataRead) anomalyWindowSummary(bounds anomalyWindowBounds, earlier []bo
 			continue
 		}
 		signals = append(signals, anomalyImprovementSignal{
-			Reason:    aggregate.reason,
-			Dismissed: aggregate.dismissed,
-			Kinds:     sortedAnomalyKinds(aggregate.kinds),
-			LastAt:    clock.Local(aggregate.lastAt),
+			Reason:     aggregate.reason,
+			ReasonHTML: mdtext.RenderInline(aggregate.reason),
+			Dismissed:  aggregate.dismissed,
+			Kinds:      sortedAnomalyKinds(aggregate.kinds),
+			LastAt:     clock.Local(aggregate.lastAt),
 		})
 	}
 	return window, signals
@@ -246,12 +249,14 @@ func (d *dataRead) buildAnomalyActiveDetails(signals wireSlice[anomalyImprovemen
 				latestDismissed = record.DismissedAt
 				latestID = record.ID
 				detail.RelatedDismissReason = record.DismissReason
+				detail.RelatedDismissReasonHTML = mdtext.RenderInline(record.DismissReason)
 			}
 		}
 
 		for _, signal := range signals {
 			if anomalyKindsContain(signal.Kinds, anomaly.Kind) {
 				detail.ImprovementReason = signal.Reason
+				detail.ImprovementReasonHTML = signal.ReasonHTML
 				detail.ImprovementDismissed = signal.Dismissed
 				break
 			}

@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
@@ -943,16 +944,20 @@ func (d *dataRead) readWaiting() (wireSlice[waitingEntry], error) {
 			return nil, err
 		}
 		entries = append(entries, waitingEntry{
-			Project:        d.projectNames[pending.Project],
-			ID:             pending.ID,
-			Kind:           pending.Kind,
-			Question:       pending.Question,
-			Context:        pending.Context,
-			Options:        dataStrings(pending.Options),
-			Recommendation: pending.Recommendation,
-			RaisedBy:       d.sessionName(pending.RaisedBy),
-			RaisedAt:       clock.Local(pending.RaisedAt),
-			Item:           item,
+			Project:            d.projectNames[pending.Project],
+			ID:                 pending.ID,
+			Kind:               pending.Kind,
+			Question:           pending.Question,
+			QuestionHTML:       mdtext.RenderInline(pending.Question),
+			Context:            pending.Context,
+			ContextHTML:        mdtext.RenderBlock(pending.Context),
+			Options:            dataStrings(pending.Options),
+			OptionsHTML:        dataInlineHTML(pending.Options),
+			Recommendation:     pending.Recommendation,
+			RecommendationHTML: mdtext.RenderBlock(pending.Recommendation),
+			RaisedBy:           d.sessionName(pending.RaisedBy),
+			RaisedAt:           clock.Local(pending.RaisedAt),
+			Item:               item,
 		})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -1009,10 +1014,15 @@ func (d *dataRead) buildDecisions() (wireSlice[decisionEntry], error) {
 			ID:                decision.ID,
 			Source:            decision.Source,
 			Question:          decision.Question,
+			QuestionHTML:      mdtext.RenderInline(decision.Question),
 			Options:           dataStrings(decision.Options),
+			OptionsHTML:       dataInlineHTML(decision.Options),
 			Choice:            decision.Choice,
+			ChoiceHTML:        mdtext.RenderBlock(decision.Choice),
 			Reason:            decision.Reason,
+			ReasonHTML:        mdtext.RenderBlock(decision.Reason),
 			Undo:              decision.Undo,
+			UndoHTML:          mdtext.RenderInline(decision.Undo),
 			By:                d.sessionName(decision.By),
 			At:                clock.Local(decision.At),
 			CorrectedAt:       correctedAt,
@@ -1162,6 +1172,7 @@ func (d *dataRead) waitView(wait ledger.Wait, workItem *itemView) (waitEntry, er
 		WaitedSession: waitedSession,
 		WaitedItem:    waitedItem,
 		Reason:        wait.Reason,
+		ReasonHTML:    mdtext.RenderInline(wait.Reason),
 		StartedAt:     clock.Local(wait.StartedAt),
 		WorkItem:      workItem,
 	}, nil
@@ -1650,6 +1661,14 @@ func (d *dataRead) sessionPtr(id session.SessionID) *string {
 	}
 	name := s.Name
 	return &name
+}
+
+func dataInlineHTML(values []string) wireSlice[string] {
+	out := make(wireSlice[string], len(values))
+	for i, value := range values {
+		out[i] = mdtext.RenderInline(value)
+	}
+	return out
 }
 
 func dataStrings(values []string) wireSlice[string] {

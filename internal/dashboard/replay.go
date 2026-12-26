@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/telemetry"
@@ -560,10 +561,12 @@ func replayEventView(record ledger.EventRecord, item itemView, causeItems map[le
 		}
 		if cause.Kind == "decision" || cause.Kind == "pending" {
 			view.Question = &question
+			view.QuestionHTML = replayInlineHTMLPointer(question)
 		}
 		if cause.Kind == "wait" {
 			view.WaitKind = &waitKind
 			view.Reason = &reason
+			view.ReasonHTML = replayInlineHTMLPointer(reason)
 		}
 		causes = append(causes, view)
 	}
@@ -577,7 +580,9 @@ func replayEventView(record ledger.EventRecord, item itemView, causeItems map[le
 		Event:       record.Event,
 		Commit:      record.Commit,
 		Note:        record.Note,
+		NoteHTML:    mdtext.RenderBlock(record.Note),
 		Reason:      record.Reason,
+		ReasonHTML:  mdtext.RenderInline(record.Reason),
 		Causes:      causes,
 		CorrectedAt: replayOptionalTime(record.CorrectedAt),
 		Backfilled:  record.Backfilled,
@@ -826,6 +831,7 @@ func (r *replayReadState) buildWaits(waits []ledger.Wait, items map[ledger.ItemI
 			WaitedSession:   waitedSession,
 			WaitedItem:      waitedItem,
 			Reason:          wait.Reason,
+			ReasonHTML:      mdtext.RenderInline(wait.Reason),
 			StartedAt:       clock.Local(wait.StartedAt),
 			StartedBy:       startedBy,
 			StartOccurredAt: replayOptionalTime(wait.StartOccurredAt),
@@ -854,6 +860,7 @@ func (r *replayReadState) buildPendings(pendings []ledger.Pending, items map[led
 			Item:           item,
 			Kind:           pending.Kind,
 			Question:       pending.Question,
+			QuestionHTML:   mdtext.RenderInline(pending.Question),
 			Context:        pending.Context,
 			Options:        replayStrings(pending.Options),
 			Recommendation: pending.Recommendation,
@@ -863,6 +870,8 @@ func (r *replayReadState) buildPendings(pendings []ledger.Pending, items map[led
 		if !pending.ResolvedAt.IsZero() {
 			resolution := pending.Resolution
 			entry.Resolution = &resolution
+			resolutionHTML := mdtext.RenderBlock(resolution)
+			entry.ResolutionHTML = &resolutionHTML
 			resolvedAt := clock.Local(pending.ResolvedAt)
 			entry.ResolvedAt = &resolvedAt
 			if pending.ResolvedBy != 0 {
@@ -896,23 +905,27 @@ func (r *replayReadState) buildDecisions(
 				before = map[string]json.RawMessage{}
 			}
 			entries = append(entries, replayCorrection{
-				At:     clock.Local(correction.At),
-				By:     correction.By,
-				Why:    correction.Why,
-				Before: before,
+				At:      clock.Local(correction.At),
+				By:      correction.By,
+				Why:     correction.Why,
+				WhyHTML: mdtext.RenderInline(correction.Why),
+				Before:  before,
 			})
 		}
 		out = append(out, replayDecision{
-			ID:          decision.ID,
-			Source:      decision.Source,
-			Question:    decision.Question,
-			Options:     replayStrings(decision.Options),
-			Choice:      decision.Choice,
-			Reason:      decision.Reason,
-			Undo:        decision.Undo,
-			By:          by,
-			At:          clock.Local(decision.At),
-			Corrections: entries,
+			ID:           decision.ID,
+			Source:       decision.Source,
+			Question:     decision.Question,
+			QuestionHTML: mdtext.RenderInline(decision.Question),
+			Options:      replayStrings(decision.Options),
+			Choice:       decision.Choice,
+			ChoiceHTML:   mdtext.RenderBlock(decision.Choice),
+			Reason:       decision.Reason,
+			ReasonHTML:   mdtext.RenderBlock(decision.Reason),
+			Undo:         decision.Undo,
+			By:           by,
+			At:           clock.Local(decision.At),
+			Corrections:  entries,
 		})
 	}
 	return out, nil
@@ -941,15 +954,16 @@ func (r *replayReadState) buildAnomalies(anomalies []reconcile.AnomalyRecord, it
 			recipients = append(recipients, name)
 		}
 		entry := replayAnomaly{
-			ID:            anomaly.ID,
-			Kind:          anomaly.Kind,
-			Item:          item,
-			Text:          anomaly.Text,
-			Recipients:    recipients,
-			RaisedAt:      clock.Local(anomaly.RaisedAt),
-			DismissedAt:   replayOptionalTime(anomaly.DismissedAt),
-			DismissReason: replayOptionalString(anomaly.DismissReason),
-			ClearedAt:     replayOptionalTime(anomaly.ClearedAt),
+			ID:                anomaly.ID,
+			Kind:              anomaly.Kind,
+			Item:              item,
+			Text:              anomaly.Text,
+			Recipients:        recipients,
+			RaisedAt:          clock.Local(anomaly.RaisedAt),
+			DismissedAt:       replayOptionalTime(anomaly.DismissedAt),
+			DismissReason:     replayOptionalString(anomaly.DismissReason),
+			DismissReasonHTML: replayInlineHTMLPointer(anomaly.DismissReason),
+			ClearedAt:         replayOptionalTime(anomaly.ClearedAt),
 		}
 		if anomaly.DismissDecision != 0 {
 			decision := anomaly.DismissDecision
@@ -1391,6 +1405,14 @@ func replayOptionalString(value string) *string {
 		return nil
 	}
 	out := value
+	return &out
+}
+
+func replayInlineHTMLPointer(value string) *string {
+	if value == "" {
+		return nil
+	}
+	out := mdtext.RenderInline(value)
 	return &out
 }
 

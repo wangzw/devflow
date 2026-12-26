@@ -32,16 +32,20 @@ type dataItemView struct {
 }
 
 type dataWaitingEntry struct {
-	Project        string        `json:"project"`
-	ID             int64         `json:"id"`
-	Kind           string        `json:"kind"`
-	Question       string        `json:"question"`
-	Context        string        `json:"context"`
-	Options        []string      `json:"options"`
-	Recommendation string        `json:"recommendation"`
-	RaisedBy       string        `json:"raised_by"`
-	RaisedAt       time.Time     `json:"raised_at"`
-	Item           *dataItemView `json:"item"`
+	Project            string        `json:"project"`
+	ID                 int64         `json:"id"`
+	Kind               string        `json:"kind"`
+	Question           string        `json:"question"`
+	QuestionHTML       string        `json:"question_html"`
+	Context            string        `json:"context"`
+	ContextHTML        string        `json:"context_html"`
+	Options            []string      `json:"options"`
+	OptionsHTML        []string      `json:"options_html"`
+	Recommendation     string        `json:"recommendation"`
+	RecommendationHTML string        `json:"recommendation_html"`
+	RaisedBy           string        `json:"raised_by"`
+	RaisedAt           time.Time     `json:"raised_at"`
+	Item               *dataItemView `json:"item"`
 }
 
 type dataBlockedEntry struct {
@@ -58,6 +62,7 @@ type dataWaitEntry struct {
 	WaitedSession *string       `json:"waited_session"`
 	WaitedItem    *dataItemView `json:"waited_item"`
 	Reason        string        `json:"reason"`
+	ReasonHTML    string        `json:"reason_html"`
 	StartedAt     time.Time     `json:"started_at"`
 	WorkItem      *dataItemView `json:"work_item"`
 }
@@ -110,9 +115,10 @@ type dataAnomalyKindSummary struct {
 }
 
 type dataAnomalyReasonSummary struct {
-	Reason    string   `json:"reason"`
-	Dismissed int      `json:"dismissed"`
-	Kinds     []string `json:"kinds"`
+	Reason     string   `json:"reason"`
+	ReasonHTML string   `json:"reason_html"`
+	Dismissed  int      `json:"dismissed"`
+	Kinds      []string `json:"kinds"`
 }
 
 type dataAnomalyWindow struct {
@@ -131,19 +137,22 @@ type dataAnomalyWindows struct {
 }
 
 type dataAnomalyImprovementSignal struct {
-	Reason    string    `json:"reason"`
-	Dismissed int       `json:"dismissed"`
-	Kinds     []string  `json:"kinds"`
-	LastAt    time.Time `json:"last_at"`
+	Reason     string    `json:"reason"`
+	ReasonHTML string    `json:"reason_html"`
+	Dismissed  int       `json:"dismissed"`
+	Kinds      []string  `json:"kinds"`
+	LastAt     time.Time `json:"last_at"`
 }
 
 type dataAnomalyActiveDetail struct {
-	ID                   int64  `json:"id"`
-	Recurrence           int    `json:"recurrence"`
-	RelatedDismissReason string `json:"related_dismiss_reason"`
-	RelatedDismissCount  int    `json:"related_dismiss_count"`
-	ImprovementReason    string `json:"improvement_reason"`
-	ImprovementDismissed int    `json:"improvement_dismissed"`
+	ID                       int64  `json:"id"`
+	Recurrence               int    `json:"recurrence"`
+	RelatedDismissReason     string `json:"related_dismiss_reason"`
+	RelatedDismissReasonHTML string `json:"related_dismiss_reason_html"`
+	RelatedDismissCount      int    `json:"related_dismiss_count"`
+	ImprovementReason        string `json:"improvement_reason"`
+	ImprovementReasonHTML    string `json:"improvement_reason_html"`
+	ImprovementDismissed     int    `json:"improvement_dismissed"`
 }
 
 type dataAnomalySummary struct {
@@ -256,10 +265,15 @@ type dataDecisionEntry struct {
 	ID                int64         `json:"id"`
 	Source            string        `json:"source"`
 	Question          string        `json:"question"`
+	QuestionHTML      string        `json:"question_html"`
 	Options           []string      `json:"options"`
+	OptionsHTML       []string      `json:"options_html"`
 	Choice            string        `json:"choice"`
+	ChoiceHTML        string        `json:"choice_html"`
 	Reason            string        `json:"reason"`
+	ReasonHTML        string        `json:"reason_html"`
 	Undo              string        `json:"undo"`
+	UndoHTML          string        `json:"undo_html"`
 	By                string        `json:"by"`
 	At                time.Time     `json:"at"`
 	CorrectedAt       *time.Time    `json:"corrected_at"`

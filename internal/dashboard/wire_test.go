@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 func wirePtr[T any](v T) *T { return &v }
@@ -106,15 +108,19 @@ func TestWireFilledResponse(t *testing.T) {
 		Now:      now,
 		Projects: wireSlice[string]{"example/app"},
 		Waiting: wireSlice[waitingEntry]{{
-			Project:        "example/app",
-			ID:             ledger.PendingID(1),
-			Kind:           ledger.PendingDecision,
-			Question:       "Deploy to the test environment?",
-			Context:        "Context",
-			Options:        wireSlice[string]{"Deploy to the test environment", "Check locally only"},
-			Recommendation: "Deploy to the test environment",
-			RaisedBy:       "architect",
-			RaisedAt:       raisedAt,
+			Project:            "example/app",
+			ID:                 ledger.PendingID(1),
+			Kind:               ledger.PendingDecision,
+			Question:           "Deploy <base> to the test environment?",
+			QuestionHTML:       "Deploy &lt;base&gt; to the test environment?",
+			Context:            "- build passes\n- tests pass",
+			ContextHTML:        "<ul>\n<li>build passes</li>\n<li>tests pass</li>\n</ul>",
+			Options:            wireSlice[string]{"Deploy to the test environment", "Check **locally** only"},
+			OptionsHTML:        wireSlice[string]{"Deploy to the test environment", "Check <strong>locally</strong> only"},
+			Recommendation:     "Deploy to the test environment",
+			RecommendationHTML: "<p>Deploy to the test environment</p>",
+			RaisedBy:           "architect",
+			RaisedAt:           raisedAt,
 			Item: &itemView{
 				ID:     ledger.ItemID(19),
 				Kind:   ledger.KindUnit,
@@ -144,6 +150,7 @@ func TestWireFilledResponse(t *testing.T) {
 					Kind:          ledger.WaitAnswer,
 					WaitedSession: wirePtr("architect"),
 					Reason:        "Which page layout?",
+					ReasonHTML:    "Which page layout?",
 					StartedAt:     waitTaskAt,
 				}},
 				Units: wireSlice[unitEntry]{{
@@ -166,11 +173,12 @@ func TestWireFilledResponse(t *testing.T) {
 					},
 					Waits: wireSlice[waitEntry]{
 						{
-							Project:   "example/app",
-							ID:        ledger.WaitID(2),
-							Kind:      ledger.WaitLoad,
-							Reason:    "two end-to-end test runs use all cores",
-							StartedAt: waitLoadAt,
+							Project:    "example/app",
+							ID:         ledger.WaitID(2),
+							Kind:       ledger.WaitLoad,
+							Reason:     "two end-to-end test runs use all cores",
+							ReasonHTML: "two end-to-end test runs use all cores",
+							StartedAt:  waitLoadAt,
 						},
 						{
 							Project:       "example/app",
@@ -178,6 +186,7 @@ func TestWireFilledResponse(t *testing.T) {
 							Kind:          ledger.WaitAnswer,
 							WaitedSession: wirePtr("architect"),
 							Reason:        "Which columns?",
+							ReasonHTML:    "Which columns?",
 							StartedAt:     waitWorkAt,
 							WorkItem:      &workItemView,
 						},
@@ -225,7 +234,7 @@ func TestWireFilledResponse(t *testing.T) {
 					Dismissed:         1,
 					Recurring:         1,
 					ByKind:            wireSlice[anomalyKindSummary]{{Kind: reconcile.KindOverdue, Raised: 1, Dismissed: 1, Recurring: 1}},
-					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", ReasonHTML: "known upstream", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
 				},
 				Days7: anomalyWindow{
 					Raised:            2,
@@ -233,7 +242,7 @@ func TestWireFilledResponse(t *testing.T) {
 					Dismissed:         2,
 					Recurring:         1,
 					ByKind:            wireSlice[anomalyKindSummary]{{Kind: reconcile.KindOverdue, Raised: 2, Cleared: 1, Dismissed: 2, Recurring: 1}},
-					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", ReasonHTML: "known upstream", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
 				},
 				Days30: anomalyWindow{
 					Raised:            5,
@@ -241,11 +250,11 @@ func TestWireFilledResponse(t *testing.T) {
 					Dismissed:         3,
 					Recurring:         1,
 					ByKind:            wireSlice[anomalyKindSummary]{{Kind: reconcile.KindOverdue, Raised: 5, Cleared: 2, Dismissed: 3, Recurring: 1}},
-					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", ReasonHTML: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
 				},
 			},
-			ImprovementSignals: wireSlice[anomalyImprovementSignal]{{Reason: "known upstream", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}, LastAt: signalAt}},
-			ActiveDetails:      wireSlice[anomalyActiveDetail]{{ID: reconcile.AnomalyID(3), Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementDismissed: 2}},
+			ImprovementSignals: wireSlice[anomalyImprovementSignal]{{Reason: "known upstream", ReasonHTML: "known upstream", Dismissed: 2, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}, LastAt: signalAt}},
+			ActiveDetails:      wireSlice[anomalyActiveDetail]{{ID: reconcile.AnomalyID(3), Recurrence: 1, RelatedDismissReason: "known upstream", RelatedDismissReasonHTML: "known upstream", RelatedDismissCount: 2, ImprovementReason: "known upstream", ImprovementReasonHTML: "known upstream", ImprovementDismissed: 2}},
 		},
 		Stats: wireSlice[projectStats]{{
 			Project: "example/app",
@@ -314,17 +323,22 @@ func TestWireFilledResponse(t *testing.T) {
 			Task:    &finishedTask,
 		}},
 		Decisions: wireSlice[decisionEntry]{{
-			Project:     "example/app",
-			ID:          ledger.DecisionID(9),
-			Source:      "session",
-			Question:    "What should the statistics trend chart be drawn with?",
-			Options:     wireSlice[string]{"Inline SVG", "Canvas"},
-			Choice:      "Inline SVG",
-			Reason:      "Reason",
-			Undo:        "How to undo",
-			By:          "architect",
-			At:          decidedAt,
-			CorrectedAt: &correctedAt,
+			Project:      "example/app",
+			ID:           ledger.DecisionID(9),
+			Source:       "session",
+			Question:     "What should the statistics trend chart be drawn with?",
+			QuestionHTML: "What should the statistics trend chart be drawn with?",
+			Options:      wireSlice[string]{"Inline SVG", "Canvas"},
+			OptionsHTML:  wireSlice[string]{"Inline SVG", "Canvas"},
+			Choice:       "Inline SVG",
+			ChoiceHTML:   "<p>Inline SVG</p>",
+			Reason:       "Reason",
+			ReasonHTML:   "<p>Reason</p>",
+			Undo:         "How to undo",
+			UndoHTML:     "How to undo",
+			By:           "architect",
+			At:           decidedAt,
+			CorrectedAt:  &correctedAt,
 			Item: &itemView{
 				ID:     ledger.ItemID(17),
 				Kind:   ledger.KindUnit,
@@ -363,6 +377,7 @@ func TestWireFilledResponse(t *testing.T) {
 				Kind:       ledger.WaitConflict,
 				WaitedItem: &conflictItem,
 				Reason:     "Conflicting deployment",
+				ReasonHTML: "Conflicting deployment",
 				StartedAt:  waitSessionAt,
 			}},
 			LastRecorded:        wirePtr(lastRecorded),
@@ -390,8 +405,10 @@ func TestWireFilledResponse(t *testing.T) {
   "now": "2026-12-17T10:00:00+08:00",
   "projects": ["example/app"],
   "waiting": [{
-    "project": "example/app", "id": 1, "kind": "decision", "question": "Deploy to the test environment?", "context": "Context",
-    "options": ["Deploy to the test environment", "Check locally only"], "recommendation": "Deploy to the test environment", "raised_by": "architect",
+    "project": "example/app", "id": 1, "kind": "decision", "question": "Deploy <base> to the test environment?", "question_html": "Deploy &lt;base&gt; to the test environment?",
+    "context": "- build passes\n- tests pass", "context_html": "<ul>\n<li>build passes</li>\n<li>tests pass</li>\n</ul>",
+    "options": ["Deploy to the test environment", "Check **locally** only"], "options_html": ["Deploy to the test environment", "Check <strong>locally</strong> only"],
+    "recommendation": "Deploy to the test environment", "recommendation_html": "<p>Deploy to the test environment</p>", "raised_by": "architect",
     "raised_at": "2026-12-17T07:00:00+08:00",
     "item": {"id": 19, "kind": "unit", "title": "Verify deployment in the test environment", "issue": "example/app#19", "status": "Dispatched"}
   }],
@@ -403,7 +420,7 @@ func TestWireFilledResponse(t *testing.T) {
       "total_units": 6, "landed_units": 2, "all_units": [],
       "waits": [{
         "project": "example/app", "id": 1, "kind": "answer", "waited_session": "architect", "waited_item": null,
-        "reason": "Which page layout?", "started_at": "2026-12-17T09:30:00+08:00", "work_item": null
+        "reason": "Which page layout?", "reason_html": "Which page layout?", "started_at": "2026-12-17T09:30:00+08:00", "work_item": null
       }],
       "units": [{
         "project": "example/app",
@@ -413,9 +430,9 @@ func TestWireFilledResponse(t *testing.T) {
         "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land", "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"}, "until": "landed"}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?", "item": null, "until": null}],
         "waits": [
           {"project": "example/app", "id": 2, "kind": "load", "waited_session": null, "waited_item": null,
-           "reason": "two end-to-end test runs use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": null},
+           "reason": "two end-to-end test runs use all cores", "reason_html": "two end-to-end test runs use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": null},
           {"project": "example/app", "id": 3, "kind": "answer", "waited_session": "architect", "waited_item": null,
-           "reason": "Which columns?", "started_at": "2026-12-17T09:40:00+08:00",
+           "reason": "Which columns?", "reason_html": "Which columns?", "started_at": "2026-12-17T09:40:00+08:00",
            "work_item": {"id": 15, "kind": "work-item", "title": "Export CSV", "issue": null, "status": ""}}
         ]
       }]
@@ -438,16 +455,16 @@ func TestWireFilledResponse(t *testing.T) {
     "windows": {
       "1d": {"raised": 1, "cleared": 0, "dismissed": 1, "recurring": 1,
              "by_kind": [{"kind": "overdue", "raised": 1, "cleared": 0, "dismissed": 1, "recurring": 1}],
-             "top_dismiss_reasons": [{"reason": "known upstream", "dismissed": 1, "kinds": ["overdue"]}]},
+             "top_dismiss_reasons": [{"reason": "known upstream", "reason_html": "known upstream", "dismissed": 1, "kinds": ["overdue"]}]},
       "7d": {"raised": 2, "cleared": 1, "dismissed": 2, "recurring": 1,
              "by_kind": [{"kind": "overdue", "raised": 2, "cleared": 1, "dismissed": 2, "recurring": 1}],
-             "top_dismiss_reasons": [{"reason": "known upstream", "dismissed": 2, "kinds": ["overdue"]}]},
+             "top_dismiss_reasons": [{"reason": "known upstream", "reason_html": "known upstream", "dismissed": 2, "kinds": ["overdue"]}]},
       "30d": {"raised": 5, "cleared": 2, "dismissed": 3, "recurring": 1,
               "by_kind": [{"kind": "overdue", "raised": 5, "cleared": 2, "dismissed": 3, "recurring": 1}],
-              "top_dismiss_reasons": [{"reason": "known upstream", "dismissed": 3, "kinds": ["overdue"]}]}
+              "top_dismiss_reasons": [{"reason": "known upstream", "reason_html": "known upstream", "dismissed": 3, "kinds": ["overdue"]}]}
     },
-    "improvement_signals": [{"reason": "known upstream", "dismissed": 2, "kinds": ["overdue"], "last_at": "2026-12-17T09:00:00+08:00"}],
-    "active_details": [{"id": 3, "recurrence": 1, "related_dismiss_reason": "known upstream", "related_dismiss_count": 2, "improvement_reason": "known upstream", "improvement_dismissed": 2}]
+    "improvement_signals": [{"reason": "known upstream", "reason_html": "known upstream", "dismissed": 2, "kinds": ["overdue"], "last_at": "2026-12-17T09:00:00+08:00"}],
+    "active_details": [{"id": 3, "recurrence": 1, "related_dismiss_reason": "known upstream", "related_dismiss_reason_html": "known upstream", "related_dismiss_count": 2, "improvement_reason": "known upstream", "improvement_reason_html": "known upstream", "improvement_dismissed": 2}]
   },
   "stats": [{
     "project": "example/app",
@@ -470,8 +487,9 @@ func TestWireFilledResponse(t *testing.T) {
   }],
   "decisions": [{
     "project": "example/app", "id": 9, "source": "session", "question": "What should the statistics trend chart be drawn with?",
-    "options": ["Inline SVG", "Canvas"], "choice": "Inline SVG",
-    "reason": "Reason", "undo": "How to undo", "by": "architect", "at": "2026-12-17T08:00:00+08:00",
+    "question_html": "What should the statistics trend chart be drawn with?",
+    "options": ["Inline SVG", "Canvas"], "options_html": ["Inline SVG", "Canvas"], "choice": "Inline SVG", "choice_html": "<p>Inline SVG</p>",
+    "reason": "Reason", "reason_html": "<p>Reason</p>", "undo": "How to undo", "undo_html": "How to undo", "by": "architect", "at": "2026-12-17T08:00:00+08:00",
     "corrected_at": "` + correctedAt.Format(time.RFC3339) + `",
     "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"},
     "category": "anomaly_dismissal", "dismiss_anomaly_ids": [41, 42]
@@ -483,7 +501,7 @@ func TestWireFilledResponse(t *testing.T) {
     "waits": [{
       "project": "example/app", "id": 4, "kind": "conflict", "waited_session": null,
       "waited_item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"},
-      "reason": "Conflicting deployment", "started_at": "2026-12-17T09:45:00+08:00", "work_item": null
+      "reason": "Conflicting deployment", "reason_html": "Conflicting deployment", "started_at": "2026-12-17T09:45:00+08:00", "work_item": null
     }],
     "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00",
     "offline_since": "2026-12-17T09:30:00+08:00", "last_call_at": "2026-12-17T09:00:00+08:00",
@@ -508,6 +526,96 @@ func TestWireFilledResponse(t *testing.T) {
 		t.Fatalf("marshal decoded response: %v", err)
 	}
 	wireAssertJSON(t, roundTrip, want)
+}
+
+// TestWireHTMLFieldsRendered checks that the data interface fills each *_html
+// sibling from the recorded text with the block or inline renderer.
+func TestWireHTMLFieldsRendered(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-2 * time.Hour)}}
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "task", Issue: 10,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-4 * time.Hour),
+		},
+	}
+	f.led.pendings = []ledger.Pending{{
+		ID: 1, Project: app.ID, Kind: ledger.PendingDecision,
+		Question: "Allow <base> tags?", Context: "- one\n- two",
+		Options: []string{"Use `a`", "Use **b**"}, Recommendation: "Use `a`\nbecause it is simple",
+		RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+	}}
+	f.led.decisions = []ledger.Decision{{
+		ID: 1, Project: app.ID, Question: "Which <base>?", Options: []string{"A `x`"},
+		Choice: "- first\n- second", Reason: "1. a\n2. b", Undo: "revert `x`", By: 1, At: dataNow.Add(-time.Hour),
+	}}
+	f.led.waits = []ledger.Wait{{
+		ID: 1, Project: app.ID, Item: 10, Kind: ledger.WaitLoad,
+		Reason: "waits for `make`", StartedAt: dataNow.Add(-time.Hour), StartedBy: 1,
+	}}
+	f.rec.history = map[external.ProjectID][]reconcile.AnomalyRecord{app.ID: {
+		{ID: 1, Kind: reconcile.KindOverdue, RaisedAt: dataNow.Add(-3 * time.Hour), DismissedAt: dataNow.Add(-2 * time.Hour), DismissReason: "known `upstream`"},
+		{ID: 2, Kind: reconcile.KindOverdue, RaisedAt: dataNow.Add(-2 * time.Hour), DismissedAt: dataNow.Add(-time.Hour), DismissReason: "known `upstream`"},
+		{ID: 3, Kind: reconcile.KindOverdue, RaisedAt: dataNow.Add(-30 * time.Minute)},
+	}}
+	f.rec.anomalies = []reconcile.Anomaly{{ID: 3, Project: app.ID, Kind: reconcile.KindOverdue, Text: "overdue", Since: dataNow.Add(-30 * time.Minute)}}
+
+	resp := f.readOK(t, app.Name)
+
+	if len(resp.Waiting) != 1 {
+		t.Fatalf("waiting = %+v, want one", resp.Waiting)
+	}
+	waiting := resp.Waiting[0]
+	for name, pair := range map[string][2]string{
+		"question":       {waiting.QuestionHTML, "Allow &lt;base&gt; tags?"},
+		"context":        {waiting.ContextHTML, "<ul>\n<li>one</li>\n<li>two</li>\n</ul>"},
+		"recommendation": {waiting.RecommendationHTML, "<p>Use <code>a</code><br>\nbecause it is simple</p>"},
+	} {
+		if pair[0] != pair[1] {
+			t.Errorf("waiting %s_html = %q, want %q", name, pair[0], pair[1])
+		}
+	}
+	dataAssertStrings(t, "waiting options_html", waiting.OptionsHTML, []string{"Use <code>a</code>", "Use <strong>b</strong>"})
+
+	if len(resp.Decisions) != 1 {
+		t.Fatalf("decisions = %+v, want one", resp.Decisions)
+	}
+	decision := resp.Decisions[0]
+	for name, pair := range map[string][2]string{
+		"question": {decision.QuestionHTML, "Which &lt;base&gt;?"},
+		"choice":   {decision.ChoiceHTML, "<ul>\n<li>first</li>\n<li>second</li>\n</ul>"},
+		"reason":   {decision.ReasonHTML, "<ol>\n<li>a</li>\n<li>b</li>\n</ol>"},
+		"undo":     {decision.UndoHTML, "revert <code>x</code>"},
+	} {
+		if pair[0] != pair[1] {
+			t.Errorf("decision %s_html = %q, want %q", name, pair[0], pair[1])
+		}
+	}
+	dataAssertStrings(t, "decision options_html", decision.OptionsHTML, []string{"A <code>x</code>"})
+
+	var waits []waitEntry
+	for _, task := range resp.Active.Tasks {
+		waits = append(waits, task.Waits...)
+	}
+	if len(waits) != 1 || waits[0].ReasonHTML != "waits for <code>make</code>" {
+		t.Errorf("task waits = %+v, want one with reason_html rendered", waits)
+	}
+
+	summary := resp.AnomalySummary
+	if got := summary.Windows.Days7.TopDismissReasons; len(got) != 1 || got[0].ReasonHTML != "known <code>upstream</code>" {
+		t.Errorf("top dismiss reasons = %+v, want reason_html rendered", got)
+	}
+	if got := summary.ImprovementSignals; len(got) != 1 || got[0].ReasonHTML != "known <code>upstream</code>" {
+		t.Errorf("improvement signals = %+v, want reason_html rendered", got)
+	}
+	if got := summary.ActiveDetails; len(got) != 1 ||
+		got[0].RelatedDismissReasonHTML != "known <code>upstream</code>" ||
+		got[0].ImprovementReasonHTML != "known <code>upstream</code>" {
+		t.Errorf("active details = %+v, want *_html rendered", got)
+	}
 }
 
 // TestWireZeroValues checks that zero values encode lists as empty arrays and
@@ -552,8 +660,8 @@ func TestWireZeroValues(t *testing.T) {
 			name:  "waitingEntry",
 			value: waitingEntry{},
 			want: `{
-  "project": "", "id": 0, "kind": "", "question": "", "context": "",
-  "options": [], "recommendation": "", "raised_by": "", "raised_at": "` + zeroTime + `", "item": null
+  "project": "", "id": 0, "kind": "", "question": "", "question_html": "", "context": "", "context_html": "",
+  "options": [], "options_html": [], "recommendation": "", "recommendation_html": "", "raised_by": "", "raised_at": "` + zeroTime + `", "item": null
 }`,
 		},
 		{
@@ -590,7 +698,7 @@ func TestWireZeroValues(t *testing.T) {
 			value: waitEntry{},
 			want: `{
   "project": "", "id": 0, "kind": "", "waited_session": null, "waited_item": null,
-  "reason": "", "started_at": "` + zeroTime + `", "work_item": null
+  "reason": "", "reason_html": "", "started_at": "` + zeroTime + `", "work_item": null
 }`,
 		},
 		{
@@ -637,17 +745,17 @@ func TestWireZeroValues(t *testing.T) {
 		{
 			name:  "anomalyReasonSummary",
 			value: anomalyReasonSummary{},
-			want:  `{"reason": "", "dismissed": 0, "kinds": []}`,
+			want:  `{"reason": "", "reason_html": "", "dismissed": 0, "kinds": []}`,
 		},
 		{
 			name:  "anomalyImprovementSignal",
 			value: anomalyImprovementSignal{},
-			want:  `{"reason": "", "dismissed": 0, "kinds": [], "last_at": "` + zeroTime + `"}`,
+			want:  `{"reason": "", "reason_html": "", "dismissed": 0, "kinds": [], "last_at": "` + zeroTime + `"}`,
 		},
 		{
 			name:  "anomalyActiveDetail",
 			value: anomalyActiveDetail{},
-			want:  `{"id": 0, "recurrence": 0, "related_dismiss_reason": "", "related_dismiss_count": 0, "improvement_reason": "", "improvement_dismissed": 0}`,
+			want:  `{"id": 0, "recurrence": 0, "related_dismiss_reason": "", "related_dismiss_reason_html": "", "related_dismiss_count": 0, "improvement_reason": "", "improvement_reason_html": "", "improvement_dismissed": 0}`,
 		},
 		{
 			name:  "projectStats",
@@ -728,8 +836,8 @@ func TestWireZeroValues(t *testing.T) {
 			name:  "decisionEntry",
 			value: decisionEntry{},
 			want: `{
-  "project": "", "id": 0, "source": "", "question": "", "options": [], "choice": "",
-  "reason": "", "undo": "", "by": "", "at": "` + zeroTime + `", "corrected_at": null, "item": null,
+  "project": "", "id": 0, "source": "", "question": "", "question_html": "", "options": [], "options_html": [],
+  "choice": "", "choice_html": "", "reason": "", "reason_html": "", "undo": "", "undo_html": "", "by": "", "at": "` + zeroTime + `", "corrected_at": null, "item": null,
   "category": "", "dismiss_anomaly_ids": []
 }`,
 		},

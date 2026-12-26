@@ -12,6 +12,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/telemetry"
 )
 
@@ -206,6 +207,11 @@ func TestReplayWireEventJSON(t *testing.T) {
 	if _, causesOK := decoded["causes"].([]any); !causesOK {
 		t.Errorf("causes = %v, want array", decoded["causes"])
 	}
+	for _, key := range []string{"note_html", "reason_html"} {
+		if rendered, present := decoded[key]; !present || rendered != "" {
+			t.Errorf("event %s = %v (present %t), want empty string", key, rendered, present)
+		}
+	}
 	item, ok := decoded["item"].(map[string]any)
 	if !ok {
 		t.Fatalf("item = %v, want object", decoded["item"])
@@ -258,7 +264,7 @@ func TestReplayWireEventJSON(t *testing.T) {
 	if cause["kind"] != "event" || cause["deleted"] != true || cause["text"] != "cause" {
 		t.Errorf("cause = %v", cause)
 	}
-	for _, key := range []string{"item", "event", "question", "wait_kind", "reason"} {
+	for _, key := range []string{"item", "event", "question", "question_html", "wait_kind", "reason", "reason_html"} {
 		value, present := cause[key]
 		if !present {
 			t.Errorf("cause JSON is missing %s key", key)
@@ -304,10 +310,11 @@ func TestReplayWireDecisionCorrectionsJSON(t *testing.T) {
 		t.Fatalf("corrections = %v, want one", corrections)
 	}
 	correction := replayObject(t, corrections[0])
-	replayAssertObjectKeys(t, correction, "at", "by", "why", "before")
+	replayAssertObjectKeys(t, correction, "at", "by", "why", "why_html", "before")
 	if replayString(t, correction["at"]) == "" ||
 		replayString(t, correction["by"]) != "bob" ||
-		replayString(t, correction["why"]) != "original wording" {
+		replayString(t, correction["why"]) != "original wording" ||
+		replayString(t, correction["why_html"]) != "" {
 		t.Errorf("correction = %v", correction)
 	}
 	before := replayObject(t, correction["before"])
@@ -387,6 +394,105 @@ func TestReplayWireEmptyJSONShapes(t *testing.T) {
 		if values, ok := entry[key].([]any); !ok || len(values) != 0 {
 			t.Errorf("session %s = %v, want empty JSON array", key, entry[key])
 		}
+	}
+}
+
+// TestReplayWireHTMLFields checks that the replay interface fills each *_html
+// sibling with the block or inline renderer and keeps nullable ones null.
+func TestReplayWireHTMLFields(t *testing.T) {
+	f := replayValidFixture(t)
+	f.addSession(2, "bob")
+	f.addItem(ledger.Item{ID: 2, Project: 1, Kind: ledger.KindUnit, Title: "Unit two", Issue: 8, Status: ledger.EventStarted})
+	at := replayTestNow.Add(-2 * time.Hour)
+	f.addEvent(1, ledger.EventRecord{
+		ID: 10, Item: 2, At: at, By: 1, Event: ledger.EventReturned,
+		Note: "- fix tests\n- rebase", Reason: "needs `work`",
+		Causes: []ledger.Cause{
+			{Kind: "pending", ID: 1, Text: "pending 1", Question: "Ship <base>?"},
+			{Kind: "wait", ID: 2, Text: "wait 2", WaitKind: "load", Reason: "waits for `make`"},
+			{Kind: "event", ID: 1, Text: "event 1", Item: 1, Event: ledger.EventStarted},
+		},
+	})
+	f.led.waits = []ledger.Wait{{
+		ID: 2, Project: 1, Item: 2, Kind: ledger.WaitLoad, Reason: "waits for `make`", StartedAt: at, StartedBy: 1,
+	}}
+	f.led.pendings = []ledger.Pending{
+		{
+			ID: 1, Project: 1, Item: 2, Kind: ledger.PendingDecision, Question: "Ship <base>?",
+			Context: "- one\n- two", RaisedBy: 1, RaisedAt: at, Resolution: "- yes\n- no", ResolvedBy: 2, ResolvedAt: at.Add(time.Minute),
+		},
+		{ID: 2, Project: 1, Kind: ledger.PendingBlocker, Question: "Open `q`?", RaisedBy: 1, RaisedAt: at},
+	}
+	f.led.decisions = []ledger.Decision{{
+		ID: 7, Project: 1, Item: 2, Source: "user", Question: "Why <base>?", Options: []string{"a"},
+		Choice: "- a\n- b", Reason: "because `x`", By: 2, At: at,
+	}}
+	f.led.corrections = []replayFakeCorrection{{ID: 1, Project: 1, DecisionID: 7, At: at.Add(time.Minute), By: 1, Why: "typo in `x`"}}
+	item := ledger.ItemID(2)
+	f.rec.anomalies = []reconcile.AnomalyRecord{
+		{ID: 1, Kind: reconcile.KindOverdue, Item: &item, Text: "overdue", RaisedAt: at, DismissedAt: at.Add(time.Minute), DismissReason: "known `upstream`"},
+		{ID: 2, Kind: reconcile.KindOverdue, Text: "overdue", RaisedAt: at},
+	}
+
+	resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+
+	var event replayEvent
+	for _, e := range resp.Events {
+		if e.ID == 10 {
+			event = e
+		}
+	}
+	if event.NoteHTML != "<ul>\n<li>fix tests</li>\n<li>rebase</li>\n</ul>" || event.ReasonHTML != "needs <code>work</code>" {
+		t.Errorf("event note_html = %q, reason_html = %q", event.NoteHTML, event.ReasonHTML)
+	}
+	if len(event.Causes) != 3 {
+		t.Fatalf("causes = %+v, want three", event.Causes)
+	}
+	pendingCause, waitCause, eventCause := event.Causes[0], event.Causes[1], event.Causes[2]
+	if pendingCause.QuestionHTML == nil || *pendingCause.QuestionHTML != "Ship &lt;base&gt;?" || pendingCause.ReasonHTML != nil {
+		t.Errorf("pending cause = %+v, want question_html only", pendingCause)
+	}
+	if waitCause.ReasonHTML == nil || *waitCause.ReasonHTML != "waits for <code>make</code>" || waitCause.QuestionHTML != nil {
+		t.Errorf("wait cause = %+v, want reason_html only", waitCause)
+	}
+	if eventCause.QuestionHTML != nil || eventCause.ReasonHTML != nil {
+		t.Errorf("event cause = %+v, want null html fields", eventCause)
+	}
+
+	if len(resp.Waits) != 1 || resp.Waits[0].ReasonHTML != "waits for <code>make</code>" {
+		t.Errorf("waits = %+v, want reason_html rendered", resp.Waits)
+	}
+	if len(resp.Pendings) != 2 {
+		t.Fatalf("pendings = %+v, want two", resp.Pendings)
+	}
+	resolved, open := resp.Pendings[0], resp.Pendings[1]
+	if resolved.QuestionHTML != "Ship &lt;base&gt;?" || resolved.ResolutionHTML == nil ||
+		*resolved.ResolutionHTML != "<ul>\n<li>yes</li>\n<li>no</li>\n</ul>" {
+		t.Errorf("resolved pending = %+v", resolved)
+	}
+	if open.QuestionHTML != "Open <code>q</code>?" || open.ResolutionHTML != nil {
+		t.Errorf("open pending = %+v, want null resolution_html", open)
+	}
+	if len(resp.Decisions) != 1 {
+		t.Fatalf("decisions = %+v, want one", resp.Decisions)
+	}
+	decision := resp.Decisions[0]
+	if decision.QuestionHTML != "Why &lt;base&gt;?" || decision.ChoiceHTML != "<ul>\n<li>a</li>\n<li>b</li>\n</ul>" ||
+		decision.ReasonHTML != "<p>because <code>x</code></p>" {
+		t.Errorf("decision = %+v", decision)
+	}
+	if len(decision.Corrections) != 1 || decision.Corrections[0].WhyHTML != "typo in <code>x</code>" {
+		t.Errorf("corrections = %+v, want why_html rendered", decision.Corrections)
+	}
+	if len(resp.Anomalies) != 2 {
+		t.Fatalf("anomalies = %+v, want two", resp.Anomalies)
+	}
+	dismissed, plain := resp.Anomalies[0], resp.Anomalies[1]
+	if dismissed.DismissReasonHTML == nil || *dismissed.DismissReasonHTML != "known <code>upstream</code>" {
+		t.Errorf("dismissed anomaly = %+v, want dismiss_reason_html rendered", dismissed)
+	}
+	if plain.DismissReasonHTML != nil {
+		t.Errorf("plain anomaly dismiss_reason_html = %v, want null", *plain.DismissReasonHTML)
 	}
 }
 

@@ -42,16 +42,20 @@ type response struct {
 }
 
 type waitingEntry struct {
-	Project        string            `json:"project"`
-	ID             ledger.PendingID  `json:"id"`
-	Kind           string            `json:"kind"`
-	Question       string            `json:"question"`
-	Context        string            `json:"context"`
-	Options        wireSlice[string] `json:"options"`
-	Recommendation string            `json:"recommendation"`
-	RaisedBy       string            `json:"raised_by"`
-	RaisedAt       time.Time         `json:"raised_at"`
-	Item           *itemView         `json:"item"`
+	Project            string            `json:"project"`
+	ID                 ledger.PendingID  `json:"id"`
+	Kind               string            `json:"kind"`
+	Question           string            `json:"question"`
+	QuestionHTML       string            `json:"question_html"`
+	Context            string            `json:"context"`
+	ContextHTML        string            `json:"context_html"`
+	Options            wireSlice[string] `json:"options"`
+	OptionsHTML        wireSlice[string] `json:"options_html"`
+	Recommendation     string            `json:"recommendation"`
+	RecommendationHTML string            `json:"recommendation_html"`
+	RaisedBy           string            `json:"raised_by"`
+	RaisedAt           time.Time         `json:"raised_at"`
+	Item               *itemView         `json:"item"`
 }
 
 type itemView struct {
@@ -98,6 +102,7 @@ type waitEntry struct {
 	WaitedSession *string       `json:"waited_session"`
 	WaitedItem    *itemView     `json:"waited_item"`
 	Reason        string        `json:"reason"`
+	ReasonHTML    string        `json:"reason_html"`
 	StartedAt     time.Time     `json:"started_at"`
 	WorkItem      *itemView     `json:"work_item"`
 }
@@ -150,25 +155,29 @@ type anomalyKindSummary struct {
 }
 
 type anomalyReasonSummary struct {
-	Reason    string                    `json:"reason"`
-	Dismissed int                       `json:"dismissed"`
-	Kinds     wireSlice[reconcile.Kind] `json:"kinds"`
+	Reason     string                    `json:"reason"`
+	ReasonHTML string                    `json:"reason_html"`
+	Dismissed  int                       `json:"dismissed"`
+	Kinds      wireSlice[reconcile.Kind] `json:"kinds"`
 }
 
 type anomalyImprovementSignal struct {
-	Reason    string                    `json:"reason"`
-	Dismissed int                       `json:"dismissed"`
-	Kinds     wireSlice[reconcile.Kind] `json:"kinds"`
-	LastAt    time.Time                 `json:"last_at"`
+	Reason     string                    `json:"reason"`
+	ReasonHTML string                    `json:"reason_html"`
+	Dismissed  int                       `json:"dismissed"`
+	Kinds      wireSlice[reconcile.Kind] `json:"kinds"`
+	LastAt     time.Time                 `json:"last_at"`
 }
 
 type anomalyActiveDetail struct {
-	ID                   reconcile.AnomalyID `json:"id"`
-	Recurrence           int                 `json:"recurrence"`
-	RelatedDismissReason string              `json:"related_dismiss_reason"`
-	RelatedDismissCount  int                 `json:"related_dismiss_count"`
-	ImprovementReason    string              `json:"improvement_reason"`
-	ImprovementDismissed int                 `json:"improvement_dismissed"`
+	ID                       reconcile.AnomalyID `json:"id"`
+	Recurrence               int                 `json:"recurrence"`
+	RelatedDismissReason     string              `json:"related_dismiss_reason"`
+	RelatedDismissReasonHTML string              `json:"related_dismiss_reason_html"`
+	RelatedDismissCount      int                 `json:"related_dismiss_count"`
+	ImprovementReason        string              `json:"improvement_reason"`
+	ImprovementReasonHTML    string              `json:"improvement_reason_html"`
+	ImprovementDismissed     int                 `json:"improvement_dismissed"`
 }
 
 type projectStats struct {
@@ -274,10 +283,15 @@ type decisionEntry struct {
 	ID                ledger.DecisionID              `json:"id"`
 	Source            string                         `json:"source"`
 	Question          string                         `json:"question"`
+	QuestionHTML      string                         `json:"question_html"`
 	Options           wireSlice[string]              `json:"options"`
+	OptionsHTML       wireSlice[string]              `json:"options_html"`
 	Choice            string                         `json:"choice"`
+	ChoiceHTML        string                         `json:"choice_html"`
 	Reason            string                         `json:"reason"`
+	ReasonHTML        string                         `json:"reason_html"`
 	Undo              string                         `json:"undo"`
+	UndoHTML          string                         `json:"undo_html"`
 	By                string                         `json:"by"`
 	At                time.Time                      `json:"at"`
 	CorrectedAt       *time.Time                     `json:"corrected_at"`
