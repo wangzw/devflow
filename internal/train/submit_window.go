@@ -143,7 +143,7 @@ func (s *store) updateSubmitWindow(tx *gorm.DB, row submitWindowRow) error {
 	return nil
 }
 
-func (s *Service) handOverSubmitWindowTx(tx *gorm.DB, b *eventBatch, repo, target string, now time.Time) error {
+func (s *Service) handOverSubmitWindowTx(tx *gorm.DB, b *eventBatch, repo, target string, now time.Time, timeout time.Duration) error {
 	open, err := s.store.openSubmitWindows(tx, repo, target)
 	if err != nil {
 		return err
@@ -170,7 +170,7 @@ func (s *Service) handOverSubmitWindowTx(tx *gorm.DB, b *eventBatch, repo, targe
 		return err
 	}
 	now = now.UTC()
-	expiresAt := now.Add(s.cfg.SubmitWindowTimeout)
+	expiresAt := now.Add(timeout)
 	next.State = string(submitWindowHeld)
 	next.GrantedAt = &now
 	next.ExpiresAt = &expiresAt
@@ -196,7 +196,7 @@ func (s *Service) handOverSubmitWindowTx(tx *gorm.DB, b *eventBatch, repo, targe
 	return nil
 }
 
-func (s *Service) endSubmitWindowTx(tx *gorm.DB, b *eventBatch, row submitWindowRow, reason submitWindowEndReason, now time.Time) error {
+func (s *Service) endSubmitWindowTx(tx *gorm.DB, b *eventBatch, row submitWindowRow, reason submitWindowEndReason, now time.Time, timeout time.Duration) error {
 	wasHeld := row.State == string(submitWindowHeld)
 	now = now.UTC()
 	reasonValue := string(reason)
@@ -224,7 +224,7 @@ func (s *Service) endSubmitWindowTx(tx *gorm.DB, b *eventBatch, row submitWindow
 		})
 	}
 	if wasHeld {
-		return s.handOverSubmitWindowTx(tx, b, row.Repo, row.Target, now)
+		return s.handOverSubmitWindowTx(tx, b, row.Repo, row.Target, now, timeout)
 	}
 	return nil
 }

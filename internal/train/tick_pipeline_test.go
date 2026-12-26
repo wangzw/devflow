@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -658,6 +659,40 @@ func TestTickPipelineExtendTickStageOrderAndErrors(t *testing.T) {
 			seams.stages = stages
 		})
 		seg, target := pipelineTestSeedPassedSegment(t, env)
+		grantedAt := pipelineTestBase.Add(-10 * time.Minute)
+		expiresAt := pipelineTestBase.Add(-time.Minute)
+		heldWindow := seedSubmitWindowForTest(t, env.svc, env.db, env.repo, submitWindowRow{
+			Target:      "main",
+			SessionID:   901,
+			Tag:         "window-a",
+			RequestedBy: "alice",
+			Segments:    1,
+			State:       string(submitWindowHeld),
+			ClaimedAt:   pipelineTestBase.Add(-10 * time.Minute),
+			GrantedAt:   &grantedAt,
+			ExpiresAt:   &expiresAt,
+		})
+		waitingWindow := seedSubmitWindowForTest(t, env.svc, env.db, env.repo, submitWindowRow{
+			Target:      "main",
+			SessionID:   902,
+			Tag:         "window-b",
+			RequestedBy: "bob",
+			Segments:    1,
+			State:       string(submitWindowWaiting),
+			ClaimedAt:   pipelineTestBase.Add(-5 * time.Minute),
+		})
+		var expiryLogged atomic.Bool
+		env.svc.onEventsCommitted = func() {
+			var count int64
+			if err := env.db.Table("train_events").
+				Where("repo = ? AND target = ? AND type = ?", env.repo, "main", eventTypeSubmitWindowEnded).
+				Count(&count).Error; err != nil {
+				return
+			}
+			if count > 0 && expiryLogged.CompareAndSwap(false, true) {
+				stages.add("expiry")
+			}
+		}
 		env.gh.setOnUpdate(func(branch, sha string) error {
 			stages.add("land")
 			return nil
@@ -677,8 +712,8 @@ func TestTickPipelineExtendTickStageOrderAndErrors(t *testing.T) {
 			t.Fatalf("ExtendTick: %v", err)
 		}
 		log, nows, args := stages.snapshot()
-		if !reflect.DeepEqual(log, []string{"poll", "land", "schedule"}) {
-			t.Errorf("stage order = %v, want poll, land, schedule", log)
+		if !reflect.DeepEqual(log, []string{"poll", "expiry", "land", "schedule"}) {
+			t.Errorf("stage order = %v, want poll, expiry, land, schedule", log)
 		}
 		if len(nows) != 2 || !nows[0].Equal(at) || !nows[1].Equal(at) {
 			t.Errorf("stage times = %v, want both %v", nows, at)
@@ -696,6 +731,22 @@ func TestTickPipelineExtendTickStageOrderAndErrors(t *testing.T) {
 		}
 		if got := env.loadSegmentState(seg.ID); got != "landed" {
 			t.Errorf("segment state = %q, want landed", got)
+		}
+		ended := loadSubmitWindowForTest(t, env.db, heldWindow.ID)
+		if ended.State != string(submitWindowEnded) || ended.EndReason == nil || *ended.EndReason != string(submitWindowEndReasonExpired) {
+			t.Errorf("expired window = %+v, want ended with reason expired", ended)
+		}
+		if ended.EndedAt == nil || !ended.EndedAt.Equal(pipelineTestBase) {
+			t.Errorf("expired window ended_at = %v, want commit time %v", ended.EndedAt, pipelineTestBase)
+		}
+		granted := loadSubmitWindowForTest(t, env.db, waitingWindow.ID)
+		if granted.State != string(submitWindowHeld) {
+			t.Errorf("handover window state = %q, want held", granted.State)
+		}
+		wantExpires := pipelineTestBase.Add(env.svc.cfg.SubmitWindowTimeout)
+		if granted.GrantedAt == nil || !granted.GrantedAt.Equal(pipelineTestBase) ||
+			granted.ExpiresAt == nil || !granted.ExpiresAt.Equal(wantExpires) {
+			t.Errorf("handover granted_at/expires_at = %v/%v, want %v/%v", granted.GrantedAt, granted.ExpiresAt, pipelineTestBase, wantExpires)
 		}
 	})
 
@@ -882,6 +933,9 @@ func TestTickExtensionRegistrationAndWiring(t *testing.T) {
 		}
 		if deps.failureTimeout != cfg.FailureTimeout {
 			t.Errorf("pipelineDeps failureTimeout = %s, want %s", deps.failureTimeout, cfg.FailureTimeout)
+		}
+		if deps.submitWindowTimeout != cfg.SubmitWindowTimeout {
+			t.Errorf("pipelineDeps submitWindowTimeout = %s, want %s", deps.submitWindowTimeout, cfg.SubmitWindowTimeout)
 		}
 		if len(svc.extensions) != 4 {
 			t.Fatalf("extensions = %d, want 4", len(svc.extensions))
