@@ -3,6 +3,7 @@
 #
 # limit: 3x means 3 times the project's usual duration; use at-least when fewer than 5 records exist.
 # tell and by name owner (architect) or assignee (engineer).
+# idle-load: upper bound of 1-minute load divided by CPU count; idle-memory: lower bound of available memory ratio; both hold means idle; only the load row may write them.
 
 status-labels: [in-progress, needs-info, needs-acceptance]
 
@@ -106,7 +107,7 @@ content:
 # How long a wait record of each kind may stay open.
 waits:
   - {wait: answer, limit: 2h}
-  - {wait: load, limit: 30m}
+  - {wait: load, limit: 30m, idle-load: 0.5, idle-memory: 0.25}
   - {wait: conflict, limit: 24h}
   - {wait: external, limit: 168h}
 

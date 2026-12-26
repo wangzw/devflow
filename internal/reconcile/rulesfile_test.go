@@ -139,7 +139,7 @@ type waitWant struct {
 // waitsTable holds the wait limits in docs/design/modules/design-skill.md and REQ-workflow-056.
 var waitsTable = []waitWant{
 	{ledger.WaitAnswer, 2 * time.Hour, 0, 0},
-	{ledger.WaitLoad, 30 * time.Minute, 0, 0},
+	{ledger.WaitLoad, 30 * time.Minute, 0.5, 0.25},
 	{ledger.WaitConflict, 24 * time.Hour, 0, 0},
 	{ledger.WaitExternal, 168 * time.Hour, 0, 0},
 }

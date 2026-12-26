@@ -530,6 +530,14 @@ func TestJudgeWaitsShippedRules(t *testing.T) {
 	if len(limits) != 4 {
 		t.Fatalf("shipped wait limits = %v, want four kinds", limits)
 	}
+	for _, wait := range parsed.Waits {
+		if wait.Kind != ledger.WaitLoad {
+			continue
+		}
+		if wait.IdleLoad != 0.5 || wait.IdleMemory != 0.25 {
+			t.Errorf("shipped load thresholds = (%g, %g), want (0.5, 0.25)", wait.IdleLoad, wait.IdleMemory)
+		}
+	}
 
 	now := judgeSharedNow()
 	for kind, limit := range map[string]time.Duration{
