@@ -26,7 +26,7 @@ const (
 	offlineRetire          = "It will not come back; retire it without a hand-over"
 )
 
-var offlineUnreadLine = regexp.MustCompile(`(?m)^Unread notifications: \d+$`)
+var offlineUnreadLine = regexp.MustCompile(`(?m)^- Unread notifications: \d+$`)
 
 type offlinePendingWire struct {
 	pendingWire

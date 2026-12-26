@@ -16,6 +16,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/peers"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -328,6 +329,36 @@ func TestSessionQuestionCandidates(t *testing.T) {
 		if strings.Contains(q.Context, absent) {
 			t.Errorf("context lists %q as a candidate:\n%s", absent, q.Context)
 		}
+	}
+}
+
+// TestSessionQuestionContextMarkdown checks the context is valid block
+// Markdown that renders the eight facts and the candidates as two lists.
+func TestSessionQuestionContextMarkdown(t *testing.T) {
+	env := newSessionQuestionEnv(t, false)
+	env.sess.setSessions(
+		onlineSession(1, "architect-a", 1),
+		offlineSession(2, "engineer-1", 1),
+		onlineSession(3, "engineer-2", 1),
+	)
+	env.led.putItem(openUnit(12, 1043, "Mark offline sessions", 1, 1, 2))
+
+	env.round(t)
+
+	q := env.onlyQuestionAbout(t, 2)
+	if err := mdtext.Context.CheckStructure("context", q.Context); err != nil {
+		t.Errorf("context is not valid block Markdown: %v\n%s", err, q.Context)
+	}
+	html := mdtext.RenderBlock(q.Context)
+	if got := strings.Count(html, "<ul>"); got != 2 {
+		t.Fatalf("rendered context has %d lists, want 2:\n%s", got, html)
+	}
+	facts, candidates, _ := strings.Cut(html[strings.Index(html, "<ul>")+len("<ul>"):], "<ul>")
+	if got := strings.Count(facts, "<li>"); got != 8 {
+		t.Errorf("facts list has %d items, want 8:\n%s", got, html)
+	}
+	if got := strings.Count(candidates, "<li>"); got != 2 {
+		t.Errorf("candidate list has %d items, want 2:\n%s", got, html)
 	}
 }
 

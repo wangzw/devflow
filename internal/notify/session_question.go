@@ -383,25 +383,27 @@ func (a sessionQuestionAsk) question(offlineAfter time.Duration, reach sessionQu
 
 	var b strings.Builder
 	if s.LastCallAt.IsZero() {
-		b.WriteString("Last successful call: unknown, made before the service was upgraded\n")
+		b.WriteString("- Last successful call: unknown, made before the service was upgraded\n")
 	} else {
-		fmt.Fprintf(&b, "Last successful call: %s\n", localTime(s.LastCallAt))
+		fmt.Fprintf(&b, "- Last successful call: %s\n", localTime(s.LastCallAt))
 	}
-	fmt.Fprintf(&b, "Marked offline at: %s\n", localTime(s.OfflineSince))
-	fmt.Fprintf(&b, "Open items it owns: %s\n", itemsText(a.owned))
-	fmt.Fprintf(&b, "Open units assigned to it: %s\n", itemsText(a.assigned))
-	fmt.Fprintf(&b, "Open waits it recorded: %d\n", a.waits)
-	fmt.Fprintf(&b, "Open waits for its answer: %d\n", a.waitedOn)
-	fmt.Fprintf(&b, "Unread notifications: %d\n", a.unread)
-	fmt.Fprintf(&b, "Peers address: %s\n", reach.describe(s.PeersAddress))
+	fmt.Fprintf(&b, "- Marked offline at: %s\n", localTime(s.OfflineSince))
+	fmt.Fprintf(&b, "- Open items it owns: %s\n", itemsText(a.owned))
+	fmt.Fprintf(&b, "- Open units assigned to it: %s\n", itemsText(a.assigned))
+	fmt.Fprintf(&b, "- Open waits it recorded: %d\n", a.waits)
+	fmt.Fprintf(&b, "- Open waits for its answer: %d\n", a.waitedOn)
+	fmt.Fprintf(&b, "- Unread notifications: %d\n", a.unread)
+	fmt.Fprintf(&b, "- Peers address: %s\n\n", reach.describe(s.PeersAddress))
+	b.WriteString("Sessions that can take over its work (same default project, not retired, not offline):")
 	if len(a.candidates) == 0 {
-		b.WriteString("Sessions that can take over its work (same default project, not retired, not offline): none")
-	} else {
-		b.WriteString("Sessions that can take over its work (same default project, not retired, not offline):")
-		for _, c := range a.candidates {
-			fmt.Fprintf(&b, "\n- %s: owner of %s, assignee of %s",
-				c.name, countText(c.owned, "open item"), countText(c.assigned, "open unit"))
+		b.WriteString(" none")
+	}
+	for i, c := range a.candidates {
+		if i == 0 {
+			b.WriteString("\n")
 		}
+		fmt.Fprintf(&b, "\n- %s: owner of %s, assignee of %s",
+			c.name, countText(c.owned, "open item"), countText(c.assigned, "open unit"))
 	}
 
 	options := make([]string, 0, len(a.candidates)+2)
