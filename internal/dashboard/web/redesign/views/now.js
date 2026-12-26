@@ -13,6 +13,7 @@ import {
   icon,
   issueHref,
   issueLabel,
+  markup,
   num,
   pager,
   panel,
@@ -73,7 +74,6 @@ const SEGMENT_STATES = new Set(["accepted", "checking", "passed", "failed"]);
 const SEGMENT_PHASES = new Set(["queued", "checking", "failed", "waiting", "ready", "blocked"]);
 const ANOMALY_GROUPS_SHOWN = 6;
 const ACTIVITY_LIMIT = 12;
-const ACTIVITY_QUESTION_LIMIT = 70;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -88,6 +88,14 @@ function text(value) {
     return value;
   }
   return value === null || value === undefined ? "" : String(value);
+}
+
+function htmlText(value) {
+  return typeof value === "string" ? value : null;
+}
+
+function htmlList(value) {
+  return Array.isArray(value) ? value.map(htmlText) : [];
 }
 
 function idText(value) {
@@ -376,17 +384,26 @@ function needBody(pending, rctx, key) {
   const nodes = [];
   const context = text(pending.context);
   if (context !== "") {
-    nodes.push(h("p", { class: "need-context" }, raw(context)));
+    nodes.push(
+      h("div", { class: "need-context rich-block" }, markup(pending.context_html, context)),
+    );
   }
   const fields = [];
   const options = Array.isArray(pending.options) ? pending.options : [];
+  const optionsHtml = htmlList(pending.options_html);
   if (options.length > 0) {
     fields.push(
       h(
         "div",
         null,
         h("dt", null, t("Options")),
-        h("dd", null, h("ol", null, options.map((option) => h("li", null, raw(option))))),
+        h("dd", null, h(
+            "ol",
+            null,
+            options.map((option, index) =>
+              h("li", { class: "rich-inline" }, markup(optionsHtml[index], option)),
+            ),
+          )),
       ),
     );
   }
@@ -397,7 +414,7 @@ function needBody(pending, rctx, key) {
         "div",
         { class: "need-recommend" },
         h("dt", null, t("Recommendation")),
-        h("dd", null, raw(recommendation)),
+        h("dd", { class: "rich-block" }, markup(pending.recommendation_html, recommendation)),
       ),
     );
   }
@@ -450,9 +467,13 @@ function needsSnapshot(model, ctx) {
         label: t(needKind(pending)),
         project: text(pending.project),
         question: text(pending.question),
+        questionHtml: htmlText(pending.question_html),
         context: text(pending.context),
+        contextHtml: htmlText(pending.context_html),
         options: Array.isArray(pending.options) ? pending.options.map(text) : [],
+        optionsHtml: htmlList(pending.options_html),
         recommendation: text(pending.recommendation),
+        recommendationHtml: htmlText(pending.recommendation_html),
         raisedBy: text(pending.raised_by),
         waiting: waitingDuration(pending, root.now),
         waitingTitle: at === null ? "" : absTime(at),
@@ -515,7 +536,11 @@ function buildNeeds(snapshot, model, ctx) {
         "article",
         { class: "need", "data-render-key": key, "data-focus-key": key },
         needHead(pending, rctx),
-        h("h3", { class: "need-question" }, raw(pending.question) || t("Pending item")),
+        h(
+          "h3",
+          { class: "need-question rich-inline" },
+          markup(pending.question_html, pending.question) || t("Pending item"),
+        ),
         needBody(pending, rctx, key),
       ),
     );
@@ -527,7 +552,6 @@ function buildNeeds(snapshot, model, ctx) {
       rest,
       (pending) => {
         const key = needKey(pending);
-        const question = truncate(text(pending.question), 120);
         return foldedNeed(
           view.ui,
           key,
@@ -537,8 +561,8 @@ function buildNeeds(snapshot, model, ctx) {
             needHead(pending, rctx),
             h(
               "span",
-              { class: "need-line", title: text(pending.question) },
-              raw(question) || t("Pending item"),
+              { class: "need-line rich-inline", title: text(pending.question) },
+              markup(pending.question_html, pending.question) || t("Pending item"),
             ),
           ),
           () =>
@@ -547,8 +571,8 @@ function buildNeeds(snapshot, model, ctx) {
               { class: "need need-folded" },
               h(
                 "h3",
-                { class: "need-question" },
-                raw(pending.question) || t("Pending item"),
+                { class: "need-question rich-inline" },
+                markup(pending.question_html, pending.question) || t("Pending item"),
               ),
               needBody(pending, rctx, key),
             ),
@@ -1829,6 +1853,7 @@ function waitSnapshot(wait, now) {
     waitedSession: text(entry.waited_session),
     waitedItem: waitItemSnapshot(entry.waited_item),
     reason: text(entry.reason),
+    reasonHtml: htmlText(entry.reason_html),
     startedAt,
     elapsed,
     workItemTitle: workItem ? text(workItem.title) : "",
@@ -1841,6 +1866,7 @@ function waitFromSnapshot(item) {
     waited_session: item.waitedSession,
     waited_item: item.waitedItem,
     reason: item.reason,
+    reason_html: item.reasonHtml,
     started_at: item.startedAt,
     work_item: item.workItemTitle !== "" ? { title: item.workItemTitle } : null,
   };
@@ -3530,7 +3556,8 @@ function activityEventSnapshot(event, index, hasLastSeen, lastSeen) {
         label: t(isUser ? "User decision" : "Agent decision"),
         tone: isUser ? "user" : "info",
         iconName: isUser ? "user" : "bot",
-        question: truncate(question, ACTIVITY_QUESTION_LIMIT),
+        question,
+        questionHtml: htmlText(decision.question_html),
         title: question,
       },
     };
@@ -3546,7 +3573,8 @@ function activityEventSnapshot(event, index, hasLastSeen, lastSeen) {
         label: t("Needs you"),
         tone: "critical",
         iconName: "stop",
-        question: truncate(question, ACTIVITY_QUESTION_LIMIT),
+        question,
+        questionHtml: htmlText(pending.question_html),
       },
     };
   }
@@ -3636,15 +3664,19 @@ function buildActivityDescription(description, item, rctx) {
       tag(description.label, description.tone, description.iconName),
       h(
         "span",
-        { class: "activity-text", title: description.title },
-        raw(description.question),
+        { class: "activity-text rich-inline", title: description.title },
+        markup(description.questionHtml, description.question),
       ),
     ];
   }
   if (kind === "needs") {
     return [
       tag(description.label, description.tone, description.iconName),
-      h("span", { class: "activity-text" }, raw(description.question)),
+      h(
+        "span",
+        { class: "activity-text rich-inline" },
+        markup(description.questionHtml, description.question),
+      ),
     ];
   }
   if (kind === "anomaly") {

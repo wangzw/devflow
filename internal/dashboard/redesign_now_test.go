@@ -810,8 +810,7 @@ func TestRedesignNowNeeds(t *testing.T) {
   eq(firstRest.querySelector(".need-head .pending-id").textContent, "Pending 503",
     "folded need shows its pending id");
   const line0 = firstRest.querySelector(".need-line");
-  check(line0.textContent.length <= 120 && line0.textContent.endsWith("…"),
-    "folded question truncated");
+  eq(line0.textContent, raw.waiting[3].question, "folded question shown in full for the style to clamp");
   eq(line0.getAttribute("title"), raw.waiting[3].question, "folded question full title");
   eq(firstRest.querySelector(".need-folded"), null, "closed folded body is lazy");
 
@@ -825,6 +824,22 @@ func TestRedesignNowNeeds(t *testing.T) {
   check(details505.textContent.includes("Question 5"), "folded body question");
   check(details505.textContent.includes("Context 5"), "folded body context");
   check(details505.textContent.includes("Recommendation 5"), "folded body recommendation");
+
+  const htmlNeeds = nowMod.nowView.blocks({
+    ...h.nowModel, ctx: { single: true, now: h.nowModel.now },
+    needs: [{
+      ...h.nowModel.needs[0],
+      question_html: "Use <code>canary</code>",
+      context_html: "<ul><li>First</li><li>Second</li></ul>",
+      options_html: ["<strong>Canary</strong>", "Full"],
+      recommendation_html: "<p>Canary</p>",
+    }],
+  }, { ui: patch.createUiStore(), locale: "en" }).find((block) => block.key === "needs").build();
+  const htmlNeed = htmlNeeds.querySelector("article.need");
+  eq(htmlNeed.querySelectorAll(".need-context ul > li").length, 2, "context list rendered");
+  eq(htmlNeed.querySelector("h3.need-question code")?.textContent, "canary", "question markup rendered");
+  eq(htmlNeed.querySelector("dl.need-fields dd ol li strong")?.textContent, "Canary", "option markup rendered");
+  eq(htmlNeed.querySelector(".need-recommend dd p")?.textContent, "Canary", "recommendation markup rendered");
 
   i18n.setLocale("zh");
   const zhNeeds = nowMod.nowView.blocks({
@@ -3268,9 +3283,7 @@ func TestRedesignNowActivity(t *testing.T) {
   eq(rows[2].querySelector(".tag").textContent, "User decision", "user decision label");
   const userText = rows[2].querySelector(".activity-text");
   eq(userText.getAttribute("title"), longQuestion, "full decision question title");
-  check(userText.textContent.length <= 70 && userText.textContent.endsWith("…"),
-    "decision question truncated");
-  check(!userText.textContent.includes("END"), "decision question tail hidden");
+  eq(userText.textContent, longQuestion, "decision question shown in full for the style to clamp");
   eq(rows[2].querySelector("b"), null, "decision markup not parsed");
 
   eq(rows[3].querySelector(".tag").textContent, "Agent decision", "agent decision label");
@@ -3280,10 +3293,8 @@ func TestRedesignNowActivity(t *testing.T) {
 
   eq(rows[4].querySelector(".tag").textContent, "Needs you", "needs label");
   const needsText = rows[4].querySelector(".activity-text");
-  check(needsText.textContent.length <= 70 && needsText.textContent.endsWith("…"),
-    "needs question truncated");
-  check(needsText.textContent.startsWith("Need <b>question</b>"),
-    "needs recorded question raw prefix");
+  check(needsText.textContent.startsWith("Need <b>question</b>") && needsText.textContent.endsWith("END"),
+    "needs recorded question shown in full as text");
   eq(rows[4].querySelector("b"), null, "needs markup not parsed");
 
   eq(rows[5].querySelector(".tag").textContent, "Anomaly", "anomaly label");
