@@ -212,7 +212,7 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 | `known` | bool | 是否为当前主版本已知的事件类型 |
 | `payload` | object | 事件字段，至少含整数 `schema_version` |
 
-`payload` 的映射规则：原事件的顶层定位字段 `id`、`type`、`at`、`segment_id` 进入外封装；`target` 由请求路径填入；其余顶层字段进入 `payload`。原事件没有 `schema_version` 时按 1 读取并补入 `payload`；`schema_version` 必须为正整数，否则按不支持的事件处理。`payload` 中未知字段原样保留。train 事件行的内部列（`segment_branch`、`segment_head`、`segment_session_id`、`actor_session_id`）不在 train 交给 observe 的事件里，`observe.changes` 不输出它们。
+`payload` 的映射规则：原事件的顶层定位字段 `id`、`type`、`at`、`segment_id` 进入外封装；`target` 由请求路径填入；其余顶层字段进入 `payload`。原事件没有 `schema_version` 时按 1 读取并补入 `payload`；`schema_version` 必须为正整数，否则按不支持的事件处理。`payload` 中未知字段原样保留。train 事件行的内部列（`segment_branch`、`segment_head`、`segment_session_id`、`actor_session_id`、`window_session_id`）不在 train 交给 observe 的事件里，`observe.changes` 不输出它们。
 
 事件 payload 的稳定面：
 
@@ -234,8 +234,11 @@ target 的 `phase` 按以下优先级取第一个成立的取值：
 | `target_changed_externally` | `schema_version`、`previous_head`、`new_head`、`voided_segments` |
 | `target_missing` | `schema_version`、`last_head`、`voided_segments` |
 | `target_capacity_available` | `schema_version`、`open`、`capacity` |
+| `submit_window_claimed` | `schema_version`、`window_id`、`tag`、`requested_by`、`position` |
+| `submit_window_granted` | `schema_version`、`window_id`、`tag`、`requested_by`、`next_base`、`expires_at`、`queued` |
+| `submit_window_ended` | `schema_version`、`window_id`、`tag`、`requested_by`、`end_reason`、`segments`、`submitted`、`submitted_segment_id` |
 
-上表是 v1 已知的事件类型，`known` 为 `true`；`segment_blocked` 是段级事件，外封装带 `segment_id`；`target_capacity_available` 是 target 级事件，`segment_id` 为 `null`；这两种事件和其他事件一样经 `observe.changes` 按位置回读（REQ-observability-010）。事件的触发条件与语义由 [train 模块](design-train.md)定义；上表固定 observe 对每种已知类型输出的 `payload` 字段集合。
+上表是 v1 已知的事件类型，`known` 为 `true`；`segment_blocked` 是段级事件，外封装带 `segment_id`；`target_capacity_available` 与三种提交窗口事件是 target 级事件，`segment_id` 为 `null`；这些事件和其他事件一样经 `observe.changes` 按位置回读（REQ-observability-010）。事件的触发条件与语义由 [train 模块](design-train.md)定义；上表固定 observe 对每种已知类型输出的 `payload` 字段集合。
 
 `payload` 的字段来自 train 的 `Event` 的 JSON 编码：train 按事件类型写出它的全部载荷字段，零值也写出（见 [train 模块](design-train.md)的“进程内的事件读取”）；observe 取走进入外封装的 `id`、`type`、`at`、`segment_id` 与 `target`，其余照搬，`schema_version` 写为 1。所以每种已知类型的 `payload` 就是上表的字段，值为零或空的字段也在，例如 `segment_passed` 的 `accepted_failure` 为假时是 `false`，`segment_voided` 总带被作废合并段的 `branch` 与 `head`；唯一的例外是普通提交的 `segment_accepted` 不带 `reason` 与 `voided_segments`。事件行的内部列不在其中。逐类型核对 `observe.changes` 输出的 `payload` 字段集合与上表相同、零值字段也在的测试是 `internal/observe/changes_payload_test.go` 的 `TestChangesProjectedPayloadFieldsMatchStableTable`。新增事件类型在同一主版本内属于兼容变更，`known` 为 `false`，`payload` 原样返回。
 
@@ -649,7 +652,7 @@ observe 没有写事务。它只通过只读连接经 `external.List` 枚举已�
 | 合并列车视图与 target 摘要 | 已实现 | `internal/observe/views.go` `projectTrainView`、`internal/observe/handlers.go` `handleTrain`、`internal/observe/handlers.go` `handleTrains`、`internal/observe/views.go` `fleetEntryFromStatus` |
 | cursor 变更流、长轮询、schema 版本与兼容校验 | 已实现 | `internal/observe/changes.go` `handleChanges`、`projectEvents`、`parseSchemaVersion`、`parseCursor`、`parseWait`、`isKnownEventType`；#468 的 #469 至 #471 |
 | 报告投影与跨 target 聚合 | 已实现 | `internal/observe/report.go` `handleReport`、`internal/observe/report.go` `projectTargetReport`、`internal/observe/report.go` `computeReportTotals`、`internal/observe/report.go` `reportTargets` |
-| 指标目录、OpenTelemetry 上报、计数器与 Prometheus 端点 | 已实现 | `internal/metrics/catalog.go`（`catalogOperationValues` 含 `train.segment`、无 `train.events`，`catalogEventsWaitOperationValues` 仅含 `observe.changes`，`catalogEventTypeValues` 为 16 类并含 `segment_blocked`/`target_capacity_available`）、`internal/metrics/recorder.go`、`internal/observe/counters.go`、`internal/observe/otel.go` `registerOTel`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint.go` `handleMetrics`、`internal/observe/prometheus.go` `renderPrometheus`；#420 + #468 + #722 |
+| 指标目录、OpenTelemetry 上报、计数器与 Prometheus 端点 | 已实现 | `internal/metrics/catalog.go`（`catalogOperationValues` 含 `train.segment`、无 `train.events`，`catalogEventsWaitOperationValues` 仅含 `observe.changes`，`catalogEventTypeValues` 为 19 类并含 `segment_blocked`、`target_capacity_available` 与三种提交窗口事件）、`internal/metrics/recorder.go`、`internal/observe/counters.go`、`internal/observe/otel.go` `registerOTel`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint.go` `handleMetrics`、`internal/observe/prometheus.go` `renderPrometheus`；#420 + #468 + #722 |
 | 观察中间件 | 已实现 | `internal/observe/middleware.go` `newObserveMiddleware`（`c.Next()` 后经 `speedhttp.OperationOf` 取得 operationId；仅记录 `train.*`/`observe.*`，`train.segment` 按普通 operation 耗时计量，只有 `observe.changes` 记 events wait；`project` 标签经 `internal/observe/reader.go` `newProjectResolver` 解析为已登记规范名称）；仅在 observe 与 metrics 同时启用时注册；#468 的 #469 至 #471 + #722 |
 | 进程内按目标分支读事件和当前事件位置 | 已实现 | `internal/train/event_read.go` `Service.ReadEvents`、`internal/train/status.go` `Service.StatusWithCursor`、`internal/observe/reader.go` `managerTrainReader`（`ReadEvents`、`StatusWithCursor`）、`internal/observe/changes.go` `handleChanges`/`projectEvents`；测试 `internal/train/read_events_test.go`（`TestReadEventsSixteenEventKindsAndInternalColumns` 等）、`internal/observe/reader_test.go`（`TestManagerTrainReaderResolvesProjectAndClearsRequestProject`、`TestManagerTrainReaderMapsDownstreamErrorsToAppErr`）、`internal/observe/changes_test.go`（`TestObserveChangesLongPollProjectionAndHeaders`、`TestChangesEventTypesAndErrors` 等）、`internal/testkit/l2/observe/observe_report_changes_test.go` 的 `TestObserveChangesContract`、`internal/testkit/l2/observe/observability_stream_report_test.go`（`TestObservabilityEventsIncrementalPagination`、`TestObservabilityEventsLongPoll`） |
 | 通知交付时延指标 `devflow_notification_delivery_seconds` | 已实现 | `internal/notify/delivery.go`、`internal/notify/events.go`、`internal/metrics/catalog.go`、`internal/observe/metrics_collect.go`、`internal/observe/metrics_endpoint.go`、`internal/observe/otel.go` |

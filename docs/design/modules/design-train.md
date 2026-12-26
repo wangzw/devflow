@@ -29,6 +29,7 @@
 - 判定检查结果；失败时暂停该合并段并收集证据，等待调用方选择 retry、accept 或 cancel（[ADR-failure-attribution-in-session](../../adr/adr-failure-attribution-in-session.md)）。
 - 执行 retry、accept 或 cancel；作废一个合并段时一并作废后续合并段并回退下一基点，在合并段记录里写下作废的原因、细节与时刻。
 - 为每个 target 记着它是否满员，未落地合并段数变化之后与服务启动时按当时生效的容量重新判断，由满员变为不满时追加 `target_capacity_available`。
+- 按 target 管理提交窗口，记录申请、持有、排队和结束。
 - 按接收顺序落地合并段，快进更新 target，清理 check request 与合并段分支。
 - 检测 target 自身的断枝，暂停接收新合并段；断枝修复经 `train.submit` 的 urgent 模式插队并落地。
 - 记录外部动作的意图与结果，启动时对账。
@@ -57,7 +58,7 @@
 
 | operationId | 方法与路径 | 请求 | 成功应答 |
 |---|---|---|---|
-| `train.status` | `GET /api/v1/trains/targets/{target}/status` | 路径参数 `target` | `target`、`target_head`、`next_base`、`segments`、`resources`、`broken`、`paused`、`observed_at`；`segments` 含每个未落地合并段的完整状态 |
+| `train.status` | `GET /api/v1/trains/targets/{target}/status` | 路径参数 `target` | `target`、`target_head`、`next_base`、`segments`、`resources`、`broken`、`paused`、`submit_window`、`observed_at`；`segments` 含每个未落地合并段的完整状态 |
 | `train.segment` | `GET /api/v1/trains/segments/{id}` | 路径参数 `id` | `segment_id`、`target`、`branch`、`base`、`head`、`tag`、`state`、`accepted_failure`、`failed`，按状态另带 `voided`、`landed_at`、`failure` |
 | `train.submit` | `POST /api/v1/trains/submit` | `target`、`branch`、`head`、`base`、`tag`、`requested_by`、可选 `mode`、条件 `reason` | `segment_id`、`state`、`position`、`accepted_at`、`voided_segments` |
 | `train.cancel` | `POST /api/v1/trains/segments/{id}/cancel` | 路径参数 `id`；`reason`、`requested_by` | `voided_segments`、`next_base` |
@@ -116,6 +117,7 @@ operation 的 Go 声明是唯一来源。`internal/train/spec.go` 中每个 oper
 | `resources` | object | 资源可用量。self-hosted 按 label 给出 `online`、`busy`、`pending`、`available`；hosted 给出 `max_concurrent_jobs`、`in_progress`、`pending`、`available`，未设上限时 `available` 为 `null`。`busy` 与 `in_progress` 包含仓库内全部在跑的检查；`pending` 是本服务已放行但 GitHub 快照尚未反映的预约，`available` 已扣除它 |
 | `broken` | null 或 object | `null` 表示正常；对象含 `since`、`failing`、`last_passed` |
 | `paused` | false 或 object | `false` 表示未暂停；对象含 `since`、`reason` |
+| `submit_window` | null 或 object | 没有未结束的提交窗口时为 `null`；否则含 `holder` 与 `waiting`。`holder` 为持有窗口的会话，含 `tag`、`requested_by`、`segments`（申请的段数）、`submitted`（已接收的段数）、`granted_at` 与 `expires_at`，没有 `held` 窗口时为 `null`；`waiting` 按 `claimed_at`、`id` 升序排列排队的会话，每项含 `tag`、`requested_by` 与 `claimed_at`，没有时为空数组；已结束的窗口不出现 |
 | `observed_at` | time | 快照里的 target head 最近一次从 GitHub 记录下来的时间，由周期 tick、sync 与落地更新；提交校验也会读 GitHub，但不更新它。不是本次查询的时间；可能早于本次调用，也可能早于同一应答里合并段的 `accepted_at` |
 
 `blocked_by` 的取值为 `failure_pending`、`branch_protected`、`breakage`、`paused`、`resources`、`predecessor_not_landed`、`waiting_for_check`、`none`。它按这个顺序取第一个成立的阻塞原因；`blocked_detail` 给出具体数值、规则名或关联 id。阻塞原因只在 `train.status` 的段上给出，`train.segment` 不带阻塞原因。
@@ -207,6 +209,23 @@ operation 的 Go 声明是唯一来源。`internal/train/spec.go` 中每个 oper
   },
   "broken": null,
   "paused": false,
+  "submit_window": {
+    "holder": {
+      "tag": "issue-70",
+      "requested_by": "engineer/session-c",
+      "segments": 2,
+      "submitted": 1,
+      "granted_at": "2026-12-14T09:39:00Z",
+      "expires_at": "2026-12-14T09:44:00Z"
+    },
+    "waiting": [
+      {
+        "tag": "issue-61",
+        "requested_by": "engineer/session-a",
+        "claimed_at": "2026-12-14T09:40:00Z"
+      }
+    ]
+  },
   "observed_at": "2026-12-14T09:40:05Z"
 }
 ```
@@ -680,12 +699,13 @@ Content-Type: application/json
   ],
   "train_capacity": 8,
   "poll_interval": "20s",
-  "failure_timeout": "30m",
+  "failure_timeout": "30m0s",
+  "submit_window_timeout": "5m0s",
   "max_concurrent_jobs": 20,
   "self_hosted_labels": ["self-hosted-linux"],
-  "history_retention": "90d",
-  "event_retention": "90d",
-  "cleanup_interval": "1h"
+  "history_retention": "2160h0m0s",
+  "event_retention": "2160h0m0s",
+  "cleanup_interval": "1h0m0s"
 }
 ```
 
@@ -765,6 +785,14 @@ type Event struct {
     Detail          string           `json:"detail,omitempty"`
     Open            int              `json:"open,omitempty"`
     Capacity        int              `json:"capacity,omitempty"`
+    WindowID           int64     `json:"window_id,omitempty"`
+    Position           int       `json:"position,omitempty"`
+    Segments           int       `json:"segments,omitempty"`
+    Submitted          int       `json:"submitted,omitempty"`
+    ExpiresAt          time.Time `json:"expires_at,omitzero"`
+    Queued             bool      `json:"queued,omitempty"`
+    EndReason          string    `json:"end_reason,omitempty"`
+    SubmittedSegmentID *int64    `json:"submitted_segment_id,omitempty"`
 }
 
 // 写出 id、type、at、target、schema_version 与这个类型的全部载荷字段，零值也写出
@@ -802,8 +830,8 @@ type FailureCheck struct {
 
 - `StatusWithCursor` 的第一个返回值与 `train.status` 的应答相同，target 的登记、校验和错误也与 `train.status` 相同；第二个返回值是 `train_targets.last_cursor`，与快照在同一个只读事务里读出，不跨两次读取拼接。observe 用这个位置作为视图的起点。
 - `ReadEvents` 只读已登记的 target，未登记或已失效的返回 `not-found`。没有新事件且 `Wait` 大于 0 时，在该 target 的事件唤醒或等待到期时返回，调用方上下文结束时立即返回。每页另受 512 KiB 字节预算限制，先到条数或预算即停，单条事件已在 256 KiB 内，至少返回一条。`Since` 小于该 target 的 `cleaned_event_id` 时返回 `cursor-expired`，附 `oldest_supported_cursor` 与 `latest_cursor`；`Since` 大于当前事件位置、`Wait` 或 `Limit` 越界时返回 `invalid-argument`。
-- `Event` 的字段是“事件”一节全部载荷结构的字段的并集，同名字段类型相同，只有 `Failure` 与 `FixedBy` 在 `Event` 里是指针，不属于这个类型时为空。从事件行解码出的 `Event`，不属于这个类型的字段都是零值。
-- `Event` 的 JSON 编码就是事件对象，由 `MarshalJSON` 分两步写出。第一步按字段标签编码：`id`、`type`、`at`、`target`、`schema_version` 总是写出，其余字段标签里的 `omitempty` 与 `omitzero` 去掉值为零的字段，不属于这个类型的字段因此不写。第二步按事件类型，把它的载荷结构里第一步没有写出的字段逐个补上，零值也写出：`target_capacity_available` 的 `open` 为 0 时写 `"open": 0`，`segment_passed` 的 `accepted_failure` 为假时写 `false`，`reason` 为空时写 `""`，切片为空时写 `[]`，`segment_failed` 的 `failure` 与 `target_breakage_closed` 的 `fixed_by` 为空时写各字段取零值的对象。所以一条事件的 JSON 里，属于这个类型的载荷字段都在，不属于的都不在。唯一的例外是 `segment_accepted`：`reason` 与 `voided_segments` 只在 `kind` 为 `urgent` 时补上。“事件”一节列出的 16 种类型之外的类型只做第一步。逐类型核对零值字段写出的测试是 `TestEventDocumentedZeroValues`，覆盖全部 16 种类型，包括 `segment_blocked`（`blocked_by` 与 `detail` 为空字符串）与 `target_capacity_available`（`open` 与 `capacity` 为 0）。
+- `Event` 的字段是“事件”一节全部载荷结构的字段的并集，同名字段类型相同，只有 `Failure`、`FixedBy` 与 `SubmittedSegmentID` 在 `Event` 里是指针，不属于这个类型时为空。从事件行解码出的 `Event`，不属于这个类型的字段都是零值。
+- `Event` 的 JSON 编码就是事件对象，由 `MarshalJSON` 分两步写出。第一步按字段标签编码：`id`、`type`、`at`、`target`、`schema_version` 总是写出，其余字段标签里的 `omitempty` 与 `omitzero` 去掉值为零的字段，不属于这个类型的字段因此不写。第二步按事件类型，把它的载荷结构里第一步没有写出的字段逐个补上，零值也写出：`target_capacity_available` 的 `open` 为 0 时写 `"open": 0`，`segment_passed` 的 `accepted_failure` 为假时写 `false`，`reason` 为空时写 `""`，切片为空时写 `[]`，`segment_failed` 的 `failure` 与 `target_breakage_closed` 的 `fixed_by` 为空时写各字段取零值的对象，`submit_window_granted` 的 `queued` 为假时写 `false`，`submit_window_ended` 的 `submitted` 为 0 时写 `0`、`submitted_segment_id` 为空时写 `null`。所以一条事件的 JSON 里，属于这个类型的载荷字段都在，不属于的都不在。唯一的例外是 `segment_accepted`：`reason` 与 `voided_segments` 只在 `kind` 为 `urgent` 时补上。“事件”一节列出的 19 种类型之外的类型只做第一步。逐类型核对零值字段写出的测试是 `TestEventDocumentedZeroValues`，覆盖全部 19 种类型，包括 `segment_blocked`（`blocked_by` 与 `detail` 为空字符串）与 `target_capacity_available`（`open` 与 `capacity` 为 0）。
 - 段级事件用 `segment_id` 定位，target 级事件用 `target` 与相关 commit 定位。事件行的内部列不在 `Event` 里，`MarshalJSON` 也不写出它们。
 
 事件 `id` 取 `train_events.id`，在整个服务的项目和 target 之间全局递增，跨重启有效；不同项目和 target 的 id 不连续，跳号不代表丢事件。
@@ -840,10 +868,11 @@ type SourceEvent struct {
     SegmentHead      string             // train_events.segment_head；target 级事件为空
     SegmentSessionID session.SessionID  // train_events.segment_session_id；为空时为零
     ActorSessionID   session.SessionID  // train_events.actor_session_id；为空时为零
+    WindowSessionID  session.SessionID  // train_events.window_session_id；为空时为零
 }
 ```
 
-- `SourceEvents` 在调用方给的事务里读取，不经过 actor，不访问 GitHub。`train_events.repo` 的取值是 `project:<项目编号>`，事件来源把它换成 `external.ProjectID`。分支、末端提交和两个会话读自事件行的内部列，不依赖合并段记录，合并段记录按 `train.history-retention` 清理之后照样读得到。
+- `SourceEvents` 在调用方给的事务里读取，不经过 actor，不访问 GitHub。`train_events.repo` 的取值是 `project:<项目编号>`，事件来源把它换成 `external.ProjectID`。分支、末端提交和会话编号读自事件行的内部列，不依赖合并段记录，合并段记录按 `train.history-retention` 清理之后照样读得到。
 - `SourceBounds` 的最新编号是已经分配过的最大事件编号，取全部 `train_targets.last_cursor` 的最大值：事件清理不改动 `last_cursor`，表里的事件都已清理时它也不回到零；从来没有写过事件时为零。最早编号是 `train_events` 里最小的 `id`，表里没有事件时是最新编号加一，即下一条事件的编号。
 - 最新编号供 notify 在还没有 train 处理位置时定下起点：notify 在 speed 的 Migrate 阶段经 `SourceBounds` 取它写入，见 [notify](design-notify.md#处理变化)。Migrate 阶段早于 train 的 Start，所以 train 启动时追加的事件，例如升级之后第一次启动的 `target_capacity_available`，都在这个起点之后，照常处理。
 - 最早编号供 notify 判断位置之后有没有事件已经清理。train 追加事件失败时整个事务回滚，编号不留空缺，表里编号的空缺只由清理产生，所以位置加一小于最早编号时，位置与最早编号之间的事件已经清理；位置加一等于最早编号时没有清理过，包括表里从来没有事件、位置为零而第一条事件编号为一的情形。
@@ -863,6 +892,7 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 | `train.train-capacity` | `8` | 每个 target 同时未落地的合并段上限，至少 1；调高之后重启，重启之前满员、按新容量不满的 target 在启动时追加 `target_capacity_available`，见“事件” |
 | `train.poll-interval` | `20s` | GitHub 轮询间隔，大于 0 |
 | `train.failure-timeout` | `30m` | 失败合并段等待动作的上限，大于 0 |
+| `train.submit-window-timeout` | `5m` | 提交窗口的时限，大于 0；可按项目覆盖 |
 | `train.max-concurrent-jobs` | 未设置 | GitHub-hosted 并发上限；未设置不限制，设置时至少 1 |
 | `train.self-hosted-labels` | 未设置 | 自动发现的 self-hosted runner label；非空、去重且不含 `hosted` |
 | `train.history-retention` | `90d`（`2160h`） | 已结束历史记录保留期，最短 `30d`（`720h`） |
@@ -871,7 +901,7 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 
 `train.default-target` 不再支持，出现时按未知键拒绝并说明有效默认目标总是已登记项目的 target branch。`train.github.*`、`train.observe.*` 也不接受：GitHub 坐标来自项目登记、API 地址来自 `external.github-api`、凭据由共享客户端懒加载；observe 配置全部位于顶层 `observe.*`。`train.projects` 下只接受上表除 `enabled` 与 `projects` 外的键，嵌套 `projects` 和未知键报 `config-error`，错误写明完整键路径和原值。
 
-配置值启动前校验：`poll-interval` 与 `failure-timeout` 大于 0；`train-capacity` 至少为 1；`max-concurrent-jobs` 未设置或至少为 1；`max-targets` 取 1 到 1000；`self-hosted-labels` 非空、去重且不含 `hosted`；`allowed-targets` 每个模式非空且可被 `path.Match` 解析；`history-retention` 与 `event-retention` 不小于 `720h`；`cleanup-interval` 至少为 `1m`。任一不满足或无法解析时按 `config-error` 终止启动。即使显式关闭 train 也会解析并校验 train 键，非法配置仍拒绝启动；有效的 observe 启用而 train 关闭时按 `config-error` 拒绝启动。Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭，`train.enabled` 为 `false`；生产缺省由 `LoadConfig` 补上。有效配置由 host 的 `EffectiveTrainConfig(project)` 依次按 `train.DefaultConfig()`、项目 target branch、全局 `train.*` 和匹配项目的 `train.projects.<owner/repo>` 覆盖的顺序生成，再规范化并校验；`allowed-targets` 未设置时取项目 target branch。
+配置值启动前校验：`poll-interval`、`failure-timeout` 与 `submit-window-timeout` 大于 0；`train-capacity` 至少为 1；`max-concurrent-jobs` 未设置或至少为 1；`max-targets` 取 1 到 1000；`self-hosted-labels` 非空、去重且不含 `hosted`；`allowed-targets` 每个模式非空且可被 `path.Match` 解析；`history-retention` 与 `event-retention` 不小于 `720h`；`cleanup-interval` 至少为 `1m`。任一不满足或无法解析时按 `config-error` 终止启动。即使显式关闭 train 也会解析并校验 train 键，非法配置仍拒绝启动；有效的 observe 启用而 train 关闭时按 `config-error` 拒绝启动。Go 零值 `Config{}` 与测试 Harness 保持显式基线关闭，`train.enabled` 为 `false`；生产缺省由 `LoadConfig` 补上。有效配置由 host 的 `EffectiveTrainConfig(project)` 依次按 `train.DefaultConfig()`、项目 target branch、全局 `train.*` 和匹配项目的 `train.projects.<owner/repo>` 覆盖的顺序生成，再规范化并校验；`allowed-targets` 未设置时取项目 target branch。
 
 `allowed-targets` 中，单独的 `*` 是 match-all，匹配任意分支名，包括带 `/` 的名称；其他模式按 `path.Match` 匹配，其中的 `*` 不跨 `/`。临时集成分支匹配模式后，第一次 `train.status` 或 `train.submit` 时自动注册，不需要改配置文件。target 级 CI 由项目的分支保护与 workflow 决定，合并列车不保存 target 覆盖。
 
@@ -882,7 +912,8 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 1. 删除 `ended` 早于 `now - history-retention` 的 `landed` 或 `voided` 合并段，并级联删除它们的 `runs`、`check_runs`、`failures`。
 2. 删除 `finished` 早于 `now - history-retention` 且 `status` 为 `done` 或 `failed` 的 `actions`；`pending` 动作永不删除。例外：对仍处于未结束 `passed` 合并段的最近一条 `branch-protected` 失败 `land` 动作，即使超过保留期也保留，用于 `segment_blocked` 去重和状态显示；该合并段结束（落地或作废）后按正常保留期清理。
 3. 删除 `at` 早于 `now - event-retention` 的 `events`；同一事务里按 `repo`、`target` 汇总本批删除的最大事件 id，把每个受影响 target 的 `cleaned_event_id` 更新为原值与此 id 中较大的一个。
-4. 未落地合并段、它们关联的 `runs` 与 `check_runs`、`targets` 记录永不删除。备份文件由 host 的 `host.backup-keep` 单独清理。
+4. 删除 `state='ended'` 且 `ended_at` 早于 `now - event-retention` 的提交窗口行；`waiting` 与 `held` 的提交窗口永不删除。
+5. 未落地合并段、它们关联的 `runs` 与 `check_runs`、`targets` 记录永不删除。备份文件由 host 的 `host.backup-keep` 单独清理。
 
 `train_target_unavailable` 保存的目标不可用区间是持久历史，不随 `train_events`、`train_segments`、`train_actions` 或 target 记录的清理删除。对应事件被保留期清理、合并段被删除之后，区间仍留在表中并继续供 reconcile 读取；清理循环不处理这张表。
 
@@ -894,7 +925,7 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 
 ### 事件
 
-事件类型有 `segment_accepted`、`segment_retry_requested`、`run_started`、`run_finished`、`segment_failed`、`segment_passed`、`segment_voided`、`segment_blocked`、`segment_landed`、`target_breakage_opened`、`target_breakage_closed`、`target_paused`、`target_resumed`、`target_changed_externally`、`target_missing`、`target_capacity_available`。每种事件都写进 `train_events`，经进程内读取对 `observe.changes` 和 notify 的事件来源可见。下表的“用途”说明事件记录的事实；哪些事件产生通知、发给谁，由 [notify](design-notify.md) 决定。
+事件类型有 `segment_accepted`、`segment_retry_requested`、`run_started`、`run_finished`、`segment_failed`、`segment_passed`、`segment_voided`、`segment_blocked`、`segment_landed`、`target_breakage_opened`、`target_breakage_closed`、`target_paused`、`target_resumed`、`target_changed_externally`、`target_missing`、`target_capacity_available`、`submit_window_claimed`、`submit_window_granted`、`submit_window_ended`。每种事件都写进 `train_events`，经进程内读取对 `observe.changes` 和 notify 的事件来源可见。下表的“用途”说明事件记录的事实；哪些事件产生通知、发给谁，由 [notify](design-notify.md) 决定。
 
 | 事件 | 触发 | payload 要点 | 用途 |
 |---|---|---|---|
@@ -914,8 +945,13 @@ train 配置位于顶层 `train.*`，由 [host](design-host.md) 统一解析、�
 | `target_changed_externally` | tick 核实后判定 target head 发生外部直接改动，即不等于 `last_landed_head` 且不属于本服务自己的落地 | `target`、`previous_head`、`new_head`、`voided_segments` | 所有未落地合并段失效，按新的 target head 重新提交 |
 | `target_missing` | tick 读到 target 分支不存在 | `target`、`last_head`、`voided_segments` | target 失效，未落地段作废，记录保留 |
 | `target_capacity_available` | 一个有效 target 由满员变为不满：未落地合并段数变化之后，或服务启动时按当时生效的 `train_capacity` 重新判断 | `target`、`open`、`capacity` | 列车空出位置，因容量已满被拒绝的提交可以重新提交 |
+| `submit_window_claimed` | `train.claim` 时这个 target 已有 `held` 窗口，新窗口进入 `waiting` | `window_id`、`tag`、`requested_by`、`position` | 记录一次提交窗口申请与排队位置 |
+| `submit_window_granted` | 没有 `held` 窗口时的 `train.claim` 直接授出，以及窗口结束后的交接 | `window_id`、`tag`、`requested_by`、`next_base`、`expires_at`、`queued` | 窗口已授出；`queued=true` 表示由排队轮到，交给排队的会话 |
+| `submit_window_ended` | `train.release`、普通提交接收达到申请的段数、到期 | `window_id`、`tag`、`requested_by`、`end_reason`、`segments`、`submitted`、`submitted_segment_id` | 窗口结束；`end_reason` 取 `submitted`、`released` 或 `expired` |
 
-段级事件的 payload 带 `segment_id` 定位合并段，其余字段按上表；`segment_accepted` 与 `segment_voided` 的 payload 带合并段的 `branch` 与 `head`，`segment_landed` 带 `head`，其余段级事件不带。notify 要用的合并段分支与末端提交一律读事件行的内部列，不从 payload 取，见下文。每条事件的 payload 另带整数 `schema_version`，当前为 1；同一主版本只追加字段与事件类型，删除、改名或改变语义进入新的主版本。断枝事件、`target_changed_externally` 与 `target_capacity_available` 是 target 级事件，用 `target` 定位，不带 `segment_id`；断枝事件与 `target_changed_externally` 另带相关 commit。
+`train.claim` 与 `train.release` 的操作，以及到期和交接的规则随 #1192、#1185 提供。
+
+段级事件的 payload 带 `segment_id` 定位合并段，其余字段按上表；`segment_accepted` 与 `segment_voided` 的 payload 带合并段的 `branch` 与 `head`，`segment_landed` 带 `head`，其余段级事件不带。notify 要用的合并段分支与末端提交一律读事件行的内部列，不从 payload 取，见下文。每条事件的 payload 另带整数 `schema_version`，当前为 1；同一主版本只追加字段与事件类型，删除、改名或改变语义进入新的主版本。断枝事件、`target_changed_externally`、`target_capacity_available` 与三种提交窗口事件是 target 级事件，用 `target` 定位，不带 `segment_id`；断枝事件与 `target_changed_externally` 另带相关 commit。
 
 每种事件的载荷结构如下。追加事件时 train 把载荷结构的字段平铺成一个 JSON 对象写进 `train_events.payload`，`schema_version` 写为 1；进程内读取把它解码进“进程内的事件读取”一节的 `Event`，`Event.Target` 取事件行的 `target` 列。urgent 提交的 `segment_accepted` 总是写出 `reason` 与 `voided_segments`，普通提交省略这两项。
 
@@ -1066,14 +1102,47 @@ type TargetCapacityAvailablePayload struct { // target_capacity_available
     Open          int    `json:"open"`
     Capacity      int    `json:"capacity"`
 }
+
+type SubmitWindowClaimedPayload struct { // submit_window_claimed
+    Target        string `json:"target"`
+    SchemaVersion int    `json:"schema_version,omitempty"`
+    WindowID      int64  `json:"window_id"`
+    Tag           string `json:"tag"`
+    RequestedBy   string `json:"requested_by"`
+    Position      int    `json:"position"`
+}
+
+type SubmitWindowGrantedPayload struct { // submit_window_granted
+    Target        string    `json:"target"`
+    SchemaVersion int       `json:"schema_version,omitempty"`
+    WindowID      int64     `json:"window_id"`
+    Tag           string    `json:"tag"`
+    RequestedBy   string    `json:"requested_by"`
+    NextBase      string    `json:"next_base"`
+    ExpiresAt     time.Time `json:"expires_at"`
+    Queued        bool      `json:"queued"`
+}
+
+type SubmitWindowEndedPayload struct { // submit_window_ended
+    Target             string `json:"target"`
+    SchemaVersion      int    `json:"schema_version,omitempty"`
+    WindowID           int64  `json:"window_id"`
+    Tag                string `json:"tag"`
+    RequestedBy        string `json:"requested_by"`
+    EndReason          string `json:"end_reason"` // submitted、released 或 expired
+    Segments           int    `json:"segments"`
+    Submitted          int    `json:"submitted"`
+    SubmittedSegmentID *int64 `json:"submitted_segment_id"`
+}
 ```
 
-每条事件行在 `payload` 列之外另有四个内部列，在追加事件的同一个事务里写入。内部列是另加的，不改变任何一种事件的 payload：每种事件的 payload 就是上面的载荷结构，`segment_voided` 的 payload 带 `branch` 与 `head`，取值与这一行的 `segment_branch`、`segment_head` 相同，`observe.changes` 照样输出这两个载荷字段。给 observe 的进程内读取不返回内部列，`observe.changes` 也不输出它们，只有 notify 的事件来源读它们：
+每条事件行在 `payload` 列之外另有五个内部列，在追加事件的同一个事务里写入。内部列是另加的，不改变任何一种事件的 payload：每种事件的 payload 就是上面的载荷结构，`segment_voided` 的 payload 带 `branch` 与 `head`，取值与这一行的 `segment_branch`、`segment_head` 相同，`observe.changes` 照样输出这两个载荷字段。给 observe 的进程内读取不返回内部列，`observe.changes` 也不输出它们，只有 notify 的事件来源读它们：
 
 - `segment_branch`、`segment_head`、`segment_session_id`：合并段的事件，即带 `segment_id` 的事件，写入时取这个合并段当时的分支、末端提交与 `train_segments.session_id`；target 级事件三项都为空。
 - `actor_session_id`：由某个会话的调用引起的事件写入时取这个会话的编号，即 `train.submit`、`train.cancel`、`train.retry`、`train.accept`、`train.pause` 与 `train.resume` 在自己的事务里追加的事件，包括 urgent 提交作废后续合并段的 `segment_voided` 和这些事务追加的 `target_capacity_available`。调用的会话与 `train_segments.session_id` 的取法相同：operation 调用 `session.Service.Require`，返回 `no-session-key`、`not-registered` 或 `taken-over` 时为空。tick、run 跟踪循环、失败超时与启动时的满员判断等服务自己追加的事件为空，`train.sync` 推进的 tick 追加的事件同样为空。
+- `window_session_id`：提交窗口的事件，即 payload 带大于 0 的 `window_id` 的事件，写入时在同一个事务里按 `repo` 与 `id` 读窗口行，取它的 `session_id`；读不到窗口时为空。其他事件为空。
 
-列的类型：`segment_branch` 与 `segment_head` 是 `TEXT NOT NULL DEFAULT ''`，为空即空字符串；`segment_session_id` 与 `actor_session_id` 是可空的 `INTEGER`，为空即 `NULL`。升级之前写入的事件行四列都为空；还没有 train 处理位置时，notify 在 Migrate 阶段经 `SourceBounds` 取当时的最新编号作为起点，见“notify 的事件来源”，所以不读这些行，而升级之后第一次启动时 train 追加的事件都在起点之后。
+列的类型：`segment_branch` 与 `segment_head` 是 `TEXT NOT NULL DEFAULT ''`，为空即空字符串；`segment_session_id`、`actor_session_id` 与 `window_session_id` 是可空的 `INTEGER`，为空即 `NULL`。升级之前写入的事件行五列都为空；还没有 train 处理位置时，notify 在 Migrate 阶段经 `SourceBounds` 取当时的最新编号作为起点，见“notify 的事件来源”，所以不读这些行，而升级之后第一次启动时 train 追加的事件都在起点之后。
 
 `segment_blocked` 不重复：落地记录步骤把推送结果记为 `branch-protected` 时，在同一个事务里找这个合并段最近一次被保护规则拒绝的落地，即 `error_kind` 是 `branch-protected` 的最近一条已结束的 `land` 意图；以 `rate-limited`、`github-error`、`not-sent` 等临时失败结束的意图不参加比较。找到的那次拒绝与这次的 `blocked_by` 相同时不追加；没有找到，或 `blocked_by` 不同时追加一条，`detail` 取这次的 GitHub 消息。合并段离开 `passed` 之后重新算，比较只看它最近一次进入 `passed` 之后的落地。拒绝原因指 `blocked_by`，不比较 `detail`，只有 GitHub 消息变了不算拒绝原因变了。`blocked_by` 只有 `branch_protected` 一种取值，所以同一个合并段每次进入 `passed` 之后最多追加一条 `segment_blocked`。此前有结果未知的尝试、意图保持 pending 时没有记为 `branch-protected`，不追加。保护规则修好后合并段落地，照常追加 `segment_landed`。
 
@@ -1092,7 +1161,7 @@ type TargetCapacityAvailablePayload struct { // target_capacity_available
 
 ### 数据库迁移
 
-模块拥有 `train_targets`、`train_segments`、`train_runs`、`train_check_runs`、`train_failures`、`train_actions`、`train_events`、`train_target_unavailable` 八张表，迁移文件在 `internal/train/migrations/sqlite`，随模块声明，由 speed 的 db 模块执行。初始迁移建立全部原有表与索引，后续迁移只增不改。
+模块拥有 `train_targets`、`train_segments`、`train_runs`、`train_check_runs`、`train_failures`、`train_actions`、`train_events`、`train_target_unavailable`、`train_submit_windows` 九张表，迁移文件在 `internal/train/migrations/sqlite`，随模块声明，由 speed 的 db 模块执行。初始迁移建立全部原有表与索引，后续迁移只增不改。
 
 记下提交的会话、作废记录、满员记录与事件行内部列的迁移只加列，加在已有表的末尾，再回填：
 
@@ -1101,11 +1170,13 @@ type TargetCapacityAvailablePayload struct { // target_capacity_available
 | `train_segments` | `session_id INTEGER`（可空） | `NULL`：升级之前提交的合并段没有记下会话 |
 | `train_segments` | `void_reason TEXT NOT NULL DEFAULT ''`、`void_reason_detail TEXT NOT NULL DEFAULT ''`、`voided_at DATETIME`（可空） | `state='voided'` 的行回填，其余行保持缺省 |
 | `train_targets` | `at_capacity BOOLEAN NOT NULL DEFAULT 0` | 同一 `repo` 与 `target` 下有 `ended` 为空的 `train_segments` 行的为 `1`，其余为 `0`；升级之后第一次启动的满员判断写入实际值，由 `1` 变为不满的有效 target 追加 `target_capacity_available`，见“事件” |
-| `train_events` | `segment_branch TEXT NOT NULL DEFAULT ''`、`segment_head TEXT NOT NULL DEFAULT ''`、`segment_session_id INTEGER`、`actor_session_id INTEGER`（两列可空） | 保持缺省，不回填 |
+| `train_events` | `segment_branch TEXT NOT NULL DEFAULT ''`、`segment_head TEXT NOT NULL DEFAULT ''`、`segment_session_id INTEGER`、`actor_session_id INTEGER`、`window_session_id INTEGER`（后三列可空） | 保持缺省，不回填 |
 
 作废记录的回填在同一个迁移里用 SQL 完成：对每个 `state='voided'` 的合并段，`voided_at` 取它的 `ended`；在 `train_events` 里找 `repo` 相同、`type='segment_voided'`、载荷的 `segment_id` 等于它的编号的事件，取 `id` 最大的一条，`void_reason` 与 `void_reason_detail` 取载荷的 `reason` 与 `reason_detail`（以 `json_extract` 读出）。事件已被清理、找不到的，这两列保持空字符串，`train.segment` 的 `voided` 只带 `at`。迁移不读 GitHub，也不改动事件行。
 
 迁移 `0003_train_target_unavailable.sql` 新建 `train_target_unavailable` 表、普通索引和开放行的部分唯一索引，并只在升级时为本项目仍然有效（`invalid_at` 为空）且条件当前活跃的 target 种入开放区间：`broken`（`broken_at` 非空或 `broken_head` 非空）、`paused`（`paused` 为真）、`full`（`at_capacity` 为真）。`broken` 与 `paused` 的起点依次尝试最近一条对应开启事件（`target_breakage_opened`、`target_paused`）载荷里的 `since`、`train_targets` 的 `broken_at` 或 `paused_since`、迁移执行时刻；事件已被保留期清理或载荷缺少 `since` 时逐级回退。`full` 没有开始事件，起点取迁移执行时刻，作为未知起点的保守回退；不在升级时猜测更早的时间。失效 target 不种入任何区间；迁移之前已经关闭的旧历史不回填，也不为它们补算。种子不修改 `train_targets` 的状态列、不追加事件，同一 `(repo, target, condition)` 已有开放行时不重复插入。`0001` 与 `0002` 保持不变；`0003` 属于已发布的 train 迁移，train 关闭但数据目录记录过 train 迁移时仍作为休眠 schema 参与迁移和指纹。
+
+迁移 `0004_train_submit_windows.sql` 新建 `train_submit_windows` 表，保存提交窗口的申请、持有、排队和结束，并给 `train_events` 加可空列 `window_session_id INTEGER`。表含 `id`、`repo`、`target`、`session_id`、`tag`、`requested_by`、`segments`、`submitted`、`state`、`end_reason`、`claimed_at`、`granted_at`、`expires_at`、`ended_at` 与 `segment_id`：`segments` 至少为 1，`submitted` 在 0 到 `segments` 之间；`state` 取 `waiting`、`held` 或 `ended`，`end_reason` 取 `submitted`、`released` 或 `expired`；表级 CHECK 要求 `state` 为 `ended` 当且仅当 `end_reason` 与 `ended_at` 非空，`held` 要求 `granted_at` 与 `expires_at` 非空，`waiting` 的 `submitted` 为 0，`segment_id` 非空当且仅当 `submitted` 大于 0，`end_reason` 为 `submitted` 时 `submitted` 等于 `segments`。部分唯一索引 `idx_train_submit_windows_held` 为 `(repo, target) WHERE state = 'held'`，同一 target 至多一个持有者；`idx_train_submit_windows_open_session` 为 `(repo, target, session_id) WHERE state IN ('waiting', 'held')`，同一会话在同一 target 上至多一个未结束窗口；普通索引 `(repo, target, state, claimed_at, id)` 服务排队顺序，`(repo, ended_at)` 服务清理。表不设外键，`segment_id` 只记录最近一次接收的合并段编号，历史清理删掉合并段之后它照样留着。`train_events.window_session_id` 保持缺省，不回填；迁移不种入任何行，也不改动 `0001` 至 `0003`。
 
 ### 稳定性
 
@@ -1168,12 +1239,30 @@ classDiagram
         +string Kind
         +string Status
     }
+    class SubmitWindow {
+        +int ID
+        +string Repo
+        +string Target
+        +int SessionID
+        +string Tag
+        +string RequestedBy
+        +int Segments
+        +int Submitted
+        +string State
+        +string EndReason
+        +time ClaimedAt
+        +time GrantedAt
+        +time ExpiresAt
+        +time EndedAt
+        +int SegmentID
+    }
     Target "1" --> "*" Segment
+    Target "1" --> "*" SubmitWindow
     Segment "1" --> "*" Run
     Segment "1" --> "*" Action
 ```
 
-一个 target 拥有多个合并段，合并段 id 是接收顺序。合并段拥有检查运行、失败证据与动作记录；`SessionID` 是提交它的会话编号，可为空，`FailedAt` 非空表示它自己的检查失败现在成立，`VoidReason`、`VoidReasonDetail` 与 `VoidedAt` 只在作废时写入、之后不变。target 的 `next_base` 指向最后一个未落地合并段，`last_landed_head` 是发现外部改动的基线，`AtCapacity` 是最近一次判断时它是否满员。
+一个 target 拥有多个合并段，合并段 id 是接收顺序。合并段拥有检查运行、失败证据与动作记录；`SessionID` 是提交它的会话编号，可为空，`FailedAt` 非空表示它自己的检查失败现在成立，`VoidReason`、`VoidReasonDetail` 与 `VoidedAt` 只在作废时写入、之后不变。target 也拥有多个提交窗口，同一时刻至多一个处于 `held`。target 的 `next_base` 指向最后一个未落地合并段，`last_landed_head` 是发现外部改动的基线，`AtCapacity` 是最近一次判断时它是否满员。
 
 ### 合并段生命周期
 
@@ -1250,7 +1339,8 @@ sequenceDiagram
 | `train_check_runs` | `id, run_id, check_run_id, name, app_id, conclusion, started, completed` | 每个关联 run 的 check-run 一行，按 `check_run_id` 去重；时间取 GitHub 的时间，用于 job 耗时与慢检查统计 |
 | `train_failures` | `id, segment_id, run_id NULL, source, check_name, app_id, context, test, job, conclusion, state, log_url, target_url, evidence` | 失败证据，不判断类别；`run_id` 允许为空以容纳 commit status 失败 |
 | `train_actions` | `id, repo, target, kind, intent, result, status, created, finished` | 外部动作的意图与结果。`kind` 取 `create_check_request`、`close_check_request`、`delete_branch`、`land`、`cancel_run`、`rerun_failed_jobs`；`intent` 记录目标标识（如 run id、branch、sha、重跑前 attempt），`result` 记录确认结果 |
-| `train_events` | `id, repo, target, at, type, payload, segment_branch, segment_head, segment_session_id, actor_session_id` | 追加写的事件流水，只在进程内读取；后四列是 `payload` 之外另加的内部列，`observe.changes` 不输出，只供 notify 的事件来源读取，见“事件”一节 |
+| `train_events` | `id, repo, target, at, type, payload, segment_branch, segment_head, segment_session_id, actor_session_id, window_session_id` | 追加写的事件流水，只在进程内读取；后五列是 `payload` 之外另加的内部列，`observe.changes` 不输出，只供 notify 的事件来源读取，见“事件”一节 |
+| `train_submit_windows` | `id, repo, target, session_id, tag, requested_by, segments, submitted, state, end_reason, claimed_at, granted_at, expires_at, ended_at, segment_id` | 提交窗口记录。`session_id` 是申请的会话，`segments` 是申请的段数，`submitted` 是已接收的段数；`state` 取 `waiting`、`held` 或 `ended`，`end_reason` 取 `submitted`、`released` 或 `expired`，未结束时为空；`segment_id` 是最近一次接收的合并段，没有接收过时为空；不设外键 |
 | `train_target_unavailable` | `id, repo, target, condition, started_at, ended_at` | 项目 target 的不可用区间；`repo` 为 `project:<项目编号>`，`condition` 为 `broken`、`paused` 或 `full`，`ended_at` 为空表示条件仍持续；同一 `(repo, target, condition)` 至多一个开放行；不设外键或级联，不随 target、segment、event、action 清理删除 |
 
 上表是数据库里的表名。本文其余各节提到这些表时省略前缀 `train_`，例如 `segments.ended` 指 `train_segments.ended`。
@@ -1268,6 +1358,7 @@ sequenceDiagram
 - `failures` 的 `run_id` 可为空，外键 `run_id → runs.id ON DELETE CASCADE`；索引 `(run_id)`、`(segment_id)`。
 - `actions` 普通索引 `(status, created)`；不设外键，外部动作可以跨合并段。
 - `events` 主键 `id` 为 `INTEGER PRIMARY KEY AUTOINCREMENT`；索引 `(target, id)` 与 `(at)`，分别服务按 target 的位置读取与保留期清理；notify 的事件来源按主键顺序读取。
+- `submit_windows` 主键 `id`；对 `state='held'` 的行建部分唯一索引 `idx_train_submit_windows_held`，为 `(repo, target) WHERE state = 'held'`，同一 target 同一时刻至多一个持有者；对未结束行建部分唯一索引 `idx_train_submit_windows_open_session`，为 `(repo, target, session_id) WHERE state IN ('waiting', 'held')`，同一会话在同一 target 上至多一个未结束窗口；普通索引 `(repo, target, state, claimed_at, id)` 与 `(repo, ended_at)`；不设外键，`segment_id` 只记录最近一次接收的合并段编号。
 - `target_unavailable` 主键 `id`；普通索引 `(repo, target, started_at, id)`；对开放行建部分唯一索引 `(repo, target, condition) WHERE ended_at IS NULL`，同一 target 的 `broken`、`paused`、`full` 可以同时开放；不设外键。
 - 连接启用 `foreign_keys=1`（DSN 已包含），清理依靠级联删除子表。迁移只增不改：初始迁移建立全部表与索引，每次结构变化新增一个迁移文件，不写回滚迁移；升级前的备份由 host 模块负责。
 
@@ -1664,3 +1755,4 @@ HTTP 绑定与 MCP 重放共享同一组 operation 声明，但错误来源不�
 | 单服务 Manager/ManagerService、项目范围与配置 | 已实现 | `internal/train/module.go` `Module`、`internal/train/manager.go` `Manager`/`ManagerService`、`internal/train/config.go`、`internal/host/config.go` `EffectiveTrainConfig` |
 | 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/read_meta.go`、`internal/external/github/write_refs.go`、`internal/train/landing.go` |
 | 共享 metrics Recorder | 已实现 | `internal/metrics`、`internal/train/manager.go` `projectMetricsRecorder`；缺省 noop，不引入参考 metrics 包；#420 |
+| 提交窗口的表、事件、配置与状态字段 | 已实现 | `internal/train/migrations/sqlite/0004_train_submit_windows.sql`、`internal/train/submit_window.go` `submitWindowRow`、`internal/train/models.go` `eventRow`、`internal/train/types.go` `Event`/`SubmitWindowStatus`、`internal/train/store.go` `fillEventWindowColumn`、`internal/train/source.go` `SourceEvent`、`internal/train/status.go`、`internal/train/config.go`、`internal/host/config.go`、`internal/train/cleanup.go`、`internal/observe/changes.go` `isKnownEventType`、`internal/metrics/catalog.go` `catalogEventTypeValues`、`internal/train/openapi/train.json`、`internal/train/mcp/tools.json` |

@@ -84,6 +84,7 @@ train 配置位于顶层 `train.*`，由 host 统一解析、补缺省值并校�
 | `train.train-capacity` | `8` | 每个 target 未落地合并段的上限，至少 1 |
 | `train.poll-interval` | `20s` | GitHub 轮询间隔，必须大于 0 |
 | `train.failure-timeout` | `30m` | 失败合并段等待动作的超时，必须大于 0 |
+| `train.submit-window-timeout` | `5m` | 提交窗口的时限，必须大于 0 |
 | `train.max-concurrent-jobs` | 不限制 | GitHub-hosted job 并发上限，给出时至少 1 |
 | `train.self-hosted-labels` | 空 | self-hosted runner 标签列表；标签不能为空、不能重复，也不能与 `hosted` 同名（忽略大小写） |
 | `train.history-retention` | `2160h` | 已结束合并段历史的保留期，至少 `720h` |

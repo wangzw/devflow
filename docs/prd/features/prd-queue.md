@@ -11,6 +11,7 @@
 - 紧急合并段的插入。
 - 合并段的取消。
 - 队列从满到空出位置时的记录。
+- 提交前的提交窗口：申请、排队、连续提交几段、释放和时限。
 
 ### 范围之外
 
@@ -131,6 +132,22 @@
 - **验收**：`train.train-capacity` 为 2，target 上已有两个未落地合并段，第三个提交因队列已满被拒绝；其中一个落地或作废之后，事件里出现一条 `target_capacity_available`，带 target、当时的未落地合并段数 1 与容量 2，经 `observe.changes` 读得到；之后未落地合并段数从 1 降到 0 时不再产生。同样的两个未落地合并段、第三个提交被拒绝之后，把 `train.train-capacity` 改为 3 并重启服务，启动之后事件里出现一条带未落地合并段数 2 与容量 3 的 `target_capacity_available`，再提交第三个合并段被接收；容量不变的重启不产生。容量改小之后重启，未落地合并段数超过容量，再一次落到容量以下时同样产生一条。target 分支被删除、未落地合并段全部作废时不产生。从不记录是否满员的版本升级：升级之前 `train.train-capacity` 为 2，target 上有两个未落地合并段，第三个提交被拒绝；升级时把容量改为 3，升级之后第一次启动，事件里出现一条带未落地合并段数 2 与容量 3 的 `target_capacity_available`；同一项目里另一个升级之前只有一个未落地合并段的 target，升级之后第一次启动也产生一条，带未落地合并段数 1 与容量 3；没有未落地合并段的 target 不产生；之后容量不变的重启都不产生。会话怎样得知可以重新提交，见[通知](prd-notice.md)。
 - **状态**：已实现
 - **端到端测试**：未实现
+
+### REQ-queue-014
+
+系统必须允许全局和按项目设置提交窗口的时限，缺省 5 分钟，必须大于 0；调用方必须能读到生效的时限。
+
+- **验收**：不设置时 `train.config` 的 `submit_window_timeout` 为 `5m0s`；项目覆盖为 `2m` 时那个项目读到 `2m0s`，其他项目仍是缺省；设为 `0s` 时启动按 `config-error` 拒绝，写明键路径和原值。
+- **状态**：已实现
+- **端到端测试**：`internal/host/train_config_test.go` `TestTrainConfigAllKeysGlobalAndProject`、`TestTrainConfigInvalidValues`；`internal/train/config_op_test.go` `TestConfigResponseEffectiveConfig`
+
+### REQ-queue-015
+
+调用方必须能从 target 的快照看到提交窗口：谁持有、申请了几段、已经接收几段、什么时候到期，以及按申请先后排队的会话。
+
+- **验收**：engineer-1 持有窗口、申请 2 段、已接收 1 段，engineer-2、engineer-3 先后排队，`train.status` 的 `submit_window` 给出 engineer-1 的 `tag`、`requested_by`、`segments` 2、`submitted` 1、`granted_at`、`expires_at`，`waiting` 依次是 engineer-2、engineer-3；没有未结束的窗口时为 `null`；已结束的窗口不出现。
+- **状态**：已实现（申请和释放见后续提交窗口的需求）
+- **端到端测试**：`internal/train/status_test.go` `TestStatusSubmitWindow`；#1192 的 L2 测试落地后补上
 
 ## 外部接口需求
 

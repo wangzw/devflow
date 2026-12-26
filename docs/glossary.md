@@ -91,6 +91,7 @@
 | target | target | 合并列车操作和检查的远端分支。项目登记的目标分支是该项目的默认 target；匹配 `train.allowed-targets` 的临时集成分支也能自动登记为 target。每个项目分别维护 target 记录、队列和事件游标。 |
 | 合并列车 | merge train | devflow 服务内的 `train` 模块为 target 排列、检查和落地合并段的队列。缺省启用（`train.enabled` 缺省 `true`），显式设置 `train.enabled: false` 才关闭；启用后所有已登记项目都使用它。已有数据目录记录了 train 迁移时，关闭只停用运行时，已发布的 train 迁移仍作为休眠 schema 保留在迁移和指纹集内，表和记录不删除。 |
 | 合并段 | segment | 会话基于下一基点（普通提交）或有效插入点（urgent 提交）构建并提交的一段线性提交，包含一个或多个工作分支的提交；它是合并列车检查和落地的单位。 |
+| 提交窗口 | submit window | 一个会话在一个 target 上提交合并段之前申请的、有时限的独占期；同一 target 同一时刻只有一个会话持有，持有者可以按申请的段数连续提交，提交数够、释放或到期时结束，排队的下一个会话接着得到；没有人持有时提交照旧先到先接收。 |
 | 下一基点 | next_base | 下一个合并段应基于的提交；已接收未落地部分的末端，队列为空时等于 target head。文档里旧的“落点”也指它，不指 target 末端。 |
 | 作废 | void | 放弃一个合并段，后续未落地合并段一并作废；下一基点按原因回退到前一个未落地合并段的 head 或 target head，urgent 插入设为 urgent 段的 head，外部改动设为新 target head。 |
 | 紧急合并段 | urgent segment | 以 `mode=urgent` 提交的合并段。它按指定的有效插入点插队，并作废插入点之后所有未落地合并段，用于修复 target 断枝等情况。 |

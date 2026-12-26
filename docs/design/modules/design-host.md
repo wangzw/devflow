@@ -80,6 +80,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `train.train-capacity` | `8` | 每个 target 的未落地合并段上限，至少为 `1`；可覆盖 |
 | `train.poll-interval` | `20s` | GitHub 轮询间隔，必须大于 `0`；可覆盖 |
 | `train.failure-timeout` | `30m` | 失败合并段等待动作的超时，必须大于 `0`；可覆盖 |
+| `train.submit-window-timeout` | `5m` | 提交窗口的时限，必须大于 `0`；可覆盖 |
 | `train.max-concurrent-jobs` | 不限制 | GitHub-hosted job 并发上限，给出时必须至少为 `1`；可覆盖 |
 | `train.self-hosted-labels` | 空 | self-hosted runner 标签列表，空表示不发现；标签不能为空、不能与 `hosted` 同名（忽略大小写）且不能重复；可覆盖 |
 | `train.history-retention` | `2160h` | 已结束合并段历史的保留期，至少 `720h`（30 天）；可覆盖 |

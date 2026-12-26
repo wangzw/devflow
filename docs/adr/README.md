@@ -16,7 +16,7 @@
 ## 合并列车
 
 - [target 按模式动态注册](adr-dynamic-targets.md)
-- [会话乐观提交合并段](adr-rebase-in-session.md)
+- [会话构建合并段，凭提交窗口提交](adr-rebase-in-session.md)
 - [不做二分，cancel 时整体作废](adr-no-bisection.md)
 
 ## 账上文字

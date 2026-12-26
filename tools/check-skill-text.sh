@@ -73,7 +73,7 @@ allowed_tool_set["peers.enabled"]=1
 allowed_tool_set["notify.event"]=1
 for identifier in \
   train.enabled train.allowed-targets train.max-targets train.train-capacity \
-  train.poll-interval train.failure-timeout train.max-concurrent-jobs \
+  train.poll-interval train.failure-timeout train.submit-window-timeout train.max-concurrent-jobs \
   train.self-hosted-labels train.history-retention train.event-retention \
   train.cleanup-interval train.projects train.default-target train.github train.observe; do
   allowed_tool_set["$identifier"]=1
