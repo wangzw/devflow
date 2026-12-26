@@ -84,7 +84,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "Why these items are created, one sentence; recorded on each created event",
+            "description": "Why these items are created, one sentence; recorded on each created event; one line of inline Markdown, at most 200 characters",
             "type": "string"
           }
         },
@@ -196,7 +196,7 @@
             "type": "string"
           },
           "title": {
-            "description": "Title",
+            "description": "Title; plain text on one line, at most 80 characters",
             "type": "string"
           }
         },

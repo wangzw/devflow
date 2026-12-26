@@ -15,6 +15,7 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -23,7 +24,7 @@ var ledgerUpdateDocument []byte
 
 type ledgerUpdateInput struct {
 	Item               string                         `json:"item" required:"true" description:"Item to modify, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the session's default project"`
-	Title              *string                        `json:"title" description:"New title"`
+	Title              *string                        `json:"title" description:"New title; plain text on one line, at most 80 characters"`
 	Issue              *int                           `json:"issue" description:"New issue number; 0 removes it"`
 	Parent             *string                        `json:"parent" description:"New parent, written as an item reference (such as 12, #41 or example/app#41); an empty string on a unit removes the parent; #41 refers to the session's default project"`
 	Owner              *string                        `json:"owner" description:"New owner, written as a session name"`
@@ -174,6 +175,9 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	if in.Title != nil {
 		if strings.TrimSpace(*in.Title) == "" {
 			return Item{}, apperr.New(apperr.InvalidArgument, "title cannot be empty")
+		}
+		if err := mdtext.Title.Check("title", *in.Title); err != nil {
+			return Item{}, err
 		}
 		newTitle = *in.Title
 		titleChanged = newTitle != item.Title

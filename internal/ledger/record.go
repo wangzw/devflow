@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -31,8 +32,8 @@ type ledgerRecordInput struct {
 	Commit     string               `json:"commit" description:"Commit, may be abbreviated"`
 	Base       string               `json:"base" description:"Base, may be abbreviated"`
 	Branch     string               `json:"branch" description:"Branch name"`
-	Note       string               `json:"note" description:"Note on the event; for returned, unboarded, withdrawn and reopened it is the reason"`
-	Reason     string               `json:"reason" description:"Why the event happened, one sentence"`
+	Note       string               `json:"note" description:"Note on the event; for returned, unboarded, withdrawn and reopened it is the reason; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1500 characters"`
+	Reason     string               `json:"reason" description:"Why the event happened, one sentence; one line of inline Markdown, at most 200 characters"`
 	Causes     []ledgerCauseInput   `json:"causes" description:"What caused the event; each names an event, decision, pending item or wait"`
 	OccurredAt string               `json:"occurred_at" description:"When the event occurred, as RFC 3339 with a time zone"`
 	Metrics    []ledgerRecordMetric `json:"metrics" description:"Metrics invisible to the service"`
@@ -209,6 +210,12 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 		Note:     in.Note,
 	}
 	if err := checkEventFields(raw); err != nil {
+		return nil, err
+	}
+	if err := mdtext.EventReason.Check("reason", in.Reason); err != nil {
+		return nil, err
+	}
+	if err := mdtext.Note.Check("note", in.Note); err != nil {
 		return nil, err
 	}
 	occurredAt, err := parseReportedOccurredAt(in.OccurredAt)

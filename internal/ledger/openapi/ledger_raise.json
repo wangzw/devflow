@@ -36,7 +36,7 @@
         "additionalProperties": false,
         "properties": {
           "context": {
-            "description": "Context",
+            "description": "Context; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1500 characters",
             "type": "string"
           },
           "item": {
@@ -48,7 +48,7 @@
             "type": "string"
           },
           "options": {
-            "description": "Options",
+            "description": "Options; each option one line of inline Markdown, at most 120 characters",
             "items": {
               "type": "string"
             },
@@ -59,11 +59,11 @@
             "type": "string"
           },
           "question": {
-            "description": "What needs to be decided or resolved",
+            "description": "What needs to be decided or resolved; one line of inline Markdown, at most 200 characters",
             "type": "string"
           },
           "recommendation": {
-            "description": "Recommendation",
+            "description": "Recommendation; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 600 characters",
             "type": "string"
           }
         },

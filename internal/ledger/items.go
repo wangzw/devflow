@@ -18,18 +18,19 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/mdtext"
 )
 
 type ledgerCreateInput struct {
 	Project *string                 `json:"project" description:"Project full name; defaults to the session's default project"`
-	Reason  string                  `json:"reason" description:"Why these items are created, one sentence; recorded on each created event"`
+	Reason  string                  `json:"reason" description:"Why these items are created, one sentence; recorded on each created event; one line of inline Markdown, at most 200 characters"`
 	Causes  []ledgerCauseInput      `json:"causes" description:"What caused these items; each names an event, decision, pending item or wait; recorded on each created event"`
 	Items   []ledgerCreateItemInput `json:"items" required:"true" description:"Items to register"`
 }
 
 type ledgerCreateItemInput struct {
 	Kind         string                   `json:"kind" required:"true" description:"Item kind: task, unit or work-item"`
-	Title        string                   `json:"title" required:"true" description:"Title"`
+	Title        string                   `json:"title" required:"true" description:"Title; plain text on one line, at most 80 characters"`
 	Parent       *string                  `json:"parent" description:"Parent item, written as an item reference (such as 12, #41 or example/app#41); required for work items; #41 refers to the project given in project for this call, or the session's default project when project is not given or omitted"`
 	Issue        *int                     `json:"issue" description:"Issue number as an integer; not allowed for work items"`
 	DependsOn    *[]ledgerDependencyInput `json:"depends_on" description:"Dependencies; only units and work items can have them"`
@@ -242,6 +243,9 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 	if len(in.Items) == 0 {
 		return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument, "items cannot be empty")
 	}
+	if err := mdtext.EventReason.Check("reason", in.Reason); err != nil {
+		return ledgerCreateOutput{}, err
+	}
 
 	projectName := ""
 	if in.Project != nil {
@@ -271,6 +275,9 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 		it.kind = kind
 		if strings.TrimSpace(raw.Title) == "" {
 			return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument, "%s title cannot be empty", createItemPrefix(i))
+		}
+		if err := mdtext.Title.Check(createItemPrefix(i)+" title", raw.Title); err != nil {
+			return ledgerCreateOutput{}, err
 		}
 		it.title = raw.Title
 

@@ -123,7 +123,7 @@
             "type": "array"
           },
           "note": {
-            "description": "Note on the event; for returned, unboarded, withdrawn and reopened it is the reason",
+            "description": "Note on the event; for returned, unboarded, withdrawn and reopened it is the reason; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1500 characters",
             "type": "string"
           },
           "occurred_at": {
@@ -131,7 +131,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "Why the event happened, one sentence",
+            "description": "Why the event happened, one sentence; one line of inline Markdown, at most 200 characters",
             "type": "string"
           }
         },

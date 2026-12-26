@@ -20,20 +20,21 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/mdtext"
 )
 
 type ledgerCorrectInput struct {
 	Event      *int64                 `json:"event" description:"Event ID to correct; write exactly one of event or decision"`
 	Decision   *int64                 `json:"decision" description:"User decision ID to correct; write exactly one of event or decision"`
-	Why        string                 `json:"why" required:"true" description:"Why it is corrected; cannot be empty"`
-	Reason     *string                `json:"reason" description:"New reason; an empty string clears it; only for events"`
+	Why        string                 `json:"why" required:"true" description:"Why it is corrected; cannot be empty; one line of inline Markdown, at most 300 characters"`
+	Reason     *string                `json:"reason" description:"New reason; an empty string clears it; only for events; one line of inline Markdown, at most 200 characters"`
 	Causes     *[]ledgerCauseInput    `json:"causes" description:"New causes; an empty list clears them; only for events"`
-	Note       *string                `json:"note" description:"New note; an empty string clears it when allowed; only for events"`
+	Note       *string                `json:"note" description:"New note; an empty string clears it when allowed; only for events; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1500 characters"`
 	OccurredAt *string                `json:"occurred_at" description:"New occurrence time as RFC 3339 with a time zone; an empty string clears it; only for events"`
 	Base       *string                `json:"base" description:"New base; an empty string clears it; only for a submitted event with a commit or a session land record"`
 	Metrics    *[]ledgerCorrectMetric `json:"metrics" description:"Metric values to change; null removes a metric; an empty list changes none; only for events"`
-	Question   *string                `json:"question" description:"New question; cannot be empty; only for a user decision"`
-	Choice     *string                `json:"choice" description:"New choice; cannot be empty; only for a user decision"`
+	Question   *string                `json:"question" description:"New question; cannot be empty; only for a user decision; one line of inline Markdown, at most 200 characters"`
+	Choice     *string                `json:"choice" description:"New choice; cannot be empty; only for a user decision; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1000 characters"`
 }
 
 type ledgerCorrectMetric struct {
@@ -210,6 +211,26 @@ func parseCorrectionRequest(in ledgerCorrectInput) (correctionRequest, error) {
 	}
 	if in.Choice != nil && !hasText(*in.Choice) {
 		return req, apperr.New(apperr.InvalidArgument, "choice cannot be empty")
+	}
+	if err := mdtext.Why.Check("why", in.Why); err != nil {
+		return req, err
+	}
+	for _, c := range []struct {
+		spec  mdtext.Spec
+		path  string
+		value *string
+	}{
+		{mdtext.EventReason, "reason", in.Reason},
+		{mdtext.Note, "note", in.Note},
+		{mdtext.Question, "question", in.Question},
+		{mdtext.Choice, "choice", in.Choice},
+	} {
+		if c.value == nil {
+			continue
+		}
+		if err := c.spec.Check(c.path, *c.value); err != nil {
+			return req, err
+		}
 	}
 	return req, nil
 }

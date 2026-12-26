@@ -16,6 +16,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -31,7 +32,7 @@ type ledgerStartWaitInput struct {
 	Kind          string `json:"kind" required:"true" description:"Wait kind: answer (waiting for another session's answer), load (waiting for local load), conflict (waiting for a conflicting item) or external (waiting for an external condition)"`
 	WaitedSession string `json:"waited_session" description:"Session waited on, written as the session name; required for kind answer and not allowed for other kinds"`
 	WaitedItem    string `json:"waited_item" description:"Conflicting item, written as an item reference; may belong to another project; required for kind conflict and not allowed for other kinds"`
-	Reason        string `json:"reason" required:"true" description:"Why the session is waiting, one sentence"`
+	Reason        string `json:"reason" required:"true" description:"Why the session is waiting, one sentence; one line of inline Markdown, at most 200 characters"`
 	OccurredAt    string `json:"occurred_at" description:"When the wait started, as RFC 3339 with a time zone"`
 }
 
@@ -158,6 +159,9 @@ func (s *service) prepareStartWait(
 		reason := normalizedText(in.Reason)
 		if reason == "" {
 			return apperr.New(apperr.InvalidArgument, "missing required field reason")
+		}
+		if err := mdtext.WaitReason.Check("reason", reason); err != nil {
+			return err
 		}
 
 		itemRef := normalizedText(in.Item)

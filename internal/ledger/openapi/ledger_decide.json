@@ -36,7 +36,7 @@
         "additionalProperties": false,
         "properties": {
           "choice": {
-            "description": "Chosen option",
+            "description": "Chosen option; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1000 characters",
             "type": "string"
           },
           "item": {
@@ -44,7 +44,7 @@
             "type": "string"
           },
           "options": {
-            "description": "Available options; required when source is session",
+            "description": "Available options; required when source is session; each option one line of inline Markdown, at most 120 characters",
             "items": {
               "type": "string"
             },
@@ -55,11 +55,11 @@
             "type": "string"
           },
           "question": {
-            "description": "Question being decided",
+            "description": "Question being decided; one line of inline Markdown, at most 200 characters",
             "type": "string"
           },
           "reason": {
-            "description": "Reason; required when source is session",
+            "description": "Reason; required when source is session; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 800 characters",
             "type": "string"
           },
           "source": {
@@ -67,7 +67,7 @@
             "type": "string"
           },
           "undo": {
-            "description": "How to undo; required when source is session",
+            "description": "How to undo; required when source is session; one line of inline Markdown, at most 200 characters",
             "type": "string"
           }
         },

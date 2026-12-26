@@ -127,7 +127,7 @@
             "type": "array"
           },
           "choice": {
-            "description": "New choice; cannot be empty; only for a user decision",
+            "description": "New choice; cannot be empty; only for a user decision; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1000 characters",
             "type": "string"
           },
           "decision": {
@@ -146,7 +146,7 @@
             "type": "array"
           },
           "note": {
-            "description": "New note; an empty string clears it when allowed; only for events",
+            "description": "New note; an empty string clears it when allowed; only for events; Markdown with paragraphs, lists up to two levels, one level of blockquote, code and http or https links; no headings, horizontal rules or images; a paragraph at most 400 characters, a list item 300, a list 10 items, a code block 400, the whole value at most 1500 characters",
             "type": "string"
           },
           "occurred_at": {
@@ -154,15 +154,15 @@
             "type": "string"
           },
           "question": {
-            "description": "New question; cannot be empty; only for a user decision",
+            "description": "New question; cannot be empty; only for a user decision; one line of inline Markdown, at most 200 characters",
             "type": "string"
           },
           "reason": {
-            "description": "New reason; an empty string clears it; only for events",
+            "description": "New reason; an empty string clears it; only for events; one line of inline Markdown, at most 200 characters",
             "type": "string"
           },
           "why": {
-            "description": "Why it is corrected; cannot be empty",
+            "description": "Why it is corrected; cannot be empty; one line of inline Markdown, at most 300 characters",
             "type": "string"
           }
         },
