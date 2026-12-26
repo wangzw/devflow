@@ -570,6 +570,35 @@ function uiSet(ui, key, value) {
   }
 }
 
+export function daysValue(ui, key, options, fallback) {
+  const value = uiGet(ui, key, fallback);
+  return Array.isArray(options) && options.includes(value) ? value : fallback;
+}
+
+// Segmented day-count buttons; the choice lives in `ui` under `key`.
+export function daysPicker(ui, key, options, fallback, label) {
+  const current = daysValue(ui, key, options, fallback);
+  return h(
+    "span",
+    { class: "segmented", role: "group", "aria-label": label },
+    options.map((days) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: "seg",
+          "aria-pressed": current === days ? "true" : "false",
+          data: { key: `${key}:${days}`, focusKey: `${key}:${days}` },
+          onclick: () => {
+            uiSet(ui, key, days);
+          },
+        },
+        plural(days, "day"),
+      ),
+    ),
+  );
+}
+
 // A disclosure whose open state lives in `ui`, not only in the DOM.
 // options.onToggle(open, details) runs after each toggle; use it instead of a
 // second toggle listener, which a re-render on the state change would skip.

@@ -1301,6 +1301,21 @@ func TestRedesignUI(t *testing.T) {
 		}
 	})
 
+	t.Run("days value falls back to the default", func(t *testing.T) {
+		got := homepageEval[[]int](t, ctx, `(async () => {
+			const ui = await import("/shared/ui.js");
+			const options = [1, 3, 7];
+			const read = (stored) => ui.daysValue(
+				{ get: (key, fallback) => stored === undefined ? fallback : stored },
+				"days", options, 1,
+			);
+			return [read(3), read(7), read(2), read("3"), read(null), read(undefined)];
+		})()`)
+		if want := []int{3, 7, 1, 1, 1, 1}; !slices.Equal(got, want) {
+			t.Errorf("daysValue for stored 3, 7, 2, \"3\", null and nothing = %v, want %v", got, want)
+		}
+	})
+
 	t.Run("disclosure state", func(t *testing.T) {
 		got := homepageEval[redesignUIDisclosureResult](t, ctx, `(async () => {
 			const ui = await import("/shared/ui.js");
