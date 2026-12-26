@@ -255,10 +255,10 @@ func TestEventsBetweenCausesMatchShow(t *testing.T) {
 	}
 	wantTexts := []string{
 		fmt.Sprintf("Decision %d (example/app): Use CSV?", decisionID),
-		fmt.Sprintf("Unit %d (example/app#44) Approved", targetUnit),
+		"Unit example/app#44 Approved",
 		fmt.Sprintf("Pending %d (example/app): Deploy?", pendingID),
 		fmt.Sprintf("Wait %d: load, tests use all cores", waitID),
-		fmt.Sprintf("Unit %d (example/app#9) Submitted", deletedUnit),
+		"Unit example/app#9 Submitted",
 	}
 	wantDeleted := []bool{false, false, false, false, true}
 	for i, cause := range gotStart.Causes {

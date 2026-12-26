@@ -1072,14 +1072,14 @@ func (s *service) resolveEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEv
 			if !ok {
 				return nil, fmt.Errorf("ledger: cause event %d belongs to missing item %d", cause.ID, target.ItemID)
 			}
-			location := names[item.ProjectID]
+			itemText := fmt.Sprintf("%s %d (%s)", item.Kind.Label(), int64(item.ID), names[item.ProjectID])
 			if item.Issue != nil && *item.Issue != 0 {
-				location = fmt.Sprintf("%s#%d", location, *item.Issue)
+				itemText = fmt.Sprintf("%s %s#%d", item.Kind.Label(), names[item.ProjectID], *item.Issue)
 			}
 			resolved[cause] = Cause{
 				Kind:    cause.Kind,
 				ID:      cause.ID,
-				Text:    fmt.Sprintf("%s %d (%s) %s", item.Kind.Label(), int64(item.ID), location, target.Event.Label()),
+				Text:    fmt.Sprintf("%s %s", itemText, target.Event.Label()),
 				Deleted: target.DeletedAt != nil,
 			}
 		case causeKindDecision:

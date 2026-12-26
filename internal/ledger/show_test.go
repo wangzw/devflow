@@ -2458,9 +2458,9 @@ func TestShowEventReportedContentAndCauses(t *testing.T) {
 	}
 	wantCauses := []ledgerCause{
 		{Kind: causeKindDecision, ID: int64(decisionTarget), Text: fmt.Sprintf("Decision %d (example/app): Use CSV?", decisionTarget)},
-		{Kind: causeKindEvent, ID: int64(webLanded), Text: fmt.Sprintf("Unit %d (example/web#7) Landed", webUnit)},
+		{Kind: causeKindEvent, ID: int64(webLanded), Text: "Unit example/web#7 Landed"},
 		{Kind: causeKindPending, ID: int64(pendingTarget), Text: fmt.Sprintf("Pending %d (example/web): Deploy?", pendingTarget)},
-		{Kind: causeKindEvent, ID: int64(deletedTargetEvent), Text: fmt.Sprintf("Unit %d (example/app#9) Submitted", deletedUnit), Deleted: true},
+		{Kind: causeKindEvent, ID: int64(deletedTargetEvent), Text: "Unit example/app#9 Submitted", Deleted: true},
 		{Kind: causeKindEvent, ID: int64(noIssueEvent), Text: fmt.Sprintf("Unit %d (example/app) Approved", noIssueUnit)},
 	}
 	if !slices.Equal(submitted.Causes, wantCauses) {
