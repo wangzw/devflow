@@ -115,6 +115,17 @@ const redesignKernelHarnessPrefix = `(async () => {
   const initialTitle = globalThis.__devflowKernelInitialTitle !== undefined
     ? globalThis.__devflowKernelInitialTitle
     : (globalThis.__devflowKernelInitialTitle = document.title);
+  const pageControllers = globalThis.__devflowKernelControllers !== undefined
+    ? globalThis.__devflowKernelControllers
+    : (globalThis.__devflowKernelControllers = new Set());
+  const stopController = (controller) => {
+    try {
+      controller.stop();
+    } catch (_) {
+      // Keep stopping the other controllers.
+    }
+    pageControllers.delete(controller);
+  };
   const jsonResponse = (status, body) => ({
     status,
     ok: status >= 200 && status < 300,
@@ -610,18 +621,16 @@ const redesignKernelHarnessPrefix = `(async () => {
       });
       h.controller = controller;
       h.controllers.push(controller);
+      pageControllers.add(controller);
       return controller;
     };
     h.cleanup = async () => {
-      for (const controller of h.controllers.splice(0)) {
-        try {
-          controller.stop();
-        } catch (_) {
-          // Keep cleaning other controllers.
-        }
-      }
+      for (const controller of h.controllers.splice(0)) stopController(controller);
       await h.flush();
     };
+    // Also stops a harness an earlier evaluation keeps on purpose, so such a
+    // test must not call makeHarness again until it is done with that harness.
+    for (const controller of Array.from(pageControllers)) stopController(controller);
     h.resetShell();
     if (!opts.keepLocale) {
       i18n.setLocale(opts.locale || "en");
@@ -3915,4 +3924,33 @@ func TestRedesignKernelHeaderResize(t *testing.T) {
 `, tc.width, tc.projects))
 		}
 	})
+}
+
+// TestRedesignKernelHarnessStopsLeftoverControllers checks that a controller an
+// earlier script on the same page left running neither refreshes nor writes the
+// header once the next script calls makeHarness.
+func TestRedesignKernelHarnessStopsLeftoverControllers(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	evaluateRedesignKernelChecks(t, ctx, `
+  const h = makeHarness({ responder: baseResponder() });
+  h.create().start();
+  await h.flush();
+  eq(h.dashboardCalls().length, 1, "leftover controller loads once");
+  window.__leftoverHarness = h;
+`)
+	evaluateRedesignKernelChecks(t, ctx, `
+  const leftover = window.__leftoverHarness;
+  delete window.__leftoverHarness;
+  const h = makeHarness({ responder: baseResponder() });
+  h.create().start();
+  await h.flush();
+  document.getElementById("refresh-toggle").click();
+  await h.flush();
+  eq(document.getElementById("status").dataset.state, "paused", "paused before the clock advances");
+  await h.advance(10000);
+  eq(leftover.dashboardCalls().length, 1, "leftover controller sends no refresh");
+  eq(document.getElementById("status").dataset.state, "paused", "leftover controller keeps the paused header state");
+  await h.cleanup();
+`)
 }
