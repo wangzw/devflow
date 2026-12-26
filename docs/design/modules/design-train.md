@@ -1125,7 +1125,7 @@ operation 的路径、请求字段与应答字段是对外契约，改变它们�
 | 时钟接口 | 记录时间与退避 | 测试注入 |
 | 共享 `internal/metrics` 记录器 | 记录 tick 耗时、GitHub 请求与 operation 直方图 | 宿主在 observe/metrics 启用时注入，缺省 noop；指标名为 `devflow_*`，带 `project` 标签；不移植参考 metrics 包；不持久化，重启归零 |
 
-依赖方向符合[架构](../architecture.md)的不变量：`train` 依赖 speed 的入口与存储模块，反向不成立；`train` 不依赖 notify 与 ledger，notify 向下依赖 `train` 读取事件来源，observe 向下依赖 `train` 读取进程内事件；项目仓库与 GitHub 是进程外边界，所有写入都先有 `actions` 意图记录。
+依赖方向符合[架构](../architecture.md)的不变量：`train` 依赖 speed 的入口与存储模块，反向不成立；`train` 不依赖 notify 与 ledger，notify 向下依赖 `train` 读取事件来源，observe 向下依赖 `train` 读取进程内事件，dashboard 经可选的 `CheckDurationReader` 只读 `train`，reconcile 经 `TargetUnavailableReader` 只读 `train`；项目仓库与 GitHub 是进程外边界，所有写入都先有 `actions` 意图记录。
 
 ## UML 图
 
@@ -1280,7 +1280,18 @@ sequenceDiagram
 - 起点与关闭：有效 target 从没有某条件变为有时打开一条开放行。`broken` 与 `paused` 从有效 target 新开时，起点取本次新开的时间（与开启事件的 `since`、`paused_since` 一致）；`full` 取转换时刻；失效后重新登记的 target 从返回时刻重新开始，不把失效期间并入旧区间。同一条件已有开放行时不重复插入；条件消失时以转换时刻关闭，转换时刻早于起点（时钟回退）时把结束时间钳到起点，不写负长度区间。target 失效（包括 `target_missing`）时关闭全部开放行，失效期间不再打开。
 - 重启与清理：区间已持久化，重启、多次 tick 和无状态变化的操作不改变已提交的区间；清理事件、合并段和动作不删除区间。
 - 读取：`TargetUnavailableReader` 接口的 `TargetUnavailable(tx, project, target)` 由 `Manager` 实现，只使用调用方传入的事务，按 `repo = project:<项目编号>` 和传入的 target 返回全部区间，按 `started_at`、`id` 升序，开放区间的 `End` 为零值；无记录、项目为 0、空 target 或 target 未登记时返回空切片和空错误，`tx` 为空或数据库出错时返回错误。读取不写库、不访问 GitHub、不触发 target actor。不同条件的重叠区间全部返回，由 reconcile 统一裁剪合并。
-- 模块提供：`train.Module` 的 `Provides` 同时给出 `ManagerService` 和 `TargetUnavailableReader`，由同一个 `*Manager` 实现；`ManagerService` 的 `Start`、`Stop`、`Resolve` 方法不变。`train.enabled=false` 时 host 不装配 train 运行时，只保留迁移的 `MigrationModule` 不提供读取者。
+- 模块提供：`train.Module` 的 `Provides` 给出 `ManagerService`、`TargetUnavailableReader` 和 `CheckDurationReader`，由同一个 `*Manager` 实现；`ManagerService` 的 `Start`、`Stop`、`Resolve` 方法不变。`train.enabled=false` 时 host 不装配 train 运行时，只保留迁移的 `MigrationModule` 不提供读取者。
+
+### 合并段检查耗时
+
+`CheckDurationReader` 的 `CheckDurations(tx, project, since)` 给出一个项目各合并段第一次检查的用时，dashboard 的统计经它只读使用，不直接查询 `train_runs`。`train_runs` 的一行是 GitHub 一个工作流运行的一次尝试，唯一键为 `(github_run_id, run_attempt)`；重试失败的检查用 `rerun_failed_jobs`，在同一个运行上加一次尝试，不另起运行，写入时不大于 0 的尝试号记为 1。
+
+- 第一次检查：合并段 `run_attempt` 为 1 的全部 `train_runs` 行。人在 GitHub 上整体重跑得到的更大的尝试号同样不计入。
+- 返回条件：第一次检查的全部运行都有 `started` 和 `ended`，且没有结论为 `cancelled` 的运行，并且 `Ended` 不早于 `since`。有运行没结束、缺开始或结束时刻、或结论为 `cancelled` 的合并段不返回：作废的合并段会取消还在跑的运行，耗时偏短。合并段的状态（落地、作废、失败）和其余结论不限。
+- 值：`CheckDuration` 的 `Segment` 是 `train_segments.id`，`Started` 是第一次检查各运行最早的 `started`，`Ended` 是最晚的 `ended`，都是 UTC。SQLite 的 `MIN`、`MAX` 会丢掉时间列的类型，按行读出后在 Go 里聚合。
+- 范围与顺序：按 `repo = project:<项目编号>` 取这个项目全部 target 的合并段；`Ended` 没有上界，晚于查询时刻的也返回；按 `Ended`、`Segment` 升序。
+- 失败与边界：项目为 0 或没有记录时返回空切片和空错误，`tx` 为空或数据库出错时返回错误。读取只使用调用方传入的事务，不写库、不访问 GitHub、不触发 target actor。
+- 保留：清理历史时删合并段，`train_runs` 随之级联删除；历史保留期缺省 90 天、最短 30 天，覆盖本机 30 个日历日的统计窗口。
 
 ### 状态一览
 
@@ -1648,6 +1659,7 @@ HTTP 绑定与 MCP 重放共享同一组 operation 声明，但错误来源不�
 | 每个 target 的满员记录与启动时的满员判断 | 已实现 | `internal/train/capacity.go` `recheckCapacityTx`、`internal/train/capacity.go` `recheckStartupCapacity`、`internal/train/actor.go` `commit`、`internal/train/engine.go` `Start`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
 | 目标不可用区间记录 | 已实现 | `internal/train/unavailable.go`、`internal/train/actor.go` `commitWithHooks`、`internal/train/migrations/sqlite/0003_train_target_unavailable.sql` |
 | 目标不可用区间读取与模块提供 | 已实现 | `internal/train/unavailable_read.go` `TargetUnavailableReader`/`Manager.TargetUnavailable`、`internal/train/module.go` |
+| 合并段检查耗时读取与模块提供 | 已实现 | `internal/train/check_duration_read.go` `CheckDurationReader`/`Manager.CheckDurations`、`internal/train/module.go` |
 | 合并段记录里作废的原因、细节与时刻及其回填 | 已实现 | `internal/train/queue.go` `voidSegmentsTx`、`internal/train/models.go` `segmentRow`、`internal/train/store.go` `updateSegment`、`internal/train/migrations/sqlite/0002_train_events_notifications.sql` |
 | 单服务 Manager/ManagerService、项目范围与配置 | 已实现 | `internal/train/module.go` `Module`、`internal/train/manager.go` `Manager`/`ManagerService`、`internal/train/config.go`、`internal/host/config.go` `EffectiveTrainConfig` |
 | 共享 GitHub 客户端边界与必需检查保护 | 已实现 | `internal/train/errors.go` 错误边界映射、`internal/external/github/read_meta.go`、`internal/external/github/write_refs.go`、`internal/train/landing.go` |

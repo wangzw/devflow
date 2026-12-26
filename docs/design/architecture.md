@@ -219,6 +219,8 @@ devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库�
 | `reconcile` | 冲突的说明 | `stats` | Bug 修复单元的引入于与代码追溯冲突的异常是否说明过原因，以及原因 |
 | `train` | `ManagerService` 与按项目的 `Service` | `host`、`observe` | 由 `host` 装配、按项目解析；`observe` 只调用状态、事件、报告和配置的只读读取；`ManagerService` 还提供 Start、Stop、Resolve |
 | `train` | 事件来源 | `notify` | 按 `train_events` 的编号顺序读某个编号之后的事件，带所属项目和引起事件的会话；合并段的事件另带合并段的分支、末端提交和提交它的会话，这几项读自事件行的内部列，不依赖合并段记录；仍保留的最早编号和最新编号；事件写入之后的信号 |
+| `train` | 目标不可用区间 | `reconcile` | `TargetUnavailableReader`：按项目和 target 只读返回目标不可用的区间，使用调用方传入的事务，不写库、不访问 GitHub；`train.enabled: false` 时没有提供者，`reconcile` 把它当作可选依赖 |
+| `train` | 合并段检查耗时 | `dashboard` | `CheckDurationReader`：按项目只读返回各合并段第一次检查从最早开始到最晚结束的用时，使用调用方传入的事务，不写库、不访问 GitHub；`train.enabled: false` 时没有提供者，`dashboard` 把它当作可选依赖，CI 耗时照没有记录显示 |
 | `peers` | 专用话题 | `session` | `Topic`：专用话题的名字，放进登记和改名的应答 |
 | `peers` | 列出和发送 | `notify` | `Registered`：服务是否已经登记到 Broker 并加入专用话题；`OnRegistered`：每次登记成功时调用的回调，回调都返回之后 `Registered` 才为真，回调里不调用本模块的方法，见 [peers](modules/design-peers.md)；`Members`：专用话题里除服务自己之外的[唯一地址](../glossary.md)；`Send`：向一个地址发送一条消息，区分目标不在、目标不在同一个话题和消息没写进去这几种错误 |
 | `observe` | 只读观察接口 | `host`、Dashboard/CLI 的 HTTP 调用方 | `api` 端点的四个 JSON 只读路由和可选的 Prometheus 指标路由；不导出为 MCP 工具，不持有状态 |
@@ -478,7 +480,7 @@ speed 没有、不够用或者行为不对的地方，devflow 不自己补一套
 
 ## 架构不变量
 
-1. 依赖只从上往下：`host`、`dashboard`、`observe`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`train`、`session`、`external`、`peers`；条件装配的 `observe`、`train`、`peers` 未启用时不存在。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用；`observe` 只调用 `train` 和 `external`，只被 `host` 装配；`train` 只调用 `session` 和 `external`（含共享 GitHub 客户端），只被 `host`、`observe`、`notify` 调用；`peers` 不调用任何业务模块，只被 `host`、`session`、`notify` 调用；`notify` 不导入 `reconcile`，异常的状态经 `host` 注入的 `AnomalyStates` 读取；`session` 不导入 `ledger` 和 `notify`，移交和注销的步骤经 `host` 注入的 `HandoverStep` 调用，两者在 `session` 的事务里写自己的表，仍是一张表由一个模块写（不变量第 4 条）。下层不调用上层。
+1. 依赖只从上往下：`host`、`dashboard`、`observe`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`train`、`session`、`external`、`peers`；条件装配的 `observe`、`train`、`peers` 未启用时不存在。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用；`observe` 只调用 `train` 和 `external`，只被 `host` 装配；`train` 只调用 `session` 和 `external`（含共享 GitHub 客户端），只被 `host`、`observe`、`notify`、`dashboard`、`reconcile` 调用，其中 `dashboard` 经 `CheckDurationReader`、`reconcile` 经 `TargetUnavailableReader` 只读调用，两者都是可选依赖；`peers` 不调用任何业务模块，只被 `host`、`session`、`notify` 调用；`notify` 不导入 `reconcile`，异常的状态经 `host` 注入的 `AnomalyStates` 读取；`session` 不导入 `ledger` 和 `notify`，移交和注销的步骤经 `host` 注入的 `HandoverStep` 调用，两者在 `session` 的事务里写自己的表，仍是一张表由一个模块写（不变量第 4 条）。下层不调用上层。
 2. 除合并列车的检查请求、落地和清理外，服务对 GitHub 只读；共享 GitHub 客户端仅供 `train` 在启用时（`train.enabled` 缺省 `true`，显式 `false` 关闭）于这些操作中写 GitHub 的分支、检查和引用，这是唯一写入例外；显式关闭 train 时服务仍只读 GitHub。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
 3. 只有 `external` 实现和暴露 GitHub 和 git 访问；`internal/external/github` 是 `external` 与 `train` 共用的唯一 GitHub 客户端实现，共享客户端的写操作只供 `train` 使用；`train` 只经共享客户端访问 GitHub，`external` 不保存 train 状态，其他业务模块不直接导入 GitHub 或 git 客户端。
 4. 一张表只有一个模块写入。
