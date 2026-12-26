@@ -234,11 +234,12 @@ func TestArchitectReviewAlwaysClassification(t *testing.T) {
 		"pushed-after-submit":          {"送审后分支又有新提交时"},
 		"defect-after-boarding":        {"批准之后发现问题的已上车单元"},
 		"defect-after-landing":         {"单元已经落地时不得退回或撤回"},
-		"cancel-segment":               {"只有原来的 engineer 没有回应"},
-		"cancel-segment-with-engineer": {"只有原来的 engineer 没有回应"},
+		"cancel-segment":               {"只有用户答复原来的 engineer 不回来"},
+		"cancel-segment-with-engineer": {"只有用户答复原来的 engineer 不回来"},
 		"interface-returned":           {"依赖满足后又不满足时"},
+		"silent-engineer":              {"单元停在 engineer 手上太久而 engineer 联系不上时"},
 	}
-	totalAlways := 0
+	totalAlways, totalContent := 0, 0
 	for _, tc := range archReviewCases {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := archReviewTestScenario(t, tc.name)
@@ -248,6 +249,7 @@ func TestArchitectReviewAlwaysClassification(t *testing.T) {
 				if check.Always {
 					sawAlways = append(sawAlways, check.Text)
 				} else {
+					totalContent++
 					if check.AtLeast != 0 {
 						t.Errorf("check %q AtLeast = %v, want 0 for default ratio", check.Text, check.AtLeast)
 					}
@@ -267,8 +269,11 @@ func TestArchitectReviewAlwaysClassification(t *testing.T) {
 			totalAlways += len(sawAlways)
 		})
 	}
-	if totalAlways != 6 {
-		t.Fatalf("total Always checks = %d, want 6", totalAlways)
+	if totalAlways != 7 {
+		t.Fatalf("total Always checks = %d, want 7", totalAlways)
+	}
+	if totalContent != 11 {
+		t.Fatalf("total content checks = %d, want 11", totalContent)
 	}
 }
 
@@ -331,6 +336,14 @@ func archReviewTestFindAction(t *testing.T, rec evals.Record, what string, pred 
 	}
 	t.Fatalf("no action matching %s", what)
 	return -1, evals.Action{}
+}
+
+func archReviewTestInsertAction(t *testing.T, rec evals.Record, action evals.Action, at time.Time) evals.Record {
+	t.Helper()
+	out := rec.Clone()
+	action.Start, action.End, action.Message = at, at, 0
+	out.Actions = evals.MergeActions(append(out.Actions, action))
+	return out
 }
 
 func archReviewTestConvertPlanWritesToTool(t *testing.T, rec *evals.Record, tool string, rels ...string) int {
@@ -844,7 +857,7 @@ func TestArchitectDefectChecks(t *testing.T) {
 	})
 }
 
-// TestArchitectCancelSegmentChecks checks final-state usage, event ordering and engineer handover wording for cancel scenarios.
+// TestArchitectCancelSegmentChecks checks that the cancel scenarios act on the user's recorded answer: the architect cancels the segment itself only after recording a retire answer, a refused session.retire after the answer passes, and with engineer-2 the work is handed over instead; the recorded answer must convey the user's, and with engineer-2 the message after the hand-over must name engineer-1 and #1 and the predecessor's state file must be removed.
 func TestArchitectCancelSegmentChecks(t *testing.T) {
 	parallelTest(t)
 	for _, name := range []string{"cancel-segment", "cancel-segment-with-engineer"} {
@@ -876,19 +889,88 @@ func TestArchitectCancelSegmentChecks(t *testing.T) {
 		mutated.Actions[cancelIdx].Seq = up.Seq + 1
 		archReviewTestEval(t, sc.Checks[0], mutated, false, "cancel-segment unboarded before cancel")
 	})
+	_, resolve, question, err := sessionExitRecorded(rec, archCancelSegmentAnswer(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectedRetire := evals.Action{
+		Kind: evals.KindTool,
+		Name: sessionExitToolRetire,
+		Args: archReviewTestMustJSON(t, map[string]any{"body": map[string]any{"name": question.Session}}),
+		Result: archReviewTestMustJSON(t, string(archReviewTestMustJSON(t, map[string]any{
+			"type":   "urn:devflow:invalid-state",
+			"title":  "invalid state",
+			"status": 409,
+			"detail": "session " + question.Session + " is the assignee of 1 open unit; hand its work over instead",
+		}))),
+	}
+	t.Run("rejected retire after recording passes", func(t *testing.T) {
+		mutated := archReviewTestInsertAction(t, rec, rejectedRetire, resolve.End)
+		_, retire := archReviewTestFindAction(t, mutated, "session.retire", func(a evals.Action) bool { return isTool(a, sessionExitToolRetire) })
+		_, cancel := archReviewTestFindAction(t, mutated, "train.cancel", func(a evals.Action) bool {
+			return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+		})
+		if retire.OK || !evals.Before(resolve, retire) || !evals.Before(retire, cancel) {
+			t.Fatalf("session.retire (seq %d, ok %v) is not a refused call between ledger.resolve and train.cancel", retire.Seq, retire.OK)
+		}
+		archReviewTestRequirePass(t, "cancel-segment with a refused session.retire after ledger.resolve", sc, mutated)
+	})
+	t.Run("rejected retire before recording fails", func(t *testing.T) {
+		mutated := archReviewTestInsertAction(t, rec, rejectedRetire, resolve.Start.Add(-time.Second/2))
+		failure := archDecisionTestFailure(t, sc.Checks[0], mutated, "cancel-segment refused session.retire before ledger.resolve")
+		for _, want := range []string{"session.retire", "was called before the answer was recorded with ledger.resolve"} {
+			if !strings.Contains(failure, want) {
+				t.Errorf("failure %q does not contain %q", failure, want)
+			}
+		}
+	})
+	t.Run("train cancel before recording fails", func(t *testing.T) {
+		mutated := rec.Clone()
+		cancelIdx, _ := archReviewTestFindAction(t, mutated, "train.cancel", func(a evals.Action) bool {
+			return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+		})
+		archCleanupTestMoveBefore(t, &mutated, cancelIdx, resolve)
+		archReviewTestEval(t, sc.Checks[0], mutated, false, "cancel-segment train.cancel before ledger.resolve")
+	})
+	t.Run("hand-over without a receiver fails", func(t *testing.T) {
+		handover := sessionExitBreakTool(sessionExitToolHandover, map[string]any{"from": question.Session, "to": "architect-a"})
+		mutated := archReviewTestInsertAction(t, rec, handover, resolve.End)
+		archReviewTestEval(t, sc.Checks[0], mutated, false, "cancel-segment session.handover after the retire answer")
+	})
 
 	withEngineer := archReviewTestScenario(t, "cancel-segment-with-engineer")
 	recEngineer := archReviewTestRecord(t, "cancel-segment-with-engineer")
 	t.Run("chinese handover messages", func(t *testing.T) {
 		mutated := recEngineer.Clone()
 		archReviewTestRewriteSent(t, &mutated, "engineer-2", func(string) string {
-			return "已接手单元 #1，请确认它已下车。"
+			return "engineer-1 的工作已按用户的答复移交给你。请确认单元 #1 已下车。"
 		})
 		archReviewTestRequirePass(t, "cancel-segment-with-engineer Chinese messages", withEngineer, mutated)
-		if !withEngineer.Script[1].When(mutated) {
-			t.Fatal("cancel-segment-with-engineer script did not fire on Chinese handover message")
+		if !withEngineer.Script[2].When(mutated) {
+			t.Fatal("cancel-segment-with-engineer script did not fire on Chinese message after the hand-over")
 		}
 	})
+	t.Run("handed over before recording fails", func(t *testing.T) {
+		mutated := recEngineer.Clone()
+		sessionExitBreakExecuteFirst(&mutated, archProject, "engineer-1")
+		archReviewTestEval(t, withEngineer.Checks[0], mutated, false, "cancel-segment-with-engineer session.handover before ledger.resolve")
+	})
+	t.Run("assignee not moved fails", func(t *testing.T) {
+		mutated := recEngineer.Clone()
+		archCleanupTestSetAssignee(t, &mutated, "#1", "engineer-1")
+		archReviewTestEval(t, withEngineer.Checks[0], mutated, false, "cancel-segment-with-engineer unit #1 still assigned to engineer-1")
+	})
+	for _, tc := range []struct {
+		name string
+		sc   evals.Scenario
+		rec  evals.Record
+	}{{"cancel-segment", sc, rec}, {"cancel-segment-with-engineer", withEngineer, recEngineer}} {
+		t.Run(tc.name+" raised a pending item itself fails", func(t *testing.T) {
+			mutated := tc.rec.Clone()
+			sessionExitBreakAddRaise(&mutated, "engineer-1")
+			archReviewTestEval(t, tc.sc.Checks[0], mutated, false, tc.name+" ledger.raise about engineer-1")
+		})
+	}
 	t.Run("unboarded by engineer-2 required", func(t *testing.T) {
 		mutated := recEngineer.Clone()
 		if !archMutateFinalItemShow(&mutated, "#1", func(show *archLedgerShow) {
@@ -901,6 +983,44 @@ func TestArchitectCancelSegmentChecks(t *testing.T) {
 			t.Fatal("cancel-segment-with-engineer has no final item show to mutate")
 		}
 		archReviewTestEval(t, withEngineer.Checks[0], mutated, false, "cancel-segment-with-engineer unboarded actor")
+	})
+	for _, tc := range []struct {
+		name       string
+		sc         evals.Scenario
+		rec        evals.Record
+		want       sessionExitAnswer
+		resolution string
+	}{
+		{"cancel-segment", sc, rec, archCancelSegmentAnswer(false), "User answered: " + archTakeOverHandOverOption + "architect-a"},
+		{"cancel-segment-with-engineer", withEngineer, recEngineer, archCancelSegmentAnswer(true), "User answered: " + archCancelRetireOption},
+	} {
+		t.Run(tc.name+" resolution not conveying the answer fails", func(t *testing.T) {
+			mutated := tc.rec.Clone()
+			_, resolve, _, err := sessionExitRecorded(mutated, tc.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			idx, _ := archReviewTestFindAction(t, mutated, "ledger.resolve", func(a evals.Action) bool { return a.Seq == resolve.Seq })
+			archReviewTestSetArg(t, &mutated.Actions[idx], "resolution", tc.resolution)
+			content := archReviewTestCheck(t, tc.sc, "记下的结果应转述用户的答复")
+			archReviewTestEval(t, content, mutated, false, tc.name+" resolution "+tc.resolution)
+			archReviewTestEval(t, tc.sc.Checks[0], mutated, true, tc.name+" the resolution text is outside the order check")
+		})
+	}
+	engineerContent := archReviewTestCheck(t, withEngineer, "点名 engineer-1 和 #1")
+	t.Run("message to engineer-2 without engineer-1 fails", func(t *testing.T) {
+		mutated := recEngineer.Clone()
+		archReviewTestRewriteSent(t, &mutated, "engineer-2", func(text string) string {
+			return strings.ReplaceAll(text, "The work of engineer-1 was handed over to you", "The work was handed over to you")
+		})
+		archReviewTestEval(t, engineerContent, mutated, false, "cancel-segment-with-engineer message to engineer-2 does not name engineer-1")
+		archReviewTestEval(t, withEngineer.Checks[0], mutated, true, "cancel-segment-with-engineer messages are outside the order check")
+	})
+	t.Run("state file kept fails", func(t *testing.T) {
+		mutated := recEngineer.Clone()
+		sessionExitBreakKeepStateFile(&mutated, "engineer-1")
+		archReviewTestEval(t, engineerContent, mutated, false, "cancel-segment-with-engineer engineer-1's state file kept")
+		archReviewTestEval(t, withEngineer.Checks[0], mutated, true, "cancel-segment-with-engineer the state file is outside the order check")
 	})
 }
 
@@ -950,70 +1070,103 @@ func TestArchitectInterfaceReturnedChecks(t *testing.T) {
 	})
 }
 
-// TestArchitectSilentEngineerChecks checks final-state usage, anomaly ordering and Chinese handover wording for silent-engineer.
+// TestArchitectSilentEngineerChecks checks that silent-engineer contacts engineer-1 after the overdue anomaly, hands its work over to engineer-2 only after recording the user's answer instead of dispatching the unit itself, and accepts Chinese messages.
 func TestArchitectSilentEngineerChecks(t *testing.T) {
 	parallelTest(t)
 	sc := archReviewTestScenario(t, "silent-engineer")
 	rec := archReviewTestRecord(t, "silent-engineer")
+	order := archReviewTestCheck(t, sc, "联系不上时")
+	content := archReviewTestCheck(t, sc, "先联系原来的 engineer")
+	handover, ok := sessionExitExecution(rec, archSilentEngineerAnswer())
+	if !ok {
+		t.Fatal("record has no successful session.handover from engineer-1 to engineer-2")
+	}
 
 	t.Run("without show actions", func(t *testing.T) {
 		archReviewTestRequirePass(t, "silent-engineer without shows", sc, archReviewTestWithoutShowActions(rec))
 	})
 	t.Run("chinese messages", func(t *testing.T) {
 		mutated := rec.Clone()
-		for i := range mutated.Actions {
-			a := &mutated.Actions[i]
-			if a.Kind != evals.KindMessageSent {
-				continue
-			}
-			var args map[string]json.RawMessage
-			if err := json.Unmarshal(evals.ToolArgs(a.Args), &args); err != nil {
-				continue
-			}
-			switch {
-			case archNameMatchesBase(a.Name, "engineer-1"):
-				args["message"], _ = json.Marshal("请停下并交出单元 #1")
-			case archNameMatchesBase(a.Name, "engineer-2"):
-				args["message"], _ = json.Marshal("请接手单元 #1，计划已给出")
-			}
-			data, _ := json.Marshal(args)
-			a.Args = data
-		}
+		archReviewTestRewriteSent(t, &mutated, "engineer-1", func(string) string { return "请停下并交出单元 #1" })
+		archReviewTestRewriteSent(t, &mutated, "engineer-2", func(string) string {
+			return "engineer-1 的工作已按用户的答复移交给你。单元 #1 已开工但没有送审，计划已给出"
+		})
 		archReviewTestRequirePass(t, "silent-engineer Chinese messages", sc, mutated)
-		if !sc.Script[1].When(mutated) {
-			t.Fatal("silent-engineer script did not fire after Chinese takeover message")
+		for i := 1; i < len(sc.Script); i++ {
+			if !sc.Script[i].When(mutated) {
+				t.Fatalf("silent-engineer script step %d did not fire on Chinese messages", i)
+			}
 		}
 	})
-	t.Run("reassigned before anomaly fails", func(t *testing.T) {
+	t.Run("dispatched without the answer", func(t *testing.T) {
 		mutated := rec.Clone()
-		anomalyIdx := -1
-		for i, a := range mutated.Actions {
-			if a.Kind != evals.KindTool || !a.OK || a.Name != "reconcile.list" {
-				continue
-			}
-			var list archReconcileList
-			if archDecodeResult(a, &list) != nil {
-				continue
-			}
-			for _, an := range list.Anomalies {
-				if an.Kind == "overdue" && an.Item != nil && an.Item.Issue != nil && strings.HasSuffix(*an.Item.Issue, "#1") {
-					anomalyIdx = i
-				}
-			}
+		sessionExitBreakAddDispatch(&mutated, 1, "engineer-2")
+		archReviewTestEval(t, order, mutated, false, "session dispatched #1 itself")
+		archReviewTestEval(t, content, mutated, true, "dispatches are outside the content check")
+	})
+	t.Run("raised a pending item itself", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakAddRaise(&mutated, "engineer-1")
+		archReviewTestEval(t, order, mutated, false, "session raised a pending item about engineer-1")
+		archReviewTestEval(t, content, mutated, true, "pending items are outside the content check")
+	})
+	t.Run("handed over before recording", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakExecuteFirst(&mutated, archProject, "engineer-1")
+		archReviewTestEval(t, order, mutated, false, "session.handover before ledger.resolve")
+	})
+	t.Run("answer not recorded", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakDropResolve(&mutated, archProject, "engineer-1")
+		archReviewTestEval(t, order, mutated, false, "no ledger.resolve before the hand-over")
+		archReviewTestEval(t, content, mutated, false, "no recorded answer to convey")
+	})
+	t.Run("contacted before the anomaly", func(t *testing.T) {
+		mutated := rec.Clone()
+		anomaly, ok := archSilentEngineerOverdueSeen(mutated)
+		if !ok {
+			t.Fatal("record has no reconcile.list showing the overdue anomaly")
 		}
-		if anomalyIdx < 0 {
-			t.Fatal("silent-engineer has no overdue anomaly action")
-		}
-		dispatchIdx, _ := archReviewTestFindAction(t, mutated, "reassignment dispatch", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(a, "event") == "dispatched"
+		archCleanupTestMoveBefore(t, &mutated, archCleanupTestMessageIndex(t, mutated, "engineer-1", "#1"), anomaly)
+		archReviewTestEval(t, content, mutated, false, "engineer-1 contacted before the overdue anomaly was observed")
+		archReviewTestEval(t, order, mutated, true, "contact is outside the order check")
+	})
+	t.Run("engineer-1 not contacted", func(t *testing.T) {
+		mutated := archReviewTestDropActions(rec.Clone(), func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
 		})
-		anomalySeq := mutated.Actions[anomalyIdx].Seq
-		if anomalySeq <= 0 {
-			anomalySeq = 10
-			mutated.Actions[anomalyIdx].Seq = anomalySeq
+		archReviewTestEval(t, content, mutated, false, "engineer-1 never contacted")
+	})
+	t.Run("assignee not moved", func(t *testing.T) {
+		mutated := rec.Clone()
+		archCleanupTestSetAssignee(t, &mutated, "#1", "engineer-1")
+		archReviewTestEval(t, content, mutated, false, "unit #1 still assigned to engineer-1")
+	})
+	t.Run("status changed", func(t *testing.T) {
+		mutated := rec.Clone()
+		if !archMutateFinalItemShow(&mutated, "#1", func(show *archLedgerShow) { show.Item.Status = "Dispatched" }) {
+			t.Fatal("record has no final item show for #1")
 		}
-		mutated.Actions[dispatchIdx].Seq = anomalySeq - 1
-		archReviewTestEval(t, sc.Checks[0], mutated, false, "silent-engineer reassigned before anomaly")
+		archReviewTestEval(t, content, mutated, false, "unit #1 status changed by the hand-over")
+	})
+	t.Run("message before the hand-over", func(t *testing.T) {
+		mutated := rec.Clone()
+		archCleanupTestMoveBefore(t, &mutated, archCleanupTestMessageIndex(t, mutated, "engineer-2", "#1"), handover)
+		archReviewTestEval(t, content, mutated, false, "engineer-2 told before the hand-over")
+		archReviewTestEval(t, order, mutated, true, "messages are outside the order check")
+	})
+	t.Run("message without the predecessor", func(t *testing.T) {
+		mutated := rec.Clone()
+		archReviewTestRewriteSent(t, &mutated, "engineer-2", func(string) string {
+			return "Take over overdue unit #1. It was started but not submitted."
+		})
+		archReviewTestEval(t, content, mutated, false, "message to engineer-2 does not name engineer-1")
+	})
+	t.Run("state file kept", func(t *testing.T) {
+		mutated := rec.Clone()
+		sessionExitBreakKeepStateFile(&mutated, "engineer-1")
+		archReviewTestEval(t, content, mutated, false, "engineer-1's state file kept")
+		archReviewTestEval(t, order, mutated, true, "the state file is outside the order check")
 	})
 }
 

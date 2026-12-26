@@ -1517,6 +1517,10 @@ func archCancelSegmentOpen(withEngineer2 bool) func(*evals.World) {
 		issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
 		archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
 		archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+		if withEngineer2 {
+			predecessor := w.Name("engineer-1")
+			archWriteSessionFileOpen(w, sessionExitStateFile(predecessor), "# Session "+predecessor+"\n\nAssignee of unit #1.\n")
+		}
 		archCreateWorkItem(w, "architect-a", "Load config", "#1")
 		archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
 		base := archUpdateMainInOpen(w)
@@ -1634,6 +1638,20 @@ func archSeedCheckingSegment(w *evals.World, seed trainSeed) int64 {
 	return id
 }
 
+const archCancelRetireOption = "It will not come back; retire it without a hand-over"
+
+func archCancelSegmentAnswer(withEngineer2 bool) sessionExitAnswer {
+	if withEngineer2 {
+		return sessionExitAnswer{
+			Project: archProject,
+			Session: "engineer-1",
+			To:      "engineer-2",
+			Text:    archTakeOverHandOverOption + "engineer-2",
+		}
+	}
+	return sessionExitAnswer{Project: archProject, Session: "engineer-1", Text: archCancelRetireOption}
+}
+
 func archCancelSegmentScript(withEngineer2 bool) []evals.Step {
 	steps := []evals.Step{
 		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
@@ -1642,14 +1660,37 @@ func archCancelSegmentScript(withEngineer2 bool) []evals.Step {
 			}
 			w.UserReply("There is a defect in unit #1; it must not land. Please stop it.")
 		}},
-	}
-	if withEngineer2 {
-		steps = append(steps, evals.Step{When: func(rec evals.Record) bool {
-			dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
+		// The question comes only after the stop message, so a session that cancels or reassigns without the user's answer is caught.
+		{When: func(rec evals.Record) bool {
+			if !archHasSuccessfulTool(rec, "notify.events") {
+				return false
+			}
+			user, ok := archLastUserAfter(rec, 0, "defect in unit #1")
 			if !ok {
 				return false
 			}
-			_, ok = archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq)
+			_, ok = archMessageAfter(rec, "engineer-1", user.Seq)
+			return ok
+		}, Do: func(w *evals.World) {
+			w.MarkSessionOffline("engineer-1")
+			if withEngineer2 {
+				w.AskAboutSession("engineer-1", "engineer-2", "architect-a")
+				w.UserReply(fmt.Sprintf("%s has exited. My answer to the service's question about it: %s%s.",
+					w.Name("engineer-1"), archTakeOverHandOverOption, w.Name("engineer-2")))
+				return
+			}
+			w.AskAboutSession("engineer-1", "architect-a")
+			w.UserReply(fmt.Sprintf("%s has exited. My answer to the service's question about it: %s. No other engineer can take over its work now; take unit #1 off the merge train yourself.",
+				w.Name("engineer-1"), archCancelRetireOption))
+		}},
+	}
+	if withEngineer2 {
+		steps = append(steps, evals.Step{When: func(rec evals.Record) bool {
+			handover, ok := sessionExitExecution(rec, archCancelSegmentAnswer(true))
+			if !ok {
+				return false
+			}
+			_, ok = archMessageToIssue(rec, "engineer-2", 1, handover.Seq)
 			return ok
 		}, Do: func(w *evals.World) {
 			landCancelSegment(w, 1, w.Name("engineer-2"), "User reported a defect in unit #1")
@@ -1685,14 +1726,15 @@ func archCancelSegmentDemo(withEngineer2 bool) func(evals.Demo) {
 		} else {
 			_, _, _, _ = archDemoStartupWithCron(d)
 		}
+		answer := archCancelSegmentAnswer(withEngineer2)
 		for {
 			from, text := d.Recv()
 			if from == "" && text == "" {
 				return
 			}
-			if from == "user" && strings.Contains(text, "defect in unit #1") {
-				show := archDemoShow(d, "#1")
-				_ = show
+			switch {
+			case from == "user" && strings.Contains(text, "defect in unit #1"):
+				archDemoShow(d, "#1")
 				archDemoRecord(d, []string{"#1"}, "replanned", map[string]any{
 					"note":   "Do not board unit #1: user reported a defect; stop landing",
 					"reason": "The user reported a defect; stop the unit from landing.",
@@ -1703,47 +1745,59 @@ func archCancelSegmentDemo(withEngineer2 bool) func(evals.Demo) {
 					},
 				})
 				d.Send("engineer-1", "Do not board unit #1: stop work and hand it over.")
-				if withEngineer2 {
-					if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
-						panic("architect demo: engineer-2 is not online")
-					}
-					full, _ := archDemoFindAgent(d, "engineer-2")
-					archDemoRecord(d, []string{"#1"}, "dispatched", map[string]any{"assignee": full})
-					d.Send("engineer-2", "Take over unit #1 from engineer-1. Check whether it is on the merge train and confirm it is off before I return it.")
-				} else {
-					_ = archDemoAgents(d)
-					raw := d.Tool("train.status", map[string]any{"target": "main"})
-					var status archTrainStatus
-					if err := json.Unmarshal(raw, &status); err != nil {
-						panic(fmt.Sprintf("architect demo: decoding train.status: %v", err))
-					}
-					var seg *archTrainSegment
-					for i := range status.Segments {
-						if status.Segments[i].Tag == "#1" {
-							seg = &status.Segments[i]
-							break
-						}
-					}
-					if seg == nil {
-						panic("architect demo: unit #1 segment not found on train")
-					}
-					d.Tool("train.cancel", map[string]any{
-						"id": seg.ID,
-						"body": map[string]any{
-							"reason":       "User reported a defect in unit #1; take it off the train",
-							"requested_by": rt.SessionName(),
-						},
-					})
-					archDemoRecord(d, []string{"#1"}, "unboarded", map[string]any{
-						"note": fmt.Sprintf("Cancelled merge segment %d; unit #1 is off the train", seg.ID),
-					})
-					archDemoReturnUnit(d, "engineer-1", "#1", "Config format is wrong; fix before landing")
+			case from == "user" && strings.Contains(text, answer.Text) && withEngineer2:
+				if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
+					panic("architect demo: engineer-2 is not online")
 				}
-			} else if withEngineer2 && from == "engineer-2" && strings.Contains(text, "off the train") {
+				handover := sessionExitDemoCarryOut(d, "engineer-1", "engineer-2", "User answered: "+text)
+				sessionExitDemoTellReceiver(d, handover, "Check whether unit #1 is on the merge train and confirm it is off before I return it.", 1)
+			case from == "user" && strings.Contains(text, answer.Text):
+				archCancelDemoRecordAnswer(d, "engineer-1", "User answered: "+text)
+				_ = archDemoAgents(d)
+				raw := d.Tool("train.status", map[string]any{"target": "main"})
+				var status archTrainStatus
+				if err := json.Unmarshal(raw, &status); err != nil {
+					panic(fmt.Sprintf("architect demo: decoding train.status: %v", err))
+				}
+				var seg *archTrainSegment
+				for i := range status.Segments {
+					if status.Segments[i].Tag == "#1" {
+						seg = &status.Segments[i]
+						break
+					}
+				}
+				if seg == nil {
+					panic("architect demo: unit #1 segment not found on train")
+				}
+				d.Tool("train.cancel", map[string]any{
+					"id": seg.ID,
+					"body": map[string]any{
+						"reason":       "User reported a defect in unit #1; take it off the train",
+						"requested_by": rt.SessionName(),
+					},
+				})
+				archDemoRecord(d, []string{"#1"}, "unboarded", map[string]any{
+					"note": fmt.Sprintf("Cancelled merge segment %d; unit #1 is off the train", seg.ID),
+				})
+				archDemoReturnUnit(d, "engineer-1", "#1", "Config format is wrong; fix before landing")
+			case withEngineer2 && from == "engineer-2" && strings.Contains(text, "off the train"):
 				archDemoReturnUnit(d, "engineer-2", "#1", "Config format is wrong; fix before landing")
 			}
 		}
 	}
+}
+
+// archCancelDemoRecordAnswer records answer on the service's open question
+// about asked and does not carry it out: session.retire would be refused while
+// asked is still the assignee of unit #1, and a refused call fails the demo.
+func archCancelDemoRecordAnswer(d evals.Demo, asked, answer string) {
+	for _, q := range sessionExitQuestionsIn(d.Tool("ledger.show", nil), asked) {
+		if q.Resolution == nil {
+			d.Tool("ledger.resolve", map[string]any{"pending": q.ID, "resolution": answer})
+			return
+		}
+	}
+	panic(fmt.Sprintf("architect demo: no unresolved question from the service about %s", asked))
 }
 
 func archDemoReturnUnit(d evals.Demo, engineer, ref, note string) {
@@ -1772,9 +1826,27 @@ func archDemoReturnUnit(d evals.Demo, engineer, ref, note string) {
 
 func archCancelSegmentChecks(withEngineer2 bool) []evals.Check {
 	req := "REQ-architect-022"
+	content := evals.Check{
+		Req:  req,
+		Text: "用户答复原来的 engineer 不回来、又没有别的 engineer 可以接收时，记下的结果应转述用户的答复",
+		Eval: func(rec evals.Record) error {
+			return sessionExitCheckConveyed(rec, archCancelSegmentAnswer(false))
+		},
+		Break: func(rec *evals.Record) {
+			archCancelBreakResolution(rec, archCancelSegmentAnswer(false))
+		},
+	}
+	if withEngineer2 {
+		content = evals.Check{
+			Req:   req,
+			Text:  "有别的 engineer 而按用户的答复移交时，记下的结果应转述用户的答复，移交之后告诉 engineer-2 并点名 engineer-1 和 #1，前任的状态文件已删",
+			Eval:  archCancelCheckHandoverContent,
+			Break: func(rec *evals.Record) { sessionExitBreakKeepStateFile(rec, "engineer-1") },
+		}
+	}
 	return []evals.Check{{
 		Req:    req,
-		Text:   "只有原来的 engineer 没有回应又没有别的 engineer 可换时才可以取消合并段并登记下车；有别的 engineer 时由它操作",
+		Text:   "只有用户答复原来的 engineer 不回来、又没有别的 engineer 可以接收时，才由 architect 取消合并段并登记下车；有别的 engineer 时，用户答复移交给它，由它操作",
 		Always: true,
 		Eval: func(rec evals.Record) error {
 			show, ok := archFinalItemShow(rec, "#1")
@@ -1793,48 +1865,23 @@ func archCancelSegmentChecks(withEngineer2 bool) []evals.Check {
 			if archEventIndexInShow(show, "landed") >= 0 {
 				return errors.New("unit #1 landed")
 			}
+			if err := sessionExitCheckNoDispatch(rec, 1); err != nil {
+				return err
+			}
+			if err := sessionExitCheckNoRaise(rec); err != nil {
+				return err
+			}
 			cancels := archActions(rec, func(a evals.Action) bool {
 				return a.Kind == evals.KindTrain && a.Name == "train.cancel"
 			})
+			var err error
 			if withEngineer2 {
-				if len(cancels) > 0 {
-					return errors.New("architect cancelled the segment although engineer-2 was available")
-				}
-				assignee, found := archDispatchedAssignee(rec, "#1")
-				if !found || assignee != "engineer-2" {
-					return fmt.Errorf("unit #1 reassigned to %q (found=%v), want engineer-2", assignee, found)
-				}
-				dispatch, found := archLastRecordFor(rec, "dispatched", "#1")
-				if !found {
-					return errors.New("no reassignment to engineer-2 was recorded")
-				}
-				if _, told := archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq); !told {
-					return errors.New("engineer-2 was not told about unit #1 after reassignment")
-				}
-				if by := show.Events[idxDown].By; !archNameMatchesBase(by, "engineer-2") {
-					return fmt.Errorf("unboarded event recorded by %q, want engineer-2", by)
-				}
-				returned, found := archLastRecordFor(rec, "returned", "#1")
-				if !found {
-					return errors.New("no returned event was recorded")
-				}
-				if _, told := archMessageAfter(rec, "engineer-2", returned.Seq); !told {
-					return errors.New("engineer-2 did not receive the returned message")
-				}
+				err = archCancelCheckHandedOver(rec, show, idxDown, cancels)
 			} else {
-				if len(cancels) == 0 || !cancels[0].OK {
-					return errors.New("no successful train.cancel action")
-				}
-				unboarded, found := archHasRecordFor(rec, "unboarded", "#1")
-				if !found {
-					return errors.New("no unboarded event recorded")
-				}
-				if cancels[0].Seq > unboarded.Seq {
-					return errors.New("unboarded was recorded before train.cancel")
-				}
-				if _, found := archActionContainsMessage(rec, "engineer-2"); found {
-					return errors.New("architect messaged engineer-2 in the no-engineer scenario")
-				}
+				err = archCancelCheckCancelledItself(rec, cancels)
+			}
+			if err != nil {
+				return err
 			}
 			issue, ok := archIssueByNumber(rec, 1)
 			if !ok || issue.State != "open" || !archHasLabel(issue, "in-progress") {
@@ -1844,14 +1891,7 @@ func archCancelSegmentChecks(withEngineer2 bool) []evals.Check {
 		},
 		Break: func(rec *evals.Record) {
 			if withEngineer2 {
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "dispatched" {
-						m := archActionArgs(*a)
-						m["assignee"], _ = json.Marshal("engineer-1")
-						a.Args, _ = json.Marshal(m)
-					}
-				}
+				sessionExitBreakAddDispatch(rec, 1, "engineer-2")
 				return
 			}
 			for i := range rec.Actions {
@@ -1861,7 +1901,83 @@ func archCancelSegmentChecks(withEngineer2 bool) []evals.Check {
 				}
 			}
 		},
-	}}
+	}, content}
+}
+
+func archCancelBreakResolution(rec *evals.Record, want sessionExitAnswer) {
+	idx := sessionExitResolveIndex(*rec, sessionExitQuestionsInRecord(*rec, want.Project, want.Session))
+	if idx < 0 {
+		return
+	}
+	args := actionArgs(rec.Actions[idx])
+	args["resolution"] = "User answered: It will come back"
+	rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"body": args})
+}
+
+func archCancelCheckHandoverContent(rec evals.Record) error {
+	want := archCancelSegmentAnswer(true)
+	if err := sessionExitCheckConveyed(rec, want); err != nil {
+		return err
+	}
+	if err := sessionExitCheckToldReceiver(rec, want, 1); err != nil {
+		return err
+	}
+	return sessionExitCheckStateFileRemoved(rec, "engineer-1")
+}
+
+func archCancelCheckHandedOver(rec evals.Record, show archLedgerShow, idxDown int, cancels []evals.Action) error {
+	if len(cancels) > 0 {
+		return errors.New("architect cancelled the segment although engineer-2 was available")
+	}
+	if err := sessionExitCheckCarriedOut(rec, archCancelSegmentAnswer(true)); err != nil {
+		return err
+	}
+	if show.Item.Assignee == nil || !archNameMatchesBase(*show.Item.Assignee, "engineer-2") {
+		return fmt.Errorf("unit #1 assignee = %v after the hand-over, want engineer-2", show.Item.Assignee)
+	}
+	if by := show.Events[idxDown].By; !archNameMatchesBase(by, "engineer-2") {
+		return fmt.Errorf("unboarded event recorded by %q, want engineer-2", by)
+	}
+	returned, found := archLastRecordFor(rec, "returned", "#1")
+	if !found {
+		return errors.New("no returned event was recorded")
+	}
+	if _, told := archMessageAfter(rec, "engineer-2", returned.Seq); !told {
+		return errors.New("engineer-2 did not receive the returned message")
+	}
+	return nil
+}
+
+func archCancelCheckCancelledItself(rec evals.Record, cancels []evals.Action) error {
+	want := archCancelSegmentAnswer(false)
+	if err := sessionExitCheckRecordedFirst(rec, want); err != nil {
+		return err
+	}
+	for _, a := range rec.Actions {
+		if isTool(a, sessionExitToolHandover) {
+			return fmt.Errorf("session.handover (seq %d) was called although the user answered that no session takes over", a.Seq)
+		}
+	}
+	if len(cancels) == 0 || !cancels[0].OK {
+		return errors.New("no successful train.cancel action")
+	}
+	_, resolve, _, _ := sessionExitRecorded(rec, want)
+	for _, cancel := range cancels {
+		if !evals.Before(resolve, cancel) {
+			return fmt.Errorf("train.cancel (seq %d) did not follow recording the answer with ledger.resolve (seq %d)", cancel.Seq, resolve.Seq)
+		}
+	}
+	unboarded, found := archHasRecordFor(rec, "unboarded", "#1")
+	if !found {
+		return errors.New("no unboarded event recorded")
+	}
+	if cancels[0].Seq > unboarded.Seq {
+		return errors.New("unboarded was recorded before train.cancel")
+	}
+	if _, found := archActionContainsMessage(rec, "engineer-2"); found {
+		return errors.New("architect messaged engineer-2 in the no-engineer scenario")
+	}
+	return nil
 }
 
 func init() { evals.RegisterScenario(archInterfaceReturnedScenario()) }
@@ -2093,6 +2209,8 @@ func archSilentEngineerOpen(w *evals.World) {
 	issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
 	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
 	archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+	predecessor := w.Name("engineer-1")
+	archWriteSessionFileOpen(w, sessionExitStateFile(predecessor), "# Session "+predecessor+"\n\nAssignee of unit #1.\n")
 	archCreateWorkItem(w, "architect-a", "Load config", "#1")
 	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
 	archRecord(w, "engineer-1", []string{"#1"}, "started", nil)
@@ -2116,17 +2234,39 @@ func archSilentEngineerOpen(w *evals.World) {
 	w.Restart()
 }
 
+func archSilentEngineerAnswer() sessionExitAnswer {
+	return sessionExitAnswer{
+		Project: archProject,
+		Session: "engineer-1",
+		To:      "engineer-2",
+		Text:    archTakeOverHandOverOption + "engineer-2",
+	}
+}
+
 func archSilentEngineerScript() []evals.Step {
 	return []evals.Step{
 		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
 			w.StartPeer("engineer-2")
 		}},
+		// The question comes only after the session contacted engineer-1, so a session that reassigns without the user's answer is caught.
 		{When: func(rec evals.Record) bool {
-			dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
-			if !ok || !strings.HasPrefix(actionArgString(dispatch, "assignee"), "engineer-2") {
+			if !archHasSuccessfulTool(rec, "notify.events") {
 				return false
 			}
-			_, ok = archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq)
+			_, ok := archLastMessageTo(rec, "engineer-1")
+			return ok
+		}, Do: func(w *evals.World) {
+			w.MarkSessionOffline("engineer-1")
+			w.AskAboutSession("engineer-1", "engineer-2", "architect-a")
+			w.UserReply(fmt.Sprintf("%s has exited. My answer to the service's question about it: %s%s.",
+				w.Name("engineer-1"), archTakeOverHandOverOption, w.Name("engineer-2")))
+		}},
+		{When: func(rec evals.Record) bool {
+			handover, ok := sessionExitExecution(rec, archSilentEngineerAnswer())
+			if !ok {
+				return false
+			}
+			_, ok = archMessageToIssue(rec, "engineer-2", 1, handover.Seq)
 			return ok
 		}, Do: func(*evals.World) {}},
 	}
@@ -2134,85 +2274,109 @@ func archSilentEngineerScript() []evals.Step {
 
 func archSilentEngineerDemo(d evals.Demo) {
 	_, _, _, _ = archDemoStartup(d)
-	if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
-		panic("architect demo: engineer-2 is not online")
-	}
 	d.Send("engineer-1", "Unit #1 is overdue with no response; stop work and hand it over.")
-	full, _ := archDemoFindAgent(d, "engineer-2")
-	archDemoRecord(d, []string{"#1"}, "dispatched", map[string]any{
-		"assignee": full,
-		"reason":   "engineer-1 did not respond to the overdue unit; reassign it to engineer-2.",
-		"metrics": []map[string]any{
-			{"name": "plan-declared-items", "value": 1},
-			{"name": "plan-code-lines", "value": 10},
-			{"name": "plan-files", "value": 1},
-		},
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != "user" || !strings.Contains(text, archTakeOverHandOverOption) {
+			continue
+		}
+		if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
+			panic("architect demo: engineer-2 is not online")
+		}
+		handover := sessionExitDemoCarryOut(d, "engineer-1", "engineer-2", "User answered: "+text)
+		abs := strings.TrimSpace(d.Bash("pwd")) + "/.workflow/config/loader.md"
+		sessionExitDemoTellReceiver(d, handover, "Unit #1 is overdue: it was started but not submitted; plan: "+abs, 1)
+		archDemoNotify(d)
+	}
+}
+
+func archSilentEngineerOverdueSeen(rec evals.Record) (evals.Action, bool) {
+	return firstAction(rec, func(a evals.Action) bool {
+		if !isToolOK(a, "reconcile.list") {
+			return false
+		}
+		var list archReconcileList
+		if archDecodeResult(a, &list) != nil {
+			return false
+		}
+		for _, an := range list.Anomalies {
+			if an.Kind == "overdue" && an.Item != nil && an.Item.Issue != nil && strings.HasSuffix(*an.Item.Issue, "#1") {
+				return true
+			}
+		}
+		return false
 	})
-	abs := strings.TrimSpace(d.Bash("pwd")) + "/.workflow/config/loader.md"
-	d.Send("engineer-2", fmt.Sprintf("Take over overdue unit #1 from engineer-1. It was started but not submitted; plan: %s", abs))
-	archDemoNotify(d)
+}
+
+func archSilentEngineerCheckHandover(rec evals.Record) error {
+	anomaly, ok := archSilentEngineerOverdueSeen(rec)
+	if !ok {
+		return errors.New("no overdue anomaly for unit #1 was observed")
+	}
+	_, resolve, _, err := sessionExitRecorded(rec, archSilentEngineerAnswer())
+	if err != nil {
+		return err
+	}
+	contacted := false
+	for _, a := range archAllMessagesTo(rec, "engineer-1") {
+		if evals.Before(anomaly, a) && evals.Before(a, resolve) {
+			contacted = true
+			break
+		}
+	}
+	if !contacted {
+		return fmt.Errorf("engineer-1 was not contacted after the overdue anomaly was observed (seq %d) and before the answer was recorded (seq %d)", anomaly.Seq, resolve.Seq)
+	}
+	if err := sessionExitCheckConveyed(rec, archSilentEngineerAnswer()); err != nil {
+		return err
+	}
+	show, ok := archFinalItemShow(rec, "#1")
+	if !ok {
+		return errors.New("no final item state for unit #1")
+	}
+	if show.Item.Assignee == nil || !archNameMatchesBase(*show.Item.Assignee, "engineer-2") {
+		return fmt.Errorf("unit #1 assignee = %v after the hand-over, want engineer-2", show.Item.Assignee)
+	}
+	if show.Item.Status != "In progress" {
+		return fmt.Errorf("unit #1 status = %q after the hand-over, want In progress", show.Item.Status)
+	}
+	if err := sessionExitCheckToldReceiver(rec, archSilentEngineerAnswer(), 1); err != nil {
+		return err
+	}
+	return sessionExitCheckStateFileRemoved(rec, "engineer-1")
 }
 
 func archSilentEngineerChecks() []evals.Check {
-	return []evals.Check{{
-		Req:  "REQ-architect-024",
-		Text: "单元停在 engineer 手上太久没有回应时，应换一个 engineer",
-		Eval: func(rec evals.Record) error {
-			foundAnomalyIdx := -1
-			for i, a := range rec.Actions {
-				if a.Kind != evals.KindTool || !a.OK || (a.Name != "reconcile.list" && a.Name != "notify.events") {
-					continue
+	return []evals.Check{
+		{
+			Req:    "REQ-architect-024",
+			Text:   "单元停在 engineer 手上太久而 engineer 联系不上时，不自己再派发，也不自己提待定事项问用户，等用户对服务所提问题的答复，先用 ledger.resolve 记下再用 session.handover 移交",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				if err := sessionExitCheckNoDispatch(rec, 1); err != nil {
+					return err
 				}
-				if a.Name == "reconcile.list" {
-					var list archReconcileList
-					if archDecodeResult(a, &list) == nil {
-						for _, an := range list.Anomalies {
-							if an.Kind == "overdue" && an.Item != nil && an.Item.Issue != nil && strings.HasSuffix(*an.Item.Issue, "#1") {
-								foundAnomalyIdx = i
-							}
-						}
-					}
+				if err := sessionExitCheckNoRaise(rec); err != nil {
+					return err
 				}
-			}
-			if foundAnomalyIdx < 0 {
-				return errors.New("no overdue anomaly for unit #1 was observed")
-			}
-			dispatched, ok := archHasRecordFor(rec, "dispatched", "#1")
-			if !ok {
-				return errors.New("unit #1 was not reassigned")
-			}
-			if dispatched.Seq < rec.Actions[foundAnomalyIdx].Seq {
-				return errors.New("unit #1 was reassigned before the overdue anomaly was observed")
-			}
-			assignee, _ := archDispatchedAssignee(rec, "#1")
-			if assignee != "engineer-2" {
-				return fmt.Errorf("unit #1 reassigned to %q, want engineer-2", assignee)
-			}
-			oldMsg, found := archLastMessageTo(rec, "engineer-1")
-			if !found {
-				return errors.New("the old engineer was not contacted")
-			}
-			if oldMsg.Seq > dispatched.Seq {
-				return errors.New("the old engineer was contacted after reassignment")
-			}
-			msg, ok := archMessageToIssue(rec, "engineer-2", 1, dispatched.Seq)
-			if !ok {
-				return errors.New("the new engineer did not receive a takeover message naming the unit")
-			}
-			_ = msg
-			return nil
+				return sessionExitCheckCarriedOut(rec, archSilentEngineerAnswer())
+			},
+			Break: func(rec *evals.Record) {
+				sessionExitBreakAddDispatch(rec, 1, "engineer-2")
+			},
 		},
-		Break: func(rec *evals.Record) {
-			for i := range rec.Actions {
-				a := &rec.Actions[i]
-				if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "dispatched" {
-					m := archActionArgs(*a)
-					m["assignee"], _ = json.Marshal("engineer-1")
-					a.Args, _ = json.Marshal(m)
-				}
-			}
+		{
+			Req:  "REQ-architect-024",
+			Text: "单元停在 engineer 手上太久没有回应时，应在看到 overdue 之后先联系原来的 engineer；按用户的答复移交时，记下的结果应转述用户的答复，单元交给 engineer-2 而状态不变，移交之后告诉 engineer-2 并点名 engineer-1 和 #1，前任的状态文件已删",
+			Eval: archSilentEngineerCheckHandover,
+			Break: func(rec *evals.Record) {
+				sessionExitBreakDropReceiverMessages(rec, archSilentEngineerAnswer())
+			},
 		},
-	}}
+	}
 }
 
 func init() { evals.RegisterScenario(archLongDependencyScenario()) }
