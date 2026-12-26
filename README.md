@@ -212,12 +212,14 @@ You cannot go back to an older program after upgrading and keep using the new da
    fi
    ```
 
-4. Have running sessions reload the skill and rebuild the notification query scheduled task. When neither `scripts/cr.sh` nor `assets/mcp.json` has changed, reloading the skill and rebuilding the task is enough: sessions do not need to restart, and they resume on their own after the service comes back. When either has changed, reloading the skill does not update the arguments, environment variables and MCP configuration passed at startup, so exit the running sessions and resume them with `cr.sh <role> --resume` (the full script path is `~/.claude/skills/devflow-workflow/scripts/cr.sh`); resuming rebuilds the task. In either case, delete the old task before creating the new one, because an old task prompt can call removed tools. You can compare these two files with the moved old directory using the commands below:
+4. Have running sessions reload the skill and rebuild the notification query scheduled task. When neither `scripts/cr.sh` nor `assets/mcp.json` has changed and the release adds, renames or removes no service tools, reloading the skill and rebuilding the task is enough: sessions do not need to restart, and they resume on their own after the service comes back. When the release changes the service tools, the sessions also have to reconnect, as described after the commands below. When either file has changed, reloading the skill does not update the arguments, environment variables and MCP configuration passed at startup, so exit the running sessions and resume them with `cr.sh <role> --resume` (the full script path is `~/.claude/skills/devflow-workflow/scripts/cr.sh`); resuming rebuilds the task. In either case, delete the old task before creating the new one, because an old task prompt can call removed tools. You can compare these two files with the moved old directory using the commands below:
 
    ```sh
    diff -u "$dir/devflow-workflow-old/scripts/cr.sh" ~/.claude/skills/devflow-workflow/scripts/cr.sh
    diff -u "$dir/devflow-workflow-old/assets/mcp.json" ~/.claude/skills/devflow-workflow/assets/mcp.json
    ```
+
+   A session keeps the list of devflow tools it got when it connected, and neither reloading the skill nor the service restart refreshes that list. When a release adds, renames or removes service tools, every session that was running before the upgrade must reconnect its devflow MCP connection before it can use the new tools: in the session, run `/mcp`, choose devflow and choose Reconnect. Exiting the session and resuming it with `cr.sh <role> --resume` reconnects it as well. To tell whether the tools changed, read the release notes, or compare the number of tools `/mcp` shows for devflow in a session that was running before the upgrade with the number in a session started after it.
 
 5. After the `diff -u` output above and the `diff -r` output of devflow-sessions have been reviewed, and nothing in the moved old directories needs to be kept, delete the download directory. The old directories are in it, and some of its files are read-only, so make it writable first:
 
