@@ -67,18 +67,19 @@ func (s *Service) Config(ctx context.Context) (ConfigResponse, error) {
 	copy(labels, s.cfg.SelfHostedLabels)
 
 	return ConfigResponse{
-		DefaultTarget:     s.cfg.DefaultTarget,
-		AllowedTargets:    allowed,
-		MaxTargets:        s.cfg.MaxTargets,
-		Targets:           targets,
-		TrainCapacity:     s.cfg.TrainCapacity,
-		PollInterval:      s.cfg.PollInterval.String(),
-		FailureTimeout:    s.cfg.FailureTimeout.String(),
-		MaxConcurrentJobs: cloneInt(s.cfg.MaxConcurrentJobs),
-		SelfHostedLabels:  labels,
-		HistoryRetention:  s.cfg.HistoryRetention.String(),
-		EventRetention:    s.cfg.EventRetention.String(),
-		CleanupInterval:   s.cfg.CleanupInterval.String(),
+		DefaultTarget:       s.cfg.DefaultTarget,
+		AllowedTargets:      allowed,
+		MaxTargets:          s.cfg.MaxTargets,
+		Targets:             targets,
+		TrainCapacity:       s.cfg.TrainCapacity,
+		PollInterval:        s.cfg.PollInterval.String(),
+		FailureTimeout:      s.cfg.FailureTimeout.String(),
+		SubmitWindowTimeout: s.cfg.SubmitWindowTimeout.String(),
+		MaxConcurrentJobs:   cloneInt(s.cfg.MaxConcurrentJobs),
+		SelfHostedLabels:    labels,
+		HistoryRetention:    s.cfg.HistoryRetention.String(),
+		EventRetention:      s.cfg.EventRetention.String(),
+		CleanupInterval:     s.cfg.CleanupInterval.String(),
 	}, nil
 }
 

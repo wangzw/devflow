@@ -26,13 +26,14 @@ func TestConfigDefaults(t *testing.T) {
 	}
 	got := DefaultConfig()
 	want := Config{
-		MaxTargets:       64,
-		TrainCapacity:    8,
-		PollInterval:     20 * time.Second,
-		FailureTimeout:   30 * time.Minute,
-		HistoryRetention: 90 * 24 * time.Hour,
-		EventRetention:   90 * 24 * time.Hour,
-		CleanupInterval:  time.Hour,
+		MaxTargets:          64,
+		TrainCapacity:       8,
+		PollInterval:        20 * time.Second,
+		FailureTimeout:      30 * time.Minute,
+		SubmitWindowTimeout: 5 * time.Minute,
+		HistoryRetention:    90 * 24 * time.Hour,
+		EventRetention:      90 * 24 * time.Hour,
+		CleanupInterval:     time.Hour,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("DefaultConfig() = %+v, want %+v", got, want)
@@ -172,6 +173,18 @@ func TestConfigValidationRejectsInvalidValues(t *testing.T) {
 			name:      "failure timeout negative",
 			mutate:    func(c *Config) { c.FailureTimeout = -time.Minute },
 			wantKey:   "train.failure-timeout",
+			wantValue: "-1m0s",
+		},
+		{
+			name:      "submit window timeout zero",
+			mutate:    func(c *Config) { c.SubmitWindowTimeout = 0 },
+			wantKey:   "train.submit-window-timeout",
+			wantValue: "0s",
+		},
+		{
+			name:      "submit window timeout negative",
+			mutate:    func(c *Config) { c.SubmitWindowTimeout = -time.Minute },
+			wantKey:   "train.submit-window-timeout",
 			wantValue: "-1m0s",
 		},
 		{

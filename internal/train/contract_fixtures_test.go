@@ -569,8 +569,8 @@ var contractFixtureManifestEntries = []contractManifestEntryFixture{
 		Name:             "train.config",
 		InputProperties:  []string{"project"},
 		InputRequired:    nil,
-		OutputProperties: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "targets", "train_capacity"},
-		OutputRequired:   []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "targets", "train_capacity"},
+		OutputProperties: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "submit_window_timeout", "targets", "train_capacity"},
+		OutputRequired:   []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "submit_window_timeout", "targets", "train_capacity"},
 	},
 }
 
@@ -611,7 +611,7 @@ var contractFixtureGoSchemas = []contractGoSchemaFixture{
 	{"ResumeRequest", ResumeRequest{}, []string{"reason", "requested_by"}},
 	{"ResumeResponse", ResumeResponse{}, []string{"state"}},
 	{"ConfigRequest", ConfigRequest{}, nil},
-	{"ConfigResponse", ConfigResponse{}, []string{"default_target", "allowed_targets", "max_targets", "targets", "train_capacity", "poll_interval", "failure_timeout", "max_concurrent_jobs", "self_hosted_labels", "history_retention", "event_retention", "cleanup_interval"}},
+	{"ConfigResponse", ConfigResponse{}, []string{"default_target", "allowed_targets", "max_targets", "targets", "train_capacity", "poll_interval", "failure_timeout", "submit_window_timeout", "max_concurrent_jobs", "self_hosted_labels", "history_retention", "event_retention", "cleanup_interval"}},
 	{"TargetConfig", TargetConfig{}, []string{"name", "source"}},
 	{"FailureCheck", FailureCheck{}, []string{"check", "app_id", "source", "run_id", "job", "tests", "conclusion", "state", "log_url", "target_url"}},
 	{"FailureEvidence", FailureEvidence{}, []string{"checks", "diff_files", "diff_file_count", "attempts"}},
@@ -683,7 +683,7 @@ var contractFixtureComponentSchemasByType = []contractComponentSchemaFixture{
 	{Name: "AcceptResponse", Properties: []string{"state"}, RequiredFields: []string{"state"}},
 	{Name: "BreakageStatus", Properties: []string{"failing", "last_passed", "since"}, RequiredFields: []string{"failing", "last_passed", "since"}},
 	{Name: "CancelResponse", Properties: []string{"next_base", "voided_segments"}, RequiredFields: []string{"next_base", "voided_segments"}},
-	{Name: "ConfigResponse", Properties: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "targets", "train_capacity"}, RequiredFields: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "targets", "train_capacity"}},
+	{Name: "ConfigResponse", Properties: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "submit_window_timeout", "targets", "train_capacity"}, RequiredFields: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "submit_window_timeout", "targets", "train_capacity"}},
 	{Name: "ConflictErrorBody", Properties: []string{"actual_head", "branch_in_flight", "capacity", "current_target_head", "detail", "insert_points", "instance", "landing_segment_id", "max_targets", "next_base", "status", "title", "type"}, RequiredFields: []string{"status", "type"}},
 	{Name: "FailureCheck", Properties: []string{"app_id", "check", "conclusion", "job", "log_url", "run_id", "source", "state", "target_url", "tests"}, RequiredFields: []string{"app_id", "check", "conclusion", "job", "log_url", "run_id", "source", "state", "target_url", "tests"}},
 	{Name: "FailureEvidence", Properties: []string{"attempts", "checks", "diff_file_count", "diff_files"}, RequiredFields: []string{"attempts", "checks", "diff_file_count", "diff_files"}},

@@ -7,8 +7,8 @@
 // host.backup-keep (default 5, minimum 1) and an optional train section.
 // train accepts the global boolean enabled (default true), allowed-targets,
 // max-targets, train-capacity, poll-interval, failure-timeout,
-// max-concurrent-jobs, self-hosted-labels, history-retention, event-retention,
-// cleanup-interval and projects. Train settings are parsed and validated even
+// submit-window-timeout, max-concurrent-jobs, self-hosted-labels,
+// history-retention, event-retention, cleanup-interval and projects. Train settings are parsed and validated even
 // when enabled is false. train.enabled controls host runtime module assembly:
 // when false, DefaultModules omits the train module, so no train Manager,
 // routes, MCP tools, event source, background GitHub work or stop drain

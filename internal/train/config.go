@@ -13,16 +13,17 @@ import (
 const ModuleName = "train"
 
 const (
-	defaultMaxTargets       = 64
-	maxTargetsLimit         = 1000
-	defaultTrainCapacity    = 8
-	defaultPollInterval     = 20 * time.Second
-	defaultFailureTimeout   = 30 * time.Minute
-	defaultHistoryRetention = 90 * 24 * time.Hour
-	defaultEventRetention   = 90 * 24 * time.Hour
-	defaultCleanupInterval  = time.Hour
-	minRetention            = 30 * 24 * time.Hour
-	minCleanupInterval      = time.Minute
+	defaultMaxTargets          = 64
+	maxTargetsLimit            = 1000
+	defaultTrainCapacity       = 8
+	defaultPollInterval        = 20 * time.Second
+	defaultFailureTimeout      = 30 * time.Minute
+	defaultSubmitWindowTimeout = 5 * time.Minute
+	defaultHistoryRetention    = 90 * 24 * time.Hour
+	defaultEventRetention      = 90 * 24 * time.Hour
+	defaultCleanupInterval     = time.Hour
+	minRetention               = 30 * 24 * time.Hour
+	minCleanupInterval         = time.Minute
 )
 
 // Config is the effective train configuration for one project.
@@ -39,6 +40,8 @@ type Config struct {
 	PollInterval time.Duration
 	// FailureTimeout is how long a failed segment waits for an action.
 	FailureTimeout time.Duration
+	// SubmitWindowTimeout is the time limit of a held submit window.
+	SubmitWindowTimeout time.Duration
 	// MaxConcurrentJobs limits GitHub-hosted jobs; nil means no limit.
 	MaxConcurrentJobs *int
 	// SelfHostedLabels names the self-hosted runner labels to discover; empty disables discovery.
@@ -54,13 +57,14 @@ type Config struct {
 // DefaultConfig returns the default train configuration.
 func DefaultConfig() Config {
 	return Config{
-		MaxTargets:       defaultMaxTargets,
-		TrainCapacity:    defaultTrainCapacity,
-		PollInterval:     defaultPollInterval,
-		FailureTimeout:   defaultFailureTimeout,
-		HistoryRetention: defaultHistoryRetention,
-		EventRetention:   defaultEventRetention,
-		CleanupInterval:  defaultCleanupInterval,
+		MaxTargets:          defaultMaxTargets,
+		TrainCapacity:       defaultTrainCapacity,
+		PollInterval:        defaultPollInterval,
+		FailureTimeout:      defaultFailureTimeout,
+		SubmitWindowTimeout: defaultSubmitWindowTimeout,
+		HistoryRetention:    defaultHistoryRetention,
+		EventRetention:      defaultEventRetention,
+		CleanupInterval:     defaultCleanupInterval,
 	}
 }
 
@@ -136,6 +140,9 @@ func validateConfigValues(c Config) error {
 	}
 	if c.FailureTimeout <= 0 {
 		return apperr.NewConfigError("train.failure-timeout", c.FailureTimeout.String(), "must be greater than 0")
+	}
+	if c.SubmitWindowTimeout <= 0 {
+		return apperr.NewConfigError("train.submit-window-timeout", c.SubmitWindowTimeout.String(), "must be greater than 0")
 	}
 	if c.MaxConcurrentJobs != nil && *c.MaxConcurrentJobs < 1 {
 		return apperr.NewConfigError("train.max-concurrent-jobs", strconv.Itoa(*c.MaxConcurrentJobs), "must be at least 1")

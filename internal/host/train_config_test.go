@@ -98,6 +98,7 @@ func TestTrainConfigAllKeysGlobalAndProject(t *testing.T) {
   train-capacity: 12
   poll-interval: 2m
   failure-timeout: 45m
+  submit-window-timeout: 7m
   max-concurrent-jobs: 3
   self-hosted-labels: [linux, gpu]
   history-retention: 720h
@@ -110,6 +111,7 @@ func TestTrainConfigAllKeysGlobalAndProject(t *testing.T) {
       train-capacity: 1
       poll-interval: 500ms
       failure-timeout: 1m
+      submit-window-timeout: 90s
       max-concurrent-jobs: 1
       self-hosted-labels: [linux]
       history-retention: 720h
@@ -125,17 +127,18 @@ func TestTrainConfigAllKeysGlobalAndProject(t *testing.T) {
 
 	global := trainConfigEffective(t, cfg, external.Project{Name: "none/repo", Target: "main"})
 	wantGlobal := train.Config{
-		DefaultTarget:     "main",
-		AllowedTargets:    []string{"main", "release/*"},
-		MaxTargets:        1000,
-		TrainCapacity:     12,
-		PollInterval:      2 * time.Minute,
-		FailureTimeout:    45 * time.Minute,
-		MaxConcurrentJobs: intPointer(3),
-		SelfHostedLabels:  []string{"linux", "gpu"},
-		HistoryRetention:  720 * time.Hour,
-		EventRetention:    2160 * time.Hour,
-		CleanupInterval:   time.Minute,
+		DefaultTarget:       "main",
+		AllowedTargets:      []string{"main", "release/*"},
+		MaxTargets:          1000,
+		TrainCapacity:       12,
+		PollInterval:        2 * time.Minute,
+		FailureTimeout:      45 * time.Minute,
+		SubmitWindowTimeout: 7 * time.Minute,
+		MaxConcurrentJobs:   intPointer(3),
+		SelfHostedLabels:    []string{"linux", "gpu"},
+		HistoryRetention:    720 * time.Hour,
+		EventRetention:      2160 * time.Hour,
+		CleanupInterval:     time.Minute,
 	}
 	if !reflect.DeepEqual(global, wantGlobal) {
 		t.Errorf("global effective = %+v, want %+v", global, wantGlobal)
@@ -143,17 +146,18 @@ func TestTrainConfigAllKeysGlobalAndProject(t *testing.T) {
 
 	project := trainConfigEffective(t, cfg, external.Project{Name: "owner/repo", Target: "release/v1"})
 	wantProject := train.Config{
-		DefaultTarget:     "release/v1",
-		AllowedTargets:    []string{"release/*"},
-		MaxTargets:        1,
-		TrainCapacity:     1,
-		PollInterval:      500 * time.Millisecond,
-		FailureTimeout:    time.Minute,
-		MaxConcurrentJobs: intPointer(1),
-		SelfHostedLabels:  []string{"linux"},
-		HistoryRetention:  720 * time.Hour,
-		EventRetention:    720 * time.Hour,
-		CleanupInterval:   90 * time.Second,
+		DefaultTarget:       "release/v1",
+		AllowedTargets:      []string{"release/*"},
+		MaxTargets:          1,
+		TrainCapacity:       1,
+		PollInterval:        500 * time.Millisecond,
+		FailureTimeout:      time.Minute,
+		SubmitWindowTimeout: 90 * time.Second,
+		MaxConcurrentJobs:   intPointer(1),
+		SelfHostedLabels:    []string{"linux"},
+		HistoryRetention:    720 * time.Hour,
+		EventRetention:      720 * time.Hour,
+		CleanupInterval:     90 * time.Second,
 	}
 	if !reflect.DeepEqual(project, wantProject) {
 		t.Errorf("project effective = %+v, want %+v", project, wantProject)
@@ -414,7 +418,7 @@ func TestTrainConfigEnabledProjectRejected(t *testing.T) {
 			configTestAssertError(t, err, configPath,
 				"train.projects.owner/repo.enabled",
 				"unknown key",
-				"only allowed-targets, cleanup-interval, event-retention, failure-timeout, history-retention, max-concurrent-jobs, max-targets, poll-interval, self-hosted-labels, train-capacity are accepted")
+				"only allowed-targets, cleanup-interval, event-retention, failure-timeout, history-retention, max-concurrent-jobs, max-targets, poll-interval, self-hosted-labels, submit-window-timeout, train-capacity are accepted")
 		})
 	}
 }
@@ -835,6 +839,9 @@ func TestTrainConfigInvalidValues(t *testing.T) {
 		{name: "failure timeout zero", field: "failure-timeout", value: "0s", wants: []string{"0s", "greater than 0"}},
 		{name: "failure timeout negative", field: "failure-timeout", value: "-1m", wants: []string{"-1m", "greater than 0"}},
 		{name: "failure timeout day suffix", field: "failure-timeout", value: "90d", wants: []string{"90d", "days are not supported"}},
+		{name: "submit window timeout zero", field: "submit-window-timeout", value: "0s", wants: []string{"0s", "greater than 0"}},
+		{name: "submit window timeout negative", field: "submit-window-timeout", value: "-1m", wants: []string{"-1m", "greater than 0"}},
+		{name: "submit window timeout day suffix", field: "submit-window-timeout", value: "90d", wants: []string{"90d", "days are not supported"}},
 		{name: "max concurrent jobs zero", field: "max-concurrent-jobs", value: "0", wants: []string{"0", "at least 1"}},
 		{name: "max concurrent jobs negative", field: "max-concurrent-jobs", value: "-3", wants: []string{"-3", "at least 1"}},
 		{name: "max concurrent jobs numeric string", field: "max-concurrent-jobs", value: `"4"`, wants: []string{`"4"`, "wrong type", "integer"}},

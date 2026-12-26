@@ -1188,33 +1188,35 @@ func (c Config) EffectiveTrainConfig(project external.Project) (train.Config, er
 }
 
 type configTrainOverride struct {
-	allowedTargetsSet    bool
-	allowedTargets       []string
-	maxTargetsSet        bool
-	maxTargets           int
-	trainCapacitySet     bool
-	trainCapacity        int
-	pollIntervalSet      bool
-	pollInterval         time.Duration
-	failureTimeoutSet    bool
-	failureTimeout       time.Duration
-	maxConcurrentJobsSet bool
-	maxConcurrentJobs    *int
-	selfHostedLabelsSet  bool
-	selfHostedLabels     []string
-	historyRetentionSet  bool
-	historyRetention     time.Duration
-	eventRetentionSet    bool
-	eventRetention       time.Duration
-	cleanupIntervalSet   bool
-	cleanupInterval      time.Duration
+	allowedTargetsSet      bool
+	allowedTargets         []string
+	maxTargetsSet          bool
+	maxTargets             int
+	trainCapacitySet       bool
+	trainCapacity          int
+	pollIntervalSet        bool
+	pollInterval           time.Duration
+	failureTimeoutSet      bool
+	failureTimeout         time.Duration
+	submitWindowTimeoutSet bool
+	submitWindowTimeout    time.Duration
+	maxConcurrentJobsSet   bool
+	maxConcurrentJobs      *int
+	selfHostedLabelsSet    bool
+	selfHostedLabels       []string
+	historyRetentionSet    bool
+	historyRetention       time.Duration
+	eventRetentionSet      bool
+	eventRetention         time.Duration
+	cleanupIntervalSet     bool
+	cleanupInterval        time.Duration
 }
 
 func (o configTrainOverride) empty() bool {
 	return !o.allowedTargetsSet && !o.maxTargetsSet && !o.trainCapacitySet &&
-		!o.pollIntervalSet && !o.failureTimeoutSet && !o.maxConcurrentJobsSet &&
-		!o.selfHostedLabelsSet && !o.historyRetentionSet && !o.eventRetentionSet &&
-		!o.cleanupIntervalSet
+		!o.pollIntervalSet && !o.failureTimeoutSet && !o.submitWindowTimeoutSet &&
+		!o.maxConcurrentJobsSet && !o.selfHostedLabelsSet && !o.historyRetentionSet &&
+		!o.eventRetentionSet && !o.cleanupIntervalSet
 }
 
 type configTrainProject struct {
@@ -1244,6 +1246,7 @@ var configTrainGlobalKeys = []string{
 	"poll-interval",
 	"projects",
 	"self-hosted-labels",
+	"submit-window-timeout",
 	"train-capacity",
 }
 
@@ -1257,6 +1260,7 @@ var configTrainProjectKeys = []string{
 	"max-targets",
 	"poll-interval",
 	"self-hosted-labels",
+	"submit-window-timeout",
 	"train-capacity",
 }
 
@@ -1368,6 +1372,19 @@ func parseConfigTrainSection(prefix string, section map[string]any, allowProject
 			override.failureTimeout = value
 			configTrainValidate(prefix, key, raw, func(c *train.Config) {
 				c.FailureTimeout = value
+			}, problems)
+		case "submit-window-timeout":
+			if raw == nil {
+				continue
+			}
+			value, ok := parseConfigTrainDuration(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.submitWindowTimeoutSet = true
+			override.submitWindowTimeout = value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.SubmitWindowTimeout = value
 			}, problems)
 		case "max-concurrent-jobs":
 			if raw == nil {
@@ -1644,6 +1661,9 @@ func applyConfigTrainOverride(cfg *train.Config, o configTrainOverride) {
 	}
 	if o.failureTimeoutSet {
 		cfg.FailureTimeout = o.failureTimeout
+	}
+	if o.submitWindowTimeoutSet {
+		cfg.SubmitWindowTimeout = o.submitWindowTimeout
 	}
 	if o.maxConcurrentJobsSet {
 		if o.maxConcurrentJobs == nil {

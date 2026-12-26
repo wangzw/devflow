@@ -98,6 +98,10 @@
             },
             "type": "array"
           },
+          "submit_window_timeout": {
+            "description": "Time limit of a held submit window.",
+            "type": "string"
+          },
           "targets": {
             "description": "Target provenance in display order.",
             "items": {
@@ -118,6 +122,7 @@
           "train_capacity",
           "poll_interval",
           "failure_timeout",
+          "submit_window_timeout",
           "max_concurrent_jobs",
           "self_hosted_labels",
           "history_retention",

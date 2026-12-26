@@ -596,6 +596,8 @@ type ConfigResponse struct {
 	PollInterval string `json:"poll_interval" required:"true" description:"GitHub poll interval."`
 	// FailureTimeout is the wait before voiding an untouched failed segment.
 	FailureTimeout string `json:"failure_timeout" required:"true" description:"Wait before voiding an untouched failed segment."`
+	// SubmitWindowTimeout is the time limit of a held submit window.
+	SubmitWindowTimeout string `json:"submit_window_timeout" required:"true" description:"Time limit of a held submit window."`
 	// MaxConcurrentJobs is the hosted concurrency limit, or null when unlimited.
 	MaxConcurrentJobs *int `json:"max_concurrent_jobs" required:"true" nullable:"true" description:"Hosted concurrency limit, or null when unlimited."`
 	// SelfHostedLabels are the configured self-hosted runner labels.

@@ -1412,3 +1412,15 @@ func TestManagerResolveContextCancellation(t *testing.T) {
 		managerTestStop(t, m)
 	})
 }
+
+func TestManagerResolveConfigEqualIncludesSubmitWindowTimeout(t *testing.T) {
+	cfg := DefaultConfig()
+	other := cfg
+	other.SubmitWindowTimeout = cfg.SubmitWindowTimeout + time.Minute
+	if managerConfigEqual(cfg, other) {
+		t.Error("managerConfigEqual with different SubmitWindowTimeout = true, want false")
+	}
+	if !managerConfigEqual(cfg, DefaultConfig()) {
+		t.Error("managerConfigEqual with equal defaults = false, want true")
+	}
+}

@@ -404,7 +404,7 @@ func TestSpecRequestAndResponseFields(t *testing.T) {
 		{"ResumeRequest", ResumeRequest{}, []string{"reason", "requested_by"}},
 		{"ResumeResponse", ResumeResponse{}, []string{"state"}},
 		{"ConfigRequest", ConfigRequest{}, nil},
-		{"ConfigResponse", ConfigResponse{}, []string{"default_target", "allowed_targets", "max_targets", "targets", "train_capacity", "poll_interval", "failure_timeout", "max_concurrent_jobs", "self_hosted_labels", "history_retention", "event_retention", "cleanup_interval"}},
+		{"ConfigResponse", ConfigResponse{}, []string{"default_target", "allowed_targets", "max_targets", "targets", "train_capacity", "poll_interval", "failure_timeout", "submit_window_timeout", "max_concurrent_jobs", "self_hosted_labels", "history_retention", "event_retention", "cleanup_interval"}},
 		{"TargetConfig", TargetConfig{}, []string{"name", "source"}},
 		{"FailureCheck", FailureCheck{}, []string{"check", "app_id", "source", "run_id", "job", "tests", "conclusion", "state", "log_url", "target_url"}},
 		{"FailureEvidence", FailureEvidence{}, []string{"checks", "diff_files", "diff_file_count", "attempts"}},

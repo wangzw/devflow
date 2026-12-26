@@ -599,18 +599,19 @@ type observabilityTrainConfigTarget struct {
 }
 
 type observabilityTrainConfigDoc struct {
-	DefaultTarget     string                           `json:"default_target"`
-	AllowedTargets    []string                         `json:"allowed_targets"`
-	MaxTargets        int                              `json:"max_targets"`
-	Targets           []observabilityTrainConfigTarget `json:"targets"`
-	TrainCapacity     int                              `json:"train_capacity"`
-	PollInterval      string                           `json:"poll_interval"`
-	FailureTimeout    string                           `json:"failure_timeout"`
-	MaxConcurrentJobs *int                             `json:"max_concurrent_jobs"`
-	SelfHostedLabels  []string                         `json:"self_hosted_labels"`
-	HistoryRetention  string                           `json:"history_retention"`
-	EventRetention    string                           `json:"event_retention"`
-	CleanupInterval   string                           `json:"cleanup_interval"`
+	DefaultTarget       string                           `json:"default_target"`
+	AllowedTargets      []string                         `json:"allowed_targets"`
+	MaxTargets          int                              `json:"max_targets"`
+	Targets             []observabilityTrainConfigTarget `json:"targets"`
+	TrainCapacity       int                              `json:"train_capacity"`
+	PollInterval        string                           `json:"poll_interval"`
+	FailureTimeout      string                           `json:"failure_timeout"`
+	SubmitWindowTimeout string                           `json:"submit_window_timeout"`
+	MaxConcurrentJobs   *int                             `json:"max_concurrent_jobs"`
+	SelfHostedLabels    []string                         `json:"self_hosted_labels"`
+	HistoryRetention    string                           `json:"history_retention"`
+	EventRetention      string                           `json:"event_retention"`
+	CleanupInterval     string                           `json:"cleanup_interval"`
 }
 
 func observabilityTrainConfigGet(

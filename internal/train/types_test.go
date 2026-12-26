@@ -747,18 +747,19 @@ func TestTypesReportPayloads(t *testing.T) {
 
 func TestTypesConfigPayloads(t *testing.T) {
 	response := ConfigResponse{
-		DefaultTarget:     "main",
-		AllowedTargets:    []string{"main", "release/*"},
-		MaxTargets:        64,
-		Targets:           []TargetConfig{{Name: "main", Source: "configured"}},
-		TrainCapacity:     8,
-		PollInterval:      "20s",
-		FailureTimeout:    "30m",
-		MaxConcurrentJobs: nil,
-		SelfHostedLabels:  []string{"self-hosted"},
-		HistoryRetention:  "2160h",
-		EventRetention:    "2160h",
-		CleanupInterval:   "1h",
+		DefaultTarget:       "main",
+		AllowedTargets:      []string{"main", "release/*"},
+		MaxTargets:          64,
+		Targets:             []TargetConfig{{Name: "main", Source: "configured"}},
+		TrainCapacity:       8,
+		PollInterval:        "20s",
+		FailureTimeout:      "30m",
+		SubmitWindowTimeout: "5m",
+		MaxConcurrentJobs:   nil,
+		SelfHostedLabels:    []string{"self-hosted"},
+		HistoryRetention:    "2160h",
+		EventRetention:      "2160h",
+		CleanupInterval:     "1h",
 	}
 	encoded, err := json.Marshal(response)
 	if err != nil {
@@ -768,7 +769,8 @@ func TestTypesConfigPayloads(t *testing.T) {
 	wantKeys := []string{
 		"allowed_targets", "cleanup_interval", "default_target", "event_retention",
 		"failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets",
-		"poll_interval", "self_hosted_labels", "targets", "train_capacity",
+		"poll_interval", "self_hosted_labels", "submit_window_timeout", "targets",
+		"train_capacity",
 	}
 	if got := wi1MapKeys(fields); !slices.Equal(got, wantKeys) {
 		t.Errorf("ConfigResponse keys = %v, want %v", got, wantKeys)

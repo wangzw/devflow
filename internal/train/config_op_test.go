@@ -69,8 +69,8 @@ func TestConfigResponseEffectiveConfig(t *testing.T) {
 		if !reflect.DeepEqual(resp.AllowedTargets, []string{"main"}) {
 			t.Errorf("allowed_targets = %#v, want [main]", resp.AllowedTargets)
 		}
-		if resp.PollInterval != "20s" || resp.FailureTimeout != "30m0s" {
-			t.Errorf("poll/failure = %q/%q, want 20s/30m0s", resp.PollInterval, resp.FailureTimeout)
+		if resp.PollInterval != "20s" || resp.FailureTimeout != "30m0s" || resp.SubmitWindowTimeout != "5m0s" {
+			t.Errorf("poll/failure/submit window = %q/%q/%q, want 20s/30m0s/5m0s", resp.PollInterval, resp.FailureTimeout, resp.SubmitWindowTimeout)
 		}
 		if resp.HistoryRetention != "2160h0m0s" || resp.EventRetention != "2160h0m0s" || resp.CleanupInterval != "1h0m0s" {
 			t.Errorf("retention/cleanup = %q/%q/%q, want 2160h0m0s/2160h0m0s/1h0m0s", resp.HistoryRetention, resp.EventRetention, resp.CleanupInterval)
@@ -90,7 +90,7 @@ func TestConfigResponseEffectiveConfig(t *testing.T) {
 		wantKeys := map[string]bool{
 			"default_target": true, "allowed_targets": true, "max_targets": true,
 			"targets": true, "train_capacity": true, "poll_interval": true,
-			"failure_timeout": true, "max_concurrent_jobs": true, "self_hosted_labels": true,
+			"failure_timeout": true, "submit_window_timeout": true, "max_concurrent_jobs": true, "self_hosted_labels": true,
 			"history_retention": true, "event_retention": true, "cleanup_interval": true,
 		}
 		if len(decoded) != len(wantKeys) {
@@ -109,6 +109,7 @@ func TestConfigResponseEffectiveConfig(t *testing.T) {
 			t.Errorf("self_hosted_labels JSON = %#v, want []", decoded["self_hosted_labels"])
 		}
 		if decoded["poll_interval"] != "20s" || decoded["failure_timeout"] != "30m0s" ||
+			decoded["submit_window_timeout"] != "5m0s" ||
 			decoded["history_retention"] != "2160h0m0s" || decoded["event_retention"] != "2160h0m0s" ||
 			decoded["cleanup_interval"] != "1h0m0s" {
 			t.Errorf("duration JSON values = %#v", decoded)

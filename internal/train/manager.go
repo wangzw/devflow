@@ -785,6 +785,7 @@ func managerConfigEqual(a, b Config) bool {
 		a.TrainCapacity == b.TrainCapacity &&
 		a.PollInterval == b.PollInterval &&
 		a.FailureTimeout == b.FailureTimeout &&
+		a.SubmitWindowTimeout == b.SubmitWindowTimeout &&
 		managerOptionalIntEqual(a.MaxConcurrentJobs, b.MaxConcurrentJobs) &&
 		slices.Equal(a.SelfHostedLabels, b.SelfHostedLabels) &&
 		a.HistoryRetention == b.HistoryRetention &&
