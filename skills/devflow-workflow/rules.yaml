@@ -106,7 +106,7 @@ content:
 # How long a wait record of each kind may stay open.
 waits:
   - {wait: answer, limit: 2h}
-  - {wait: load, limit: 6h}
+  - {wait: load, limit: 30m}
   - {wait: conflict, limit: 24h}
   - {wait: external, limit: 168h}
 

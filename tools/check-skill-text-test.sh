@@ -237,6 +237,10 @@ new_case notification-row
 sed -i "/^|[[:space:]]*${tick}unit-ended${tick}${colon}/d" "$case_dir/references/architect.md"
 expect_failure "deleted notification row in architect file" "$case_dir/references/architect.md" "notification table is missing unit-ended"
 
+new_case architect-wait-load-started-row
+sed -i "/^|[[:space:]]*${tick}wait-load-started${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted wait-load-started row in architect file" "$case_dir/references/architect.md" "notification table is missing wait-load-started"
+
 new_case wait-row
 sed -i "/^|[[:space:]]*${tick}load${tick}[[:space:]]*|/d" "$case_dir/SKILL.md"
 expect_failure "deleted wait row in skill file" "$case_dir/SKILL.md" "wait table is missing load"

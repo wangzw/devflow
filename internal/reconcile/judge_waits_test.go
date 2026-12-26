@@ -386,7 +386,7 @@ func TestJudgeWaitsShippedRules(t *testing.T) {
 	now := judgeSharedNow()
 	for kind, limit := range map[string]time.Duration{
 		ledger.WaitAnswer:   2 * time.Hour,
-		ledger.WaitLoad:     6 * time.Hour,
+		ledger.WaitLoad:     30 * time.Minute,
 		ledger.WaitConflict: 24 * time.Hour,
 		ledger.WaitExternal: 168 * time.Hour,
 	} {

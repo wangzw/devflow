@@ -665,7 +665,7 @@ check_table_names "$skill_md" "${text_data[section_waits]}" "wait table" \
 # of the project, so both roles receive them.
 check_table_names "$architect_md" "${text_data[section_notice]}" "notification table" \
   dependency-met dependency-unmet task-units-ended unit-ended issue-comment \
-  issue-comments-before pending-resolved target-ci-failed target-ci-recovered \
+  issue-comments-before pending-resolved wait-load-started target-ci-failed target-ci-recovered \
   segment-failed segment-voided segment-blocked \
   target-breakage-opened target-breakage-closed target-paused target-resumed \
   target-changed-externally target-missing target-capacity-available anomaly
