@@ -582,6 +582,39 @@ func evaluateRedesignNowKernelChecks(t *testing.T, ctx context.Context, body str
 	evaluateRedesignKernelChecks(t, ctx, setup+body)
 }
 
+func evaluateRedesignWorkMergeTrainChecks(t *testing.T, ctx context.Context, body string) {
+	t.Helper()
+	const override = `
+  const workMod = await import("/redesign/views/work.js");
+  const captureWork = (h) => ({
+    key: workMod.workView.key,
+    label: workMod.workView.label,
+    usesObserve(layout) { return workMod.workView.usesObserve(layout); },
+    badge(model) { return workMod.workView.badge(model); },
+    blocks(model, ctx) {
+      h.workModel = model;
+      h.workCtx = ctx;
+      return workMod.workView.blocks(model, ctx);
+    },
+  });
+  await (async (baseMakeHarness) => {
+    const nowViews = (h) => [
+      captureNow(h),
+      captureWork(h),
+      ...h.views.filter((view) => view.key !== "now" && view.key !== "work"),
+    ];
+    const makeHarness = (options) => {
+      const opts = options || {};
+      const search = opts.search ? opts.search + "&view=work" : "?view=work";
+      return baseMakeHarness({ ...opts, search });
+    };
+`
+	const close = `
+  })(makeHarness);
+`
+	evaluateRedesignNowKernelChecks(t, ctx, override+body+close)
+}
+
 // TestRedesignNowBanner covers the status banner: the attention items in their
 // order, the Now badge, attention navigation and the no-attention summary.
 func TestRedesignNowBanner(t *testing.T) {
@@ -2151,14 +2184,15 @@ func TestRedesignNowOptionalFields(t *testing.T) {
 `)
 }
 
-// TestRedesignNowMergeTrain covers the Merge train panel: busy queues, detail
-// loading, idle folding, group ordering, recent landings and observe errors.
-func TestRedesignNowMergeTrain(t *testing.T) {
+// TestRedesignWorkMergeTrain covers the Merge train panel in the Board layout
+// of Work: busy queues, detail loading, idle folding, group ordering, recent
+// landings and observe errors.
+func TestRedesignWorkMergeTrain(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignKernelTestPage(t)
 
 	t.Run("a target whose detail fails is asked for once when opened", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const fleet = fleetBody([
     fleetTarget("main", 0, 0, { phase: "idle" }),
     fleetTarget("release", 0, 0, { phase: "idle" }),
@@ -2203,7 +2237,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	})
 
 	t.Run("busy queue direct display and detail expansion", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
   const longDetail = "x".repeat(120);
   const mainSegments = [
@@ -2450,6 +2484,10 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(emptyBody.querySelector(".train-detail-meta .state").textContent, "Idle", "empty detail status");
   check(emptyBody.textContent.includes("No queued segments."), "empty detail segments state");
   check(emptyBody.textContent.includes("No resource status."), "empty detail resources state");
+  const reportDisclosure = panel.querySelector('details[data-state-key="trains:recent-landings"]');
+  reportDisclosure.querySelector("summary").click();
+  reportDisclosure.dispatchEvent(new Event("toggle"));
+  await h.flush();
   eq(panel.querySelector(".trains-report .empty").textContent, "No recent landings.",
     "recent landings empty state");
   await h.cleanup();
@@ -2457,7 +2495,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	})
 
 	t.Run("a structured failure shows checks tests and counts instead of JSON", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
   const diffFiles = Array.from({ length: 40 }, (_, index) => "pkg/file-" + index + ".go");
   const failure = {
@@ -2543,7 +2581,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	})
 
 	t.Run("object blocker details and breakage failing arrays show text instead of JSON", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
   const segments = [
     { id: 1, position: 1, kind: "fix", state: "checking", phase: "blocked", tag: "t1",
@@ -2604,7 +2642,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	})
 
 	t.Run("predecessor blockers name the segment they wait for", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const segment = (id, position, extra) => ({
     id, position, kind: "fix", state: "passed", phase: "waiting", tag: "t" + id,
     requested_by: "", accepted_at: "2026-12-20T11:59:00Z", age_seconds: 60,
@@ -2684,7 +2722,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	})
 
 	t.Run("single-project context keeps cross-project dependency chips", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const webDep = {
     kind: "dependency",
     text: "waiting for Unit 100",
@@ -2708,19 +2746,19 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const h = makeHarness({ search: "?project=example%2Fapp", responder: baseResponder({ raw }) });
   h.create({ views: nowViews(h) }).start();
   await h.flush();
-  eq(h.nowModel.ctx.single, true, "selected project is single context");
-  eq(h.nowModel.project, "example/app", "selected project kept");
-  const rowOf = (id) => document.querySelector("#queue .urow[data-unit='example/app:" + id + "']");
-  eq(rowOf(10).querySelector(".urow-deps .dep a.ref").textContent, "#9",
+  eq(h.workModel.ctx.single, true, "selected project is single context");
+  eq(h.workModel.project, "example/app", "selected project kept");
+  const cardOf = (id) => document.querySelector('#work .card[data-unit="example/app:' + id + '"]');
+  eq(cardOf(10).querySelector(".waits-for .dep a.ref").textContent, "#9",
     "same-project dependency uses compact label");
-  eq(rowOf(11).querySelector(".urow-deps .dep a.ref").textContent, "web#100",
+  eq(cardOf(11).querySelector(".waits-for .dep a.ref").textContent, "web#100",
     "cross-project dependency keeps repository");
   await h.cleanup();
 `)
 	})
 
 	t.Run("idle folding group order paging and target status priority", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const fleetByProject = {};
   const longIdle = "idle-target-with-a-very-long-name-that-must-be-truncated-in-the-idle-line";
   fleetByProject["example/app"] = fleetBody([
@@ -2827,7 +2865,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	})
 
 	t.Run("empty fleet state and same-name target isolation", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const empty = makeHarness({
     responder: baseResponder({
       raw: baseRaw({ projects: ["example/app"] }),
@@ -2842,6 +2880,10 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(Boolean(emptyGroup), "empty fleet keeps project group");
   eq(emptyGroup.querySelector(".empty").textContent, "No trains configured.", "empty fleet text");
   eq(emptyPanel.querySelectorAll("article.train").length, 0, "empty fleet has no target rows");
+  const emptyReport = emptyPanel.querySelector('details[data-state-key="trains:recent-landings"]');
+  emptyReport.querySelector("summary").click();
+  emptyReport.dispatchEvent(new Event("toggle"));
+  await empty.flush();
   eq(emptyPanel.querySelector(".trains-report .empty").textContent, "No recent landings.",
     "empty fleet still shows recent landings empty");
   await empty.cleanup();
@@ -2911,7 +2953,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	})
 
 	t.Run("recent landings cross project ordering fields and totals", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
   const mkLanding = (id, tag, seconds, duration, checkPr) => ({
     segment_id: id, tag, base: "b", head: "h",
@@ -2924,6 +2966,12 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     return link
       ? [node.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")]
       : [node.textContent];
+  };
+  const openRecent = async (harness, panel) => {
+    const report = panel.querySelector('details[data-state-key="trains:recent-landings"]');
+    report.querySelector("summary").click();
+    report.dispatchEvent(new Event("toggle"));
+    await harness.flush();
   };
   const singleFleet = fleetBody([fleetTarget("main", 0, 0, { phase: "running" })]);
   const singleReport = reportBody([{
@@ -2947,6 +2995,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   single.create({ views: nowViews(single) }).start();
   await single.flush();
   const singlePanel = document.getElementById("trains");
+  await openRecent(single, singlePanel);
   const singleRows = Array.from(singlePanel.querySelectorAll(".landings .train-landing"));
   eq(singleRows.length, 5, "recent landings show five");
   eq(singlePanel.querySelector(".trains-report-heading").textContent,
@@ -3005,6 +3054,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   multi.create({ views: nowViews(multi) }).start();
   await multi.flush();
   const multiPanel = document.getElementById("trains");
+  await openRecent(multi, multiPanel);
   eq(multiPanel.querySelector(".trains-report-heading").textContent,
     "Recent landings8 in the report window", "cross project window total");
   const multiRows = Array.from(multiPanel.querySelectorAll(".landings .train-landing"));
@@ -3045,6 +3095,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   });
   invalid.create({ views: nowViews(invalid) }).start();
   await invalid.flush();
+  await openRecent(invalid, document.getElementById("trains"));
   const invalidRows = Array.from(document.querySelectorAll("#trains .landings .train-landing"));
   eq(invalidRows.map((row) => row.querySelector(".train-landing-segment").textContent),
     ["segment 41", "segment 42"], "invalid landing still shown and sorted last");
@@ -3055,7 +3106,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 	})
 
 	t.Run("observe failures stale recovery and unavailable", func(t *testing.T) {
-		evaluateRedesignNowKernelChecks(t, ctx, `
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
   const modes = { fleet: "ok", report: "ok", train: "ok" };
   let reportLanding = 51;
   const mainSegments = (tag) => [{
@@ -3101,6 +3152,10 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const controller = h.create({ views: nowViews(h) });
   controller.start();
   await h.flush();
+  const recentReport = document.querySelector('#trains details[data-state-key="trains:recent-landings"]');
+  recentReport.querySelector("summary").click();
+  recentReport.dispatchEvent(new Event("toggle"));
+  await h.flush();
   const panelText = () => document.getElementById("trains").textContent;
   const statusState = () => document.getElementById("status").dataset.state;
   const statusText = () => document.getElementById("status").textContent;
@@ -3137,7 +3192,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     "fleet failure stale label with update time");
   check(panelText().includes("v1"), "fleet failure keeps old queue");
   check(panelText().includes("segment 52"), "report update survives fleet failure");
-  check(h.nowModel.trains[0].stale === true, "fleet failure marks model stale");
+  check(h.workModel.trains[0].stale === true, "fleet failure marks model stale");
 
   modes.fleet = "ok";
   modes.report = "error";
@@ -3238,7 +3293,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   h2.create({ views: nowViews(h2) }).start();
   await h2.flush();
   const panel2 = document.getElementById("trains");
-  eq(h2.nowModel.trains.every((group) => group.unavailable === true && group.stale === false),
+  eq(h2.workModel.trains.every((group) => group.unavailable === true && group.stale === false),
     true, "both 404 without old content unavailable");
   eq(h2.trainCalls().length, 0, "both 404 does not request details");
   eq(panel2.querySelectorAll(".train-group").length, 0, "all unavailable panel omits groups");
@@ -3250,6 +3305,86 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     "unavailable hides internal text");
   eq(document.getElementById("status").dataset.state, "ok", "unavailable keeps header ok");
   await h2.cleanup();
+`)
+	})
+
+	t.Run("recent landings collapsed by default and expanded on demand", func(t *testing.T) {
+		evaluateRedesignWorkMergeTrainChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const mkLanding = (id, tag, seconds, checkPr) => ({
+    segment_id: id, tag, base: "b", head: "h", landed_at: at(seconds),
+    duration_seconds: 30, check_pr: checkPr || null,
+  });
+  const fleet = fleetBody([fleetTarget("main", 0, 0, { phase: "running" })]);
+  const buildReport = (version) => reportBody([{
+    ...reportTarget("main", [
+      mkLanding(10 + version, "v" + version + ".1", -60, 100 + version),
+      mkLanding(12, "v1.2", -120),
+      mkLanding(13, "v1.3", -180),
+      mkLanding(14, "v1.4", -240),
+      mkLanding(15, "v1.5", -300),
+      mkLanding(16, "v1.6", -360),
+      mkLanding(17, "v1.7", -420),
+    ]),
+  }]);
+  let reportVersion = 1;
+  const h = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"] }),
+      fleet: () => jsonResponse(200, fleet),
+      report: () => jsonResponse(200, buildReport(reportVersion)),
+    }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const panel = document.getElementById("trains");
+  eq(panel.querySelectorAll(".landings .train-landing").length, 0,
+    "recent landings start collapsed with no rows drawn");
+  const disclosure = panel.querySelector('details.disclosure[data-state-key="trains:recent-landings"]');
+  check(Boolean(disclosure), "recent landings disclosure exists");
+  const summary = disclosure && disclosure.querySelector("summary");
+  eq(summary && summary.getAttribute("aria-expanded"), "false",
+    "recent landings summary starts collapsed");
+  eq(summary ? summary.textContent : null, "Recent landings7 in the report window",
+    "summary writes the title and report window count over five");
+  eq(summary ? summary.getAttribute("title") : "missing", null,
+    "summary adds no title attribute");
+  if (summary) {
+    summary.click();
+    disclosure.dispatchEvent(new Event("toggle"));
+    await h.flush();
+  }
+  const openSummary = panel.querySelector('details[data-state-key="trains:recent-landings"] summary');
+  eq(openSummary && openSummary.getAttribute("aria-expanded"), "true", "recent landings opens");
+  const rows = Array.from(panel.querySelectorAll(".landings .train-landing"));
+  eq(rows.length, 5, "expanded recent landings show five rows");
+  const link = rows[0].querySelector(".train-landing-segment a");
+  eq(link ? link.textContent : null, "PR #101", "recent landing pull request link text");
+  eq(link ? link.getAttribute("href") : null, "https://github.com/example/app/pull/101",
+    "recent landing pull request link address");
+  reportVersion = 2;
+  await h.advance(5000);
+  await h.flush();
+  const refreshedSummary = panel.querySelector('details[data-state-key="trains:recent-landings"] summary');
+  eq(refreshedSummary && refreshedSummary.getAttribute("aria-expanded"), "true",
+    "expanded recent landings stay open after a refresh that rebuilds the panel");
+  eq(panel.querySelectorAll(".landings .train-landing").length, 5,
+    "expanded recent landings rows stay after a refresh that rebuilds the panel");
+  const refreshedLink = panel.querySelector(".landings .train-landing .train-landing-segment a");
+  eq(refreshedLink ? refreshedLink.textContent : null, "PR #102",
+    "expanded recent landings show the refreshed data after the rebuild");
+  eq(refreshedLink ? refreshedLink.getAttribute("href") : null, "https://github.com/example/app/pull/102",
+    "expanded recent landings refresh link address");
+  i18n.setLocale("zh");
+  await h.flush();
+  const zhSummary = panel.querySelector('details[data-state-key="trains:recent-landings"] summary');
+  eq(zhSummary && zhSummary.getAttribute("aria-expanded"), "true",
+    "expanded recent landings stay open after language switch");
+  eq(panel.querySelectorAll(".landings .train-landing").length, 5,
+    "expanded recent landings rows stay after language switch");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
 `)
 	})
 }

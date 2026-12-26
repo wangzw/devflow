@@ -1,5 +1,6 @@
-// Work view: the Board by lifecycle stage and the Plan grouped by dependency
-// steps. Unit cards and the Plan selection share unit details with the Now view.
+// Work view: the Board by lifecycle stage, with the Merge train panel above it,
+// and the Plan grouped by dependency steps. Unit cards and the Plan selection
+// share unit details with the Now view.
 
 import { locale, t, tn } from "/shared/i18n.js";
 import {
@@ -28,6 +29,7 @@ import {
   tag,
 } from "/shared/ui.js";
 import { stableSignature } from "../patch.js";
+import { trainsBlock } from "./now.js";
 import {
   displayContext,
   queuedWaitText,
@@ -2056,7 +2058,9 @@ function buildView(model, ctx, prepared) {
 export const workView = {
   key: "work",
   label: "Work",
-  usesObserve: false,
+  usesObserve(layout) {
+    return layout !== "plan";
+  },
   badge(model) {
     if (!model || typeof model !== "object" || !Array.isArray(model.units)) {
       return null;
@@ -2077,14 +2081,17 @@ export const workView = {
       ? { mode, columns: [], plan: preparePlan(model, ctx) }
       : { mode, doneDays: days, columns: boardColumns(model, days) };
     const signature = stableSignature(viewSignature(model, ctx, prepared));
-    return [
-      {
-        key: "work",
-        signature,
-        build() {
-          return buildView(model, ctx, prepared);
-        },
+    const blocks = [];
+    if (mode === "board") {
+      blocks.push(trainsBlock(model, ctx));
+    }
+    blocks.push({
+      key: "work",
+      signature,
+      build() {
+        return buildView(model, ctx, prepared);
       },
-    ];
+    });
+    return blocks;
   },
 };

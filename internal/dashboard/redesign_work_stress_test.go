@@ -588,7 +588,9 @@ func installRedesignWorkStressCounters(t *testing.T, ctx context.Context) {
 			return blocks.apply(this, args).map((block) => ({
 				...block,
 				build() {
-					counts.builds += 1;
+					if (block.key === "work") {
+						counts.builds += 1;
+					}
 					return block.build();
 				},
 			}));
