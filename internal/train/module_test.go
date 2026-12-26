@@ -247,6 +247,7 @@ func TestTrainModuleDescriptor(t *testing.T) {
 	wantProvides := []core.Provision{
 		{Token: (*ManagerService)(nil)},
 		{Token: (*TargetUnavailableReader)(nil)},
+		{Token: (*CheckDurationReader)(nil)},
 	}
 	if !reflect.DeepEqual(desc.Provides, wantProvides) {
 		t.Errorf("Provides = %#v, want %#v", desc.Provides, wantProvides)
@@ -294,6 +295,13 @@ func TestTrainModuleDescriptor(t *testing.T) {
 		}
 		if any(reader) != any(service) {
 			t.Errorf("capabilities resolved to different instances: %p and %p", reader, service)
+		}
+		durations, err := core.Resolve[CheckDurationReader](reg)
+		if err != nil {
+			t.Fatalf("Resolve[CheckDurationReader]: %v", err)
+		}
+		if durationsManager, ok := durations.(*Manager); !ok || durationsManager != manager {
+			t.Errorf("Resolve[CheckDurationReader] returned %T (%p), want *Manager %p", durations, durations, manager)
 		}
 	})
 }
