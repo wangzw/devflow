@@ -583,7 +583,7 @@ export function createLog(root, model, options) {
     const node = h(
       "article",
       { class: "rp-entry", data: { kind: entry.kind, key: entry.key, open: String(open.has(entry.key)) } },
-      h("button", { type: "button", class: "rp-entry-time mono", title: t("{time}: move the playhead here", { time: absTime(entry.at) }) }, clock(entry.at, model.multiDay)),
+      h("button", { type: "button", class: "rp-entry-time", title: t("{time}: move the playhead here", { time: absTime(entry.at) }) }, clock(entry.at, model.multiDay)),
       h("div", { class: "rp-entry-body" }, entryContent(entry, ctx, fold)),
     );
     entryOf.set(node, entry);
@@ -891,7 +891,7 @@ export function createLog(root, model, options) {
     const name = recordName(record);
     const result = recordResult(record);
     const cells = [
-      h("span", { class: "mono muted", title: absTime(record.at) || null }, clock(record.at, false)),
+      h("span", { class: "muted", title: absTime(record.at) || null }, clock(record.at, false)),
       icon(record.type === "model" ? "bot" : "wait"),
       h("span", { class: "rp-record-name", title: name }, name),
       h("span", { class: "num muted" }, durationText(record.durationMs)),

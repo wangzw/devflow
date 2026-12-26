@@ -163,7 +163,7 @@ export function createControls(roots, options) {
     return { value, label, button };
   });
   const speedGroup = h("span", { class: "segmented", role: "group" }, speeds.map((speed) => speed.button));
-  const clock = h("time", { class: "rp-clock mono", id: "rp-clock" });
+  const clock = h("time", { class: "rp-clock", id: "rp-clock" });
   const counts = Object.keys(COUNT_LABELS).map((phase) => {
     const label = document.createTextNode("");
     const value = h("strong");

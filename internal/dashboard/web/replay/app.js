@@ -557,7 +557,6 @@ function renderChoose(shown) {
   const range = t("{d}, times in your local zone, at most 31 days", { d: dur(addressSpan() / 1000) });
   const cards = state.projects.map((project) => h("li", null, projectLink(project, "choose", "nav-link rp-choose-card", [
     h("span", { class: "rp-choose-name" }, project),
-    icon("arrow"),
   ])));
   choose.replaceChildren(
     h("h2", { id: "choose-title" }, icon("play"), title),
