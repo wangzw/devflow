@@ -669,6 +669,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 会话一侧的唤醒与重新上报：上报 peers 地址、加入专用话题、唤醒消息只触发一次带最近一份查询应答的 `last` 和 `woken` 的查询、重新上报、`delayed`、`closed_anomalies` 与 `issue-comments-before` 的处理、连不上服务时的重试、按 `wake` 重建定时任务、工具改变时 skill 与会话同时更新 | 验收 | REQ-workflow-064、REQ-workflow-065、REQ-workflow-067、REQ-workflow-068、REQ-workflow-070、REQ-workflow-071、REQ-workflow-072、REQ-workflow-073、REQ-workflow-074、REQ-workflow-075 |
 | engineer 从通知得知合并段结果和目标分支变化，不为发现变化定期读合并列车状态，按编号查询合并段 | 验收 | REQ-engineer-057、REQ-engineer-058、REQ-engineer-059 |
 | 上车依赖等对方上车的单元在对方离开列车之后：确认基点包含对方，先处理对方，等对方重新上车或登记落地再重建（skill 正文的“上车”“恢复之后的合并段”“收到通知”，验收清单 S-5、S-11） | 验收 | REQ-engineer-069 |
+| 提交窗口与叠成一串：提交前申请窗口，持有窗口时在时限内提交，排队时等 `submit-window-granted` 不轮询，提交被拒时重新申请，因列车已满、暂停或断枝被拒时先释放窗口，单元不再上车时释放窗口；几个已批准单元叠成一串在一个窗口里按顺序提交并各登记一次 `boarded`（skill 正文的“上车”“收到通知”，验收清单 A-11） | 验收 | REQ-engineer-070、REQ-engineer-071、REQ-workflow-100 |
 | 启动脚本放行 peers 的 `list_agents`、`join_topic` 和 `send_message`，无人看着的会话不停在授权提示上 | 验收 | REQ-session-027 |
 | 会话之间经 peers 发消息，收件地址从来信的发送者或 `list_agents` 的结果原样完整复制，有一方没有 peers 工具时用 Claude Code 自带的会话消息 | 验收 | REQ-workflow-087 |
 | 启动脚本打开 Claude Code 的 MCP 事件：新建和恢复的会话，启动环境里 `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS` 都是 `1`，调用方设成 `0` 或空值的也一样 | 脚本测试 | REQ-session-028 |
