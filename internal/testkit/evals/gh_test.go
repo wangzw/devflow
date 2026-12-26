@@ -107,6 +107,7 @@ func newGHFixtureFrom(t *testing.T, clk *evalTestClock, srv *fakegithub.Server) 
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CEILING_DIRECTORIES=" + filepath.Dir(cwd),
 		"GORACE=atexit_sleep_ms=0",
 		ControlURLEnv + "=" + ctrl.URL(),
 		GHAuthEnv + "=" + testGHToken,
@@ -1277,7 +1278,12 @@ func TestGHAPIRequestOptions(t *testing.T) {
 		t.Errorf("branch placeholder body = %v, want feature/fields", branchIssue["body"])
 	}
 
-	if _, errOut, code = f.run("api", "repos/acme/demo/issues", "-F", "title=No branch", "-F", "body={branch}"); code == 0 || !strings.Contains(errOut, "current branch not found") {
+	// git run by the in-process f.run inherits the test process environment; a subprocess is needed so GIT_CEILING_DIRECTORIES from the fixture environment takes effect.
+	_, errOut, code, err := execFakeGH(f.bin, f.baseEnv, f.cwd, "", "api", "repos/acme/demo/issues", "-F", "title=No branch", "-F", "body={branch}")
+	if err != nil {
+		t.Fatalf("run fake gh: %v", err)
+	}
+	if code == 0 || !strings.Contains(errOut, "current branch not found") {
 		t.Errorf("missing branch placeholder exit %d stderr %q", code, errOut)
 	}
 	out, errOut, code = f.run("api", "--method", "PATCH", "repos/acme/demo/issues/1", "--raw-field", "title=Long flags", "--field", "labels[]=long")
