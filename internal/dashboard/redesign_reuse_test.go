@@ -530,6 +530,48 @@ func TestSharedReuse(t *testing.T) {
 			t.Errorf("timeout controllers remaining = %d, want 0", errors.TimeoutControllersRemaining)
 		}
 	})
+
+	t.Run("train view revalidates with the last ETag", func(t *testing.T) {
+		t.Parallel()
+		ctx := openRedesignModulePage(t, "UTC")
+
+		got := homepageEval[sharedReuseTrainRevalidation](t, ctx, `(async () => {
+			const trains = await import("/trains.js");
+			const etag = 'W/"train-1"';
+			const conditional = [];
+			const transport = {
+				async fetch(input, init) {
+					const sent = init.headers["If-None-Match"];
+					conditional.push(sent === undefined ? "" : sent);
+					if (sent === etag) {
+						return { status: 304, headers: new Headers(), json: async () => { throw new Error("no body"); } };
+					}
+					return {
+						status: 200,
+						headers: new Headers({ ETag: etag }),
+						json: async () => ({ schema: "devflow.observe.train/v1", target: "main", phase: "running" }),
+					};
+				},
+			};
+			const first = await trains.requestObserveTrain("example/app", "main", transport);
+			const second = await trains.requestObserveTrain("example/app", "main", transport);
+			return {
+				conditional,
+				secondKind: second.kind,
+				secondSameBody: second.kind === "ok" && second.body === first.body,
+			};
+		})()`)
+
+		if !slices.Equal(got.Conditional, []string{"", `W/"train-1"`}) {
+			t.Errorf("If-None-Match per request = %q, want none then the first ETag", got.Conditional)
+		}
+		if got.SecondKind != "ok" {
+			t.Errorf("304 result kind = %q, want ok", got.SecondKind)
+		}
+		if !got.SecondSameBody {
+			t.Error("304 did not reuse the previous train view")
+		}
+	})
 }
 
 type sharedReuseTimeResult struct {
@@ -606,4 +648,10 @@ type sharedReuseRequestErrors struct {
 	TimeoutDelay                int    `json:"timeoutDelay"`
 	TimeoutAborted              bool   `json:"timeoutAborted"`
 	TimeoutControllersRemaining int    `json:"timeoutControllersRemaining"`
+}
+
+type sharedReuseTrainRevalidation struct {
+	Conditional    []string `json:"conditional"`
+	SecondKind     string   `json:"secondKind"`
+	SecondSameBody bool     `json:"secondSameBody"`
 }

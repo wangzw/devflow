@@ -18,6 +18,7 @@ const OBSERVE_UNEXPECTED_MESSAGE = "Unexpected observe response";
 const OBSERVE_TIMEOUT_MESSAGE = "Request timed out";
 const OBSERVE_REQUEST_FAILED_MESSAGE = "Request failed";
 const RECENT_LANDINGS_LIMIT = 5;
+const trainValidators = new WeakMap();
 const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const DETAILS_KEY_PREFIX = "train:";
 const TRAIN_PHASE_LABELS = {
@@ -108,7 +109,16 @@ export function requestObserveReport(project, transport) {
  * transport.
  */
 export function requestObserveTrain(project, target, transport) {
-  return requestObserveJSON(observeTrainURL(project, target), TRAIN_SCHEMA, transport);
+  const url = observeTrainURL(project, target);
+  let cache = null;
+  if (transport !== null && typeof transport === "object") {
+    cache = trainValidators.get(transport);
+    if (cache === undefined) {
+      cache = new Map();
+      trainValidators.set(transport, cache);
+    }
+  }
+  return requestObserveJSON(url, TRAIN_SCHEMA, transport, cache === null ? undefined : { cache, url });
 }
 
 /**
@@ -1101,7 +1111,7 @@ function formatJSONText(value) {
   }
 }
 
-async function requestObserveJSON(url, expectedSchema, transport) {
+async function requestObserveJSON(url, expectedSchema, transport, validator) {
   const controller = new AbortController();
   const controllers =
     transport !== null && typeof transport === "object" ? transport.controllers : undefined;
@@ -1121,12 +1131,20 @@ async function requestObserveJSON(url, expectedSchema, transport) {
     if (fetchTransport === null) {
       throw new Error(OBSERVE_REQUEST_FAILED_MESSAGE);
     }
+    const headers = { Accept: OBSERVE_ACCEPT };
+    const validated = validator === undefined ? undefined : validator.cache.get(validator.url);
+    if (validated !== undefined) {
+      headers["If-None-Match"] = validated.etag;
+    }
     const response = await fetchTransport.fetch(url, {
       method: "GET",
       cache: "no-store",
-      headers: { Accept: OBSERVE_ACCEPT },
+      headers,
       signal: controller.signal,
     });
+    if (response.status === 304 && validated !== undefined) {
+      return { kind: "ok", body: validated.body };
+    }
     if (response.status === 404) {
       return { kind: "unavailable" };
     }
@@ -1137,6 +1155,14 @@ async function requestObserveJSON(url, expectedSchema, transport) {
     const body = await readJSON(response);
     if (!isSchemaDocument(body, expectedSchema)) {
       return { kind: "error", message: OBSERVE_UNEXPECTED_MESSAGE };
+    }
+    if (validator !== undefined) {
+      const etag = response.headers && typeof response.headers.get === "function" ? response.headers.get("ETag") : null;
+      if (typeof etag === "string" && etag !== "") {
+        validator.cache.set(validator.url, { etag, body });
+      } else {
+        validator.cache.delete(validator.url);
+      }
     }
     return { kind: "ok", body };
   } catch (_) {
