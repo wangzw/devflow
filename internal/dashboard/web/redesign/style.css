@@ -2751,7 +2751,7 @@ main#content > .block-group > .now-block {
 .stats-view .compare-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2792,7 +2792,7 @@ main#content > .block-group > .now-block {
   padding: 2px 8px;
   overflow: hidden;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 4px;
   background: none;
   color: var(--accent);
   font-weight: 600;
@@ -2853,7 +2853,7 @@ main#content > .block-group > .now-block {
 
 .stats-view .method {
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .stats-view .method > summary {
@@ -2868,10 +2868,15 @@ main#content > .block-group > .now-block {
 
 .stats-view .kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
-  gap: 10px;
   min-width: 0;
   margin: 0;
+}
+
+.stats-view .stats-key-numbers {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
 }
 
 /* Flex rather than grid areas: beside a wide value the sparkline narrows to
@@ -2885,16 +2890,18 @@ main#content > .block-group > .now-block {
   gap: 1px 8px;
   min-width: 0;
   padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
+  border-left: 1px solid var(--line);
+}
+
+.stats-view .kpi:first-child {
+  border-left: 0;
 }
 
 .stats-view .kpi-label {
   flex: 0 0 100%;
   margin: 0;
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -2902,9 +2909,9 @@ main#content > .block-group > .now-block {
   flex: 0 0 auto;
   order: 1;
   margin: 0;
-  font-size: 26px;
+  font-size: 21px;
   font-variant-numeric: tabular-nums;
-  font-weight: 650;
+  font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
 }
@@ -2921,23 +2928,26 @@ main#content > .block-group > .now-block {
 .stats-view .kpi-note {
   flex: 0 0 100%;
   order: 3;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .stats-view .kpis-compact {
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
   margin-bottom: 8px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 .stats-view .kpis-compact .kpi {
-  padding: 6px 10px;
-  border: 0;
-  background: var(--surface-2);
+  padding: 6px 12px;
+}
+
+.stats-view .kpis-compact .kpi:first-child {
+  padding-left: 0;
 }
 
 .stats-view .kpis-compact .kpi-value {
-  font-size: 20px;
+  font-size: 21px;
 }
 
 .stats-view .stats-cycle-time .group-title {
@@ -2946,8 +2956,8 @@ main#content > .block-group > .now-block {
   align-items: center;
   gap: 8px;
   margin: 12px 0 4px;
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .stats-view .stats-cycle-time .group-title .muted {
@@ -2979,13 +2989,13 @@ main#content > .block-group > .now-block {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .stats-view .phase-name {
   min-width: 0;
   overflow: hidden;
-  font-weight: 550;
+  font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -3027,7 +3037,7 @@ main#content > .block-group > .now-block {
 .stats-view .stat-none {
   margin: 8px 0 0;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .stats-view .flow-quality {
@@ -3070,7 +3080,38 @@ main#content > .block-group > .now-block {
   max-width: 88px;
 }
 
+@media (max-width: 1080px) {
+  .stats-view .stats-key-numbers {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .stats-view .stats-key-numbers .kpi:nth-child(3n + 1) {
+    border-left: 0;
+  }
+
+  .stats-view .stats-key-numbers .kpi:nth-child(n + 4) {
+    border-top: 1px solid var(--line);
+  }
+}
+
 @media (max-width: 760px) {
+  .stats-view .stats-key-numbers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stats-view .stats-key-numbers .kpi:nth-child(n) {
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+
+  .stats-view .stats-key-numbers .kpi:nth-child(odd) {
+    border-left: 0;
+  }
+
+  .stats-view .stats-key-numbers .kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+
   .stats-view .phase {
     grid-template-columns:
       minmax(0, 1fr) max(64px, var(--phase-group-median-width, 64px))
@@ -3098,6 +3139,20 @@ main#content > .block-group > .now-block {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .stats-view .kpis-compact .kpi:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .stats-view .kpis-compact .kpi:nth-child(even) {
+    padding-left: 12px;
+    border-left: 1px solid var(--line);
+  }
+
+  .stats-view .kpis-compact .kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+
   .stats-view .phase-toggle + .disclosure-body {
     max-width: none;
     padding-left: 0;
@@ -3117,9 +3172,15 @@ main#content > .block-group > .now-block {
 @media (forced-colors: active) {
   .stats-view .compare-pick,
   .stats-view .phase-toggle,
-  .stats-view .phase-bar,
-  .stats-view .kpis-compact .kpi {
+  .stats-view .phase-bar {
     border: 1px solid CanvasText;
+  }
+
+  .stats-view .stats-key-numbers,
+  .stats-view .stats-key-numbers .kpi,
+  .stats-view .kpis-compact,
+  .stats-view .kpis-compact .kpi {
+    border-color: CanvasText;
   }
 
   .stats-view .phase-bar::before {
