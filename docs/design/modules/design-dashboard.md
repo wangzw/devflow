@@ -30,7 +30,7 @@
 
 ### 网页
 
-四视图页面在根路径 `/` 提供，缺省显示 Now（`view` 省略或 `view=now`），没有别的入口。页面的静态文件随二进制嵌入，放在 `internal/dashboard/web/` 下：入口文档是 `web/index.html`，页面的其余文件在 `web/redesign/`，入口文档用绝对地址 `/redesign/style.css` 和 `/redesign/boot.js` 引用它们；共享颜色 token、基础样式、共享组件、语言资源和分页组件放在 `web/shared/`，主页面和回放页面共用。入口文档与其余静态文件一样由 speed webui 提供，webui 对入口文档返回 `Cache-Control: no-cache`；dashboard 和 `host` 不为根路径注册路由或中间件，后端路由、数据接口、错误码、CSP、`Host` 检查和只读模型与入口无关（REQ-dashboard-005、REQ-dashboard-032、REQ-dashboard-034、REQ-dashboard-056）。页头的第五个 Replay 标签指向 `/replay/`。页面只加载随页面提供的共享/视图文件、语言资源和 `favicon.ico`，不从其他地址加载资源，也不执行页面文件之外的脚本；`index.html` 用 `<link rel="icon" href="/favicon.ico">` 链接图标，请求成功，不返回 404（REQ-dashboard-030、REQ-dashboard-034、REQ-dashboard-059）。页面不包含演示专用的数据源/主题开关、原型配置、原型状态栏、样例数据、压测数据或 `devflow.prototype.*` 存储键。
+四视图页面在根路径 `/` 提供，缺省显示 Now（`view` 省略或 `view=now`），没有别的入口。页面的静态文件随二进制嵌入，放在 `internal/dashboard/web/` 下：入口文档是 `web/index.html`，页面的其余文件在 `web/redesign/`，入口文档用绝对地址 `/redesign/style.css` 和 `/redesign/boot.js` 引用它们；共享颜色 token、基础样式、共享组件、字体文件及其许可、语言资源和分页组件放在 `web/shared/`，主页面和回放页面共用。入口文档与其余静态文件一样由 speed webui 提供，webui 对入口文档返回 `Cache-Control: no-cache`；dashboard 和 `host` 不为根路径注册路由或中间件，后端路由、数据接口、错误码、CSP、`Host` 检查和只读模型与入口无关（REQ-dashboard-005、REQ-dashboard-032、REQ-dashboard-034、REQ-dashboard-056）。页头的第五个 Replay 标签指向 `/replay/`。页面只加载随页面提供的共享/视图文件、字体文件、语言资源和 `favicon.ico`，不从其他地址加载资源，也不执行页面文件之外的脚本；`index.html` 用 `<link rel="icon" href="/favicon.ico">` 链接图标，请求成功，不返回 404（REQ-dashboard-030、REQ-dashboard-034、REQ-dashboard-059）。页面不包含演示专用的数据源/主题开关、原型配置、原型状态栏、样例数据、压测数据或 `devflow.prototype.*` 存储键。
 
 地址参数 `view` 省略或为 `now` 时显示 Now（默认）；`view=work` 显示 Work，`layout` 省略或为 `board` 显示 Board，`layout=plan` 显示 Plan；其他 `view` 值分别为 `audit` 和 `stats`。未知 `view` 回退 Now，未知 `layout` 回退 Board；规范化后只有非默认视图和非默认布局需要写入地址。`project` 写项目全名，表示只看这个项目，例如 `?project=example/app`；不写就显示全部；`project` 在所有视图、第五个 Replay 标签和页头链接之间保持。视图切换和项目切换用 `pushState` 写入浏览器历史，`popstate` 恢复对应视图、布局和项目；刷新页面和保存书签保持当前视图与布局。切换视图或布局只改变显示，不重新请求 `/api/v1/dashboard`；切换项目按新项目重新请求 `/api/v1/dashboard` 和 observe 数据；切换界面语言只更新页面文字、`html lang` 和 `devflow.dashboard.locale`，不改变地址、查询参数、`view`/`layout`/`project` 或请求。品牌、视图和项目链接写成相对当前页面的地址 `./` 或 `./?<查询参数>`，不写死入口路径。视图切换、项目切换和地址同步的链接都保留第五个 Replay 标签的项目参数（REQ-dashboard-002、REQ-dashboard-003、REQ-dashboard-004、REQ-dashboard-005、REQ-dashboard-056、REQ-dashboard-059）。
 
@@ -236,7 +236,7 @@ observe 接口是公开的只读 `GET` 接口，不需要会话标识，与网�
 - `devflow.dashboard.last-seen`：页面在离开或隐藏（`pagehide`、`visibilitychange` 为 `hidden`）时写入当前时间的毫秒字符串，重新打开时读取它来标记 Latest 中更新的条目。存储 getter 抛错、`setItem` 抛错、值为畸形或非数字时不抛错、不写控制台错误、不阻止刷新，回退到当前页面的内存时间；读取失败不覆盖已保存的时间。页面没有已变化标记和手动标记已查看控件（REQ-dashboard-045、REQ-dashboard-057）。
 - `devflow.dashboard.locale`：只在用户手动点击 EN/中文时写入 `en` 或 `zh`；缺省不写。读取失败、写入失败、值不是 `en` 或 `zh` 时不报错、不写控制台错误，本页继续使用当前选择或回退到浏览器语言（`navigator.language` 以 `zh` 开头用中文，否则英文）。切换语言只改本地状态、`html lang` 和页面文字，不产生请求、不改地址（REQ-dashboard-059）。
 
-页面只加载随页面提供的文件（共享/视图文件、语言资源和 `favicon.ico`），不从其他地址加载资源，也不执行页面文件之外的脚本；来自会话、observe 和外部系统的文字一律作为文字插入，不解析显示文字来推导分类、批次、依赖步数或历史，唯一的例外是 Merge train 标签逐字为 `#<正整数>` 时作为 issue 链接（REQ-dashboard-034、REQ-dashboard-051）。页面自己生成的文字通过显式消息键取自随页面的中英文语言资源，账上内容和服务错误说明保持原文；合并任务计数和依赖步数只在浏览器内从现有结构化字段计算，不新增字段或请求；单项目 issue 文案、时间格式、语言切换和配色不新增请求、字段、路由或外部依赖；内容安全策略、`Host` 检查、不需登录和只读模型都不变（REQ-dashboard-001、REQ-dashboard-034、REQ-dashboard-041、REQ-dashboard-042、REQ-dashboard-043、REQ-dashboard-045、REQ-dashboard-059）。Merge train 面板只在浏览器里向同源 observe 只读接口发 GET，请求不外发，不新增 dashboard 服务端路由或字段，只增加嵌入的视图/共享文件；内容安全策略、`Host` 检查、不需登录和只读模型不变（REQ-dashboard-034、REQ-dashboard-051、REQ-dashboard-052）。
+页面只加载随页面提供的文件（共享/视图文件、字体文件、语言资源和 `favicon.ico`），不从其他地址加载资源，也不执行页面文件之外的脚本；来自会话、observe 和外部系统的文字一律作为文字插入，不解析显示文字来推导分类、批次、依赖步数或历史，唯一的例外是 Merge train 标签逐字为 `#<正整数>` 时作为 issue 链接（REQ-dashboard-034、REQ-dashboard-051）。页面自己生成的文字通过显式消息键取自随页面的中英文语言资源，账上内容和服务错误说明保持原文；合并任务计数和依赖步数只在浏览器内从现有结构化字段计算，不新增字段或请求；单项目 issue 文案、时间格式、语言切换和配色不新增请求、字段、路由或外部依赖；内容安全策略、`Host` 检查、不需登录和只读模型都不变（REQ-dashboard-001、REQ-dashboard-034、REQ-dashboard-041、REQ-dashboard-042、REQ-dashboard-043、REQ-dashboard-045、REQ-dashboard-059）。Merge train 面板只在浏览器里向同源 observe 只读接口发 GET，请求不外发，不新增 dashboard 服务端路由或字段，只增加嵌入的视图/共享文件；内容安全策略、`Host` 检查、不需登录和只读模型不变（REQ-dashboard-034、REQ-dashboard-051、REQ-dashboard-052）。
 
 网页不需要登录，能连上监听地址的人都能打开，见[安全边界](../architecture.md#安全边界)。
 
@@ -606,19 +606,31 @@ Stats 视图不新增整页折叠；项目筛选继续用 `?project=`，不同�
 
 ### 配色
 
-阶段色是有序色阶：灰色是 Queued，三级蓝由浅到深（浅色主题）依次是 In progress、In review 和 Ready to land，绿色是 Done；深色主题下三级蓝的深浅次序反转。琥珀色和红色只用于需要关注的事，并且都带图标和文字，不单独靠颜色表达含义。浅色和深色值采用演示确定的色板：
+页面的底色和墨色按账本取意：`--page` 是账页纸，页面底色，右栏直接落在上面；`--surface` 是白页，承载左栏账页、Needs you 和卡片；`--surface-2` 是白页上的浅底，用于可点行的悬停和分段按钮的槽；`--ink` 是蓝黑墨，用于正文、标题和线路的中性段；`--ink-2` 是铅笔灰，用于次要文字和说明行；`--accent` 是链接、焦点和选中的蓝。`--critical` 是红墨，用于严重状态、Needs you 的页边线和关注横幅；`--warn` 是信号琥珀，用于警告的图形、页边线和警告站点，琥珀文字另用 `--warn-ink`。琥珀色和红色只用于需要关注的事，并且都带图标和文字，不单独靠颜色表达含义。
+
+阶段色是有序色阶：灰色是 Queued，三级蓝依次是 In progress、In review 和 Ready to land，绿色是 Done；浅色主题下三级蓝由浅到深，深色主题下深浅次序反转。浅色和深色值如下：
 
 | 阶段 | 浅色 | 深色 | 用途 |
 |---|---|---|---|
-| Queued | `#a3adba` | `#5b6573` | 阶段圆点、状态胶囊边线、进度分段、流转条 |
-| In progress | `#84b9f3` | `#1757ac` | 阶段圆点、进度分段、流转条 |
-| In review | `#257de0` | `#338ced` | 阶段圆点、进度分段、流转条 |
-| Ready to land | `#0f4a96` | `#9dc8f7` | 阶段圆点、进度分段、流转条 |
-| Done | `#008a17` | `#0aac23` | 阶段圆点、进度分段、完成标记 |
+| Queued | `#7a838d` | `#7d858e` | 阶段圆点、状态胶囊边线、进度分段、流转条，Now 线路和 Work Board 列头的站点 |
+| In progress | `#4f88d0` | `#4f88d6` | 阶段圆点、进度分段、流转条，Now 线路和 Work Board 列头的站点 |
+| In review | `#2c66bd` | `#79aef0` | 阶段圆点、进度分段、流转条，Now 线路和 Work Board 列头的站点 |
+| Ready to land | `#163a73` | `#b9d8fa` | 阶段圆点、进度分段、流转条，Now 线路和 Work Board 列头的站点 |
+| Done | `#1b7337` | `#5cc27a` | 阶段圆点、进度分段、完成标记，Now 线路和 Work Board 列头的站点（线路终点站） |
 
-Other 列使用灰暗中性色（演示令牌 `#8a929e` / `#6b7480`），仍须满足 AA 对比度，状态标签不靠颜色单独表达。深色主题优先跟随 `prefers-color-scheme: dark`，产品不提供原型里的主题开关；共享 token 保留浅色/深色两套值，主页面和回放页面共用。
+Other 列使用灰暗中性色（`#6b7480` / `#8a929b`），仍须满足 AA 对比度，状态标签不靠颜色单独表达。深色主题优先跟随 `prefers-color-scheme: dark`，产品不提供主题开关；共享 token 保留浅色和深色两套值，主页面和回放页面共用。
 
-琥珀色（警告）和红色（严重）只用于关注项、`Returned`/`Unboarded`、`5× usual` 提示、异常未分配/超时、失败或断枝 target 以及错误状态，并且每一项同时有图标和文字标签（`alert`、`stop`、`clock` 等图标加可见文字）。旧的 Done 绿、Ready to land 青、In review 紫、In progress 蓝、Queued 灰不再使用；新色板在浅色底 `#ffffff` 和深色底 `#171b22` 上按有序色阶校验，浅色和深色下文本与背景至少 4.5:1，图形、控件、边线、进度分段和焦点轮廓与相邻背景至少 3:1；相邻的 Ready to land 蓝和 Done 绿在红绿色觉障碍模拟下保持足够色差。焦点轮廓为 2px 实线且与相邻背景对比度至少 3:1；强制颜色模式下状态圆点、进度分段、量表、柱图和数据标记保留可见边界；减少动态效果时关闭动画、过渡和 `scroll-behavior: smooth`（REQ-dashboard-024、REQ-dashboard-025、REQ-dashboard-026、REQ-dashboard-043、REQ-dashboard-046）。
+琥珀色（警告）和红色（严重）只用于关注项、`Returned`/`Unboarded`、`5× usual` 提示、异常未分配/超时、失败或断枝 target 以及错误状态，并且每一项同时有图标和文字标签（`alert`、`stop`、`clock` 等图标加可见文字）。浅色和深色两套值都按 WCAG 对比度公式校验：文字类 token（`--ink`、`--ink-2`、`--accent`、`--warn-ink`、`--critical-ink`、`--good-ink`）在 `--page` 和 `--surface` 上至少 4.5:1，在各自对应的浅底（`--accent-wash`、`--warn-wash`、`--critical-wash`、`--good-wash`）上同样至少 4.5:1；图形类 token（阶段色、`--warn`、`--critical`、`--line-strong`）在 `--page`、`--surface` 和 `--surface-2` 上至少 3:1，回放时间线的忙闲色阶 `--busy-1` 到 `--busy-5` 在 `--surface` 和 `--surface-2` 上至少 3:1；控件、边线、进度分段和焦点轮廓与相邻背景至少 3:1；相邻的 Ready to land 蓝和 Done 绿在红绿色觉障碍模拟下保持足够色差。焦点轮廓为 2px 实线且与相邻背景对比度至少 3:1；强制颜色模式下状态圆点、进度分段、量表、柱图和数据标记保留可见边界；减少动态效果时关闭动画、过渡和 `scroll-behavior: smooth`（REQ-dashboard-024、REQ-dashboard-025、REQ-dashboard-026、REQ-dashboard-043、REQ-dashboard-046）。
+
+### 字体与字号
+
+正文字体是 Atkinson Hyperlegible Next（[REF-atkinson-hyperlegible-next](../../references.md)），提交 SHA 用等宽的 Atkinson Hyperlegible Mono（[REF-atkinson-hyperlegible-mono](../../references.md)）。两套字体都取自 google/fonts 仓库 `ofl/` 目录下的 2.001 版，许可为 SIL Open Font License 1.1（[REF-ofl](../../references.md)），未声明保留字体名，因此允许裁成子集随页面提供。二者的字形把 0 和 O、1、l 和 I 区分开，Next 带 `tnum`（等宽数字）特性，页面里靠 `font-variant-numeric: tabular-nums` 对齐的数字不受影响。
+
+字体文件放在 `web/shared/fonts/`，与两份许可文本 `OFL-atkinson-hyperlegible-next.txt` 和 `OFL-atkinson-hyperlegible-mono.txt` 同目录，两份各自与 google/fonts 对应字体目录下的 `OFL.txt` 逐字节相同，由同源静态文件服务提供，两页都从 `/shared/fonts/` 取用，满足内容安全策略 `default-src 'self'` 和页面只加载随页面提供的文件的规则（REQ-dashboard-034）。子集范围是基本拉丁、拉丁补充和通用标点，保留 `×`、`·`、`—`、`…`。两套字体都没有箭头 `→`，该字符落到字体栈后面的系统字体。Next 是可变字体，字重轴限定在 400 到 700，文件 18,556 字节；Mono 只含 400 字重，文件 8,864 字节。两个文件合计 27,420 字节。`@font-face` 写在 `shared/base.css`，`font-display: swap`，字体到达之前先用字体栈里的后续字体显示。
+
+中文用系统字体。两套字体都不含汉字，完整的中文字体远大于拉丁子集，随页面提供不合算，因此 `--font-sans` 在 Atkinson Hyperlegible Next 之后依次列出 PingFang SC、Hiragino Sans GB、Microsoft YaHei UI、Microsoft YaHei、Noto Sans CJK SC、Source Han Sans SC，最后是 `sans-serif`。`--font-mono` 以 Atkinson Hyperlegible Mono 开头，之后是 `ui-monospace`、SF Mono、Menlo、Consolas 和 `monospace`。`.mono` 只用于提交 SHA，其余数字不换等宽字体。
+
+字号以 14px 为正文，阶梯固定为 12px、14px、16px、21px 和 28px：12px 用于说明和元信息，14px 用于正文和表格，16px 用于面板标题，21px 用于 Needs you 的问题和线路站点的计数，28px 用于横幅主句。字重只用 400、600 和 700：400 是正文，600 是标题和强调，700 是品牌字和大数字。正文行高 1.45。
 
 ### 语言切换与本地化
 

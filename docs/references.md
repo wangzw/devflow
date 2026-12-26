@@ -27,3 +27,6 @@
 | REF-szz | When Do Changes Induce Fixes? | Śliwerski、Zimmermann 和 Zeller 的论文，提出从修复缺陷的提交出发，用版本历史找出引入缺陷的提交，这一办法后来称为 SZZ 算法 | https://doi.org/10.1145/1083142.1083147 | MSR 2005 |
 | REF-linguist | Linguist overrides | GitHub 识别仓库语言的开源库 Linguist 的文档，说明怎样在 `.gitattributes` 里用 `linguist-generated` 和 `linguist-documentation` 标记文件 | https://github.com/github-linguist/linguist/blob/main/docs/overrides.md | 2026-12-18 查阅 |
 | REF-tmux | tmux | 终端复用器 tmux 的项目文档，说明 session、window、pane 及其选项、控制模式和命令行 | https://github.com/tmux/tmux/wiki | 3.4 |
+| REF-atkinson-hyperlegible-next | Atkinson Hyperlegible Next | 无衬线字体，字形把易混淆的字符区分开，是可变字体，google/fonts 仓库收录它的发布文件和许可文本 | https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/atkinsonhyperlegiblenext | 2.001（google/fonts d50d12f） |
+| REF-atkinson-hyperlegible-mono | Atkinson Hyperlegible Mono | 等宽字体，字形把易混淆的字符区分开，google/fonts 仓库收录它的发布文件和许可文本 | https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/atkinsonhyperlegiblemono | 2.001（google/fonts d50d12f） |
+| REF-ofl | SIL Open Font License | 字体许可证，允许使用、研究、修改和再分发字体，附带声明保留字体名的机制 | https://openfontlicense.org | 1.1 |
