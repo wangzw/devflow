@@ -44,7 +44,7 @@
             "type": "array"
           },
           "reason": {
-            "description": "Why they are not handled; cannot be empty",
+            "description": "Why they are not handled; cannot be empty; one line of inline Markdown, at most 400 characters",
             "type": "string"
           }
         },
