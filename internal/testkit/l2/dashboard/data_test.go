@@ -251,6 +251,21 @@ type dataProjectStats struct {
 	Tokens          dataTokenStats           `json:"tokens"`
 	ReportedContent dataReportedContentStats `json:"reported_content"`
 	Outcomes        dataOutcomeStats         `json:"outcomes"`
+	Windows         dataStatsWindows         `json:"windows"`
+}
+
+type dataStatsWindows struct {
+	Day  dataStatsWindow `json:"1d"`
+	Week dataStatsWindow `json:"7d"`
+}
+
+type dataStatsWindow struct {
+	Phases          []dataPhaseStats         `json:"phases"`
+	Returned        dataReturnedStats        `json:"returned"`
+	CI              dataCIStats              `json:"ci"`
+	Tokens          dataTokenStats           `json:"tokens"`
+	ReportedContent dataReportedContentStats `json:"reported_content"`
+	Outcomes        dataOutcomeStats         `json:"outcomes"`
 }
 
 type dataFinishedEntry struct {
@@ -540,10 +555,14 @@ func dataLocalDay(at time.Time) string {
 }
 
 func dataWindowDates(now time.Time) []string {
+	return dataWindowDatesOf(now, 30)
+}
+
+func dataWindowDatesOf(now time.Time, days int) []string {
 	nowLocal := now.In(time.Local)
 	last := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, time.UTC)
-	day := last.AddDate(0, 0, -29)
-	dates := make([]string, 0, 30)
+	day := last.AddDate(0, 0, 1-days)
+	dates := make([]string, 0, days)
 	for !day.After(last) {
 		dates = append(dates, day.Format("2006-01-02"))
 		day = day.AddDate(0, 0, 1)
@@ -1833,6 +1852,30 @@ func TestDataStats(t *testing.T) {
 		outcomeSums.WorkItemsCompleted != stats.Outcomes.WorkItemsCompleted ||
 		outcomeSums.TasksCompleted != stats.Outcomes.TasksCompleted {
 		t.Fatalf("outcome trend sums = %+v, want totals %+v", outcomeSums, stats.Outcomes)
+	}
+
+	day, week := stats.Windows.Day, stats.Windows.Week
+	if dates := dataWindowDatesOf(finalNow, 1); len(day.Returned.Trend) != 1 || day.Returned.Trend[0].Date != dates[0] ||
+		len(day.Tokens.Trend) != 1 || len(day.Outcomes.Trend) != 1 {
+		t.Fatalf("1d windows trends = %d/%d/%d points, want one date %v",
+			len(day.Returned.Trend), len(day.Tokens.Trend), len(day.Outcomes.Trend), dates)
+	}
+	if day.Returned.Count != 0 || day.Tokens.Sum != 0 || day.Outcomes.UnitsCompleted != 0 || len(day.Phases) != 0 {
+		t.Fatalf("1d window = %+v, want nothing: the recent records are one and two days old", day)
+	}
+	weekDates := dataWindowDatesOf(finalNow, 7)
+	if len(week.Returned.Trend) != 7 || len(week.Tokens.Trend) != 7 || len(week.Outcomes.Trend) != 7 {
+		t.Fatalf("7d window trends = %d/%d/%d points, want 7 each",
+			len(week.Returned.Trend), len(week.Tokens.Trend), len(week.Outcomes.Trend))
+	}
+	for i, point := range week.Returned.Trend {
+		if point.Date != weekDates[i] {
+			t.Fatalf("7d returned trend[%d] date = %q, want %q", i, point.Date, weekDates[i])
+		}
+	}
+	if week.Returned.Count != 2 || week.Tokens.Sum != 1450000 || week.Outcomes.UnitsCompleted != 2 ||
+		len(week.Phases) == 0 || week.Phases[0].Count != 2 {
+		t.Fatalf("7d window = %+v, want the same two recent units and 1450000 tokens as the 30 day window", week)
 	}
 }
 

@@ -298,7 +298,7 @@ func TestStatsEmpty(t *testing.T) {
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
 
-	got := buildStats("example/app", nil, nil, nil, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, nil, reconcile.Quality{}, now, loc, statsFullDays)
 	if got.Project != "example/app" {
 		t.Errorf("project = %q, want %q", got.Project, "example/app")
 	}
@@ -362,7 +362,7 @@ func TestStatsReportedContent(t *testing.T) {
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
 	quality := reconcile.Quality{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}
 
-	got := buildStats("example/app", nil, nil, nil, quality, now, loc)
+	got := buildStats("example/app", nil, nil, nil, quality, now, loc, statsFullDays)
 	want := reportedContentStats{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}
 	if got.ReportedContent != want {
 		t.Errorf("reported content = %+v, want %+v", got.ReportedContent, want)
@@ -407,7 +407,7 @@ func TestStatsPerItemFullTransitions(t *testing.T) {
 		),
 	}
 
-	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc, statsFullDays)
 	if len(got.Phases) != 3 {
 		t.Fatalf("phases = %+v, want 3 transition groups", got.Phases)
 	}
@@ -456,7 +456,7 @@ func TestStatsEndedPeriodSelection(t *testing.T) {
 		t.Fatalf("load America/New_York: %v", err)
 	}
 	now := time.Date(2026, 3, 10, 12, 0, 0, 0, loc)
-	periodStart, periodEnd := statsPeriod(now, loc)
+	periodStart, periodEnd := statsPeriod(now, loc, statsFullDays)
 
 	items := []statsItemData{
 		statsItem(1, ledger.KindUnit, ledger.EventLanded, periodStart,
@@ -485,7 +485,7 @@ func TestStatsEndedPeriodSelection(t *testing.T) {
 		),
 	}
 
-	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc, statsFullDays)
 	if len(got.Phases) != 1 {
 		t.Fatalf("phases = %+v, want one phase group", got.Phases)
 	}
@@ -517,7 +517,7 @@ func TestStatsEndedPeriodSelection(t *testing.T) {
 		t.Fatalf("load America/Santiago: %v", err)
 	}
 	skipNow := time.Date(2026, 9, 5, 12, 0, 0, 0, santiago)
-	skipStart, skipEnd := statsPeriod(skipNow, santiago)
+	skipStart, skipEnd := statsPeriod(skipNow, santiago, statsFullDays)
 	wantStart := time.Date(2026, 8, 7, 0, 0, 0, 0, santiago)
 	wantEnd := time.Date(2026, 9, 6, 1, 0, 0, 0, santiago)
 	if !skipStart.Equal(wantStart) || !skipEnd.Equal(wantEnd) {
@@ -531,7 +531,7 @@ func TestStatsEndedPeriodSelection(t *testing.T) {
 			[]ledger.Metric{{Item: 2, Name: "started..submitted", Value: 20, At: skipNow}},
 		),
 	}
-	skipStats := buildStats("example/app", nil, nil, skipItems, reconcile.Quality{}, skipNow, santiago)
+	skipStats := buildStats("example/app", nil, nil, skipItems, reconcile.Quality{}, skipNow, santiago, statsFullDays)
 	if len(skipStats.Phases) != 1 || skipStats.Phases[0].MedianSeconds != 10 || skipStats.Phases[0].Count != 1 {
 		t.Errorf("Santiago skipped-midnight phases = %+v, want only unit ended before period end", skipStats.Phases)
 	}
@@ -583,7 +583,7 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		"2026-12-16": {Input: 150, Output: 80, CacheRead: 70, CacheCreation: 50},
 	}
 
-	got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, loc, statsFullDays)
 	if got.Project != "example/app" {
 		t.Errorf("project = %q, want %q", got.Project, "example/app")
 	}
@@ -689,6 +689,82 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 	}
 }
 
+// TestStatsWindowDays checks that one set of records yields the one, seven
+// and thirty local calendar day windows: today only, today and three days ago,
+// and everything, with fixed date buckets of one, seven and thirty days.
+func TestStatsWindowDays(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	today := time.Date(2026, 12, 17, 8, 0, 0, 0, loc)
+	threeDaysAgo := time.Date(2026, 12, 14, 8, 0, 0, 0, loc)
+	twentyDaysAgo := time.Date(2026, 11, 27, 8, 0, 0, 0, loc)
+
+	landed := func(id ledger.ItemID, at time.Time, seconds float64) statsItemData {
+		return statsItem(id, ledger.KindUnit, ledger.EventLanded, at,
+			[]ledger.EventRecord{statsReturned(id, at)},
+			[]ledger.Metric{{Kind: ledger.KindUnit, Name: "started..submitted", Value: seconds, At: at}},
+		)
+	}
+	items := []statsItemData{
+		landed(1, today, 10),
+		landed(2, threeDaysAgo, 20),
+		landed(3, twentyDaysAgo, 30),
+	}
+	checks := []train.CheckDuration{
+		statsCheck(60, today),
+		statsCheck(120, threeDaysAgo),
+		statsCheck(180, twentyDaysAgo),
+	}
+	tokenDays := map[telemetry.Day]telemetry.Tokens{
+		"2026-12-17": {Input: 1},
+		"2026-12-14": {Input: 10},
+		"2026-11-27": {Input: 100},
+	}
+	quality := reconcile.Quality{Required: 4, Missing: 1}
+
+	cases := []struct {
+		days       int
+		wantFirst  string
+		wantLanded int
+		wantCI     int
+		wantTokens int64
+		wantPhases int
+	}{
+		{days: 1, wantFirst: "2026-12-17", wantLanded: 1, wantCI: 1, wantTokens: 1, wantPhases: 1},
+		{days: 7, wantFirst: "2026-12-11", wantLanded: 2, wantCI: 2, wantTokens: 11, wantPhases: 2},
+		{days: 30, wantFirst: "2026-11-18", wantLanded: 3, wantCI: 3, wantTokens: 111, wantPhases: 3},
+	}
+	for _, tc := range cases {
+		got := buildStats("example/app", checks, tokenDays, items, quality, now, loc, tc.days)
+		statsAssertDailyDates(t, statsDatesOf(got.Returned.Trend, func(p returnedTrendPoint) string { return p.Date }),
+			tc.wantFirst, "2026-12-17", tc.days)
+		statsAssertDailyDates(t, statsDatesOf(got.Outcomes.Trend, func(p outcomeTrendPoint) string { return p.Date }),
+			tc.wantFirst, "2026-12-17", tc.days)
+		statsAssertDailyDates(t, statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date }),
+			tc.wantFirst, "2026-12-17", tc.days)
+		if got.Outcomes.UnitsLanded != tc.wantLanded {
+			t.Errorf("days %d: units landed = %d, want %d", tc.days, got.Outcomes.UnitsLanded, tc.wantLanded)
+		}
+		if got.Returned.Count != tc.wantLanded {
+			t.Errorf("days %d: returned count = %d, want %d", tc.days, got.Returned.Count, tc.wantLanded)
+		}
+		if got.CI.Count != tc.wantCI {
+			t.Errorf("days %d: ci count = %d, want %d", tc.days, got.CI.Count, tc.wantCI)
+		}
+		if got.Tokens.Sum != tc.wantTokens {
+			t.Errorf("days %d: tokens sum = %d, want %d", tc.days, got.Tokens.Sum, tc.wantTokens)
+		}
+		if len(got.Phases) != 1 || got.Phases[0].Count != tc.wantPhases {
+			t.Errorf("days %d: phases = %+v, want one phase with count %d", tc.days, got.Phases, tc.wantPhases)
+		}
+		if got.ReportedContent.Required != 4 || got.ReportedContent.Missing != 1 {
+			t.Errorf("days %d: reported content = %+v, want the given quality", tc.days, got.ReportedContent)
+		}
+	}
+}
+
 // TestStatsWindowBoundary checks phase, return, CI, token and outcome selection
 // at the unified thirty-local-day window boundaries.
 func TestStatsWindowBoundary(t *testing.T) {
@@ -696,7 +772,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
-	periodStart, periodEnd := statsPeriod(now, loc)
+	periodStart, periodEnd := statsPeriod(now, loc, statsFullDays)
 	early := periodStart.Add(-time.Second)
 
 	items := []statsItemData{
@@ -734,7 +810,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 		"2026-12-18": {Input: 888},
 	}
 
-	got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, loc, statsFullDays)
 
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
@@ -811,7 +887,7 @@ func TestStatsTransitionNames(t *testing.T) {
 		{Item: 1, Name: "started.submitted", Value: 98, At: ended},
 	})
 
-	got := buildStats("example/app", nil, nil, []statsItemData{item}, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, []statsItemData{item}, reconcile.Quality{}, now, loc, statsFullDays)
 	gotByMedian := make(map[int64]phaseStats, len(got.Phases))
 	for _, phase := range got.Phases {
 		gotByMedian[phase.MedianSeconds] = phase
@@ -888,7 +964,7 @@ func TestStatsExclusionsAndKinds(t *testing.T) {
 		),
 	}
 
-	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc, statsFullDays)
 	want := wireSlice[phaseStats]{
 		{
 			Kind: ledger.KindUnit, Name: "started..submitted",
@@ -931,7 +1007,7 @@ func TestStatsOutcomes(t *testing.T) {
 
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
-	periodStart, periodEnd := statsPeriod(now, loc)
+	periodStart, periodEnd := statsPeriod(now, loc, statsFullDays)
 	at := func(day int, hour int) time.Time {
 		return time.Date(2026, 12, day, hour, 0, 0, 0, loc)
 	}
@@ -953,7 +1029,7 @@ func TestStatsOutcomes(t *testing.T) {
 		statsItem(14, ledger.KindUnit, ledger.EventCompleted, periodEnd.Add(-time.Second), nil, nil),
 	}
 
-	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc, statsFullDays)
 	if got.Outcomes.UnitsLanded != 3 || got.Outcomes.UnitsCompleted != 2 ||
 		got.Outcomes.WorkItemsCompleted != 1 || got.Outcomes.TasksCompleted != 2 {
 		t.Fatalf("outcomes = %+v, want 3 landed units, 2 completed units, 1 work item and 2 tasks", got.Outcomes)
@@ -1019,7 +1095,7 @@ func TestStatsPhaseGroupingOrder(t *testing.T) {
 		),
 	}
 
-	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc, statsFullDays)
 	want := []struct {
 		kind   ledger.Kind
 		from   ledger.Event
@@ -1104,7 +1180,7 @@ func TestStatsMedianRounding(t *testing.T) {
 		statsCheck(3, ended),
 		statsCheck(4, ended),
 	}
-	got := buildStats("example/app", checks, nil, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", checks, nil, items, reconcile.Quality{}, now, loc, statsFullDays)
 	wantMedians := map[ledger.Event]int64{
 		ledger.EventCreated:    2,
 		ledger.EventDispatched: 3,
@@ -1170,7 +1246,7 @@ func TestStatsReturnsAligned(t *testing.T) {
 		statsItem(6, ledger.KindUnit, ledger.EventLanded, dec15, nil, nil),
 	}
 
-	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc, statsFullDays)
 	if got.Returned.Count != 3 {
 		t.Errorf("returned count = %d, want 3", got.Returned.Count)
 	}
@@ -1210,7 +1286,7 @@ func TestStatsTimezones(t *testing.T) {
 			tokenDays := map[telemetry.Day]telemetry.Tokens{
 				telemetry.Day(tc.date): {Input: 40, Output: 30},
 			}
-			got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, tc.loc)
+			got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, tc.loc, statsFullDays)
 			if sums := statsTokenSums(got.Tokens.Trend); !reflect.DeepEqual(sums, map[string]int64{tc.date: 70}) {
 				t.Errorf("%s token trend sums = %v, want {%s: 70}", tc.name, sums, tc.date)
 			}
@@ -1281,7 +1357,7 @@ func TestStatsTimezones(t *testing.T) {
 				{Item: 1, Event: ledger.EventReturned, At: tc.records[1]},
 			},
 		}}
-		got := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, tc.now, loc)
+		got := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, tc.now, loc, statsFullDays)
 
 		tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
 		statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 30)
@@ -1391,7 +1467,7 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 				Item:   ledger.Item{ID: 1, Kind: ledger.KindUnit, Status: ledger.EventLanded, Ended: true, EndedAt: at},
 				Events: []ledger.EventRecord{statsReturned(1, at)},
 			}}
-			got := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, now, loc)
+			got := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, now, loc, statsFullDays)
 
 			tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
 			statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 30)
@@ -1420,6 +1496,24 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 			}
 			if got.Returned.Count != 1 {
 				t.Errorf("returned count = %d, want 1", got.Returned.Count)
+			}
+
+			week := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, now, loc, 7)
+			weekDates := statsDatesOf(week.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
+			if len(weekDates) != 7 || weekDates[len(weekDates)-1] != tc.wantLast {
+				t.Fatalf("seven day token dates = %v, want 7 dates ending %s", weekDates, tc.wantLast)
+			}
+			weekSwitch := 0
+			for _, date := range weekDates {
+				if date == tc.switchDay {
+					weekSwitch++
+				}
+			}
+			if weekSwitch != 1 {
+				t.Errorf("switch day %s appears %d times in the seven day window, want 1: %v", tc.switchDay, weekSwitch, weekDates)
+			}
+			if week.Tokens.Sum != 123 || week.Returned.Count != 1 {
+				t.Errorf("seven day tokens sum %d, returned %d, want 123 and 1", week.Tokens.Sum, week.Returned.Count)
 			}
 		})
 	}

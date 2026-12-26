@@ -115,6 +115,12 @@ func TestContractPageSamples(t *testing.T) {
 					seen[key] = true
 				}
 			}
+			for _, stat := range got.Stats {
+				if len(stat.Windows.Day.Returned.Trend) != 1 || len(stat.Windows.Week.Returned.Trend) != 7 {
+					t.Errorf("%s: statistics windows have %d and %d date buckets, want 1 and 7", path,
+						len(stat.Windows.Day.Returned.Trend), len(stat.Windows.Week.Returned.Trend))
+				}
+			}
 			contractCheckAnomalySummary(t, path, got.AnomalySummary)
 			contractCheckDecisions(t, path, got.Decisions)
 			encoded, err := json.Marshal(got)
@@ -136,6 +142,46 @@ func TestContractPageSamples(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatalf("no page samples in %s", dir)
+	}
+}
+
+// TestContractStatsWindowsRoundTrip checks that the one and seven day windows
+// of project statistics survive strict decoding and encoding unchanged.
+func TestContractStatsWindowsRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	resp := response{
+		Stats: wireSlice[projectStats]{{
+			Project: "example/app",
+			Windows: statsWindows{
+				Day: statsWindow{
+					Returned: returnedStats{Count: 2, Trend: wireSlice[returnedTrendPoint]{{Date: "2026-12-17", Count: 2}}},
+					Tokens:   tokenStats{Sum: 5, Input: 5, Trend: wireSlice[tokenTrendPoint]{{Date: "2026-12-17", Sum: 5, Input: 5}}},
+				},
+				Week: statsWindow{
+					Returned: returnedStats{Count: 3, Trend: wireSlice[returnedTrendPoint]{{Date: "2026-12-16", Count: 3}}},
+				},
+			},
+		}},
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshaling response: %v", err)
+	}
+	var decoded response
+	if err = contractDecodeStrict(encoded, &decoded); err != nil {
+		t.Fatalf("strict decode of windows response: %v", err)
+	}
+	if !reflect.DeepEqual(decoded.Stats[0].Windows.Day.Returned, resp.Stats[0].Windows.Day.Returned) ||
+		decoded.Stats[0].Windows.Week.Returned.Count != 3 || decoded.Stats[0].Windows.Day.Tokens.Sum != 5 {
+		t.Errorf("decoded windows = %+v, want the encoded windows", decoded.Stats[0].Windows)
+	}
+	roundTrip, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatalf("marshaling decoded response: %v", err)
+	}
+	if string(roundTrip) != string(encoded) {
+		t.Errorf("round trip = %s, want %s", roundTrip, encoded)
 	}
 }
 

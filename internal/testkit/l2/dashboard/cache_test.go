@@ -810,6 +810,10 @@ func TestReportedContentCacheConcurrentInvalidation(t *testing.T) {
 	}
 }
 
+// statsWindowCount is the number of Stats windows (1, 7 and 30 days), each of
+// which runs its own quality query on a cache miss.
+const statsWindowCount = 3
+
 // TestReportedContentQueryFailureDoesNotCache checks a query failure during
 // ContentQuality is not cached as zero quality and the next request corrects it.
 func TestReportedContentQueryFailureDoesNotCache(t *testing.T) {
@@ -875,8 +879,8 @@ func TestReportedContentQueryFailureDoesNotCache(t *testing.T) {
 		t.Fatalf("after failure reported_content = %+v, want %+v", got, want)
 	}
 	mu.Lock()
-	if corrections != 4 {
-		t.Fatalf("successful miss corrections queries = %d, want 4 (fingerprint, quality, and no repeated fingerprint)", corrections)
+	if want := 2 + 1 + statsWindowCount; corrections != want {
+		t.Fatalf("successful miss corrections queries = %d, want %d (fingerprint, one quality query per window, and no repeated fingerprint)", corrections, want)
 	}
 	beforeCached := corrections
 	mu.Unlock()

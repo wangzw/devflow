@@ -599,6 +599,120 @@
           { "date": "2026-12-16", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 1 },
           { "date": "2026-12-17", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 }
         ]
+      },
+      "windows": {
+        "1d": {
+          "phases": [
+            {
+              "kind": "unit",
+              "name": "started..submitted",
+              "from": "started",
+              "from_label": "In progress",
+              "to": "submitted",
+              "to_label": "Submitted",
+              "median_seconds": 3600,
+              "count": 2,
+              "trend": [
+                { "date": "2026-12-17", "median_seconds": 3600, "count": 2 }
+              ]
+            }
+          ],
+          "returned": {
+            "count": 1,
+            "trend": [
+              { "date": "2026-12-17", "count": 1 }
+            ]
+          },
+          "ci": {
+            "median_seconds": 540,
+            "count": 2,
+            "trend": [
+              { "date": "2026-12-17", "median_seconds": 540, "count": 2 }
+            ]
+          },
+          "tokens": {
+            "sum": 8000,
+            "input": 4000,
+            "output": 2000,
+            "cache_read": 1500,
+            "cache_creation": 500,
+            "trend": [
+              { "date": "2026-12-17", "sum": 8000, "input": 4000, "output": 2000, "cache_read": 1500, "cache_creation": 500 }
+            ]
+          },
+          "reported_content": {
+            "required": 3,
+            "missing": 0,
+            "mismatched": 0,
+            "corrected": 1
+          },
+          "outcomes": {
+            "units_landed": 1,
+            "units_completed": 0,
+            "work_items_completed": 0,
+            "tasks_completed": 0,
+            "trend": [
+              { "date": "2026-12-17", "units_landed": 1, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 }
+            ]
+          }
+        },
+        "7d": {
+          "phases": [],
+          "returned": {
+            "count": 1,
+            "trend": [
+              { "date": "2026-12-11", "count": 0 },
+              { "date": "2026-12-12", "count": 0 },
+              { "date": "2026-12-13", "count": 0 },
+              { "date": "2026-12-14", "count": 0 },
+              { "date": "2026-12-15", "count": 0 },
+              { "date": "2026-12-16", "count": 1 },
+              { "date": "2026-12-17", "count": 0 }
+            ]
+          },
+          "ci": {
+            "median_seconds": null,
+            "count": 0,
+            "trend": []
+          },
+          "tokens": {
+            "sum": 0,
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_creation": 0,
+            "trend": [
+              { "date": "2026-12-11", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
+              { "date": "2026-12-12", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
+              { "date": "2026-12-13", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
+              { "date": "2026-12-14", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
+              { "date": "2026-12-15", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
+              { "date": "2026-12-16", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
+              { "date": "2026-12-17", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 }
+            ]
+          },
+          "reported_content": {
+            "required": 3,
+            "missing": 0,
+            "mismatched": 0,
+            "corrected": 1
+          },
+          "outcomes": {
+            "units_landed": 0,
+            "units_completed": 0,
+            "work_items_completed": 0,
+            "tasks_completed": 0,
+            "trend": [
+              { "date": "2026-12-11", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 },
+              { "date": "2026-12-12", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 },
+              { "date": "2026-12-13", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 },
+              { "date": "2026-12-14", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 },
+              { "date": "2026-12-15", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 },
+              { "date": "2026-12-16", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 },
+              { "date": "2026-12-17", "units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0 }
+            ]
+          }
+        }
       }
     }
   ],

@@ -203,7 +203,7 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 		return sortedProjects[i].ID < sortedProjects[j].ID
 	})
 
-	periodStart, _ := statsPeriod(now, r.loc)
+	periodStart, _ := statsPeriod(now, r.loc, statsFullDays)
 	d := &dataRead{
 		r:            r,
 		tx:           tx,
@@ -1232,7 +1232,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		return nil, err
 	}
 	statsStartDay := d.statsStart.In(d.loc).Format("2006-01-02")
-	periodStart, periodEnd := statsPeriod(d.now, d.loc)
+	periodStart, periodEnd := statsPeriod(d.now, d.loc, statsFullDays)
 	windowKey := statsStartDay + "|" + periodStart.Format(time.RFC3339Nano) + "|" + periodEnd.Format(time.RFC3339Nano)
 	checksByProject, metricsVersion, err := d.readCheckDurations()
 	if err != nil {
@@ -1250,20 +1250,24 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		windowKey, metricsVersion, qualityVersion, d.now); ok {
 		result := make(wireSlice[projectStats], len(entries))
 		copy(result, entries)
-		dates := statsTrendDates(d.statsStart, d.now, d.loc)
 		for i := range result {
-			result[i].Tokens = statsTokenUsage(tokenDaysByProject[result[i].Project], dates)
+			statsRefreshTokens(&result[i], tokenDaysByProject[result[i].Project], d.now, d.loc)
 		}
 		return result, nil
 	}
-	qualities := make(map[external.ProjectID]reconcile.Quality, len(d.scope))
+	qualities := make(map[external.ProjectID]map[int]reconcile.Quality, len(d.scope))
 	for _, p := range d.scope {
-		var quality reconcile.Quality
-		quality, err = d.r.reconcile.ContentQuality(d.tx, p.ID, d.statsStart)
-		if err != nil {
-			return nil, err
+		byWindow := make(map[int]reconcile.Quality, 3)
+		for _, days := range []int{statsFullDays, statsWeekDays, statsDayDays} {
+			windowStart, _ := statsPeriod(d.now, d.loc, days)
+			var quality reconcile.Quality
+			quality, err = d.r.reconcile.ContentQuality(d.tx, p.ID, windowStart)
+			if err != nil {
+				return nil, err
+			}
+			byWindow[days] = quality
 		}
-		qualities[p.ID] = quality
+		qualities[p.ID] = byWindow
 	}
 	entries := make(wireSlice[projectStats], 0, len(d.scope))
 	validUntil := d.nextDay
@@ -1281,7 +1285,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		if itemErr != nil {
 			return nil, itemErr
 		}
-		entries = append(entries, buildStats(p.Name, checks, tokenDaysByProject[p.Name], items, qualities[p.ID], d.now, d.loc))
+		entries = append(entries, buildProjectStats(p.Name, checks, tokenDaysByProject[p.Name], items, qualities[p.ID], d.now, d.loc))
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Project < entries[j].Project })
 	unchanged := false
@@ -1299,6 +1303,8 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		copy(cached, entries)
 		for i := range cached {
 			cached[i].Tokens = tokenStats{}
+			cached[i].Windows.Day.Tokens = tokenStats{}
+			cached[i].Windows.Week.Tokens = tokenStats{}
 		}
 		d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, windowKey, metricsVersion,
 			qualityVersion, d.now, validUntil, cached)

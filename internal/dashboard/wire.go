@@ -188,6 +188,21 @@ type projectStats struct {
 	Tokens          tokenStats            `json:"tokens"`
 	ReportedContent reportedContentStats  `json:"reported_content"`
 	Outcomes        outcomeStats          `json:"outcomes"`
+	Windows         statsWindows          `json:"windows"`
+}
+
+type statsWindows struct {
+	Day  statsWindow `json:"1d"`
+	Week statsWindow `json:"7d"`
+}
+
+type statsWindow struct {
+	Phases          wireSlice[phaseStats] `json:"phases"`
+	Returned        returnedStats         `json:"returned"`
+	CI              ciStats               `json:"ci"`
+	Tokens          tokenStats            `json:"tokens"`
+	ReportedContent reportedContentStats  `json:"reported_content"`
+	Outcomes        outcomeStats          `json:"outcomes"`
 }
 
 type reportedContentStats struct {

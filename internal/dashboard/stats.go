@@ -12,6 +12,12 @@ import (
 	"github.com/wangzw/devflow/internal/train"
 )
 
+const (
+	statsFullDays = 30
+	statsWeekDays = 7
+	statsDayDays  = 1
+)
+
 var statsKindRank = map[ledger.Kind]int{
 	ledger.KindUnit:     0,
 	ledger.KindWorkItem: 1,
@@ -40,8 +46,8 @@ type statsItemData struct {
 	Metrics []ledger.Metric
 }
 
-func buildStats(project string, checks []train.CheckDuration, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
-	periodStart, periodEnd := statsPeriod(now, loc)
+func buildStats(project string, checks []train.CheckDuration, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, quality reconcile.Quality, now time.Time, loc *time.Location, days int) projectStats {
+	periodStart, periodEnd := statsPeriod(now, loc, days)
 	dates := statsTrendDates(periodStart, now, loc)
 
 	result := projectStats{
@@ -208,6 +214,36 @@ func buildStats(project string, checks []train.CheckDuration, tokenDays map[tele
 	return result
 }
 
+func buildProjectStats(project string, checks []train.CheckDuration, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, qualities map[int]reconcile.Quality, now time.Time, loc *time.Location) projectStats {
+	result := buildStats(project, checks, tokenDays, items, qualities[statsFullDays], now, loc, statsFullDays)
+	day := buildStats(project, checks, tokenDays, items, qualities[statsDayDays], now, loc, statsDayDays)
+	week := buildStats(project, checks, tokenDays, items, qualities[statsWeekDays], now, loc, statsWeekDays)
+	result.Windows = statsWindows{Day: statsWindowOf(day), Week: statsWindowOf(week)}
+	return result
+}
+
+func statsWindowOf(stats projectStats) statsWindow {
+	return statsWindow{
+		Phases:          stats.Phases,
+		Returned:        stats.Returned,
+		CI:              stats.CI,
+		Tokens:          stats.Tokens,
+		ReportedContent: stats.ReportedContent,
+		Outcomes:        stats.Outcomes,
+	}
+}
+
+func statsWindowDates(days int, now time.Time, loc *time.Location) []string {
+	start, _ := statsPeriod(now, loc, days)
+	return statsTrendDates(start, now, loc)
+}
+
+func statsRefreshTokens(stats *projectStats, tokenDays map[telemetry.Day]telemetry.Tokens, now time.Time, loc *time.Location) {
+	stats.Tokens = statsTokenUsage(tokenDays, statsWindowDates(statsFullDays, now, loc))
+	stats.Windows.Day.Tokens = statsTokenUsage(tokenDays, statsWindowDates(statsDayDays, now, loc))
+	stats.Windows.Week.Tokens = statsTokenUsage(tokenDays, statsWindowDates(statsWeekDays, now, loc))
+}
+
 func statsSelectedItem(item ledger.Item, start, end time.Time) bool {
 	if !item.Ended || item.EndedAt.IsZero() || item.EndedAt.Before(start) || !item.EndedAt.Before(end) {
 		return false
@@ -310,10 +346,10 @@ func statsInWindow(at, start, now time.Time) bool {
 	return !at.Before(start) && !at.After(now)
 }
 
-func statsPeriod(now time.Time, loc *time.Location) (time.Time, time.Time) {
+func statsPeriod(now time.Time, loc *time.Location, days int) (time.Time, time.Time) {
 	local := now.In(loc)
 	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
-	return statsLocalDateStart(today.AddDate(0, 0, -29), loc),
+	return statsLocalDateStart(today.AddDate(0, 0, 1-days), loc),
 		statsLocalDateStart(today.AddDate(0, 0, 1), loc)
 }
 

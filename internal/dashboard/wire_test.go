@@ -309,6 +309,24 @@ func TestWireFilledResponse(t *testing.T) {
 					{Date: "2026-12-16", UnitsLanded: 1, UnitsCompleted: 0, WorkItemsCompleted: 2, TasksCompleted: 1},
 				},
 			},
+			Windows: statsWindows{
+				Day: statsWindow{
+					Returned: returnedStats{Count: 1, Trend: wireSlice[returnedTrendPoint]{{Date: "2026-12-17", Count: 1}}},
+					CI:       ciStats{MedianSeconds: wirePtr(int64(90)), Count: 1, Trend: wireSlice[ciTrendPoint]{{Date: "2026-12-17", MedianSeconds: 90, Count: 1}}},
+					Tokens: tokenStats{
+						Sum: 70, Input: 40, Output: 30,
+						Trend: wireSlice[tokenTrendPoint]{{Date: "2026-12-17", Sum: 70, Input: 40, Output: 30}},
+					},
+					ReportedContent: reportedContentStats{Required: 2, Corrected: 1},
+					Outcomes: outcomeStats{
+						UnitsLanded: 1,
+						Trend:       wireSlice[outcomeTrendPoint]{{Date: "2026-12-17", UnitsLanded: 1}},
+					},
+				},
+				Week: statsWindow{
+					Returned: returnedStats{Count: 2, Trend: wireSlice[returnedTrendPoint]{{Date: "2026-12-16", Count: 2}}},
+				},
+			},
 		}},
 		Finished: wireSlice[finishedEntry]{{
 			Project: "example/app",
@@ -477,7 +495,27 @@ func TestWireFilledResponse(t *testing.T) {
                "trend": [{"date": "2026-12-16", "sum": 5000, "input": 2500, "output": 800, "cache_read": 1200, "cache_creation": 500}]},
     "reported_content": {"required": 40, "missing": 3, "mismatched": 1, "corrected": 5},
     "outcomes": {"units_landed": 3, "units_completed": 1, "work_items_completed": 6, "tasks_completed": 2,
-                 "trend": [{"date": "2026-12-16", "units_landed": 1, "units_completed": 0, "work_items_completed": 2, "tasks_completed": 1}]}
+                 "trend": [{"date": "2026-12-16", "units_landed": 1, "units_completed": 0, "work_items_completed": 2, "tasks_completed": 1}]},
+    "windows": {
+      "1d": {
+        "phases": [],
+        "returned": {"count": 1, "trend": [{"date": "2026-12-17", "count": 1}]},
+        "ci": {"median_seconds": 90, "count": 1, "trend": [{"date": "2026-12-17", "median_seconds": 90, "count": 1}]},
+        "tokens": {"sum": 70, "input": 40, "output": 30, "cache_read": 0, "cache_creation": 0,
+                   "trend": [{"date": "2026-12-17", "sum": 70, "input": 40, "output": 30, "cache_read": 0, "cache_creation": 0}]},
+        "reported_content": {"required": 2, "missing": 0, "mismatched": 0, "corrected": 1},
+        "outcomes": {"units_landed": 1, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0,
+                     "trend": [{"date": "2026-12-17", "units_landed": 1, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0}]}
+      },
+      "7d": {
+        "phases": [],
+        "returned": {"count": 2, "trend": [{"date": "2026-12-16", "count": 2}]},
+        "ci": {"median_seconds": null, "count": 0, "trend": []},
+        "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
+        "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
+        "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []}
+      }
+    }
   }],
   "finished": [{
     "project": "example/app",
@@ -766,7 +804,20 @@ func TestWireZeroValues(t *testing.T) {
   "ci": {"median_seconds": null, "count": 0, "trend": []},
   "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
   "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
-  "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []}
+  "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []},
+  "windows": {"1d": {
+    "phases": [], "returned": {"count": 0, "trend": []},
+    "ci": {"median_seconds": null, "count": 0, "trend": []},
+    "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
+    "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
+    "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []}
+  }, "7d": {
+    "phases": [], "returned": {"count": 0, "trend": []},
+    "ci": {"median_seconds": null, "count": 0, "trend": []},
+    "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
+    "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
+    "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []}
+  }}
 }`,
 		},
 		{
@@ -936,7 +987,7 @@ func TestWireDistinctPhaseTransitions(t *testing.T) {
 }
 
 // TestWireOutcomeFieldOrder checks the outcomes object and trend point field
-// order and that outcomes stays last on project statistics.
+// order and that windows follows outcomes as the last project statistics field.
 func TestWireOutcomeFieldOrder(t *testing.T) {
 	t.Parallel()
 
@@ -956,9 +1007,14 @@ func TestWireOutcomeFieldOrder(t *testing.T) {
 	}
 	wantTail := `"reported_content":{"required":0,"missing":0,"mismatched":0,"corrected":0},` +
 		`"outcomes":{"units_landed":3,"units_completed":1,"work_items_completed":6,"tasks_completed":2,` +
-		`"trend":[{"date":"2026-12-16","units_landed":1,"units_completed":2,"work_items_completed":3,"tasks_completed":4}]}}`
-	if got := string(encoded); !strings.HasSuffix(got, wantTail) {
-		t.Errorf("project stats JSON = %s, want suffix %s", got, wantTail)
+		`"trend":[{"date":"2026-12-16","units_landed":1,"units_completed":2,"work_items_completed":3,"tasks_completed":4}]},` +
+		`"windows":{"1d":`
+	if got := string(encoded); !strings.Contains(got, wantTail) {
+		t.Errorf("project stats JSON = %s, want it to contain %s", got, wantTail)
+	}
+	if got := string(encoded); strings.Index(got, `"windows"`) < strings.Index(got, `"outcomes"`) ||
+		!strings.HasSuffix(got, `"trend":[]}}}}`) {
+		t.Errorf("project stats JSON = %s, want windows last with 1d before 7d", got)
 	}
 }
 

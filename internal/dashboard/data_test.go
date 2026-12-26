@@ -186,6 +186,26 @@ func (f *dataFakeReconcile) History(tx *gorm.DB, project external.ProjectID, fro
 	return append([]reconcile.AnomalyRecord(nil), f.history[project]...), nil
 }
 
+const dataQualityCallsPerProject = 3
+
+// dataAssertQualityCalls checks that every project got one ContentQuality call
+// per window, from the thirty day start to the seven and one day starts.
+func dataAssertQualityCalls(t *testing.T, calls []dataQualityCall, projects []external.ProjectID, now time.Time, loc *time.Location) {
+	t.Helper()
+	if len(calls) != len(projects)*dataQualityCallsPerProject {
+		t.Fatalf("ContentQuality calls = %+v, want %d per project for %v", calls, dataQualityCallsPerProject, projects)
+	}
+	for i, project := range projects {
+		for j, days := range []int{statsFullDays, statsWeekDays, statsDayDays} {
+			call := calls[i*dataQualityCallsPerProject+j]
+			since, _ := statsPeriod(now, loc, days)
+			if call.project != project || !call.since.Equal(since) {
+				t.Errorf("ContentQuality call %d = %+v, want project %d since %v", i*dataQualityCallsPerProject+j, call, project, since)
+			}
+		}
+	}
+}
+
 type dataQualityCall struct {
 	project external.ProjectID
 	since   time.Time
@@ -1587,7 +1607,7 @@ func TestDataProjectScope(t *testing.T) {
 				t.Errorf("decision Since = %v, want %v", filter.Since, dataNow.Add(-7*24*time.Hour))
 			}
 		}
-		statsSince, _ := statsPeriod(dataNow, time.Local)
+		statsSince, _ := statsPeriod(dataNow, time.Local, statsFullDays)
 		for _, filter := range f.led.metricFilters {
 			if len(filter.Items) == 0 || filter.Item != 0 || !filter.Since.IsZero() || filter.MetricName != "" {
 				t.Errorf("metric filter = %+v, want only item filters with project and Items", filter)
@@ -4549,12 +4569,27 @@ func TestDataStats(t *testing.T) {
 		t.Errorf("stats outcome trend = %+v, want one landed unit on %s", gotTrend, wantDay)
 	}
 
-	periodStart, periodEnd := statsPeriod(dataNow, f.reader.loc)
-	wantSince := periodStart
-	if len(f.rec.qualityCalls) != 1 || f.rec.qualityCalls[0].project != app.ID ||
-		!f.rec.qualityCalls[0].since.Equal(wantSince) {
-		t.Errorf("ContentQuality calls = %+v, want project %d since %v", f.rec.qualityCalls, app.ID, wantSince)
+	for _, window := range []struct {
+		name  string
+		got   statsWindow
+		dates int
+	}{
+		{"1d", stats.Windows.Day, 1},
+		{"7d", stats.Windows.Week, 7},
+	} {
+		got := window.got
+		if got.Tokens.Sum != 1000000 || len(got.Tokens.Trend) != window.dates ||
+			len(got.Returned.Trend) != window.dates || len(got.Outcomes.Trend) != window.dates {
+			t.Errorf("windows[%s] tokens sum %d, trends %d/%d/%d, want 1000000 and %d dates each", window.name,
+				got.Tokens.Sum, len(got.Tokens.Trend), len(got.Returned.Trend), len(got.Outcomes.Trend), window.dates)
+		}
+		if got.Returned.Count != 1 || got.Outcomes.UnitsLanded != 1 || got.CI.Count != 1 ||
+			len(got.Phases) != 1 || got.ReportedContent != stats.ReportedContent {
+			t.Errorf("windows[%s] = %+v, want the same single landed unit, check and quality as the thirty day window", window.name, got)
+		}
 	}
+	periodStart, periodEnd := statsPeriod(dataNow, f.reader.loc, statsFullDays)
+	dataAssertQualityCalls(t, f.rec.qualityCalls, []external.ProjectID{app.ID}, dataNow, f.reader.loc)
 	foundStatsList := false
 	for _, filter := range f.led.listFilters {
 		if filter.EndedUntil.IsZero() {
@@ -4578,7 +4613,7 @@ func TestDataStats(t *testing.T) {
 		}
 		itemMetricFilters = append(itemMetricFilters, filter.Items)
 	}
-	if want := []dataCheckCall{{project: app.ID, since: wantSince}}; !reflect.DeepEqual(checks.calls, want) {
+	if want := []dataCheckCall{{project: app.ID, since: periodStart}}; !reflect.DeepEqual(checks.calls, want) {
 		t.Errorf("CheckDurations calls = %+v, want %+v", checks.calls, want)
 	}
 	if got := f.log.counts()["ledger.UsualCI"]; got != 0 {
@@ -4606,7 +4641,6 @@ func TestDataReportedContent(t *testing.T) {
 
 	app := external.Project{ID: 1, Name: "example/app"}
 	other := external.Project{ID: 2, Name: "owner/other"}
-	wantSince, _ := statsPeriod(dataNow, time.Local)
 
 	t.Run("all projects", func(t *testing.T) {
 		t.Parallel()
@@ -4630,14 +4664,7 @@ func TestDataReportedContent(t *testing.T) {
 			t.Errorf("reported_content = %+v, %+v, want %+v, %+v",
 				resp.Stats[0].ReportedContent, resp.Stats[1].ReportedContent, wantApp, wantOther)
 		}
-		if len(f.rec.qualityCalls) != 2 || f.rec.qualityCalls[0].project != app.ID || f.rec.qualityCalls[1].project != other.ID {
-			t.Fatalf("ContentQuality calls = %+v, want projects %d then %d", f.rec.qualityCalls, app.ID, other.ID)
-		}
-		for _, call := range f.rec.qualityCalls {
-			if !call.since.Equal(wantSince) {
-				t.Errorf("ContentQuality since = %v, want %v", call.since, wantSince)
-			}
-		}
+		dataAssertQualityCalls(t, f.rec.qualityCalls, []external.ProjectID{app.ID, other.ID}, dataNow, f.reader.loc)
 	})
 
 	t.Run("selected project", func(t *testing.T) {
@@ -4659,10 +4686,7 @@ func TestDataReportedContent(t *testing.T) {
 		if resp.Stats[0].ReportedContent != want {
 			t.Errorf("reported_content = %+v, want %+v", resp.Stats[0].ReportedContent, want)
 		}
-		if len(f.rec.qualityCalls) != 1 || f.rec.qualityCalls[0].project != app.ID ||
-			!f.rec.qualityCalls[0].since.Equal(wantSince) {
-			t.Errorf("ContentQuality calls = %+v, want only project %d since %v", f.rec.qualityCalls, app.ID, wantSince)
-		}
+		dataAssertQualityCalls(t, f.rec.qualityCalls, []external.ProjectID{app.ID}, dataNow, f.reader.loc)
 	})
 
 	t.Run("thirty-day cutoff", func(t *testing.T) {
@@ -4670,7 +4694,7 @@ func TestDataReportedContent(t *testing.T) {
 		f := dataNewFixture(t, []external.Project{app})
 		f.now = time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
 		f.led.lastSeq = 21
-		periodStart, _ := statsPeriod(f.now, time.Local)
+		periodStart, _ := statsPeriod(f.now, time.Local, statsFullDays)
 		atBoundary := periodStart
 		tooOld := atBoundary.Add(-time.Second)
 		f.rec.qualityFn = func(_ external.ProjectID, since time.Time) reconcile.Quality {
@@ -4692,7 +4716,7 @@ func TestDataReportedContent(t *testing.T) {
 		if want := (reportedContentStats{Required: 1, Corrected: 1}); first.Stats[0].ReportedContent != want {
 			t.Errorf("boundary reported_content = %+v, want %+v", first.Stats[0].ReportedContent, want)
 		}
-		if got := f.rec.qualityCalls[len(f.rec.qualityCalls)-1].since; !got.Equal(periodStart) {
+		if got := f.rec.qualityCalls[0].since; !got.Equal(periodStart) {
 			t.Errorf("ContentQuality since = %v, want %v", got, periodStart)
 		}
 
@@ -4705,7 +4729,7 @@ func TestDataReportedContent(t *testing.T) {
 		if second.Stats[0].ReportedContent != (reportedContentStats{}) {
 			t.Errorf("reported_content past cutoff = %+v, want zeros", second.Stats[0].ReportedContent)
 		}
-		if len(f.rec.qualityCalls) != qualitiesBefore+1 {
+		if len(f.rec.qualityCalls) != qualitiesBefore+dataQualityCallsPerProject {
 			t.Errorf("cutoff change did not invalidate stats cache: ContentQuality calls %d->%d",
 				qualitiesBefore, len(f.rec.qualityCalls))
 		}
@@ -4751,7 +4775,7 @@ func TestDataReportedContent(t *testing.T) {
 		if len(f.led.eventsManyCalls) != eventCallsBefore {
 			t.Errorf("quality change fetched events: Events %d->%d", eventCallsBefore, len(f.led.eventsManyCalls))
 		}
-		if len(f.rec.qualityCalls) != qualitiesBefore+1 {
+		if len(f.rec.qualityCalls) != qualitiesBefore+dataQualityCallsPerProject {
 			t.Errorf("quality change did not invalidate stats cache: ContentQuality calls %d->%d",
 				qualitiesBefore, len(f.rec.qualityCalls))
 		}
@@ -4807,7 +4831,7 @@ func TestDataReportedContent(t *testing.T) {
 				appResp.Stats, qualityBefore, len(f.rec.qualityCalls), eventCallsBefore, len(f.led.eventsManyCalls))
 		}
 		allResp := f.readOK(t, "")
-		if len(allResp.Stats) != 2 || len(f.rec.qualityCalls) != qualityBefore+2 ||
+		if len(allResp.Stats) != 2 || len(f.rec.qualityCalls) != qualityBefore+2*dataQualityCallsPerProject ||
 			len(f.led.eventsManyCalls) != eventCallsBefore {
 			t.Errorf("all-projects read after fingerprint change did not recompute both: stats=%+v ContentQuality %d->%d Events %d->%d",
 				allResp.Stats, qualityBefore, len(f.rec.qualityCalls), eventCallsBefore, len(f.led.eventsManyCalls))
@@ -4834,7 +4858,7 @@ func TestDataReportedContent(t *testing.T) {
 		}
 		f.rec.fingerprints[app.ID] = "v2"
 		next := f.readOK(t, "")
-		if len(f.rec.qualityCalls) != qualityBefore+1 {
+		if len(f.rec.qualityCalls) != qualityBefore+dataQualityCallsPerProject {
 			t.Errorf("fingerprint change did not recompute: quality %d->%d",
 				qualityBefore, len(f.rec.qualityCalls))
 		}
@@ -4891,6 +4915,44 @@ func TestDataStatsCacheFailureDoesNotStore(t *testing.T) {
 		if stat.Project == app.Name && stat.ReportedContent != want {
 			t.Errorf("cached stats = %+v, want reported_content %+v", stat.ReportedContent, want)
 		}
+	}
+}
+
+// TestDataStatsCacheHitRefreshesWindowTokens checks that a cached statistics
+// read recomputes the token usage of the thirty, seven and one day windows from
+// the current per-day tokens without calling ContentQuality again.
+func TestDataStatsCacheHitRefreshesWindowTokens(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.reader.loc = time.UTC
+	f.now = dataNow
+	f.led.agentLinks = []ledger.AgentLink{{
+		ID: 10, Project: app.ID, Item: 1, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: dataNow.Add(-time.Hour),
+	}}
+	f.tel.linkTokens = []dataLinkTokenRow{{link: 10, day: "2026-12-17", tokens: telemetry.Tokens{Input: 500}}}
+
+	first := f.readOK(t, "")
+	if len(first.Stats) != 1 || first.Stats[0].Tokens.Sum != 500 ||
+		first.Stats[0].Windows.Day.Tokens.Sum != 500 || first.Stats[0].Windows.Week.Tokens.Sum != 500 {
+		t.Fatalf("first stats = %+v, want 500 tokens in every window", first.Stats)
+	}
+	qualityCalls := len(f.rec.qualityCalls)
+
+	f.tel.linkTokens = []dataLinkTokenRow{{link: 10, day: "2026-12-17", tokens: telemetry.Tokens{Input: 900}}}
+	second := f.readOK(t, "")
+	if len(f.rec.qualityCalls) != qualityCalls {
+		t.Fatalf("cached read called ContentQuality %d->%d times", qualityCalls, len(f.rec.qualityCalls))
+	}
+	stats := second.Stats[0]
+	if stats.Tokens.Sum != 900 || stats.Windows.Day.Tokens.Sum != 900 || stats.Windows.Week.Tokens.Sum != 900 {
+		t.Errorf("cached stats tokens = %d, %d, %d, want 900 in every window",
+			stats.Tokens.Sum, stats.Windows.Day.Tokens.Sum, stats.Windows.Week.Tokens.Sum)
+	}
+	if len(stats.Tokens.Trend) != 30 || len(stats.Windows.Day.Tokens.Trend) != 1 || len(stats.Windows.Week.Tokens.Trend) != 7 {
+		t.Errorf("cached token trends = %d, %d, %d points, want 30, 1, 7",
+			len(stats.Tokens.Trend), len(stats.Windows.Day.Tokens.Trend), len(stats.Windows.Week.Tokens.Trend))
 	}
 }
 
@@ -5420,7 +5482,7 @@ func TestDataStatsHorizon(t *testing.T) {
 
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, loc)
-	start, _ := statsPeriod(now, loc)
+	start, _ := statsPeriod(now, loc, statsFullDays)
 	cases := []struct {
 		name    string
 		at      time.Time
@@ -6058,7 +6120,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 			t.Errorf("CI trend after new merge segment check = %+v, want one point with count 2 and median 200",
 				second.Stats[0].CI.Trend)
 		}
-		if len(f.led.eventsSinceCalls) != eventsBefore || len(f.rec.qualityCalls) != qualityBefore+1 {
+		if len(f.led.eventsSinceCalls) != eventsBefore || len(f.rec.qualityCalls) != qualityBefore+dataQualityCallsPerProject {
 			t.Errorf("new merge segment check did not recompute: EventsSince %d->%d ContentQuality %d->%d",
 				eventsBefore, len(f.led.eventsSinceCalls), qualityBefore, len(f.rec.qualityCalls))
 		}
@@ -6136,7 +6198,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f := dataNewFixture(t, []external.Project{app})
 		f.now = now
 		f.led.lastSeq = 9
-		periodStart, periodEnd := statsPeriod(now, time.Local)
+		periodStart, periodEnd := statsPeriod(now, time.Local, statsFullDays)
 		checks := f.useChecks()
 		checks.add(app.ID, 100, periodStart)
 		checks.add(app.ID, 999, periodStart.Add(-time.Second))
@@ -6167,7 +6229,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f := dataNewFixture(t, []external.Project{app})
 		f.now = now
 		f.led.lastSeq = 10
-		periodStart, _ := statsPeriod(now, time.Local)
+		periodStart, _ := statsPeriod(now, time.Local, statsFullDays)
 		f.led.items = []ledger.Item{{
 			ID: 301, Project: app.ID, Kind: ledger.KindUnit, Title: "landed unit",
 			Status: ledger.EventLanded, Ended: true, EndedAt: periodStart,
@@ -6192,7 +6254,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if len(second.Stats) != 1 || second.Stats[0].Returned.Count != 0 || len(second.Stats[0].Phases) != 0 {
 			t.Fatalf("after period rollover stats=%+v, want unit excluded", second.Stats)
 		}
-		if len(f.rec.qualityCalls) != qualityBefore+1 {
+		if len(f.rec.qualityCalls) != qualityBefore+dataQualityCallsPerProject {
 			t.Errorf("period rollover did not recompute: ContentQuality %d->%d",
 				qualityBefore, len(f.rec.qualityCalls))
 		}
@@ -6222,7 +6284,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if len(second.Stats) != 1 || second.Stats[0].CI.Count != 1 {
 			t.Fatalf("after future check time stats=%+v, want CI count 1", second.Stats)
 		}
-		if len(f.rec.qualityCalls) != qualityBefore+1 {
+		if len(f.rec.qualityCalls) != qualityBefore+dataQualityCallsPerProject {
 			t.Errorf("future check did not recompute: ContentQuality %d->%d",
 				qualityBefore, len(f.rec.qualityCalls))
 		}
@@ -6235,7 +6297,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f := dataNewFixture(t, []external.Project{app})
 		f.now = now
 		f.led.lastSeq = 12
-		_, periodEnd := statsPeriod(now, time.Local)
+		_, periodEnd := statsPeriod(now, time.Local, statsFullDays)
 		f.led.items = []ledger.Item{{
 			ID: 301, Project: app.ID, Kind: ledger.KindUnit, Title: "next day unit",
 			Status: ledger.EventLanded, Ended: true, EndedAt: periodEnd,
@@ -6354,7 +6416,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if newLast != "2026-12-18" {
 			t.Fatalf("trend last date after midnight = %q, want 2026-12-18", newLast)
 		}
-		if len(f.rec.qualityCalls) != qualityBefore+1 {
+		if len(f.rec.qualityCalls) != qualityBefore+dataQualityCallsPerProject {
 			t.Errorf("midnight did not recompute stats: ContentQuality %d->%d", qualityBefore, len(f.rec.qualityCalls))
 		}
 	})
