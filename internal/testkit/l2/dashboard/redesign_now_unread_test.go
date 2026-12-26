@@ -90,7 +90,7 @@ func TestRedesignNowUnreadAndAttention(t *testing.T) {
 	ctx, _ := redesignServiceOpen(t, h.URL(), "/", redesignNowUnreadFetchSource)
 	pageWait(t, ctx, 10*time.Second, "session cards with unread items", `(() => {
   const cards = document.querySelectorAll("#sessions article.session .session-meta");
-  return cards.length === 4 && Array.from(cards).every((node) => (node.textContent || "").includes("Unread: "));
+  return cards.length === 4 && Array.from(cards).every((node) => (node.textContent || "").includes("Unread"));
 })()`)
 
 	type cardsView struct {
@@ -108,6 +108,7 @@ func TestRedesignNowUnreadAndAttention(t *testing.T) {
 	const readCards = `(() => {
   const card = (name) => document.querySelector("#sessions article.session[data-render-key='session:" + name + "']");
   const text = (node) => (node && node.textContent) || "";
+  const rows = (node) => Array.from(node.querySelectorAll(".detail-row")).map((row) => row.querySelector("dt").textContent + ": " + row.querySelector("dd").textContent).join(" | ");
   const times = card("reader-now").querySelectorAll(".session-meta time");
   const oldest = times[times.length - 1];
   return {
@@ -118,9 +119,9 @@ func TestRedesignNowUnreadAndAttention(t *testing.T) {
     lateFlags: text(card("late-now").querySelector(".session-flags")),
     edgeTone: card("edge-now").getAttribute("data-tone") || "",
     edgeFlags: Boolean(card("edge-now").querySelector(".session-flags")),
-    readerMeta: text(card("reader-now").querySelector(".session-meta")),
-    lateMeta: text(card("late-now").querySelector(".session-meta")),
-    idleMeta: text(card("idle-now").querySelector(".session-meta")),
+    readerMeta: rows(card("reader-now").querySelector(".session-meta")),
+    lateMeta: rows(card("late-now").querySelector(".session-meta")),
+    idleMeta: rows(card("idle-now").querySelector(".session-meta")),
     oldest: [oldest.getAttribute("datetime"), oldest.getAttribute("title"), text(oldest)],
   };
 })()`
@@ -134,9 +135,9 @@ func TestRedesignNowUnreadAndAttention(t *testing.T) {
 			"want only ten minutes and one second flagged", en.LateTone, en.LateFlags, en.EdgeTone, en.EdgeFlags)
 	}
 	wantEnMeta := [3]string{
-		"telemetry Never · Last queried: Never · Wake: subscription · Unread: 2, oldest 15m ago",
-		"telemetry Never · Last queried: Never · Wake: none · Unread: 1, oldest 10m ago",
-		"telemetry Never · Unread: 0",
+		"Telemetry: Never | Last queried: Never | Wake: subscription | Unread: 2, oldest 15m ago",
+		"Telemetry: Never | Last queried: Never | Wake: none | Unread: 1, oldest 10m ago",
+		"Telemetry: Never | Unread: 0",
 	}
 	if got := [3]string{en.ReaderMeta, en.LateMeta, en.IdleMeta}; got != wantEnMeta {
 		t.Errorf("redesign now unread: reader/late/idle meta = %q, want %q", got, wantEnMeta)
@@ -154,10 +155,10 @@ func TestRedesignNowUnreadAndAttention(t *testing.T) {
 	redesignNowFocusClick(t, ctx, `#language button[lang="zh-CN"]`)
 	pageWait(t, ctx, 10*time.Second, "Chinese session cards", `(() => {
   const meta = document.querySelector("#sessions article.session[data-render-key='session:reader-now'] .session-meta");
-  return Boolean(meta && (meta.textContent || "").includes("未读："));
+  return Boolean(meta && (meta.textContent || "").includes("未读"));
 })()`)
 	zh := pageEval[cardsView](t, ctx, readCards)
-	if zh.ReaderMeta != "遥测 从未 · 最近查询：从未 · 唤醒：subscription · 未读：2，最早 15 分钟前" ||
+	if zh.ReaderMeta != "遥测: 从未 | 最近查询: 从未 | 唤醒: subscription | 未读: 2，最早 15 分钟前" ||
 		zh.LateFlags != "超过 10 分钟未交出通知" {
 		t.Errorf("redesign now unread: Chinese reader meta/late flags = %q / %q", zh.ReaderMeta, zh.LateFlags)
 	}

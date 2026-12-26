@@ -471,13 +471,14 @@ func TestRedesignNowPage(t *testing.T) {
   const quiet = sessions.querySelector("article.session[data-render-key='session:quiet-now']");
   const anomalies = document.getElementById("anomalies-now");
   const activity = document.getElementById("activity");
+  const rows = (node) => Array.from(node.querySelectorAll(".detail-row")).map((row) => row.querySelector("dt").textContent + ": " + row.querySelector("dd").textContent).join(" | ");
   return {
     sessionsCount: ((sessions.querySelector(".panel-head .count")) || {}).textContent || "",
     flagged: ((sessions.querySelector(".panel-aside .tag")) || {}).textContent || "",
     sessions: Array.from(sessions.querySelectorAll("article.session"))
       .map((node) => ((node.querySelector(".session-name") || {}).textContent || "")),
-    engineerMeta: ((engineer && engineer.querySelector(".session-meta")) || {}).textContent || "",
-    quietMeta: ((quiet && quiet.querySelector(".session-meta")) || {}).textContent || "",
+    engineerMeta: rows(engineer.querySelector(".session-meta")),
+    quietMeta: rows(quiet.querySelector(".session-meta")),
     engineerLoad: ((engineer && engineer.querySelector(".session-load")) || {}).textContent || "",
     engineerFlags: ((engineer && engineer.querySelector(".session-flags")) || {}).textContent || "",
     engineerWaits: ((engineer && engineer.querySelector(".session-waits")) || {}).textContent || "",
@@ -511,8 +512,8 @@ func TestRedesignNowPage(t *testing.T) {
 	if quietNotify.LastQueriedAt != nil || quietNotify.Wake == nil || *quietNotify.Wake != "none" {
 		t.Errorf("redesign now: service notify fields for quiet-now = %+v, want never queried and wake none", quietNotify)
 	}
-	if right.EngineerMeta != "telemetry Never · Last queried: 0s ago · Wake: none · Unread: 0" ||
-		right.QuietMeta != "telemetry Never · Last queried: Never · Wake: none · Unread: 0" {
+	if right.EngineerMeta != "Telemetry: Never | Last queried: 0s ago | Wake: none | Unread: 0" ||
+		right.QuietMeta != "Telemetry: Never | Last queried: Never | Wake: none | Unread: 0" {
 		t.Errorf("redesign now: session meta = %q / %q, want the service's last queried and wake values",
 			right.EngineerMeta, right.QuietMeta)
 	}
@@ -548,9 +549,9 @@ func TestRedesignNowPage(t *testing.T) {
   const engineer = document.querySelector("#sessions article.session[data-render-key='session:engineer-now'] .session-meta");
   return document.title === "(4) devflow Dashboard" &&
     Boolean(needs && needs.textContent === "4") &&
-    Boolean(engineer && engineer.textContent === "telemetry Never · Last queried: 2m ago · Wake: none · Unread: 0");
+    Boolean(engineer && Array.from(engineer.querySelectorAll(".detail-row")).map((row) => row.querySelector("dt").textContent + ": " + row.querySelector("dd").textContent).join(" | ") === "Telemetry: Never | Last queried: 2m ago | Wake: none | Unread: 0");
 })()`)
-	if got := pageText(t, ctx, "#sessions article.session[data-render-key='session:quiet-now'] .session-meta"); got != "telemetry Never · Last queried: Never · Wake: none · Unread: 0" {
+	if got := pageEval[string](t, ctx, `(() => Array.from(document.querySelectorAll("#sessions article.session[data-render-key='session:quiet-now'] .session-meta .detail-row")).map((row) => row.querySelector("dt").textContent + ": " + row.querySelector("dd").textContent).join(" | "))()`); got != "Telemetry: Never | Last queried: Never | Wake: none | Unread: 0" {
 		t.Errorf("redesign now: quiet session meta after refresh = %q, want never queried", got)
 	}
 

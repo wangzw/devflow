@@ -91,6 +91,8 @@ func TestRedesignNowUnread(t *testing.T) {
   const meta = (name) => card(name).querySelector(".session-meta");
   const flags = (name) => Array.from(card(name).querySelectorAll(".session-flags .tag"))
     .map((node) => node.textContent);
+  const rows = (name) => Array.from(meta(name).querySelectorAll(".detail-row"))
+    .map((row) => [row.querySelector("dt").textContent, row.querySelector("dd").textContent]);
   const unreadTime = () => {
     const times = meta("reader").querySelectorAll("time");
     const node = times[times.length - 1];
@@ -103,22 +105,22 @@ func TestRedesignNowUnread(t *testing.T) {
   eq([card("stuck").getAttribute("data-tone"), Boolean(card("stuck").querySelector(".session-head .icon-alert"))],
     ["warn", true], "the overdue card is amber with the alert icon");
   eq(flags("stuck"), ["Notifications not offered for over 10m"], "the overdue card names its reason");
-  eq(meta("reader").textContent,
-    "telemetry 1m ago · Last queried: 2m ago · Wake: subscription · Unread: 2, oldest 15m ago",
+  eq(rows("reader"),
+    [["Telemetry", "1m ago"], ["Last queried", "2m ago"], ["Wake", "subscription"], ["Unread", "2, oldest 15m ago"]],
     "unread follows wake and gives the oldest time");
   eq(unreadTime(), [at(-900), "2026-12-20 11:45:00 UTC+00:00", "15m ago"],
     "the oldest unread time element");
-  eq([meta("idle").textContent, meta("idle").querySelectorAll("time").length],
-    ["telemetry 1m ago · Unread: 0", 1], "no unread shows the count alone and an unknown wake is omitted");
+  eq([rows("idle"), meta("idle").querySelectorAll("time").length],
+    [[["Telemetry", "1m ago"], ["Unread", "0"]], 1], "no unread shows the count alone and an unknown wake is omitted");
 
   i18n.setLocale("zh");
   await h.flush();
-  eq(meta("reader").textContent,
-    "遥测 1 分钟前 · 最近查询：2 分钟前 · 唤醒：subscription · 未读：2，最早 15 分钟前",
+  eq(rows("reader"),
+    [["遥测", "1 分钟前"], ["最近查询", "2 分钟前"], ["唤醒", "subscription"], ["未读", "2，最早 15 分钟前"]],
     "Chinese unread text keeps the wake value as sent");
   eq(unreadTime(), [at(-900), "2026-12-20 11:45:00 UTC+00:00", "15 分钟前"],
     "Chinese rewrites the relative time and keeps the full local time");
-  eq(meta("idle").textContent, "遥测 1 分钟前 · 未读：0", "Chinese zero unread");
+  eq(rows("idle"), [["遥测", "1 分钟前"], ["未读", "0"]], "Chinese zero unread");
   eq(flags("stuck"), ["超过 10 分钟未交出通知"], "Chinese reason tag");
   eq(Array.from(i18n.missingKeys()).sort(), [], "no missing keys");
   i18n.setLocale("en");

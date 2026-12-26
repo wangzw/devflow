@@ -1856,14 +1856,16 @@ func TestRedesignNowSessions(t *testing.T) {
   eq(cards[0].querySelector(".session-head .dot.live") !== null, true, "running card draws the live dot");
   const away = cards[1];
   eq(away.getAttribute("data-tone"), "", "offline card is not warn toned");
-  const meta = away.querySelector(".session-meta").textContent;
-  check(meta.includes("offline since 1h ago"), "offline since relative time: " + meta);
-  check(meta.includes("last call 1h 30m ago"), "last call relative time: " + meta);
-  check(cards[2].querySelector(".session-meta").textContent.includes("last call unknown"), "unknown last call");
-  check(meta.includes("Unread: 3"), "unread shown: " + meta);
+  const metaRows = (card) => Array.from(card.querySelectorAll(".session-meta .detail-row"))
+    .map((row) => [row.querySelector("dt").textContent, row.querySelector("dd").textContent]);
+  const awayRows = metaRows(away);
+  eq(awayRows[0], ["Offline since", "1h ago"], "offline since is the first row");
+  eq(awayRows[1], ["Last call", "1h 30m ago"], "last call follows offline since");
+  eq(awayRows[awayRows.length - 1], ["Unread", "3"], "unread is the last row");
+  eq(metaRows(cards[2])[1], ["Last call", "unknown"], "unknown last call");
   check(away.querySelector(".session-load").textContent.includes("owner of 1"), "offline owner units shown");
-  check(cards[0].querySelector(".session-meta").textContent.includes("offline since") === false,
-    "running card has no offline text");
+  eq(metaRows(cards[0]).some((row) => row[0] === "Offline since"), false,
+    "running card has no offline row");
 
   const offlineNames = () =>
     Array.from(document.querySelectorAll('#sessions details[data-state-key="sessions:offline"] article.session'))
@@ -2009,18 +2011,19 @@ func TestRedesignNowOptionalFields(t *testing.T) {
     .find((entry) => entry.getAttribute("data-key") === "session:" + name);
   const metaText = (name) => {
     const meta = card(name).querySelector(".session-meta");
-    return meta ? meta.textContent : "";
+    return meta ? Array.from(meta.querySelectorAll(".detail-row")).map((row) =>
+      row.querySelector("dt").textContent + ": " + row.querySelector("dd").textContent).join(" | ") : "";
   };
 
-  eq(metaText("missing"), "telemetry 1m ago · Unread: 0", "missing optional fields omitted");
-  eq(metaText("null-query"), "telemetry 1m ago · Last queried: Never · Unread: 0", "null last queried shows Never");
-  eq(metaText("valid"), "telemetry 1m ago · Last queried: 2m ago · Wake: peers · Unread: 0",
+  eq(metaText("missing"), "Telemetry: 1m ago | Unread: 0", "missing optional fields omitted");
+  eq(metaText("null-query"), "Telemetry: 1m ago | Last queried: Never | Unread: 0", "null last queried shows Never");
+  eq(metaText("valid"), "Telemetry: 1m ago | Last queried: 2m ago | Wake: peers | Unread: 0",
     "valid optional fields shown");
-  eq(metaText("invalid"), "telemetry 1m ago · Unread: 0", "invalid optional fields omitted");
-  eq(metaText("none-wake"), "telemetry 1m ago · Last queried: 1m ago · Wake: none · Unread: 0",
+  eq(metaText("invalid"), "Telemetry: 1m ago | Unread: 0", "invalid optional fields omitted");
+  eq(metaText("none-wake"), "Telemetry: 1m ago | Last queried: 1m ago | Wake: none | Unread: 0",
     "wake none raw");
   eq(metaText("ineffective-wake"),
-    "telemetry 1m ago · Last queried: 1m ago · Wake: ineffective · Unread: 0",
+    "Telemetry: 1m ago | Last queried: 1m ago | Wake: ineffective | Unread: 0",
     "wake ineffective raw");
 
   const shelved = document.querySelector('.banner [data-key="attention:shelved"]');

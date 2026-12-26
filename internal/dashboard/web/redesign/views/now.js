@@ -1855,13 +1855,14 @@ function unreadMetaItem(entry, now) {
     if (oldest.ms !== null) {
       return {
         key: "unread",
-        message: "Unread: {n}, oldest {value}",
+        label: t("Unread"),
+        message: "{n}, oldest {value}",
         params,
         time: oldest,
       };
     }
   }
-  return { key: "unread", message: "Unread: {n}", params };
+  return { key: "unread", label: t("Unread"), text: params.n };
 }
 
 function sessionItemSnapshot(session, key, now, labels) {
@@ -1928,7 +1929,7 @@ function sessionItemSnapshot(session, key, now, labels) {
   if (telemetry !== null) {
     metaItems.push({
       key: "telemetry",
-      message: "telemetry {value}",
+      label: tc("session", "Telemetry"),
       time: telemetry,
     });
   }
@@ -1936,13 +1937,13 @@ function sessionItemSnapshot(session, key, now, labels) {
     if (lastQueried.kind === "never") {
       metaItems.push({
         key: "queried",
-        message: "Last queried: {value}",
+        label: labels.lastQueried,
         text: lastQueried.text,
       });
     } else {
       metaItems.push({
         key: "queried",
-        message: "Last queried: {value}",
+        label: labels.lastQueried,
         time: {
           ms: lastQueried.ms,
           text: lastQueried.text,
@@ -1955,7 +1956,7 @@ function sessionItemSnapshot(session, key, now, labels) {
   if (wake !== null) {
     metaItems.push({
       key: "wake",
-      message: "Wake: {value}",
+      label: labels.wake,
       text: wake,
     });
   }
@@ -1964,7 +1965,7 @@ function sessionItemSnapshot(session, key, now, labels) {
   if (offline) {
     metaItems.unshift({
       key: "offline",
-      message: "offline since {value}",
+      label: t("Offline since"),
       time: offlineInfo,
     });
     const lastCall = timeInfo(entry.lastCallAt, now, "");
@@ -1972,8 +1973,8 @@ function sessionItemSnapshot(session, key, now, labels) {
       1,
       0,
       lastCall.ms !== null
-        ? { key: "last-call", message: "last call {value}", time: lastCall }
-        : { key: "last-call", message: "last call unknown", params: {} },
+        ? { key: "last-call", label: t("Last call"), time: lastCall }
+        : { key: "last-call", label: t("Last call"), text: t("unknown") },
     );
   }
   metaItems.push(unreadMetaItem(entry, now));
@@ -2084,24 +2085,27 @@ function buildSessionLoad(item, labels) {
 }
 
 function buildSessionMeta(item, labels) {
-  const meta = h("p", { class: "session-meta muted" });
-  item.metaItems.forEach((entry, index) => {
-    if (index > 0) {
-      appendText(meta, t(" · "));
-    }
-    if (entry.time) {
-      appendMessageNode(
-        meta,
-        entry.message,
-        entry.params || {},
-        "value",
-        timeNode(entry.time, labels.never),
-      );
-    } else {
-      appendText(meta, t(entry.message, entry.params || { value: entry.text }));
-    }
-  });
-  return meta;
+  return h(
+    "dl",
+    { class: "details session-meta" },
+    item.metaItems.map((entry) => {
+      const value = h("dd", null);
+      if (entry.message) {
+        appendMessageNode(
+          value,
+          entry.message,
+          entry.params || {},
+          "value",
+          timeNode(entry.time, labels.never),
+        );
+      } else if (entry.time) {
+        value.appendChild(timeNode(entry.time, labels.never));
+      } else {
+        appendText(value, entry.text);
+      }
+      return h("div", { class: "detail-row" }, h("dt", null, entry.label), value);
+    }),
+  );
 }
 
 function sessionTimeValue(info) {
