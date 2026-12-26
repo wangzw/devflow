@@ -3760,7 +3760,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(list[0].badge({ units: [], needs: [] }), null, "badge returns null for now");
   eq(list[0].blocks({}, {}).map((block) => block.key), [
     "banner", "needs", "flow", "flight", "tasks", "queue",
-    "sessions", "trains", "anomalies", "activity",
+    "trains", "anomalies", "activity", "sessions",
   ], "now blocks");
   for (const view of list) {
     eq(typeof view.badge, "function", "badge is function for " + view.key);

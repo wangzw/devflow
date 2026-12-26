@@ -1732,7 +1732,7 @@ func TestRedesignNowSessions(t *testing.T) {
   check(Boolean(panel), "sessions panel exists");
   eq(panel.querySelector(".panel-head .count").textContent, "9", "sessions total count");
   eq(panel.querySelector(".panel-aside .tag").textContent, "2 flagged", "flagged aside text");
-  eq(panel.querySelector(".group-title"), null, "no offline group without offline sessions");
+  eq(panel.querySelector('details[data-state-key="sessions:offline"]'), null, "no offline group without offline sessions");
 
   const cards = Array.from(panel.querySelectorAll("article.session"));
   eq(cards.map((card) => card.querySelector(".session-name").textContent),
@@ -1821,10 +1821,24 @@ func TestRedesignNowSessions(t *testing.T) {
 
   const panel = document.getElementById("sessions");
   eq(panel.querySelector(".panel-aside"), null, "an offline session is not flagged");
-  const title = panel.querySelector(".group-title");
-  check(Boolean(title), "offline group title exists");
-  eq(title.textContent.startsWith("Offline"), true, "offline group title text");
-  eq(title.querySelector(".count").textContent, "2", "offline group count");
+  const group = panel.querySelector('details.disclosure[data-state-key="sessions:offline"]');
+  check(Boolean(group), "offline group disclosure exists");
+  const summary = group && group.querySelector("summary");
+  const summaryText = (selector) => {
+    const node = summary && summary.querySelector(selector);
+    return node ? node.textContent : null;
+  };
+  eq(summaryText("strong"), "Offline", "offline group title text");
+  eq(summaryText(".count"), "2", "offline group count");
+  eq(summary && summary.getAttribute("aria-expanded"), "false", "offline group starts collapsed");
+  eq(panel.querySelectorAll("article.session").length, 1, "collapsed offline group draws no cards");
+  if (summary) {
+    summary.click();
+    group.dispatchEvent(new Event("toggle"));
+    await h.flush();
+  }
+  const openSummary = panel.querySelector('details[data-state-key="sessions:offline"] summary');
+  eq(openSummary && openSummary.getAttribute("aria-expanded"), "true", "offline group opens");
   const cards = Array.from(panel.querySelectorAll("article.session"));
   eq(cards.map((card) => card.querySelector(".session-name").textContent), ["running", "away", "old"],
     "offline sessions listed after the running one");
@@ -1854,7 +1868,40 @@ func TestRedesignNowSessions(t *testing.T) {
   await h.flush();
   const panel = document.getElementById("sessions");
   eq(panel.querySelector(".empty"), null, "no empty text when only offline sessions exist");
-  eq(panel.querySelectorAll("article.session").length, 1, "the offline card is listed");
+  const offlineCount = panel.querySelector('details[data-state-key="sessions:offline"] summary .count');
+  eq(offlineCount && offlineCount.textContent, "1", "the offline group title and count are listed");
+  eq(panel.querySelectorAll("article.session").length, 0, "the collapsed offline card is not drawn");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("a session card draws at most three waits", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const waits = [];
+  for (let index = 1; index <= 6; index += 1) {
+    waits.push({
+      kind: "answer", waited_session: "architect", waited_item: null,
+      reason: "Question " + index, started_at: at(-600 * index), work_item: null,
+    });
+  }
+  const sessions = [
+    mkSession("quiet", { last_recorded: at(-60), last_received: at(-60) }),
+    mkSession("busy", { waits, last_recorded: at(-60), last_received: at(-60) }),
+  ];
+  const h = makeHarness({ responder: baseResponder({ raw: baseRaw({ projects: ["example/app"], sessions }) }) });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const panel = document.getElementById("sessions");
+  const cards = Array.from(panel.querySelectorAll("article.session"));
+  eq(cards.map((card) => card.querySelector(".session-name").textContent), ["busy", "quiet"],
+    "the session with waits is ranked with the flagged sessions");
+  const busy = cards[0];
+  eq(busy.querySelectorAll(".session-waits .wait-line").length, 3, "three wait lines drawn");
+  const more = busy.querySelector(".session-waits .waits-more");
+  eq(more && more.textContent, "and 3 more", "remaining waits counted");
+  eq(Array.from(busy.querySelectorAll(".session-flags .tag")).map((node) => node.textContent), ["6 open waits"],
+    "the open waits tag counts every wait");
   await h.cleanup();
 `)
 	})
@@ -3206,7 +3253,7 @@ func TestRedesignNowView(t *testing.T) {
   eq(Array.from(document.querySelectorAll("#content [data-block-key]"))
     .map((node) => node.getAttribute("data-block-key")), [
     "banner", "needs", "flow", "flight", "tasks", "queue",
-    "sessions", "trains", "anomalies", "activity",
+    "trains", "anomalies", "activity", "sessions",
   ], "default view renders ten Now blocks");
   eq(document.title, "(1) devflow Dashboard", "title includes pending count");
 
@@ -3337,7 +3384,7 @@ func TestRedesignNowIncremental(t *testing.T) {
 
   eq(Object.keys(blockNodes()), [
     "banner", "needs", "flow", "flight", "tasks", "queue",
-    "sessions", "trains", "anomalies", "activity",
+    "trains", "anomalies", "activity", "sessions",
   ], "all Now blocks rendered initially");
 
   resetCounts();

@@ -110,7 +110,7 @@ func TestRedesignNowLayout(t *testing.T) {
   eq(Array.from(content.querySelectorAll(":scope > .block-group")).map((node) => node.getAttribute("data-block-group")),
     ["main", "side"], "main column comes before the side column at " + viewport);
   eq(groupKeys("main"), ["flight", "tasks", "queue"], "main column panels at " + viewport);
-  eq(groupKeys("side"), ["sessions", "trains", "anomalies", "activity"], "side column panels at " + viewport);
+  eq(groupKeys("side"), ["trains", "anomalies", "activity", "sessions"], "side column panels at " + viewport);
   await h.cleanup();
 `)
 	}

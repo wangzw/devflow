@@ -81,6 +81,12 @@ func TestRedesignNowLimits(t *testing.T) {
       last_received: "2026-12-20T11:51:00Z",
     }));
   }
+  for (let index = 1; index <= 3; index += 1) {
+    sessions.push(mkSession("offline-" + String(index).padStart(2, "0"), {
+      offline_since: "2026-12-20T11:00:00Z",
+      last_call_at: "2026-12-20T10:55:00Z",
+    }));
+  }
   const anomalies = [];
   for (let index = 1; index <= 8; index += 1) {
     anomalies.push({
@@ -198,6 +204,8 @@ func TestRedesignNowLimits(t *testing.T) {
   eq(laterLive.querySelector(".pager-more"), null, "Later pager finished");
 
   const sessionsPanel = document.getElementById("sessions");
+  eq(sessionsPanel.querySelectorAll('.session[data-key^="session:offline-"]').length, 0,
+    "offline cards not drawn by default");
   eq(sessionsPanel.querySelectorAll(".session").length, 6, "sessions initial cards");
   sessionsPanel.querySelector(".pager-more").click();
   eq(sessionsPanel.querySelectorAll(".session").length, 14, "sessions final page");

@@ -49,6 +49,7 @@ const LATER_INITIAL = 20;
 const LATER_STEP = 20;
 const SESSIONS_INITIAL = 6;
 const SESSIONS_STEP = 12;
+const SESSION_WAITS_LIMIT = 3;
 const TRAIN_GROUPS_INITIAL = 3;
 const TRAIN_GROUPS_STEP = 5;
 const SEGMENT_HEAD_SINGLE = 3;
@@ -1892,7 +1893,8 @@ function sessionItemSnapshot(session, key, now, labels) {
   const reasons = Array.isArray(entry.reasons) ? entry.reasons : [];
   const flags = reasons.map((reason) => messageText(reason));
   const waitsRaw = Array.isArray(entry.waits) ? entry.waits : [];
-  const waits = waitsRaw.map((wait) => waitSnapshot(wait, now));
+  const waits = waitsRaw.slice(0, SESSION_WAITS_LIMIT).map((wait) => waitSnapshot(wait, now));
+  const moreWaits = waitsRaw.length - waits.length;
   const activityAt =
     isObject(entry.lastActivity) && Number.isFinite(entry.lastActivity.at)
       ? entry.lastActivity.at
@@ -1986,6 +1988,7 @@ function sessionItemSnapshot(session, key, now, labels) {
     statusCounts,
     flags,
     waits,
+    moreWaits,
     registered: absoluteInfo(entry.registeredAt, "—"),
     recorded: absoluteInfo(entry.lastRecorded, labels.never),
   };
@@ -2020,6 +2023,7 @@ function sessionsSnapshot(model, ctx) {
     single: Boolean(root.ctx && root.ctx.single),
     title: t("Sessions"),
     offlineTitle: t("Offline"),
+    offlineOpen: Boolean(uiGet(view, "sessions:offline", false)),
     count: sessions.length,
     flagged,
     flaggedText: flagged > 0 ? t("{n} flagged", { n: num(flagged) }) : "",
@@ -2144,6 +2148,9 @@ function buildSessionCard(item, snapshot, ui, rctx) {
           "div",
           { class: "session-waits" },
           item.waits.map((wait) => waitLine(waitFromSnapshot(wait), rctx)),
+          item.moreWaits > 0
+            ? h("p", { class: "waits-more muted" }, t("and {n} more", { n: num(item.moreWaits) }))
+            : null,
         )
       : null,
   );
@@ -2189,14 +2196,17 @@ function buildSessions(snapshot, model, ctx) {
     );
   }
   if (offline.length > 0) {
-    body.push(
-      h(
-        "h3",
-        { class: "group-title", "data-render-key": "group:sessions-offline" },
-        snapshot.offlineTitle,
-        h("span", { class: "count" }, num(offline.length)),
-      ),
-      wrapPager(
+    const summary = h(
+      "span",
+      { class: "group-summary" },
+      h("strong", null, snapshot.offlineTitle),
+      h("span", { class: "count" }, num(offline.length)),
+    );
+    const group = expandableDisclosure(
+      view.ui,
+      "sessions:offline",
+      summary,
+      () => wrapPager(
         view.ui,
         "sessions-offline",
         offline,
@@ -2204,7 +2214,13 @@ function buildSessions(snapshot, model, ctx) {
         SESSIONS_INITIAL,
         SESSIONS_STEP,
       ),
+      "session-group",
     );
+    const toggle = group.querySelector("summary");
+    if (toggle) {
+      toggle.classList.add("group-toggle");
+    }
+    body.push(group);
   }
   const aside =
     snapshot.flaggedText !== ""
@@ -3608,12 +3624,6 @@ export const nowView = {
         build: () => buildQueue(queue, model, view),
       },
       {
-        key: "sessions",
-        group: "side",
-        signature: stableSignature(sessions),
-        build: () => buildSessions(sessions, model, view),
-      },
-      {
         key: "trains",
         group: "side",
         signature: stableSignature(trains),
@@ -3630,6 +3640,12 @@ export const nowView = {
         group: "side",
         signature: stableSignature(activity),
         build: () => buildActivity(activity, model, view),
+      },
+      {
+        key: "sessions",
+        group: "side",
+        signature: stableSignature(sessions),
+        build: () => buildSessions(sessions, model, view),
       },
     ];
   },

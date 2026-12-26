@@ -1248,6 +1248,7 @@ main#content > .block-group > .now-block {
 }
 
 .now-block .session-meta,
+.now-block .waits-more,
 .now-block .train-meta {
   font-size: 12.5px;
 }
