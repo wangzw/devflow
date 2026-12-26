@@ -102,6 +102,8 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 | `DEVFLOW_URL` | 读 Dashboard 数据接口的地址，也传给 pane 里的 `cr.sh` | `http://127.0.0.1:40700` |
 | `CLAUDE_CONFIG_DIR` | 找 Claude Code 会话记录的目录 | `~/.claude` |
 | `XDG_CACHE_HOME` | engineer 沙箱里可写的缓存目录 | `~/.cache` |
+| `XDG_STATE_HOME` | engineer 沙箱里可写的状态目录 | `~/.local/state` |
+| `XDG_DATA_HOME` | engineer 沙箱里可写的数据目录 | `~/.local/share` |
 
 ### 状态目录和 tmux 选项
 
@@ -248,7 +250,7 @@ pane 已不存在的，用 `ds.py start --resume`，带上原来的角色、名�
 
 ### engineer 的设置
 
-设置的内容是一个 `sandbox` 对象。缺省部分对所有项目相同，不看项目的语言和工具：`excludedCommands` 为 `["git *"]`，让直接以 `git` 开头的命令不进沙箱；`filesystem.allowWrite` 为 `XDG_CACHE_HOME`（没有设置时是 `~/.cache`）。再合并 `sandbox-extra.json`，略去不存在的可写目录，最后写入三项开关：`enabled`、`failIfUnavailable`、`allowUnsandboxedCommands` 都是 `true`。这些放行项和沙箱内能做什么、做不成什么的实测见 `references/sandbox.md`，不在这里重复。
+设置的内容是一个 `sandbox` 对象。缺省部分对所有项目相同，不看项目的语言和工具：`excludedCommands` 为 `["git *"]`，让直接以 `git` 开头的命令不进沙箱；`filesystem.allowWrite` 为 `XDG_CACHE_HOME`（没有设置时是 `~/.cache`）、`XDG_STATE_HOME`（`~/.local/state`）和 `XDG_DATA_HOME`（`~/.local/share`）。配置目录 `XDG_CONFIG_HOME` 不放，里面有登录凭据和设置，误写会弄坏开发环境。`filesystem.denyWrite` 列出开发环境自己的几处，它们在上面放开的目录之下，仍保持只读：`<data>/devflow`（devflow 服务的数据目录）、`<state>/devflow`（服务日志和升级回滚备份）、`ds.py` 的状态目录 `STATE_DIR`、`<data>/claude` 和 `<state>/claude`（Claude Code 本身），其中 `<data>`、`<state>` 是 `XDG_DATA_HOME` 和 `XDG_STATE_HOME` 取到的目录。这几处装着开发环境自己的账、设置和 Claude Code 的各个版本，误写或误删会弄坏环境；`STATE_DIR` 里有各项目的 `sandbox-extra.json` 和每个 engineer 的设置文件，可写就等于 engineer 能放宽自己的沙箱。不存在的禁写路径略去：沙箱会在那个位置放占位，沙箱命令运行期间宿主机上也看得到，可能挡住宿主机第一次建这个目录；不存在的目录里没有东西可弄坏，设置在每次有计划重启时重新生成，目录建好后的下一次重启就受保护。再合并 `sandbox-extra.json`，略去不存在的可写目录，最后写入三项开关：`enabled`、`failIfUnavailable`、`allowUnsandboxedCommands` 都是 `true`。这些放行项和沙箱内能做什么、做不成什么的实测见 `references/sandbox.md`，不在这里重复。
 
 ## 错误与失败语义
 
