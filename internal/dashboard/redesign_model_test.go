@@ -101,6 +101,7 @@ const mkUnit = (project, id, status, extra) => {
 const mkDep = (project, id, status) => ({
   kind: "dependency",
   text: "waiting for Unit " + id,
+  until: "landed",
   item: mkItem(id, "unit", status || "In progress", project),
 });
 const mkPending = (text) => ({ kind: "pending", text: text, item: null });
@@ -392,7 +393,7 @@ const found115 = byId(model.units, 115);
 const found116 = byId(model.units, 116);
 const found201 = byId(model.units, 201);
 eq([found110.rank, found111.rank, found112.rank, found113.rank], [1, 0, 2, 1], "dependency ranks");
-check(found110.deps.length === 1 && found110.deps[0].unit === found111 && found110.deps[0].item.id === 111 && found110.deps[0].text === "waiting for Unit 111", "local dependency shape");
+check(found110.deps.length === 1 && found110.deps[0].unit === found111 && found110.deps[0].item.id === 111 && found110.deps[0].text === "waiting for Unit 111" && found110.deps[0].until === "landed", "local dependency shape");
 eq([found111.unblocks, found111.dependents.length, found111.dependents[0].item.id], [1, 1, 110], "local unblocks");
 eq([found110.unblocks, found112.unblocks, found113.unblocks], [1, 0, 0], "unblocks direct only");
 check(found113.deps.length === 1 && found113.deps[0].unit === null, "missing dependency target");

@@ -261,6 +261,25 @@ function taskItemOf(unit) {
   return null;
 }
 
+function dependencyUntilText(until) {
+  switch (text(until)) {
+    case "started":
+      return t("waiting for it to start");
+    case "submitted":
+      return t("waiting for it to be submitted");
+    case "approved":
+      return t("waiting for it to be approved");
+    case "boarded":
+      return t("waiting for it to board");
+    case "landed":
+      return t("waiting for it to land");
+    case "completed":
+      return t("waiting for it to complete");
+    default:
+      return "";
+  }
+}
+
 function dependencyItem(dep, ctx, unitKey, index) {
   const entry = isObject(dep) ? dep : {};
   const item = issueObject(entry.item);
@@ -269,7 +288,7 @@ function dependencyItem(dep, ctx, unitKey, index) {
   }
   const status = dependencyStatus(entry);
   const title = text(item.title);
-  const note = text(entry.text);
+  const note = dependencyUntilText(entry.until);
   return h(
     "li",
     null,
@@ -277,7 +296,7 @@ function dependencyItem(dep, ctx, unitKey, index) {
     title ? [" ", raw(title)] : null,
     " ",
     pill(status === "" ? dependencyStatusText(status) : status),
-    note !== "" ? [t(" · "), h("span", { class: "muted" }, raw(note))] : null,
+    note !== "" ? [t(" · "), h("span", { class: "muted" }, note)] : null,
   );
 }
 

@@ -185,7 +185,7 @@ func TestRedesignNowUnits(t *testing.T) {
     status: "Dispatched", stage: "queued", session: "engineer", role: "assignee",
     at: Date.parse("2026-12-20T10:00:00Z"), usual: 90, usualCount: 6,
     blocked: [{ kind: "pending", text: "pending block", item: null }],
-    deps: [{ item: depItem, unit: { status: "In progress", stage: "in-progress" }, text: "waiting for Unit 17 to land" }],
+    deps: [{ item: depItem, unit: { status: "In progress", stage: "in-progress" }, text: "waiting for Unit 17 to land", until: "landed" }],
     pending: [
       { kind: "pending", text: "Waiting for a decision: Deploy to test?", item: null },
       { kind: "dependency", text: "Blocked on decision", item: null },
@@ -211,8 +211,9 @@ func TestRedesignNowUnits(t *testing.T) {
   check(blockedRow.textContent.includes("Unit seventeen"), "dependency title");
   check(blockedRow.textContent.includes("In progress"), "dependency status");
   eq(blockedRow.querySelector(".detail-list li").textContent,
-    "#17 Unit seventeen In progress · waiting for Unit 17 to land",
-    "dependency carries the explanation the service gives");
+    "#17 Unit seventeen In progress · waiting for it to land",
+    "dependency is described by the event it waits for");
+  check(!blockedRow.textContent.includes("Unit 17"), "dependency text omits the unit number");
   check(node.textContent.includes("Waiting for a decision"), "pending label");
   check(node.textContent.includes("Waiting for a decision: Deploy to test?"), "pending text");
   check(node.textContent.includes("Blocked"), "null-item dependency label");

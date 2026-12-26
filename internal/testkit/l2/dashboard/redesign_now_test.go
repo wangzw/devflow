@@ -444,7 +444,8 @@ func TestRedesignNowPage(t *testing.T) {
 	if !blocked.Present || blocked.Hidden || blocked.LinkText != "app#2" ||
 		blocked.LinkHref != fmt.Sprintf("https://github.com/example/app/issues/%d", taskActiveID) ||
 		!strings.Contains(blocked.Text, "Task active unit") ||
-		!strings.Contains(blocked.Text, fmt.Sprintf("In progress · waiting for Unit %d to land", taskActiveID)) ||
+		!strings.Contains(blocked.Text, "In progress · waiting for it to land") ||
+		strings.Contains(blocked.Text, "waiting for Unit") ||
 		blocked.Status != "In progress" {
 		t.Errorf("redesign now: blocked dependency detail = %+v, want the active unit, its issue link and its status", blocked)
 	}

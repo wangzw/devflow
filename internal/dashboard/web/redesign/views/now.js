@@ -831,6 +831,7 @@ function depSignature(dep) {
   const dependency = isObject(entry.unit) ? entry.unit : null;
   return {
     text: text(entry.text),
+    until: text(entry.until),
     item: isObject(entry.item) ? itemSignature(entry.item) : null,
     unit: dependency
       ? { status: text(dependency.status), stage: text(dependency.stage) }

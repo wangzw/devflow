@@ -496,6 +496,7 @@ function unitDetailsSignature(unit, model, dctx) {
         full: fullIssueText(item, dctx),
         title: textValue(item.title),
         status: t(status),
+        until: textValue(dep.until),
       };
     }),
     pending: pending.map((rawBlock) => {

@@ -254,7 +254,7 @@ function rankUnits(units) {
       const target = isObject(block.item) ? block.item : null;
       if (block.kind === "dependency" && target) {
         const dependency = resolveDependency(unit, target, byKey, byId);
-        unit.deps.push({ item: target, unit: dependency, text: text(block.text) });
+        unit.deps.push({ item: target, unit: dependency, text: text(block.text), until: text(block.until) });
         if (dependency && !dependency.dependents.includes(unit)) {
           dependency.dependents.push(unit);
         }
