@@ -642,6 +642,13 @@
             "description": "Landed base commit.",
             "type": "string"
           },
+          "check_pr": {
+            "description": "Check request pull request number, or null when the segment never opened a check request.",
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "duration_seconds": {
             "description": "Landed time minus accepted time in whole seconds.",
             "format": "int64",
@@ -672,7 +679,8 @@
           "base",
           "head",
           "landed_at",
-          "duration_seconds"
+          "duration_seconds",
+          "check_pr"
         ],
         "type": "object"
       },

@@ -468,9 +468,12 @@ func TestReportSegmentTags(t *testing.T) {
 	reportTestCreateTarget(t, svc, db, "main", nil, "")
 	from := reportTestNow.Add(-time.Hour)
 
+	const landedCheckPR = 101
+	checkPR := landedCheckPR
 	landedTagged := reportTestInsertSegment(t, svc, db, segmentRow{
 		Tag:        "issue-41",
 		State:      "landed",
+		CheckPR:    &checkPR,
 		AcceptedAt: from.Add(time.Minute),
 		Ended:      reportTestTimePtr(from.Add(10 * time.Minute)),
 	})
@@ -536,16 +539,29 @@ func TestReportSegmentTags(t *testing.T) {
 		t.Fatalf("landed = %+v, want 2 entries", response.Landed)
 	}
 	wantLanded := []struct {
-		id  int64
-		tag string
+		id      int64
+		tag     string
+		checkPR *int
 	}{
-		{landedUntagged.ID, ""},
-		{landedTagged.ID, "issue-41"},
+		{landedUntagged.ID, "", nil},
+		{landedTagged.ID, "issue-41", landedTagged.CheckPR},
 	}
 	for i, want := range wantLanded {
 		if response.Landed[i].SegmentID != want.id {
 			t.Fatalf("landed[%d] segment_id = %d, want %d", i, response.Landed[i].SegmentID, want.id)
 		}
+		got := response.Landed[i].CheckPR
+		if (got == nil) != (want.checkPR == nil) || (got != nil && *got != *want.checkPR) {
+			t.Fatalf("landed[%d] check_pr = %v, want %v", i, got, want.checkPR)
+		}
+	}
+
+	direct, _ := buildReportResponse("main", targetRow{}, from, reportTestNow, reportDefaultLimit, reportData{segments: []segmentRow{landedTagged}})
+	if len(direct.Landed) != 1 || direct.Landed[0].CheckPR == nil || *direct.Landed[0].CheckPR != landedCheckPR {
+		t.Fatalf("direct landed = %+v, want check_pr %d", direct.Landed, landedCheckPR)
+	}
+	if direct.Landed[0].CheckPR == landedTagged.CheckPR {
+		t.Fatalf("landed check_pr shares the segment row pointer %p", landedTagged.CheckPR)
 	}
 	if len(response.Voided) != 3 {
 		t.Fatalf("voided = %+v, want 3 entries", response.Voided)

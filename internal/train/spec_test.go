@@ -388,7 +388,7 @@ func TestSpecRequestAndResponseFields(t *testing.T) {
 		{"AcceptRequest", AcceptRequest{}, []string{"reason", "requested_by"}},
 		{"AcceptResponse", AcceptResponse{}, []string{"state"}},
 		{"ReportResponse", ReportResponse{}, []string{"target", "from", "to", "landed", "voided", "checks", "rates", "breakages", "retries", "urgent_inserts", "performance", "has_more"}},
-		{"ReportLanded", ReportLanded{}, []string{"segment_id", "tag", "base", "head", "landed_at", "duration_seconds"}},
+		{"ReportLanded", ReportLanded{}, []string{"segment_id", "tag", "base", "head", "landed_at", "duration_seconds", "check_pr"}},
 		{"ReportVoided", ReportVoided{}, []string{"segment_id", "tag", "reason", "reason_detail", "voided_at"}},
 		{"ReportBreakage", ReportBreakage{}, []string{"since", "failing", "closed_at"}},
 		{"ReportChecks", ReportChecks{}, []string{"runs", "passed", "failed", "median_run_seconds"}},

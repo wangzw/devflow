@@ -686,6 +686,13 @@ func TestTypesReportPayloads(t *testing.T) {
 	if landed["tag"] != "pr-7" || landed["duration_seconds"] != float64(120) {
 		t.Errorf("ReportLanded = %#v", landed)
 	}
+	wantLandedKeys := []string{"base", "check_pr", "duration_seconds", "head", "landed_at", "segment_id", "tag"}
+	if got := wi1MapKeys(landed); !slices.Equal(got, wantLandedKeys) {
+		t.Errorf("ReportLanded keys = %v, want %v", got, wantLandedKeys)
+	}
+	if checkPR, ok := landed["check_pr"]; !ok || checkPR != nil {
+		t.Errorf("ReportLanded check_pr = %#v (present %v), want null without a check request", checkPR, ok)
+	}
 	rates := fields["rates"].(map[string]any)
 	if _, ok := rates["first_pass"]; ok {
 		t.Errorf("ReportRates includes first_pass %s, want omitted when nil", encoded)

@@ -331,6 +331,7 @@ func buildReportResponse(target string, targetRow targetRow, from, to time.Time,
 			Head:            seg.Head,
 			LandedAt:        landedAt,
 			DurationSeconds: duration,
+			CheckPR:         statusIntCopy(seg.CheckPR),
 		})
 	}
 	landedList := landedAll

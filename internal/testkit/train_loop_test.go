@@ -172,6 +172,9 @@ func TestTrainHarnessClosedLoopLand(t *testing.T) {
 	if landed := report.Landed[0]; landed.SegmentID != submit.SegmentID || landed.Tag != "loop-happy" || landed.Base != base || landed.Head != head || landed.LandedAt.IsZero() || landed.DurationSeconds != 40 {
 		t.Errorf("report landed = %+v, want landed segment %d", landed, submit.SegmentID)
 	}
+	if landed := report.Landed[0]; landed.CheckPR == nil || *landed.CheckPR != checkPR {
+		t.Errorf("report landed check_pr = %v, want closed check request #%d", landed.CheckPR, checkPR)
+	}
 
 	loop.AssertNoCredentialLeak(responseBodies...)
 }

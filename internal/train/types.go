@@ -410,6 +410,8 @@ type ReportLanded struct {
 	LandedAt time.Time `json:"landed_at" required:"true" description:"When the segment landed."`
 	// DurationSeconds is the landed time minus accepted time in whole seconds.
 	DurationSeconds int64 `json:"duration_seconds" required:"true" description:"Landed time minus accepted time in whole seconds."`
+	// CheckPR is the check request pull request number, or null when the segment never opened a check request.
+	CheckPR *int `json:"check_pr" required:"true" nullable:"true" description:"Check request pull request number, or null when the segment never opened a check request."`
 }
 
 // ReportVoided is one voided segment in a report.
