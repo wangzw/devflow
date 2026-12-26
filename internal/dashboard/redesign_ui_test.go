@@ -353,6 +353,7 @@ type redesignUIIssueResult struct {
 	PullValid    string            `json:"pullValid"`
 	PullInvalid  []string          `json:"pullInvalid"`
 	Labels       map[string]string `json:"labels"`
+	ZhLabels     map[string]string `json:"zhLabels"`
 	Single       redesignUIRefInfo `json:"single"`
 	Multi        redesignUIRefInfo `json:"multi"`
 	Long         redesignUIRefInfo `json:"long"`
@@ -1103,6 +1104,16 @@ func TestRedesignUI(t *testing.T) {
 			const unlinked = ui.ref(item, multiCtx, { link: false });
 			const scopedSame = ui.ref(item, scopedCtx);
 			const scopedCross = ui.ref({ issue: "acme/web#7", title: "Elsewhere" }, scopedCtx);
+			const fallbackItems = {
+				kindId: { kind: "unit", id: 7 }, workItem: { kind: "work-item", id: 3 },
+				task: { kind: "task", id: 5 }, noKind: { id: 4 }, unknownKind: { kind: "release", id: 2 }, bare: {},
+			};
+			const fallbackLabels = () => Object.fromEntries(
+				Object.entries(fallbackItems).map(([key, entry]) => [key, ui.issueLabel(entry, multiCtx)]));
+			const i18n = await import("/shared/i18n.js");
+			i18n.setLocale("zh");
+			const zhLabels = fallbackLabels();
+			i18n.setLocale("en");
 			const holder = ui.h("div", null);
 			let parentClicks = 0;
 			holder.addEventListener("click", () => { parentClicks += 1; });
@@ -1128,10 +1139,14 @@ func TestRedesignUI(t *testing.T) {
 					long: ui.issueLabel(longItem, multiCtx),
 					invalid: ui.issueLabel(invalidItem, multiCtx),
 					kindId: ui.issueLabel({ kind: "unit", id: 7 }, multiCtx),
+					workItem: ui.issueLabel({ kind: "work-item", id: 3 }, multiCtx),
+					noKind: ui.issueLabel({ id: 4 }, multiCtx),
+					unknownKind: ui.issueLabel({ kind: "release", id: 2 }, multiCtx),
 					bare: ui.issueLabel({}, multiCtx),
 					scopedSame: ui.issueLabel(item, scopedCtx),
 					scopedCross: ui.issueLabel({ issue: "acme/web#7" }, scopedCtx),
 				},
+				zhLabels,
 				single: describe(single),
 				multi: describe(multi),
 				long: describe(long),
@@ -1158,11 +1173,21 @@ func TestRedesignUI(t *testing.T) {
 		wantLabels := map[string]string{
 			"single": "#12", "multi": "app#12", "long": "very-long-repository-name#9",
 			"invalid": "not-an-issue", "kindId": "unit 7", "bare": "item",
+			"workItem": "work item 3", "noKind": "item 4", "unknownKind": "release 2",
 			"scopedSame": "#12", "scopedCross": "web#7",
 		}
 		for key, want := range wantLabels {
 			if got.Labels[key] != want {
 				t.Errorf("issueLabel(%s) = %q, want %q", key, got.Labels[key], want)
+			}
+		}
+		wantZhLabels := map[string]string{
+			"kindId": "单元 7", "workItem": "工作项 3", "task": "任务 5", "noKind": "条目 4",
+			"unknownKind": "release 2", "bare": "条目",
+		}
+		for key, want := range wantZhLabels {
+			if got.ZhLabels[key] != want {
+				t.Errorf("zh issueLabel(%s) = %q, want %q", key, got.ZhLabels[key], want)
 			}
 		}
 		wantFull := "acme/app#12 Fix it"

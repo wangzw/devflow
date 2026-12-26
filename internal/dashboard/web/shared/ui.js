@@ -397,6 +397,27 @@ function sameProjectIssue(match, ctx) {
   return `${match[1]}/${match[2]}`.toLowerCase() === project.toLowerCase();
 }
 
+function fallbackLabel(item) {
+  if (!item || item.id === undefined) {
+    return t("item");
+  }
+  const params = { id: item.id };
+  switch (item.kind) {
+    case "task":
+      return t("task {id}", params);
+    case "unit":
+      return t("unit {id}", params);
+    case "work-item":
+      return t("work item {id}", params);
+    case undefined:
+    case null:
+    case "":
+      return t("item {id}", params);
+    default:
+      return `${item.kind} ${item.id}`;
+  }
+}
+
 // "#721" for the selected project in a single-project context; other projects
 // and multi-project views keep "repo#721".
 export function issueLabel(item, ctx) {
@@ -406,7 +427,7 @@ export function issueLabel(item, ctx) {
     if (issue) {
       return issue;
     }
-    return item && item.id !== undefined ? `${item.kind || "item"} ${item.id}` : "item";
+    return fallbackLabel(item);
   }
   return sameProjectIssue(match, ctx) ? `#${match[3]}` : `${match[2]}#${match[3]}`;
 }
