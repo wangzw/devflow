@@ -380,6 +380,15 @@ func redesignAuditAnomalyConvergenceFixture() map[string]any {
 	raw["anomaly_summary"] = map[string]any{
 		"active": 1,
 		"windows": map[string]any{
+			"1d": map[string]any{
+				"raised": 3, "cleared": 1, "dismissed": 1, "recurring": 0,
+				"by_kind": []any{
+					map[string]any{"kind": "overdue", "raised": 3, "cleared": 1, "dismissed": 1, "recurring": 0},
+				},
+				"top_dismiss_reasons": []any{
+					map[string]any{"reason": "one day reason", "dismissed": 1, "kinds": []any{"overdue"}},
+				},
+			},
 			"7d": map[string]any{
 				"raised": 11, "cleared": 6, "dismissed": 5, "recurring": 4,
 				"by_kind": []any{
@@ -450,18 +459,20 @@ func redesignAuditStateReasonEntries(prefix, firstReason string, firstKinds []an
 }
 
 func redesignAuditStateSummary(reasons, signals []any) map[string]any {
+	short := map[string]any{
+		"raised": 14, "cleared": 6, "dismissed": 5, "recurring": 3,
+		"by_kind": []any{
+			map[string]any{"kind": "overdue", "raised": 8, "cleared": 4, "dismissed": 3, "recurring": 2},
+			map[string]any{"kind": "external-unreadable", "raised": 4, "cleared": 2, "dismissed": 2, "recurring": 1},
+			map[string]any{"kind": "mystery-kind", "raised": 2, "cleared": 0, "dismissed": 0, "recurring": 0},
+		},
+		"top_dismiss_reasons": reasons,
+	}
 	return map[string]any{
 		"active": 54,
 		"windows": map[string]any{
-			"7d": map[string]any{
-				"raised": 14, "cleared": 6, "dismissed": 5, "recurring": 3,
-				"by_kind": []any{
-					map[string]any{"kind": "overdue", "raised": 8, "cleared": 4, "dismissed": 3, "recurring": 2},
-					map[string]any{"kind": "external-unreadable", "raised": 4, "cleared": 2, "dismissed": 2, "recurring": 1},
-					map[string]any{"kind": "mystery-kind", "raised": 2, "cleared": 0, "dismissed": 0, "recurring": 0},
-				},
-				"top_dismiss_reasons": reasons,
-			},
+			"1d": short,
+			"7d": short,
 			"30d": map[string]any{
 				"raised": 20, "cleared": 10, "dismissed": 9, "recurring": 5,
 				"by_kind": []any{
@@ -564,7 +575,7 @@ func redesignAuditStateLayoutFixture() map[string]any {
 	raw["anomaly_summary"] = map[string]any{
 		"active": 1,
 		"windows": map[string]any{
-			"7d": map[string]any{
+			"1d": map[string]any{
 				"raised": 1, "cleared": 0, "dismissed": 1, "recurring": 0,
 				"by_kind": []any{
 					map[string]any{"kind": "overdue", "raised": 1, "cleared": 0, "dismissed": 1, "recurring": 0},
@@ -724,7 +735,8 @@ type redesignAuditFilterButton struct {
 type redesignAuditControlsView struct {
 	Order     []string                    `json:"order"`
 	Corrected string                      `json:"corrected"`
-	Range     string                      `json:"range"`
+	DaysLabel string                      `json:"daysLabel"`
+	Days      []redesignAuditFilterButton `json:"days"`
 	Label     string                      `json:"label"`
 	Role      string                      `json:"role"`
 	Buttons   []redesignAuditFilterButton `json:"buttons"`
@@ -735,13 +747,15 @@ func redesignAuditReadControls(t *testing.T, ctx context.Context) redesignAuditC
 	return homepageEval[redesignAuditControlsView](t, ctx, `(() => {
 		const section = document.getElementById('decisions');
 		const aside = section ? section.querySelector(':scope > header.panel-head > .panel-aside') : null;
+		const isDays = (node) => Boolean(node.querySelector('[data-key^="decision-days:"]'));
 		const order = aside ? Array.from(aside.children).map((node) =>
 			node.classList.contains('tag') ? 'corrected'
-				: node.classList.contains('muted') ? 'range'
-				: node.classList.contains('segmented') ? 'filters'
+				: node.classList.contains('segmented') ? (isDays(node) ? 'days' : 'filters')
 				: node.tagName.toLowerCase()) : [];
-		const group = aside ? aside.querySelector('.segmented[role="group"]') : null;
-		const buttons = group ? Array.from(group.querySelectorAll('button')).map((button) => ({
+		const segments = aside ? Array.from(aside.querySelectorAll('.segmented[role="group"]')) : [];
+		const days = segments.find(isDays) || null;
+		const group = segments.find((node) => !isDays(node)) || null;
+		const read = (box) => box ? Array.from(box.querySelectorAll('button')).map((button) => ({
 			key: button.dataset.key || '',
 			focusKey: button.dataset.focusKey || '',
 			pressed: button.getAttribute('aria-pressed') || '',
@@ -749,14 +763,14 @@ func redesignAuditReadControls(t *testing.T, ctx context.Context) redesignAuditC
 			count: button.querySelector('.count') ? button.querySelector('.count').textContent : '',
 		})) : [];
 		const corrected = aside ? aside.querySelector('.tag') : null;
-		const range = aside ? aside.querySelector('.muted') : null;
 		return {
 			order,
 			corrected: corrected ? corrected.textContent.trim() : '',
-			range: range ? range.textContent.trim() : '',
+			daysLabel: days ? (days.getAttribute('aria-label') || '') : '',
+			days: read(days),
 			label: group ? (group.getAttribute('aria-label') || '') : '',
 			role: group ? (group.getAttribute('role') || '') : '',
-			buttons,
+			buttons: read(group),
 		};
 	})()`)
 }
@@ -1679,12 +1693,20 @@ func TestRedesignAuditDecisions(t *testing.T) {
 		}
 
 		controls := redesignAuditReadControls(t, ctx)
-		if !slices.Equal(controls.Order, []string{"corrected", "range", "filters"}) {
-			t.Errorf("decisions aside order = %v, want corrected, range, filters", controls.Order)
+		if !slices.Equal(controls.Order, []string{"corrected", "days", "filters"}) {
+			t.Errorf("decisions aside order = %v, want corrected, days, filters", controls.Order)
 		}
-		if controls.Corrected != "1 corrected" || controls.Range != "last 7 days" ||
+		if controls.Corrected != "1 corrected" || controls.DaysLabel != "Days of decisions shown" ||
 			controls.Label != "Decision category" || controls.Role != "group" {
 			t.Errorf("decisions aside = %+v", controls)
+		}
+		wantDays := []redesignAuditFilterButton{
+			{"decision-days:1", "decision-days:1", "true", "1 day", ""},
+			{"decision-days:3", "decision-days:3", "false", "3 days", ""},
+			{"decision-days:7", "decision-days:7", "false", "7 days", ""},
+		}
+		if !slices.Equal(controls.Days, wantDays) {
+			t.Errorf("decision days = %+v, want %+v", controls.Days, wantDays)
 		}
 		wantButtons := []redesignAuditFilterButton{
 			{"decision-filter:all", "decision-filter:all", "true", "All", "5"},
@@ -1917,6 +1939,60 @@ func TestRedesignAuditDecisions(t *testing.T) {
 		assertRedesignClean(t, ctx)
 	})
 
+	t.Run("decision days window", func(t *testing.T) {
+		raw := redesignAuditRaw([]any{
+			redesignAuditDecisionEntry(
+				1, "example/app", "user", "user", "Decided 23 hours ago?", nil,
+				"Yes", "", "", "architect-a", "2026-12-19T13:00:00Z", nil, nil,
+			),
+			redesignAuditDecisionEntry(
+				2, "example/app", "user", "user", "Decided 2 days ago?", nil,
+				"Yes", "", "", "architect-a", "2026-12-18T12:00:00Z", nil, nil,
+			),
+		}, []any{})
+		ctx, _ := openRedesignAuditPage(t, raw, "/?view=audit")
+		beforeFetch := appFetch(t, ctx).Count
+		beforeURL := homepageEval[string](t, ctx, `window.location.href`)
+		read := func() (string, string, string, []string) {
+			controls := redesignAuditReadControls(t, ctx)
+			pressed := ""
+			for _, button := range controls.Days {
+				if button.Pressed == "true" {
+					pressed += button.Key
+				}
+			}
+			all := ""
+			if len(controls.Buttons) > 0 {
+				all = controls.Buttons[0].Count
+			}
+			groups := redesignAuditReadGroups(t, ctx)
+			if len(groups) == 0 {
+				return pressed, all, "", nil
+			}
+			return pressed, all, groups[0].Count, groups[0].Rows
+		}
+
+		if pressed, all, count, rows := read(); pressed != "decision-days:1" || all != "1" || count != "1" ||
+			!slices.Equal(rows, []string{"decision:example/app:1"}) {
+			t.Errorf("default day window = pressed %q, All %q, user %q %v; want 1 day with the decision of 23 hours ago",
+				pressed, all, count, rows)
+		}
+		redesignAuditClickFocusKey(t, ctx, "decision-days:7")
+		waitAppCondition(t, ctx, `document.querySelector('[data-focus-key="decision-days:7"]')?.getAttribute('aria-pressed') === 'true'`)
+		settleAppFrames(t, ctx)
+		if pressed, all, count, rows := read(); pressed != "decision-days:7" || all != "2" || count != "2" ||
+			!slices.Equal(rows, []string{"decision:example/app:1", "decision:example/app:2"}) {
+			t.Errorf("7-day window = pressed %q, All %q, user %q %v; want both decisions", pressed, all, count, rows)
+		}
+		if after := appFetch(t, ctx).Count; after != beforeFetch {
+			t.Errorf("day switch fetched %d times, want 0", after-beforeFetch)
+		}
+		if after := homepageEval[string](t, ctx, `window.location.href`); after != beforeURL {
+			t.Errorf("day switch changed URL from %q to %q", beforeURL, after)
+		}
+		assertRedesignClean(t, ctx)
+	})
+
 	t.Run("decision paging, refresh and paginated row updates", func(t *testing.T) {
 		decisions := make([]any, 0, 75)
 		for i := 1; i <= 75; i++ {
@@ -2099,7 +2175,7 @@ func TestRedesignAuditDecisions(t *testing.T) {
 		ctx, dashboardRequests := openRedesignAuditPage(t, redesignAuditDismissalFixture(), "/?view=audit")
 
 		controls := redesignAuditReadControls(t, ctx)
-		if controls.Corrected != "1 corrected" || controls.Range != "last 7 days" {
+		if controls.Corrected != "1 corrected" {
 			t.Errorf("dismissal controls aside = %+v", controls)
 		}
 		wantButtons := []redesignAuditFilterButton{
@@ -3243,13 +3319,32 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			t.Fatalf("initial convergence = %+v", convergence)
 		}
 		wantButtons := []redesignAuditConvergenceButtonView{
-			{"anomaly-window:7d", "anomaly-window:7d", "Last 7 days", "true"},
-			{"anomaly-window:30d", "anomaly-window:30d", "Last 30 days", "false"},
+			{"anomaly-window:1", "anomaly-window:1", "1 day", "true"},
+			{"anomaly-window:7", "anomaly-window:7", "7 days", "false"},
+			{"anomaly-window:30", "anomaly-window:30", "30 days", "false"},
 		}
 		if !slices.Equal(convergence.Buttons, wantButtons) {
 			t.Errorf("window buttons = %+v, want %+v", convergence.Buttons, wantButtons)
 		}
 		wantKPIs := []redesignAuditConvergenceKPIView{
+			{"Raised", "3"}, {"Cleared", "1"}, {"Dismissed", "1"}, {"Recurring", "0"},
+		}
+		if !slices.Equal(convergence.KPIs, wantKPIs) {
+			t.Errorf("1d KPIs = %+v, want %+v", convergence.KPIs, wantKPIs)
+		}
+		if oneDay := redesignAuditReadReasonList(t, ctx, "reasons"); len(oneDay.Rows) != 1 || oneDay.Rows[0].Title != "one day reason" {
+			t.Errorf("1d dismiss reasons = %+v, want the one day reason only", oneDay.Rows)
+		}
+
+		redesignAuditClickFocusKey(t, ctx, "anomaly-window:7")
+		waitAppCondition(t, ctx, `(() => {
+			const button = document.querySelector('#anomalies [data-focus-key="anomaly-window:7"]');
+			const kpi = document.querySelector('#anomalies .anomaly-section[data-section="convergence"] .kpi-value');
+			return Boolean(button && button.getAttribute('aria-pressed') === 'true' && kpi && kpi.textContent === '11');
+		})()`)
+		settleAppFrames(t, ctx)
+		convergence = redesignAuditReadConvergence(t, ctx)
+		wantKPIs = []redesignAuditConvergenceKPIView{
 			{"Raised", "11"}, {"Cleared", "6"}, {"Dismissed", "5"}, {"Recurring", "4"},
 		}
 		if !slices.Equal(convergence.KPIs, wantKPIs) {
@@ -3313,17 +3408,18 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		}
 		signalsBeforeWindow := append([]redesignAuditReasonRowView{}, signals.Rows...)
 
-		redesignAuditClickFocusKey(t, ctx, "anomaly-window:30d")
+		redesignAuditClickFocusKey(t, ctx, "anomaly-window:30")
 		waitAppCondition(t, ctx, `(() => {
-			const button = document.querySelector('#anomalies [data-focus-key="anomaly-window:30d"]');
+			const button = document.querySelector('#anomalies [data-focus-key="anomaly-window:30"]');
 			const kpi = document.querySelector('#anomalies .anomaly-section[data-section="convergence"] .kpi-value');
 			return Boolean(button && button.getAttribute('aria-pressed') === 'true' && kpi && kpi.textContent === '20');
 		})()`)
 		settleAppFrames(t, ctx)
 		convergence = redesignAuditReadConvergence(t, ctx)
 		wantButtons = []redesignAuditConvergenceButtonView{
-			{"anomaly-window:7d", "anomaly-window:7d", "Last 7 days", "false"},
-			{"anomaly-window:30d", "anomaly-window:30d", "Last 30 days", "true"},
+			{"anomaly-window:1", "anomaly-window:1", "1 day", "false"},
+			{"anomaly-window:7", "anomaly-window:7", "7 days", "false"},
+			{"anomaly-window:30", "anomaly-window:30", "30 days", "true"},
 		}
 		wantKPIs = []redesignAuditConvergenceKPIView{
 			{"Raised", "20"}, {"Cleared", "12"}, {"Dismissed", "9"}, {"Recurring", "7"},
@@ -3359,7 +3455,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 
 		beforeCount := appFetch(t, ctx).Count
 		redesignAuditRefreshNow(t, ctx)
-		waitAppCondition(t, ctx, `document.querySelector('#anomalies [data-focus-key="anomaly-window:30d"]')?.getAttribute('aria-pressed') === 'true'`)
+		waitAppCondition(t, ctx, `document.querySelector('#anomalies [data-focus-key="anomaly-window:30"]')?.getAttribute('aria-pressed') === 'true'`)
 		convergence = redesignAuditReadConvergence(t, ctx)
 		if !slices.Equal(convergence.KPIs, wantKPIs) || len(convergence.Rows) != 2 {
 			t.Errorf("refresh lost 30d state: %+v", convergence)
@@ -3371,8 +3467,8 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			t.Errorf("refresh changed signals: %+v", signals.Rows)
 		}
 
-		redesignAuditClickFocusKey(t, ctx, "anomaly-window:7d")
-		waitAppCondition(t, ctx, `document.querySelector('#anomalies [data-focus-key="anomaly-window:7d"]')?.getAttribute('aria-pressed') === 'true'`)
+		redesignAuditClickFocusKey(t, ctx, "anomaly-window:7")
+		waitAppCondition(t, ctx, `document.querySelector('#anomalies [data-focus-key="anomaly-window:7"]')?.getAttribute('aria-pressed') === 'true'`)
 		settleAppFrames(t, ctx)
 		if convergence = redesignAuditReadConvergence(t, ctx); len(convergence.Rows) != 5 {
 			t.Errorf("switching back to 7d rows = %+v", convergence.Rows)
@@ -3501,7 +3597,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		show(false, map[string]any{
 			"active": 0,
 			"windows": map[string]any{
-				"7d": map[string]any{
+				"1d": map[string]any{
 					"raised": 2, "cleared": 1, "dismissed": 0, "recurring": 0,
 					"by_kind": "broken", "top_dismiss_reasons": []any{},
 				},
@@ -3534,7 +3630,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		show(true, map[string]any{
 			"active": 1,
 			"windows": map[string]any{
-				"7d":  map[string]any{},
+				"1d":  map[string]any{},
 				"30d": map[string]any{},
 			},
 			"improvement_signals": []any{},
@@ -3557,7 +3653,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		show(false, map[string]any{
 			"active": 0,
 			"windows": map[string]any{
-				"7d": map[string]any{
+				"1d": map[string]any{
 					"raised": 2, "cleared": 0, "dismissed": 0, "recurring": 0,
 					"by_kind": []any{
 						map[string]any{"kind": "overdue", "raised": 2, "cleared": 0, "dismissed": 0, "recurring": 0},
@@ -3580,7 +3676,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		show(false, map[string]any{
 			"active": 0,
 			"windows": map[string]any{
-				"7d": map[string]any{
+				"1d": map[string]any{
 					"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0,
 					"by_kind": []any{}, "top_dismiss_reasons": []any{},
 				},
@@ -3605,7 +3701,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			!slices.Equal(convergence.KPIs, zeroKPIs) {
 			t.Errorf("empty default window = %+v", convergence)
 		}
-		selectWindow("30d")
+		selectWindow("30")
 		convergence = redesignAuditReadConvergence(t, ctx)
 		if !convergence.Table || len(convergence.Rows) != 1 ||
 			convergence.Rows[0].KindText != "cannot read external system" ||
@@ -3620,7 +3716,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		if signals = redesignAuditReadReasonList(t, ctx, "signals"); signals.Empty != "No repeated dismissal signal." {
 			t.Errorf("history-only signals = %+v", signals)
 		}
-		selectWindow("7d")
+		selectWindow("1")
 
 		show(false, nil)
 		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and no summary", false)
@@ -3634,15 +3730,15 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		show(false, map[string]any{
 			"active": 0,
 			"windows": map[string]any{
-				"7d": zeroWindow(), "30d": zeroWindow(),
+				"1d": zeroWindow(), "30d": zeroWindow(),
 			},
 			"improvement_signals": []any{},
 			"active_details":      []any{},
 		})
 		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and zero windows", true)
-		selectWindow("30d")
+		selectWindow("30")
 		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and zero windows, 30 days", true)
-		selectWindow("7d")
+		selectWindow("1")
 
 		show(false, map[string]any{
 			"active": 0, "windows": "broken", "improvement_signals": []any{}, "active_details": []any{},
@@ -3655,7 +3751,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			"improvement_signals": []any{},
 			"active_details":      []any{},
 		})
-		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and a missing 7-day window", true)
+		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and a missing 1-day window", true)
 		assertRedesignClean(t, ctx)
 	})
 }
@@ -3871,16 +3967,25 @@ type redesignAuditSelectionView struct {
 func TestRedesignAuditState(t *testing.T) {
 	t.Parallel()
 	t.Run("paging, keyboard, state, language and view roundtrip", func(t *testing.T) {
-		ctx, dashboardRequests := openRedesignAuditPage(t, redesignAuditStateFixture(), "/?view=audit")
+		payload := redesignAuditPayloadBytes(t, redesignAuditStateFixture())
+		var current atomic.Value
+		current.Store(payload)
+		ctx, dashboardRequests := openRedesignAuditBytesPage(t, func() []byte {
+			return current.Load().([]byte)
+		}, "/?view=audit")
 		const (
 			mainGroup = "anomaly-group:example/app:overdue:architect"
 			batchKey  = "dismissal:2026-12-20T11:30:00Z|state batch"
 		)
+		daysChosen := func() string {
+			return homepageEval[string](t, ctx, `['decision-days:3', 'anomaly-window:30'].map((key) =>
+				document.querySelector('[data-focus-key="' + key + '"]')?.getAttribute('aria-pressed') || '').join(' ')`)
+		}
 
 		controls := redesignAuditReadControls(t, ctx)
 		if controls.Label != "Decision category" || controls.Role != "group" ||
-			controls.Corrected != "1 corrected" || controls.Range != "last 7 days" ||
-			!slices.Equal(controls.Order, []string{"corrected", "range", "filters"}) {
+			controls.Corrected != "1 corrected" ||
+			!slices.Equal(controls.Order, []string{"corrected", "days", "filters"}) {
 			t.Errorf("initial decision controls = %+v", controls)
 		}
 		wantFilters := []redesignAuditFilterButton{
@@ -3931,7 +4036,7 @@ func TestRedesignAuditState(t *testing.T) {
 		if !convergence.Found || !slices.Equal(convergence.KPIs, []redesignAuditConvergenceKPIView{
 			{"Raised", "14"}, {"Cleared", "6"}, {"Dismissed", "5"}, {"Recurring", "3"},
 		}) {
-			t.Errorf("initial 7d convergence = %+v", convergence)
+			t.Errorf("initial 1d convergence = %+v", convergence)
 		}
 		reasons := redesignAuditReadReasonList(t, ctx, "reasons")
 		if len(reasons.Rows) != 3 || reasons.Rows[0].Text != "Top dismiss reasons" ||
@@ -3971,25 +4076,25 @@ func TestRedesignAuditState(t *testing.T) {
 		settleAppFrames(t, ctx)
 
 		// Keyboard Tab/Enter/Space on the convergence window.
-		redesignAuditFocus(t, ctx, "anomaly-window:7d")
+		redesignAuditFocus(t, ctx, "anomaly-window:7")
 		redesignAuditPressKey(t, ctx, "\t")
-		redesignAuditWaitActiveFocus(t, ctx, "anomaly-window:30d")
+		redesignAuditWaitActiveFocus(t, ctx, "anomaly-window:30")
 		redesignAuditPressKey(t, ctx, " ")
 		waitAppCondition(t, ctx, `(() => {
-			const button = document.querySelector('[data-focus-key="anomaly-window:30d"]');
+			const button = document.querySelector('[data-focus-key="anomaly-window:30"]');
 			const kpi = document.querySelector('#anomalies .anomaly-section[data-section="convergence"] .kpi-value');
 			return button?.getAttribute('aria-pressed') === 'true' && kpi?.textContent === '20';
 		})()`)
-		redesignAuditFocus(t, ctx, "anomaly-window:7d")
+		redesignAuditFocus(t, ctx, "anomaly-window:1")
 		redesignAuditPressKey(t, ctx, "\r")
 		waitAppCondition(t, ctx, `(() => {
-			const button = document.querySelector('[data-focus-key="anomaly-window:7d"]');
+			const button = document.querySelector('[data-focus-key="anomaly-window:1"]');
 			const kpi = document.querySelector('#anomalies .anomaly-section[data-section="convergence"] .kpi-value');
 			return button?.getAttribute('aria-pressed') === 'true' && kpi?.textContent === '14';
 		})()`)
-		redesignAuditFocus(t, ctx, "anomaly-window:30d")
+		redesignAuditFocus(t, ctx, "anomaly-window:30")
 		redesignAuditPressKey(t, ctx, " ")
-		waitAppCondition(t, ctx, `document.querySelector('[data-focus-key="anomaly-window:30d"]')?.getAttribute('aria-pressed') === 'true'`)
+		waitAppCondition(t, ctx, `document.querySelector('[data-focus-key="anomaly-window:30"]')?.getAttribute('aria-pressed') === 'true'`)
 		settleAppFrames(t, ctx)
 
 		// Keyboard open rows, dismissals fold, batch and batch member.
@@ -4172,10 +4277,12 @@ func TestRedesignAuditState(t *testing.T) {
 			t.Errorf("Audit duplicate focus keys after interactions = %v", duplicate)
 		}
 
-		// Non-default filter, expanded batch, window, pager and focus state survive refresh.
+		// Non-default filter, days, expanded batch, window, pager and focus state survive refresh.
 		redesignAuditFocus(t, ctx, "decision-filter:anomaly_dismissal")
 		redesignAuditPressKey(t, ctx, " ")
 		waitAppCondition(t, ctx, `document.querySelector('[data-focus-key="decision-filter:anomaly_dismissal"]')?.getAttribute('aria-pressed') === 'true'`)
+		redesignAuditClickFocusKey(t, ctx, "decision-days:3")
+		waitAppCondition(t, ctx, `document.querySelector('[data-focus-key="decision-days:3"]')?.getAttribute('aria-pressed') === 'true'`)
 		settleAppFrames(t, ctx)
 		if fold := redesignAuditReadDismissalsFold(t, ctx); fold.Found {
 			t.Errorf("direct dismissals filter rendered fold: %+v", fold)
@@ -4250,8 +4357,8 @@ func TestRedesignAuditState(t *testing.T) {
 		if member := redesignAuditReadRow(t, ctx, "decision:example/app:100"); !member.Open {
 			t.Errorf("refresh lost member open state: %+v", member)
 		}
-		if button := homepageEval[string](t, ctx, `document.querySelector('[data-focus-key="anomaly-window:30d"]')?.getAttribute('aria-pressed') || ''`); button != "true" {
-			t.Errorf("refresh lost window 30d: %q", button)
+		if chosen := daysChosen(); chosen != "true true" {
+			t.Errorf("refresh lost 3 days and window 30 days: %q", chosen)
 		}
 		if group := redesignAuditReadAnomalyGroup(t, ctx, mainGroup); !group.Open {
 			t.Errorf("refresh lost main group open: %+v", group)
@@ -4277,6 +4384,16 @@ func TestRedesignAuditState(t *testing.T) {
 		if after := homepageEval[string](t, ctx, `window.location.href`); after != beforeURL {
 			t.Errorf("refresh changed URL from %q to %q", beforeURL, after)
 		}
+
+		current.Store([]byte("{"))
+		redesignAuditRefreshNow(t, ctx)
+		waitAppCondition(t, ctx, `document.getElementById('status')?.dataset.state === 'stale'`)
+		if chosen := daysChosen(); chosen != "true true" {
+			t.Errorf("failed read lost 3 days and window 30 days: %q", chosen)
+		}
+		current.Store(payload)
+		redesignAuditRefreshNow(t, ctx)
+		waitAppCondition(t, ctx, `document.getElementById('status')?.dataset.state === 'ok'`)
 
 		// Chinese switch preserves state, selection, scroll, focus and makes no requests.
 		beforeFetch = appFetch(t, ctx).Count
@@ -4313,8 +4430,8 @@ func TestRedesignAuditState(t *testing.T) {
 			member.Question != "Dismiss anomaly 100" {
 			t.Errorf("Chinese switch lost member: %+v", member)
 		}
-		if button := homepageEval[string](t, ctx, `document.querySelector('[data-focus-key="anomaly-window:30d"]')?.getAttribute('aria-pressed') || ''`); button != "true" {
-			t.Errorf("Chinese switch lost window 30d: %q", button)
+		if chosen := daysChosen(); chosen != "true true" {
+			t.Errorf("Chinese switch lost 3 days and window 30 days: %q", chosen)
 		}
 		if cards := redesignAuditReadAnomalyCards(t, ctx, mainGroup); len(cards) != 25 ||
 			!cards[0].Open || !cards[1].Open || cards[0].Description != "No active anomalies." {
@@ -4394,8 +4511,8 @@ func TestRedesignAuditState(t *testing.T) {
 			!redesignAuditReadRow(t, ctx, "decision:example/app:100").Open {
 			t.Errorf("view roundtrip lost batch state: %+v", batch)
 		}
-		if button := homepageEval[string](t, ctx, `document.querySelector('[data-focus-key="anomaly-window:30d"]')?.getAttribute('aria-pressed') || ''`); button != "true" {
-			t.Errorf("view roundtrip lost window: %q", button)
+		if chosen := daysChosen(); chosen != "true true" {
+			t.Errorf("view roundtrip lost 3 days and window 30 days: %q", chosen)
 		}
 		if len(redesignAuditReadAnomalyGroups(t, ctx)) != 30 {
 			t.Errorf("view roundtrip lost groups count")

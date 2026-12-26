@@ -6,6 +6,8 @@ import { t, tn } from "/shared/i18n.js";
 import { ANOMALY_KIND_NAMES, anomalyKindName } from "../model.js";
 import {
   absTime,
+  daysPicker,
+  daysValue,
   disclosure,
   dur,
   empty,
@@ -16,6 +18,7 @@ import {
   pager,
   parseTime,
   panel,
+  plural,
   raw,
   ref,
   since,
@@ -23,6 +26,12 @@ import {
   truncate,
 } from "/shared/ui.js";
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_DAYS = 1;
+const DECISION_DAYS_KEY = "decision-days";
+const DECISION_DAY_OPTIONS = [1, 3, 7];
+const ANOMALY_WINDOW_KEY = "anomaly-window";
+const ANOMALY_WINDOW_DAYS = [1, 7, 30];
 const DECISION_INITIAL = 15;
 const DECISION_STEP = 30;
 const CHOICE_LIMIT = 220;
@@ -325,6 +334,10 @@ function filterOf(ui) {
   return FILTERS.includes(value) ? value : "all";
 }
 
+function decisionDaysOf(ui) {
+  return daysValue(ui, DECISION_DAYS_KEY, DECISION_DAY_OPTIONS, DEFAULT_DAYS);
+}
+
 function pagerValue(ui, key) {
   const stored = ui && typeof ui.get === "function" ? Number(ui.get(`pager:${key}`, 0)) : 0;
   return Number.isFinite(stored) ? Math.max(0, Math.floor(stored)) : 0;
@@ -448,22 +461,25 @@ const anomalyGroupsCache = new WeakMap();
 const anomalySummaryCache = new WeakMap();
 const NO_ENTRIES = Object.freeze([]);
 
-function decisionData(model) {
-  const decisions = Array.isArray(model.decisions) ? model.decisions : NO_ENTRIES;
-  let data = decisionDataCache.get(decisions);
-  if (data === undefined) {
-    const categories = { user: [], agent: [], anomaly_dismissal: [] };
-    for (const decision of decisions) {
-      categories[categoryOf(decision)].push(decision);
-    }
-    data = {
-      decisions,
-      categories,
-      corrected: decisions.filter(hasCorrected).length,
-      dismissals: buildDismissalEntries(categories.anomaly_dismissal),
-    };
-    decisionDataCache.set(decisions, data);
+function decisionData(model, days) {
+  const all = Array.isArray(model.decisions) ? model.decisions : NO_ENTRIES;
+  const start = model.now - days * DAY_MS;
+  const cached = decisionDataCache.get(all);
+  if (cached !== undefined && cached.days === days && Object.is(cached.start, start)) {
+    return cached.data;
   }
+  const decisions = all.filter((decision) => decision.atMs >= start);
+  const categories = { user: [], agent: [], anomaly_dismissal: [] };
+  for (const decision of decisions) {
+    categories[categoryOf(decision)].push(decision);
+  }
+  const data = {
+    decisions,
+    categories,
+    corrected: decisions.filter(hasCorrected).length,
+    dismissals: buildDismissalEntries(categories.anomaly_dismissal),
+  };
+  decisionDataCache.set(all, { days, start, data });
   return data;
 }
 
@@ -575,7 +591,8 @@ function dismissalListSignature(entries, model, ui) {
 function auditSignature(model, ctx) {
   const ui = ctx.ui;
   const filter = filterOf(ui);
-  const { decisions, categories, corrected, dismissals: dismissalData } = decisionData(model);
+  const days = decisionDaysOf(ui);
+  const { decisions, categories, corrected, dismissals: dismissalData } = decisionData(model, days);
   const groups = [];
   const addGroup = (key, pagerKey, title, note, entries) => {
     const shown = visibleCount(ui, pagerKey, entries.length, DECISION_INITIAL);
@@ -632,7 +649,7 @@ function auditSignature(model, ctx) {
     {
       title: t("Decisions"),
       corrected: [corrected, t("{n} corrected", { n: num(corrected) })],
-      range: t("last 7 days"),
+      days: [t("Days of decisions shown"), days, DECISION_DAY_OPTIONS.map((n) => plural(n, "day"))],
       filtersLabel: t("Decision category"),
       filters: [
         [t("All"), decisions.length],
@@ -915,12 +932,18 @@ function filterButton(ctx, current, key, label, count) {
 
 function decisionsPanel(model, ctx) {
   const filter = filterOf(ctx.ui);
-  const { decisions, categories, corrected, dismissals } = decisionData(model);
+  const { decisions, categories, corrected, dismissals } = decisionData(model, decisionDaysOf(ctx.ui));
   const aside = [];
   if (corrected > 0) {
     aside.push(tag(t("{n} corrected", { n: num(corrected) }), "warn"));
   }
-  aside.push(h("span", { class: "muted" }, t("last 7 days")));
+  aside.push(daysPicker(
+    ctx.ui,
+    DECISION_DAYS_KEY,
+    DECISION_DAY_OPTIONS,
+    DEFAULT_DAYS,
+    t("Days of decisions shown"),
+  ));
   aside.push(
     h(
       "span",
@@ -1573,8 +1596,7 @@ function shelvedNotice(changes, model, ctx) {
 }
 
 function anomalyWindowOf(ui) {
-  const stored = ui && typeof ui.get === "function" ? ui.get("anomaly-window", "7d") : "7d";
-  return stored === "30d" ? "30d" : "7d";
+  return `${daysValue(ui, ANOMALY_WINDOW_KEY, ANOMALY_WINDOW_DAYS, DEFAULT_DAYS)}d`;
 }
 
 function normalizeAnomalyReasons(value) {
@@ -1646,10 +1668,10 @@ function normalizeAnomalySummary(raw) {
   return {
     windows: windows === null
       ? null
-      : {
-          "7d": normalizeAnomalyWindow(windows["7d"]),
-          "30d": normalizeAnomalyWindow(windows["30d"]),
-        },
+      : Object.fromEntries(ANOMALY_WINDOW_DAYS.map((days) => {
+          const key = `${days}d`;
+          return [key, normalizeAnomalyWindow(windows[key])];
+        })),
     signals,
   };
 }
@@ -1702,8 +1724,7 @@ function anomalySummarySignature(model, ctx) {
     convergence = [
       t("Convergence"),
       t("Window"),
-      [t("Last 7 days"), windowKey === "7d"],
-      [t("Last 30 days"), windowKey === "30d"],
+      ANOMALY_WINDOW_DAYS.map((days) => [plural(days, "day"), windowKey === `${days}d`]),
       [
         ["Raised", windowData.raised, num(windowData.raised)],
         ["Cleared", windowData.cleared, num(windowData.cleared)],
@@ -1878,22 +1899,6 @@ function anomalySection(key, title, body) {
   );
 }
 
-function anomalyWindowButton(ctx, current, key, label) {
-  return h(
-    "button",
-    {
-      type: "button",
-      class: "seg",
-      "aria-pressed": current === key ? "true" : "false",
-      data: { key: `anomaly-window:${key}`, focusKey: `anomaly-window:${key}` },
-      onclick: () => {
-        ctx.ui.set("anomaly-window", key);
-      },
-    },
-    t(label),
-  );
-}
-
 function anomalyConvergenceBody(ctx, summary, windowKey) {
   if (summary === null || summary.windows === null) {
     return empty(t("No anomaly history."));
@@ -1902,12 +1907,7 @@ function anomalyConvergenceBody(ctx, summary, windowKey) {
   const toolbar = h(
     "div",
     { class: "toolbar" },
-    h(
-      "span",
-      { class: "segmented", role: "group", "aria-label": t("Window") },
-      anomalyWindowButton(ctx, windowKey, "7d", "Last 7 days"),
-      anomalyWindowButton(ctx, windowKey, "30d", "Last 30 days"),
-    ),
+    daysPicker(ctx.ui, ANOMALY_WINDOW_KEY, ANOMALY_WINDOW_DAYS, DEFAULT_DAYS, t("Window")),
   );
   const kpis = h(
     "div",

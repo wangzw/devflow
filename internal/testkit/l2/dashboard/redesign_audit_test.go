@@ -350,7 +350,7 @@ type redesignAuditL2Controls struct {
 func redesignAuditL2ReadControls(t *testing.T, ctx context.Context) redesignAuditL2Controls {
 	t.Helper()
 	return pageEval[redesignAuditL2Controls](t, ctx, `(() => ({
-		buttons: Array.from(document.querySelectorAll('#decisions .segmented button')).map((button) => ({
+		buttons: Array.from(document.querySelectorAll('#decisions .segmented button[data-key^="decision-filter:"]')).map((button) => ({
 			key: button.getAttribute('data-focus-key') || '',
 			pressed: button.getAttribute('aria-pressed') || '',
 			label: button.firstChild && button.firstChild.nodeType === 3 ? button.firstChild.textContent.trim() : '',
@@ -693,23 +693,31 @@ func TestPageRedesignAudit(t *testing.T) {
 	}
 
 	convergence := redesignAuditL2ReadConvergence(t, ctx)
-	if !convergence.Found || convergence.Window != "anomaly-window:7d" ||
-		!slices.Equal(convergence.Buttons, []string{"Last 7 days", "Last 30 days"}) ||
+	if !convergence.Found || convergence.Window != "anomaly-window:1" ||
+		!slices.Equal(convergence.Buttons, []string{"1 day", "7 days", "30 days"}) {
+		t.Fatalf("redesign audit: default convergence window = %+v", convergence)
+	}
+	redesignAuditL2ClickFocus(t, ctx, "anomaly-window:7")
+	pageWait(t, ctx, 10*time.Second, "window 7 days active",
+		`document.querySelector('[data-focus-key="anomaly-window:7"]')?.getAttribute('aria-pressed') === 'true'`)
+	pageNextFrames(t, ctx)
+	convergence = redesignAuditL2ReadConvergence(t, ctx)
+	if convergence.Window != "anomaly-window:7" ||
 		len(convergence.KPIs) != 4 || len(convergence.Rows) == 0 ||
 		len(convergence.Reasons) == 0 || convergence.Reasons[0] != "known upstream" ||
 		len(convergence.Signals) == 0 || convergence.Signals[0] != "known upstream" {
-		t.Fatalf("redesign audit: initial convergence = %+v", convergence)
+		t.Fatalf("redesign audit: 7-day convergence = %+v", convergence)
 	}
 	sevenRaised := convergence.KPIs[0].Value
-	redesignAuditL2ClickFocus(t, ctx, "anomaly-window:30d")
-	pageWait(t, ctx, 10*time.Second, "window 30d active", fmt.Sprintf(`(() => {
-		const button = document.querySelector('[data-focus-key="anomaly-window:30d"]');
+	redesignAuditL2ClickFocus(t, ctx, "anomaly-window:30")
+	pageWait(t, ctx, 10*time.Second, "window 30 days active", fmt.Sprintf(`(() => {
+		const button = document.querySelector('[data-focus-key="anomaly-window:30"]');
 		const value = document.querySelector('#anomalies .anomaly-section[data-section="convergence"] .kpi-value');
 		return Boolean(button && button.getAttribute('aria-pressed') === 'true' && value && value.textContent !== %s);
 	})()`, pageJS(sevenRaised)))
 	pageNextFrames(t, ctx)
 	convergence30 := redesignAuditL2ReadConvergence(t, ctx)
-	if convergence30.Window != "anomaly-window:30d" || convergence30.KPIs[0].Value == sevenRaised ||
+	if convergence30.Window != "anomaly-window:30" || convergence30.KPIs[0].Value == sevenRaised ||
 		len(convergence30.Reasons) == 0 || convergence30.Reasons[0] != "known upstream" ||
 		len(convergence30.Signals) == 0 || convergence30.Signals[0] != "known upstream" {
 		t.Errorf("redesign audit: 30d convergence = %+v, 7d raised=%s", convergence30, sevenRaised)

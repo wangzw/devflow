@@ -392,6 +392,11 @@ func openRedesignAuditStressPage(t *testing.T, raw map[string]any, location, lan
 			fetchState.settled === fetchState.count;
 		return Boolean(document.getElementById('decisions') && document.getElementById('anomalies') && observeReady);
 	})()`, projects*3))
+	for _, key := range []string{"decision-days:7", "anomaly-window:30"} {
+		redesignAuditClickFocusKey(t, ctx, key)
+		waitAppCondition(t, ctx, fmt.Sprintf(
+			`document.querySelector('[data-focus-key=%s]')?.getAttribute('aria-pressed') === 'true'`, jsLiteral(key)))
+	}
 	settleAppFrames(t, ctx)
 	return ctx, requests
 }
@@ -712,7 +717,7 @@ func TestRedesignAuditStress(t *testing.T) {
 		name, key, wait string
 	}{
 		{"decision filter", "decision-filter:user", `document.querySelector('[data-focus-key="decision-filter:user"]')?.getAttribute('aria-pressed') === 'true'`},
-		{"window", "anomaly-window:30d", `document.querySelector('[data-focus-key="anomaly-window:30d"]')?.getAttribute('aria-pressed') === 'true'`},
+		{"window", "anomaly-window:7", `document.querySelector('[data-focus-key="anomaly-window:7"]')?.getAttribute('aria-pressed') === 'true'`},
 	} {
 		resetRedesignAuditStressProbe(t, ctx)
 		redesignAuditClickFocusKey(t, ctx, step.key)
