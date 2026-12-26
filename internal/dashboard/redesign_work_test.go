@@ -1399,7 +1399,7 @@ func TestRedesignWorkPlan(t *testing.T) {
   );
   eq(
     gridColumns.map((column) => column.querySelector(".plan-head h4").textContent.replace(/\d+$/, "").trim()),
-    ["Moving now", "Ready to start", "Step", "Step", "Step"],
+    ["Moving now", "Dependencies met", "Step", "Step", "Step"],
     "plan column titles",
   );
   eq(
@@ -3462,7 +3462,7 @@ func TestRedesignWorkI18n(t *testing.T) {
   );
   check(
     Array.from(document.querySelectorAll("#content #work .plan-column .plan-head h4"))
-      .some((node) => node.textContent.includes("可以开工")),
+      .some((node) => node.textContent.includes("依赖已满足")),
     "plan column title translated",
   );
   check(

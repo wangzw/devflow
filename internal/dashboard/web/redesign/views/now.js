@@ -74,6 +74,12 @@ const SEGMENT_STATES = new Set(["accepted", "checking", "passed", "failed"]);
 const SEGMENT_PHASES = new Set(["queued", "checking", "failed", "waiting", "ready", "blocked"]);
 const ANOMALY_GROUPS_SHOWN = 6;
 const ACTIVITY_LIMIT = 12;
+const QUEUED_WAIT_KINDS = ["load", "conflict", "external"];
+const QUEUED_WAIT_KEYS = {
+  load: "{n} waiting for machine load",
+  conflict: "{n} waiting because of a conflict",
+  external: "{n} waiting for an external condition",
+};
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -257,10 +263,14 @@ function bannerSnapshot(model, ctx) {
     items: attention.map((item, index) => {
       const key = text(item.key) || String(index);
       const target = isObject(item.target) ? item.target : {};
+      const title = Array.isArray(item.title)
+        ? item.title.map(messageText).filter((part) => part !== "").join(t(", "))
+        : messageText(item.title);
       return {
         key,
         tone: item.tone === "critical" ? "critical" : "warn",
         label: messageText(item.label),
+        title,
         target: {
           view: text(target.view),
           anchor:
@@ -306,6 +316,7 @@ function buildBanner(snapshot, model, ctx) {
           class: "chip",
           data: { tone: item.tone, key: `attention:${item.key}` },
           "data-focus-key": `attention:${item.key}`,
+          title: item.title || null,
           onclick: () => {
             if (item.target.view !== "" && view && typeof view.navigate === "function") {
               view.navigate(item.target.view, item.target.anchor);
@@ -629,8 +640,31 @@ function flowSnapshot(model, ctx) {
       if (stageUnits.length === 0) {
         note = t("Nothing queued");
       } else {
-        const ready = stageUnits.filter((unit) => unit.ready === true).length;
-        const waiting = stageUnits.length - ready;
+        const ready = stageUnits.filter(
+          (unit) => unit.ready === true && unit.queued !== true,
+        ).length;
+        const waiting = stageUnits.filter(
+          (unit) => unit.ready !== true && unit.queued !== true,
+        ).length;
+        const waitCounts = new Map(QUEUED_WAIT_KINDS.map((kind) => [kind, 0]));
+        for (const unit of stageUnits) {
+          if (unit.queued !== true) {
+            continue;
+          }
+          const kinds = new Set();
+          for (const wait of Array.isArray(unit.waits) ? unit.waits : []) {
+            if (!isObject(wait) || isObject(wait.work_item)) {
+              continue;
+            }
+            const kind = text(wait.kind);
+            if (waitCounts.has(kind)) {
+              kinds.add(kind);
+            }
+          }
+          for (const kind of kinds) {
+            waitCounts.set(kind, waitCounts.get(kind) + 1);
+          }
+        }
         const decisions = stageUnits.filter(
           (unit) => Array.isArray(unit.pending) && unit.pending.length > 0,
         ).length;
@@ -638,6 +672,12 @@ function flowSnapshot(model, ctx) {
           t("{n} ready", { n: num(ready) }),
           t("{n} waiting on dependencies", { n: num(waiting) }),
         ];
+        for (const kind of QUEUED_WAIT_KINDS) {
+          const count = waitCounts.get(kind);
+          if (count > 0) {
+            parts.push(t(QUEUED_WAIT_KEYS[kind], { n: num(count) }));
+          }
+        }
         if (decisions > 0) {
           parts.push(t("{n} on a decision", { n: num(decisions) }));
         }
@@ -944,6 +984,7 @@ function unitDisplaySignature(unit, rctx, view, withOpen) {
     role: text(entry.role),
     warn: Boolean(entry.warn),
     long: Boolean(entry.long),
+    queued: Boolean(entry.queued),
     ready: Boolean(entry.ready),
     rank: numberValue(entry.rank),
     elapsed: elapsedText,
@@ -1610,7 +1651,7 @@ function buildQueue(snapshot, model, ctx) {
     const nodes = [];
     const readyNodes = queueGroupNodes(
       "ready",
-      "Ready to start",
+      "Dependencies met",
       "nothing in the way, most unblocking first",
       groups.ready,
       view,

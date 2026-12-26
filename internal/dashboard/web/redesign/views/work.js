@@ -28,7 +28,14 @@ import {
   tag,
 } from "/shared/ui.js";
 import { stableSignature } from "../patch.js";
-import { displayContext, unitDetails, waitsFor, waitLine, waitPhrase } from "./units.js";
+import {
+  displayContext,
+  queuedWaitText,
+  unitDetails,
+  waitsFor,
+  waitLine,
+  waitPhrase,
+} from "./units.js";
 
 const COLUMN_INITIAL = 8;
 const COLUMN_STEP = 24;
@@ -539,6 +546,7 @@ function unitCardSignature(unit, model, ctx, dctx) {
   const item = isObject(unit.item) ? unit.item : {};
   const blocked = blockedList(unit);
   const waits = arrayValue(unit.waits);
+  const queuedText = unit.queued ? queuedWaitText(unit, dctx) : "";
   const statusRaw = textValue(unit.status) || textValue(item.status);
   const statusLabel = statusText(statusRaw);
   return {
@@ -556,7 +564,8 @@ function unitCardSignature(unit, model, ctx, dctx) {
       session: textValue(unit.session) !== "" ? textValue(unit.session) : null,
       sessionText: sessionText(unit.session),
       longTag: longCue(unit) ? { text: t("5× usual"), title: longCueText(unit) } : null,
-      readyTag: blocked.length === 0 && unit.ready ? t("ready to start") : null,
+      readyTag: blocked.length === 0 && unit.ready && queuedText === "" ? t("ready to start") : null,
+      waitTag: blocked.length === 0 && unit.ready && queuedText !== "" ? queuedText : null,
       waitsFor: waitsForSignature(unit, dctx),
       elapsed: blocked.length === 0 && !unit.ready ? elapsedSignature(unit) : null,
       waitingTag: waits.length > 0 ? t("{n} waiting", { n: num(waits.length) }) : null,
@@ -854,7 +863,7 @@ function planColumns(units, dctx, plan) {
   if (ready.length > 0) {
     columns.push({
       key: "ready",
-      title: t("Ready to start"),
+      title: t("Dependencies met"),
       note: t("nothing in the way"),
       units: ready,
     });
@@ -1439,6 +1448,7 @@ function unitCard(unit, model, ctx, dctx) {
   const rawTitle = textValue(item.title);
   const blocked = blockedList(entry);
   const waits = arrayValue(entry.waits);
+  const queuedText = entry.queued ? queuedWaitText(entry, dctx) : "";
   const statusRaw = textValue(entry.status) || textValue(item.status);
   const refNode = assignFocusKey(ref(item, dctx), `card-issue:${unitKey}`);
   const titleRow = h(
@@ -1456,6 +1466,8 @@ function unitCard(unit, model, ctx, dctx) {
   const footChildren = [];
   if (blocked.length > 0) {
     footChildren.push(cardWaits(entry, dctx, unitKey));
+  } else if (entry.ready && queuedText !== "") {
+    footChildren.push(tag(queuedText, "info", "wait"));
   } else if (entry.ready) {
     footChildren.push(tag(t("ready to start"), "good", "check"));
   } else {

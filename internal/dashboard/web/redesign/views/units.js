@@ -21,6 +21,7 @@ import {
 } from "/shared/ui.js";
 
 const TERMINAL_STATUSES = new Set(["Landed", "Completed", "Withdrawn"]);
+const QUEUED_WAIT_KINDS = new Set(["load", "conflict", "external"]);
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -151,6 +152,34 @@ export function waitPhrase(wait, ctx) {
     return t("Waiting for an external condition");
   }
   return t("Waiting ({kind})", { kind: kind || t("unknown kind") });
+}
+
+/** Joins the phrases of a unit's own queued waits. */
+export function queuedWaitText(unit, ctx) {
+  const entry = isObject(unit) ? unit : {};
+  const waits = Array.isArray(entry.waits) ? entry.waits : [];
+  const phrases = [];
+  for (const wait of waits) {
+    const item = waitObject(wait);
+    if (isObject(item.work_item) || !QUEUED_WAIT_KINDS.has(text(item.kind))) {
+      continue;
+    }
+    const phrase = waitPhrase(item, ctx);
+    if (!phrases.includes(phrase)) {
+      phrases.push(phrase);
+    }
+  }
+  return phrases.join(t(", "));
+}
+
+function startCell(entry, ctx) {
+  if (!entry.ready) {
+    return waitsFor(entry, ctx);
+  }
+  const waitText = entry.queued ? queuedWaitText(entry, ctx) : "";
+  return waitText !== ""
+    ? tag(waitText, "info", "wait")
+    : tag(t("ready to start"), "good", "check");
 }
 
 /** Renders one open wait record as a compact line with its elapsed time. */
@@ -539,9 +568,7 @@ export function unitRow(unit, ctx, mode = "flight") {
       h(
         "span",
         { class: "urow-deps" },
-        entry.ready
-          ? tag(t("ready to start"), "good", "check")
-          : waitsFor(entry, view),
+        startCell(entry, view),
       ),
       h(
         "span",

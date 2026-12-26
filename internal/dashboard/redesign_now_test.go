@@ -1520,7 +1520,7 @@ func TestRedesignNowProjectBadges(t *testing.T) {
 }
 
 // TestRedesignNowUpNext covers Up next: the split of queued units by
-// dependency steps into Ready to start, Next and Later, their ordering and the
+// dependency steps into Dependencies met, Next and Later, their ordering and the
 // collapsed Later group.
 func TestRedesignNowUpNext(t *testing.T) {
 	t.Parallel()
@@ -1578,7 +1578,7 @@ func TestRedesignNowUpNext(t *testing.T) {
 
   const titles = Array.from(panel.querySelectorAll("h3.group-title"));
   eq(titles.length, 2, "visible group titles initially");
-  check(titles[0].textContent.includes("Ready to start")
+  check(titles[0].textContent.includes("Dependencies met")
     && titles[0].querySelector(".count").textContent === "10", "ready group title");
   check(titles[1].textContent.includes("Next")
     && titles[1].querySelector(".count").textContent === "8", "next group title");
@@ -4063,4 +4063,188 @@ func TestRedesignNowAccessibility(t *testing.T) {
   return true;
 })()`)
 	assertRedesignClean(t, ctx)
+}
+
+// TestRedesignNowQueuedUnits checks that queued units drop the long cue, are
+// counted separately in the banner, and show their wait instead of ready to
+// start in Up next.
+func TestRedesignNowQueuedUnits(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+
+	t.Run("banner lists queued units separately", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const wait = (kind) => ({
+    kind, reason: "busy", started_at: at(300), waited_session: null,
+    waited_item: kind === "conflict"
+      ? { id: 99, kind: "unit", title: "Other", issue: "example/app#99", status: "In progress" }
+      : null,
+    work_item: null,
+  });
+  const base = { usual_seconds: 60, usual_count: 6, status_at: at(600) };
+  const units = [
+    mkUnit("example/app", 61, "Dispatched", { ...base, waits: [wait("load")] }),
+    mkUnit("example/app", 62, "Dispatched", { ...base, waits: [wait("conflict")] }),
+    mkUnit("example/app", 63, "Dispatched", base),
+  ];
+  const h = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"], active: { tasks: [], units }, sessions: [], anomalies: [] }),
+    }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const attention = h.nowModel.attention;
+  eq(attention.map((item) => item.key), ["long", "queued"], "long comes before queued");
+  const queuedItem = attention.find((item) => item.key === "queued") || {};
+  eq([queuedItem.tone, queuedItem.target], ["warn", { view: "now", anchor: "tasks" }],
+    "queued warns and opens Tasks");
+  eq(attention.find((item) => item.key === "long").target, { view: "now", anchor: "flight" },
+    "long still opens In flight");
+  const chips = Array.from(document.querySelectorAll("#content .banner .banner-chips .chip"));
+  eq(chips.map((chip) => chip.textContent), ["1 unit running long", "2 units queued"], "banner English labels");
+  eq(chips[1] ? chips[1].getAttribute("title") : null,
+    "1 waiting for machine load, 1 waiting because of a conflict",
+    "queued chip title counts each wait kind");
+
+  i18n.setLocale("zh");
+  await h.flush();
+  const zhChips = Array.from(document.querySelectorAll("#content .banner .banner-chips .chip"));
+  eq(zhChips.map((chip) => chip.textContent), ["1 个单元超过平时 5 倍", "2 个单元在排队"],
+    "banner Chinese labels");
+  eq(zhChips[1] ? zhChips[1].getAttribute("title") : null, "1 个等本机负载、1 个等冲突解除",
+    "queued chip Chinese title");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+`)
+	})
+
+	t.Run("flow note counts queued units by wait kind", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const wait = (kind) => ({
+    kind, reason: "busy", started_at: at(300), waited_session: null, waited_item: null, work_item: null,
+  });
+  const base = { status_at: at(600) };
+  const units = [
+    mkUnit("example/app", 71, "Dispatched", base),
+    mkUnit("example/app", 72, "Dispatched", {
+      ...base, blocked: [{ kind: "pending", item: null, text: "waiting decision" }],
+    }),
+    mkUnit("example/app", 73, "Dispatched", { ...base, waits: [wait("load")] }),
+    mkUnit("example/app", 74, "Dispatched", { ...base, waits: [wait("conflict")] }),
+    mkUnit("example/app", 75, "Dispatched", { ...base, waits: [wait("external")] }),
+    mkUnit("example/app", 76, "Dispatched", { ...base, waits: [wait("load"), wait("conflict")] }),
+  ];
+  const h = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"], active: { tasks: [], units }, sessions: [], anomalies: [] }),
+    }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const note = () => document.querySelector('.flow-cell[data-stage="queued"] .flow-note').textContent;
+  eq(note(),
+    "1 ready · 1 waiting on dependencies · 2 waiting for machine load · 2 waiting because of a conflict · 1 waiting for an external condition · 1 on a decision",
+    "queued flow note");
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(note(),
+    "1 个可以开工 · 1 个在等依赖 · 2 个等本机负载 · 2 个等冲突解除 · 1 个等外部条件 · 1 个在等决定",
+    "queued flow note in Chinese");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+`)
+	})
+
+	t.Run("Up next shows the wait instead of ready to start", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const wait = {
+    kind: "load", reason: "busy", started_at: at(300), waited_session: null,
+    waited_item: null, work_item: null,
+  };
+  const base = { usual_seconds: 60, usual_count: 6, status_at: at(600) };
+  const units = [
+    mkUnit("example/app", 61, "Dispatched", { ...base, waits: [wait] }),
+    mkUnit("example/app", 62, "Dispatched", base),
+  ];
+  const h = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"], active: { tasks: [], units }, sessions: [], anomalies: [] }),
+    }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const queue = document.getElementById("queue");
+  const row = (id) => queue.querySelector('.urow[data-unit="example/app:' + id + '"]');
+  const queuedRow = row(61);
+  check(Boolean(queuedRow), "queued unit row exists");
+  check(!queuedRow.textContent.includes("ready to start"), "queued row is not ready to start");
+  check(!queuedRow.textContent.includes("5× usual"), "queued row has no 5× usual flag");
+  eq(queuedRow.querySelector(".urow-deps .tag").textContent, "Waiting for machine load",
+    "queued row shows its wait");
+  check(row(62).textContent.includes("ready to start"), "control row keeps ready to start");
+  check(row(62).textContent.includes("5× usual"), "control row keeps the long flag");
+
+  i18n.setLocale("zh");
+  await h.flush();
+  const zhQueued = row(61);
+  check(!zhQueued.textContent.includes("可以开工"), "queued row is not ready to start in Chinese");
+  check(!zhQueued.textContent.includes("超过平时 5 倍"), "queued row has no long flag in Chinese");
+  check(zhQueued.textContent.includes("等本机负载"), "queued row shows its wait in Chinese");
+  check(row(62).textContent.includes("可以开工"), "control row keeps ready to start in Chinese");
+  i18n.setLocale("en");
+  await h.flush();
+  await h.cleanup();
+`)
+	})
+
+	t.Run("only the unit's own load conflict or external wait queues it", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (secondsAgo) => new Date(Date.parse("2026-12-20T12:00:00Z") - secondsAgo * 1000).toISOString();
+  const base = { usual_seconds: 60, usual_count: 6, status_at: at(600) };
+  const load = { kind: "load", reason: "r", started_at: at(300), work_item: null };
+  const conflict = {
+    kind: "conflict", reason: "r", started_at: at(300), work_item: null,
+    waited_item: { id: 99, kind: "unit", title: "Other", issue: "example/app#99", status: "In progress" },
+  };
+  const external = { kind: "external", reason: "r", started_at: at(300), work_item: null };
+  const workItemLoad = {
+    kind: "load", reason: "r", started_at: at(300),
+    work_item: { id: 40, kind: "work_item", title: "Work", issue: "example/app#40", status: "In progress" },
+  };
+  const answer = {
+    kind: "answer", waited_session: "architect", reason: "r", started_at: at(300), work_item: null,
+  };
+  const units = [
+    mkUnit("example/app", 61, "Returned", { ...base, waits: [load] }),
+    mkUnit("example/app", 62, "Unboarded", { ...base, waits: [external] }),
+    mkUnit("example/app", 63, "Dispatched", { ...base, waits: [conflict] }),
+    mkUnit("example/app", 64, "Dispatched", { ...base, waits: [workItemLoad] }),
+    mkUnit("example/app", 65, "Dispatched", { ...base, waits: [answer] }),
+    mkUnit("example/app", 66, "Reopened", { ...base, waits: [load] }),
+  ];
+  const h = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({ projects: ["example/app"], active: { tasks: [], units }, sessions: [], anomalies: [] }),
+    }),
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+  const byKey = Object.fromEntries(h.nowModel.attention.map((item) => [item.key, item]));
+  eq(byKey.long && byKey.long.count, 3, "work item, answer and reopened units still run long");
+  eq(byKey.queued && byKey.queued.count, 3, "only own load conflict or external waits queue a unit");
+  const queuedChip = document.querySelector('#content .banner [data-key="attention:queued"]');
+  eq(
+    queuedChip && queuedChip.getAttribute("title"),
+    "1 waiting for machine load, 1 waiting because of a conflict, 1 waiting for an external condition",
+    "queued chip title counts each wait kind",
+  );
+  await h.cleanup();
+`)
+	})
 }
