@@ -17,7 +17,6 @@ import {
   panel,
   parseTime,
   pill,
-  plural,
   progressBar,
   raw,
   ref,
@@ -591,7 +590,6 @@ function oldestElapsed(units) {
 function flowSnapshot(model, ctx) {
   const root = isObject(model) ? model : {};
   const units = objectList(root.units);
-  const finishedUnits = objectList(root.finishedUnits);
   const cells = [];
   for (const stage of STAGES) {
     if (stage.key === "done") {
@@ -665,15 +663,17 @@ function flowSnapshot(model, ctx) {
       note,
     });
   }
-  const landedToday = Number.isFinite(root.landedToday) ? root.landedToday : 0;
+  const landed = isObject(root.landedCounts) ? root.landedCounts : {};
+  const landedCount = (key) => (Number.isFinite(landed[key]) ? landed[key] : 0);
   cells.push({
     key: "done",
     label: t("Landed today"),
-    count: num(landedToday),
+    count: num(landedCount("day")),
     warn: false,
-    note: t("{units} finished in 7 days", {
-      units: plural(finishedUnits.length, "unit"),
-    }),
+    note: joinPhrase([
+      tn(landedCount("hour"), "{n} unit in 1 hour", "{n} units in 1 hour"),
+      tn(landedCount("eightHours"), "{n} unit in 8 hours", "{n} units in 8 hours"),
+    ]),
   });
   return { locale: currentLocale(ctx), ariaLabel: t("Unit flow"), cells };
 }

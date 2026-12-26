@@ -10,6 +10,9 @@ import { STAGES, WARN_STATUSES, stageOf, statusRank } from "/shared/ui.js";
 const ACTIVITY_LIMIT = 12;
 const TIME_CACHE_LIMIT = 20000;
 const UNOFFERED_STALE_MS = 10 * 60 * 1000;
+const LANDED_HOUR_MS = 60 * 60 * 1000;
+const LANDED_EIGHT_HOURS_MS = 8 * LANDED_HOUR_MS;
+const LANDED_DAY_MS = 24 * LANDED_HOUR_MS;
 const WAKE_STATES = new Set(["subscription", "peers", "ineffective", "none"]);
 const DECISION_CATEGORIES = new Set(["user", "agent", "anomaly_dismissal"]);
 const TRAIN_TONES = {
@@ -869,23 +872,25 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
   if (!finishedSorted) {
     finished.sort(compareFinished);
   }
-  const local = new Date(now);
-  const todayStart = new Date(local.getFullYear(), local.getMonth(), local.getDate()).getTime();
-  const tomorrowStart = new Date(local.getFullYear(), local.getMonth(), local.getDate() + 1).getTime();
   const finishedUnits = [];
-  let landedToday = 0;
+  const landedCounts = { hour: 0, eightHours: 0, day: 0 };
   for (const entry of finished) {
     if (entry.item.kind !== "unit") {
       continue;
     }
     finishedUnits.push(entry);
-    if (
-      entry.item.status === "Landed" &&
-      Number.isFinite(entry.at) &&
-      entry.at >= todayStart &&
-      entry.at < tomorrowStart
-    ) {
-      landedToday += 1;
+    if (entry.item.status !== "Landed" || !Number.isFinite(entry.at) || entry.at > now) {
+      continue;
+    }
+    const age = now - entry.at;
+    if (age <= LANDED_DAY_MS) {
+      landedCounts.day += 1;
+    }
+    if (age <= LANDED_EIGHT_HOURS_MS) {
+      landedCounts.eightHours += 1;
+    }
+    if (age <= LANDED_HOUR_MS) {
+      landedCounts.hour += 1;
     }
   }
 
@@ -982,7 +987,7 @@ export function buildModel(raw, selectedProject, observeState = {}, options = {}
     rootUnits,
     finished,
     finishedUnits,
-    landedToday,
+    landedCounts,
     needs,
     sessions,
     anomalies,

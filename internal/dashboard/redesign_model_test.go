@@ -303,9 +303,8 @@ const byId = (entries, id) => entries.find((entry) => entry.item.id === id);
 `
 
 // TestRedesignModel checks building the model and loading the trains module.
-// Keep the subtest order: the loader check needs trains.js unloaded, the time
-// cache check needs no earlier build, and the local date check changes the
-// time zone.
+// Keep the subtest order: the loader check needs trains.js unloaded and the
+// time cache check needs no earlier build.
 func TestRedesignModel(t *testing.T) {
 	t.Parallel()
 	ctx := openRedesignModelTimeCountPage(t)
@@ -323,8 +322,8 @@ func TestRedesignModel(t *testing.T) {
 	t.Run("unknown shape and immutability", func(t *testing.T) {
 		checkRedesignModelUnknownShapeAndImmutability(t, ctx)
 	})
-	t.Run("landed today uses the local date", func(t *testing.T) {
-		checkRedesignModelLandedTodayLocalDate(t, ctx)
+	t.Run("landed counts use rolling windows", func(t *testing.T) {
+		checkRedesignModelLandedCounts(t, ctx)
 	})
 }
 
@@ -354,7 +353,7 @@ check(mod.compareUnits(mkCmp("queued", "Dispatched", "a", 1), mkCmp("queued", "D
 eq(mod.compareUnits(mkCmp("queued", "Dispatched", "a", 1), mkCmp("queued", "Dispatched", "a", 1)), 0, "equal units");
 
 const model = mod.buildModel(raw, "", {}, { now: 1 });
-const fields = ["now", "projects", "project", "ctx", "stageCounts", "units", "tasks", "rootUnits", "finished", "finishedUnits", "landedToday", "needs", "sessions", "anomalies", "anomalyGroups", "anomalySummary", "decisions", "stats", "trains", "shelved", "shelvedAvailable", "attention", "activity"];
+const fields = ["now", "projects", "project", "ctx", "stageCounts", "units", "tasks", "rootUnits", "finished", "finishedUnits", "landedCounts", "needs", "sessions", "anomalies", "anomalyGroups", "anomalySummary", "decisions", "stats", "trains", "shelved", "shelvedAvailable", "attention", "activity"];
 eq(Object.keys(model).sort(), fields.slice().sort(), "model fields");
 eq(model.now, nowMs, "raw.now wins over options.now");
 eq(model.projects, ["example/app", "example/web"], "projects full");
@@ -415,7 +414,6 @@ check(model.rootUnits.every((unit) => unit.task === null), "root units have no t
 
 eq(model.finished.map((entry) => entry.item.id), [2012, 2010, 2011, 1, 2013], "finished newest first invalid last");
 eq(model.finishedUnits.map((entry) => entry.item.id), [2012, 2010, 2011, 2013], "finished units");
-eq(model.landedToday, 2, "landed today in UTC");
 const fin = model.finished.find((entry) => entry.item.id === 2010);
 eq([fin.project, fin.at, fin.task.id, fin.session, fin.ended_at], ["example/app", nowMs - 3600000, 1, "eng1", iso(-3600)], "finished fields and raw");
 const finTask = model.finished.find((entry) => entry.item.id === 1);
@@ -532,7 +530,6 @@ eq(byId(filtered.units, 116).rank, 1, "filtered cross target rank");
 eq(filtered.tasks.length, 1, "filtered tasks");
 eq(filtered.finished.map((entry) => entry.item.id), [2010, 2011, 1, 2013], "filtered finished");
 eq(filtered.finishedUnits.map((entry) => entry.item.id), [2010, 2011, 2013], "filtered finished units");
-eq(filtered.landedToday, 2, "filtered landed today");
 eq(filtered.needs.map((entry) => entry.id), [1, 2], "filtered needs");
 eq(filtered.anomalies.map((anomaly) => anomaly.id), [1, 2, 3, 4, 5], "filtered anomalies");
 eq(filtered.anomalyGroups.map((group) => group.project), ["example/app", "example/app", "example/app", "example/app"], "filtered anomaly groups");
@@ -841,7 +838,7 @@ func checkRedesignModelUnknownShapeAndImmutability(t *testing.T, ctx context.Con
 	t.Helper()
 	evaluateRedesignModelChecks(t, ctx, redesignModelFixtureJS+`
 const empty = mod.buildModel(null, "", undefined, undefined);
-eq([empty.projects, empty.project, empty.ctx.single, empty.units, empty.tasks, empty.rootUnits, empty.finished, empty.finishedUnits, empty.landedToday, empty.needs, empty.sessions, empty.anomalies, empty.anomalyGroups, empty.decisions, empty.stats, empty.trains, empty.shelved, empty.shelvedAvailable, empty.attention, empty.activity], [[], "", true, [], [], [], [], [], 0, [], [], [], [], [], [], [], [], false, [], []], "null raw model");
+eq([empty.projects, empty.project, empty.ctx.single, empty.units, empty.tasks, empty.rootUnits, empty.finished, empty.finishedUnits, empty.landedCounts, empty.needs, empty.sessions, empty.anomalies, empty.anomalyGroups, empty.decisions, empty.stats, empty.trains, empty.shelved, empty.shelvedAvailable, empty.attention, empty.activity], [[], "", true, [], [], [], [], [], { hour: 0, eightHours: 0, day: 0 }, [], [], [], [], [], [], [], [], false, [], []], "null raw model");
 check(Number.isFinite(empty.now) && empty.now > 0, "null raw now finite");
 eq(empty.stageCounts, {}, "null raw stage counts");
 eq(empty.anomalySummary, null, "null raw anomaly summary");
@@ -909,29 +906,36 @@ eq(JSON.stringify(frozenObserve), beforeObserve, "observe input unchanged");
 `)
 }
 
-func checkRedesignModelLandedTodayLocalDate(t *testing.T, ctx context.Context) {
+func checkRedesignModelLandedCounts(t *testing.T, ctx context.Context) {
 	t.Helper()
-	setHomepageBrowserTimezone(t, ctx, "America/Los_Angeles")
 	evaluateRedesignModelChecks(t, ctx, `
+const nowMs = Date.parse("2026-12-20T12:00:00Z");
+const ended = (project, id, kind, status, minutesAgo) => ({
+  project: project,
+  item: { id: id, kind: kind, status: status },
+  ended_at: new Date(nowMs - minutesAgo * 60000).toISOString(),
+  task: null,
+});
 const raw = {
-  now: "2026-12-20T02:00:00Z",
-  projects: ["p"],
-  waiting: [],
-  active: { tasks: [], units: [] },
-  anomalies: [],
-  stats: [],
+  now: new Date(nowMs).toISOString(),
+  projects: ["p", "q"],
   finished: [
-    { project: "p", item: { id: 1, kind: "unit", status: "Landed" }, ended_at: "2026-12-20T01:00:00Z", task: null },
-    { project: "p", item: { id: 2, kind: "unit", status: "Landed" }, ended_at: "2026-12-19T10:00:00Z", task: null },
-    { project: "p", item: { id: 3, kind: "unit", status: "Completed" }, ended_at: "2026-12-20T01:30:00Z", task: null },
-    { project: "p", item: { id: 4, kind: "unit", status: "Landed" }, ended_at: "bad", task: null },
+    ended("p", 1, "unit", "Landed", 59),
+    ended("p", 2, "unit", "Landed", 61),
+    ended("p", 3, "unit", "Landed", 7 * 60 + 59),
+    ended("p", 4, "unit", "Landed", 8 * 60 + 1),
+    ended("p", 5, "unit", "Landed", 23 * 60 + 59),
+    ended("p", 6, "unit", "Landed", 24 * 60 + 1),
+    ended("p", 7, "unit", "Completed", 30),
+    ended("p", 8, "unit", "Withdrawn", 30),
+    ended("p", 9, "task", "Completed", 30),
+    ended("q", 10, "unit", "Landed", 30),
+    ended("p", 11, "unit", "Landed", 60),
+    ended("p", 12, "unit", "Landed", -1),
   ],
-  decisions: [],
-  sessions: [],
 };
-const model = mod.buildModel(raw, "", {}, {});
-eq(model.landedToday, 2, "local date counts both Los Angeles today units");
-eq(model.finished.map((entry) => entry.item.id), [3, 1, 2, 4], "finished sorted before local counting");
+eq(mod.buildModel(raw, "", {}, {}).landedCounts, { hour: 3, eightHours: 5, day: 7 }, "landed units of every project in the last hour, 8 hours and day");
+eq(mod.buildModel(raw, "p", {}, {}).landedCounts, { hour: 2, eightHours: 4, day: 6 }, "landed units of the selected project only");
 `)
 }
 

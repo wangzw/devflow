@@ -862,9 +862,11 @@ func TestRedesignNowFlow(t *testing.T) {
     mkUnit("example/app", 8, "Unboarded", { status_at: "2026-12-20T11:00:00Z" }),
   ];
   const finished = [
-    { project: "example/app", item: { id: 10, kind: "unit", title: "Today landed",
-      issue: "example/app#10", status: "Landed" }, ended_at: "2026-12-20T00:05:00Z" },
-    { project: "example/app", item: { id: 11, kind: "unit", title: "Yesterday landed",
+    { project: "example/app", item: { id: 10, kind: "unit", title: "Landed in the last hour",
+      issue: "example/app#10", status: "Landed" }, ended_at: "2026-12-20T11:30:00Z" },
+    { project: "example/app", item: { id: 14, kind: "unit", title: "Landed in the last 8 hours",
+      issue: "example/app#14", status: "Landed" }, ended_at: "2026-12-20T08:00:00Z" },
+    { project: "example/app", item: { id: 11, kind: "unit", title: "Landed in the last day",
       issue: "example/app#11", status: "Landed" }, ended_at: "2026-12-19T23:55:00Z" },
     { project: "example/app", item: { id: 12, kind: "unit", title: "Today completed",
       issue: "example/app#12", status: "Completed" }, ended_at: "2026-12-20T10:00:00Z" },
@@ -891,7 +893,7 @@ func TestRedesignNowFlow(t *testing.T) {
   eq(cells.map((cell) => cell.getAttribute("data-stage")),
     ["queued", "in-progress", "in-review", "ready", "done"], "flow stages");
   eq(cells.map((cell) => cell.querySelector(".flow-count").textContent),
-    ["2", "2", "1", "3", "1"], "flow counts");
+    ["2", "2", "1", "3", "3"], "flow counts");
   eq(cells.map((cell) => cell.querySelector(".flow-label").textContent),
     ["Queued", "In progress", "In review", "Ready to land", "Landed today"],
     "flow labels");
@@ -900,7 +902,7 @@ func TestRedesignNowFlow(t *testing.T) {
     "1 returned · 1 running long",
     "waiting up to 1h",
     "1 on the train · 1 approved · 1 unboarded",
-    "3 units finished in 7 days",
+    "1 unit in 1 hour · 2 units in 8 hours",
   ], "flow notes");
   eq(cells.map((cell) => cell.getAttribute("data-tone")),
     [null, "warn", null, "warn", null], "flow warning tones");
@@ -938,7 +940,7 @@ func TestRedesignNowFlow(t *testing.T) {
     ["0", "0", "0", "0", "0"], "empty flow counts");
   eq(Array.from(emptyFlow.querySelectorAll(".flow-note")).map((node) => node.textContent), [
     "Nothing queued", "Nothing in progress", "Nothing in review", "Nothing ready",
-    "0 units finished in 7 days",
+    "0 units in 1 hour · 0 units in 8 hours",
   ], "empty flow notes");
   await empty.cleanup();
 
@@ -951,7 +953,7 @@ func TestRedesignNowFlow(t *testing.T) {
         blocked: [{ kind: "pending" }] },
       { stage: "ready", status: "Approved" },
     ],
-    finishedUnits: [], landedToday: 0, stageCounts: { "in-progress": 1, ready: 1 },
+    finishedUnits: [], landedCounts: { hour: 0, eightHours: 0, day: 0 }, stageCounts: { "in-progress": 1, ready: 1 },
   };
   const normalFlow = nowMod.nowView.blocks(normal, {
     ui: patch.createUiStore(), locale: "en", navigate() {},
