@@ -105,6 +105,21 @@ func TestRedesignNowLayout(t *testing.T) {
       numberBox.bottom <= titleBox.top || numberBox.top >= titleBox.bottom,
       "issue number does not overlap the title of " + row.getAttribute("data-unit") + " at " + viewport);
   }
+  const flow = content.querySelector(":scope > .flow");
+  const flowBox = flow.getBoundingClientRect();
+  const stationBoxes = Array.from(flow.querySelectorAll(".flow-cell")).map((cell) =>
+    Array.from(cell.querySelectorAll(".flow-label, .flow-count, .flow-note")).map((node) => node.getBoundingClientRect()));
+  stationBoxes.forEach((boxes, index) => {
+    for (const box of boxes) {
+      check(box.top >= flowBox.top - 0.5 && box.bottom <= flowBox.bottom + 0.5,
+        "flow station " + index + " text stays inside the flow block at " + viewport);
+    }
+    for (const later of stationBoxes.slice(index + 1)) {
+      check(boxes.every((a) => later.every((b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 ||
+        a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5)),
+        "flow station " + index + " text does not overlap a later station at " + viewport);
+    }
+  });
   const groupKeys = (name) => Array.from(content.querySelectorAll(':scope > .block-group[data-block-group="' + name + '"] > [data-block-key]'))
     .map((node) => node.getAttribute("data-block-key"));
   eq(Array.from(content.querySelectorAll(":scope > .block-group")).map((node) => node.getAttribute("data-block-group")),
