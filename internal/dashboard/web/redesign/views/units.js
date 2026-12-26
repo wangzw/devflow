@@ -8,6 +8,8 @@ import {
   h,
   icon,
   issueLabel,
+  markup,
+  messageWithSlot,
   num,
   parseTime,
   pill,
@@ -162,7 +164,8 @@ export function waitLine(wait, ctx) {
     : t("time unknown");
   const workItem = issueObject(entry.work_item);
   const title = workItem ? text(workItem.title) : "";
-  const reason = text(entry.reason) || t("no reason");
+  const reason = text(entry.reason);
+  const reasonNodes = reason === "" ? t("no reason") : markup(entry.reason_html, reason) || raw(reason);
   return h(
     "p",
     { class: "wait-line" },
@@ -171,7 +174,7 @@ export function waitLine(wait, ctx) {
       "span",
       null,
       title ? [raw(title), t(" · ")] : null,
-      t("{what}: {reason}", { what: waitPhrase(entry, view), reason }),
+      messageWithSlot("{what}: {reason}", { what: waitPhrase(entry, view) }, "reason", reasonNodes),
     ),
     h("span", { class: "muted nowrap" }, elapsed),
   );

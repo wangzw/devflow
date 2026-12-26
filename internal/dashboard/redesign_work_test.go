@@ -3112,6 +3112,37 @@ func TestRedesignWorkState(t *testing.T) {
 }
 
 // TestRedesignWorkI18n checks that every Work message has a Chinese translation and that a language switch keeps the page state without requests.
+// TestRedesignWorkWaitReason checks that a wait reason with rendered HTML shows its markup in the unit details, after the wait phrase.
+func TestRedesignWorkWaitReason(t *testing.T) {
+	t.Parallel()
+	ctx := openRedesignKernelTestPage(t)
+	evaluateRedesignWorkChecks(t, ctx, `
+  i18n.setLocale("en");
+  const units = await import("/redesign/views/units.js");
+  const unit = {
+    project: "example/app",
+    item: mkItem(101, "unit", "In progress", "example/app"),
+    waits: [{
+      kind: "answer",
+      waited_session: "architect",
+      reason: "Run `+"`make test`"+`",
+      reason_html: "Run <code>make test</code>",
+      started_at: iso(NOW_MS - 300000),
+      work_item: null,
+    }],
+  };
+  const details = units.unitDetails(unit, { now: NOW_MS });
+  const line = details.querySelector(".wait-line");
+  check(Boolean(line), "wait line rendered");
+  eq(line.querySelectorAll("code").length, 1, "reason markup has a code element");
+  eq(textOfNode(line.querySelector("code")), "make test", "code element text");
+  check(
+    line.textContent.includes("Waiting for an answer from architect: Run make test"),
+    "wait phrase and reason stay in one line: " + line.textContent,
+  );
+`)
+}
+
 func TestRedesignWorkI18n(t *testing.T) {
 	t.Parallel()
 	t.Run("every message rendered by Board and Plan has a Chinese translation", func(t *testing.T) {

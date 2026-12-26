@@ -1021,6 +1021,7 @@ function waitLineSignature(wait, dctx) {
   return {
     phrase: waitPhrase(entry, dctx),
     reason: textValue(entry.reason) || t("no reason"),
+    reasonHtml: typeof entry.reason_html === "string" ? entry.reason_html : null,
     workTitle: workItem ? textValue(workItem.title) : "",
     elapsed: waitElapsedText(entry, dctx.now),
   };
