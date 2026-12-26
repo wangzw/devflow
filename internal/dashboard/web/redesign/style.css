@@ -1604,31 +1604,94 @@ main#content > .block-group > .now-block {
   grid-auto-flow: column;
   grid-auto-columns: minmax(230px, 1fr);
   align-items: start;
-  gap: 10px;
+  gap: 16px;
   min-width: 0;
   overflow-x: auto;
-  padding-bottom: 4px;
+  padding: 4px 4px 4px;
 }
 
 .board-column {
   min-width: 0;
-  padding: 8px;
-  border-radius: 9px;
-  background: var(--surface-2);
 }
 
+/* The heads form a line: each station is a dot above its title, and the
+   segment into a column is drawn by that column's head, so the line lives in
+   the scrolling content and scrolls with the board. The dots stack above the
+   segments, since a later head would otherwise paint over an earlier dot. */
 .board-head {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 2px 2px 8px;
+  padding: 22px 2px 8px;
 }
 
 .board-head h3 {
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.board-head .dot {
+  position: absolute;
+  z-index: 1;
+  top: 3px;
+  left: 0;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  background: currentColor;
+}
+
+.board-column[data-empty="true"] .board-head .dot,
+.board-column[data-stage="other"] .board-head .dot {
+  background: var(--surface);
+}
+
+.board-column[data-stage="done"] .board-head .dot {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+.board-column + .board-column:not([data-stage="other"]) .board-head::before {
+  content: "";
+  position: absolute;
+  top: 7.5px;
+  left: calc(-100% - 10px);
+  width: calc(100% + 16px);
+  height: 3px;
+  background: currentColor;
+}
+
+.board-column[data-stage="queued"] .board-head::before,
+.board-column[data-stage="queued"] .board-head .dot {
+  color: var(--stage-queued);
+}
+
+.board-column[data-stage="in-progress"] .board-head::before,
+.board-column[data-stage="in-progress"] .board-head .dot {
+  color: var(--stage-in-progress);
+}
+
+.board-column[data-stage="in-review"] .board-head::before,
+.board-column[data-stage="in-review"] .board-head .dot {
+  color: var(--stage-in-review);
+}
+
+.board-column[data-stage="ready"] .board-head::before,
+.board-column[data-stage="ready"] .board-head .dot {
+  color: var(--stage-ready);
+}
+
+.board-column[data-stage="done"] .board-head::before,
+.board-column[data-stage="done"] .board-head .dot {
+  color: var(--stage-done);
+}
+
+.board-column[data-stage="other"] .board-head .dot {
+  color: var(--stage-other);
 }
 
 .board-note {
@@ -1644,13 +1707,13 @@ main#content > .block-group > .now-block {
 
 .board-column .empty {
   padding: 2px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .board-cards > .pager > .pager-more,
 .plan-column > .pager > .pager-more {
   border: 1px dashed var(--line-strong);
-  border-radius: 8px;
+  border-radius: 4px;
 }
 
 .card {
@@ -1660,13 +1723,13 @@ main#content > .block-group > .now-block {
   min-height: 38px;
   padding: 8px 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--surface);
   cursor: pointer;
 }
 
-.card:hover {
-  border-color: var(--line-strong);
+.card:not(.card-done):hover {
+  background: var(--surface-2);
 }
 
 .card[data-tone="warn"] {
@@ -1683,7 +1746,7 @@ main#content > .block-group > .now-block {
   overflow: hidden;
   margin-top: -3px;
   padding-top: 3px;
-  font-weight: 550;
+  font-weight: 600;
   line-height: 1.35;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -1705,7 +1768,7 @@ main#content > .block-group > .now-block {
   align-items: center;
   gap: 4px 8px;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .card .card-foot .elapsed {
@@ -1723,7 +1786,7 @@ main#content > .block-group > .now-block {
   min-width: 0;
   margin-top: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--surface-2);
   cursor: auto;
 }
@@ -1735,7 +1798,7 @@ main#content > .block-group > .now-block {
 .card .details {
   display: grid;
   gap: 6px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .card .detail-row {
@@ -1765,7 +1828,7 @@ main#content > .block-group > .now-block {
   gap: 6px;
   min-width: 0;
   margin-top: 4px;
-  font-size: 13px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 
@@ -1791,7 +1854,7 @@ main#content > .block-group > .now-block {
 }
 
 .plan-hint {
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .plan-group {
@@ -1879,7 +1942,7 @@ main#content > .block-group > .now-block {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 4px 12px;
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .plan-task-waits {
@@ -1926,7 +1989,7 @@ main#content > .block-group > .now-block {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .plan-head .muted {
@@ -1943,7 +2006,7 @@ main#content > .block-group > .now-block {
   min-width: 0;
   padding: 7px 9px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--surface);
   color: inherit;
   font: inherit;
@@ -1964,7 +2027,7 @@ main#content > .block-group > .now-block {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .plan-node-head .muted {
@@ -1984,7 +2047,7 @@ main#content > .block-group > .now-block {
 .plan-node-title {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.3;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -2053,7 +2116,7 @@ main#content > .block-group > .now-block {
   min-width: 0;
   margin-top: 10px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--surface-2);
 }
 
@@ -2082,7 +2145,7 @@ main#content > .block-group > .now-block {
   min-height: 24px;
   padding: 2px 8px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--surface);
   color: inherit;
   font: inherit;
@@ -2105,7 +2168,7 @@ main#content > .block-group > .now-block {
 .plan-selected .legend-key {
   padding: 1px 6px;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: 4px;
 }
 
 .plan-selected .legend-key[data-relation="blocker"] {
@@ -2121,7 +2184,7 @@ main#content > .block-group > .now-block {
 .plan-selected .details {
   display: grid;
   gap: 6px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .plan-selected .detail-row {
@@ -2159,6 +2222,24 @@ main#content > .block-group > .now-block {
 }
 
 @media (forced-colors: active) {
+  .board-head .dot {
+    border-color: CanvasText;
+    background: CanvasText;
+  }
+
+  .board-column[data-empty="true"] .board-head .dot,
+  .board-column[data-stage="other"] .board-head .dot {
+    background: Canvas;
+  }
+
+  .board-column[data-stage="done"] .board-head .dot {
+    outline-color: CanvasText;
+  }
+
+  .board-column + .board-column:not([data-stage="other"]) .board-head::before {
+    background: CanvasText;
+  }
+
   .card[data-tone="warn"],
   .plan-node[data-tone="warn"] {
     border-left-width: 4px;
