@@ -1239,6 +1239,7 @@ function normalizeSegment(value) {
       detail: blocker.detail === undefined ? null : blocker.detail,
     },
     failure: segment.failure === undefined ? null : segment.failure,
+    check_pr: positiveIntegerOrNull(segment.check_pr),
   };
 }
 
@@ -1298,6 +1299,10 @@ function countValue(value) {
 
 function nullableNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function positiveIntegerOrNull(value) {
+  return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 function booleanValue(value) {

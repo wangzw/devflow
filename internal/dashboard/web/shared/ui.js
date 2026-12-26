@@ -443,6 +443,38 @@ export function ref(item, ctx, options = {}) {
   );
 }
 
+const PROJECT = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
+
+export function pullHref(project, number) {
+  const match = typeof project === "string" ? PROJECT.exec(project.trim()) : null;
+  return match && Number.isInteger(number) && number > 0
+    ? `https://github.com/${match[1]}/${match[2]}/pull/${number}`
+    : "";
+}
+
+export function pullRef(project, number, label) {
+  const name = typeof project === "string" ? project.trim() : "";
+  const content = typeof label === "string" && label !== "" ? label : t("PR #{n}", { n: number });
+  const full = t("PR {project}#{n}", { project: name, n: number });
+  const href = pullHref(name, number);
+  if (!href) {
+    return h("span", { class: "ref", title: full }, content);
+  }
+  return h(
+    "a",
+    {
+      class: "ref",
+      href,
+      target: "_blank",
+      rel: "noopener",
+      title: full,
+      "aria-label": full,
+      onclick: (event) => event.stopPropagation(),
+    },
+    content,
+  );
+}
+
 // ---- small components -------------------------------------------------------
 
 export function empty(text) {

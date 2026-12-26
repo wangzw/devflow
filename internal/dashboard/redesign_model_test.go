@@ -276,8 +276,8 @@ const detailApp = trainsMod.normalizeTrainView({
     id: 9, position: 1, kind: "fix", branch: "b", base: "ba", head: "h",
     state: "passed", phase: "waiting", tag: "v1", requested_by: "eng",
     accepted_at: iso(-120), age_seconds: 60,
-    blocker: { reason: "conflict", detail: { a: 1 } }, failure: null,
-  }],
+    blocker: { reason: "conflict", detail: { a: 1 } }, failure: null, check_pr: 101,
+  }, { id: 10 }, ...[null, 0, -4, 1.5, "102"].map((value, index) => ({ id: 11 + index, check_pr: value }))],
   breakage: null, paused: null,
   resources: [{
     pool: "p", kind: "k", online: 1, busy: 0, pending: 0,
@@ -708,6 +708,8 @@ const failedTarget = appGroup.targets[4];
 eq(mainTarget.status, { key: "running", label: "Running", tone: "active" }, "running status");
 eq([mainTarget.busy, mainTarget.detailError, mainTarget.loading, mainTarget.head, mainTarget.next_base, mainTarget.open_segments, mainTarget.failed_segments], [true, "", false, "h1", "b1", 2, 1], "main target fields");
 eq(mainTarget.detail.segments[0].id, 9, "main detail attached");
+eq(mainTarget.detail.segments.map((segment) => segment.check_pr), [101, null, null, null, null, null, null],
+  "check_pr keeps a positive integer and turns a missing or invalid value into null");
 eq(releaseTarget.status, { key: "idle", label: "Idle", tone: "idle" }, "idle status");
 eq([releaseTarget.busy, releaseTarget.detail, releaseTarget.detailError, releaseTarget.loading], [false, null, "Train details unavailable: boom", true], "release target detail state");
 eq(pausedTarget.status, { key: "paused", label: "Paused", tone: "warn" }, "paused wins over broken");

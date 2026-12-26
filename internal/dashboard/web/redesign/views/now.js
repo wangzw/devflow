@@ -11,6 +11,7 @@ import {
   empty,
   h,
   icon,
+  issueHref,
   issueLabel,
   num,
   pager,
@@ -18,6 +19,7 @@ import {
   parseTime,
   pill,
   progressBar,
+  pullRef,
   raw,
   ref,
   since,
@@ -2286,10 +2288,25 @@ function enumText(value, known) {
   return known.has(value) ? t(value) : value;
 }
 
+const ISSUE_TAG = /^#[1-9]\d*$/;
+
+function tagIssue(project, tag) {
+  if (!ISSUE_TAG.test(tag)) {
+    return "";
+  }
+  const issue = `${project}${tag}`;
+  return issueHref(issue) !== "" ? issue : "";
+}
+
+function checkPrNumber(value) {
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
 function segmentDetailFields(segment) {
   const entry = isObject(segment) ? segment : {};
   const state = text(entry.state);
   const phase = text(entry.phase);
+  const checkPr = checkPrNumber(entry.check_pr);
   return [
     { label: "Position", value: textOrDash(entry.position) },
     { label: "ID", value: textOrDash(entry.id) },
@@ -2297,12 +2314,13 @@ function segmentDetailFields(segment) {
     { label: "State", value: state !== "" ? enumText(state, SEGMENT_STATES) : "—" },
     { label: "Phase", value: phase !== "" ? enumText(phase, SEGMENT_PHASES) : "—" },
     { label: "Tag", value: textOrDash(entry.tag) },
+    { label: "PR", value: checkPr === null ? "—" : `#${checkPr}`, pr: checkPr },
     { label: "Requested by", value: textOrDash(entry.requested_by) },
     { label: "Age", value: durationText(entry.age_seconds) },
   ];
 }
 
-function segmentDetailSnapshot(segment, index) {
+function segmentDetailSnapshot(segment, index, project, target) {
   const entry = isObject(segment) ? segment : {};
   const blocker = isObject(entry.blocker) ? entry.blocker : null;
   let blockerText = "";
@@ -2323,8 +2341,11 @@ function segmentDetailSnapshot(segment, index) {
   const failureText = failurePresent
     ? t("Failure: {failure}", { failure: rawText(entry.failure) })
     : "";
+  const idText = textOrDash(entry.id);
   return {
-    key: `train-segment:${textOrDash(entry.id)}:${index}`,
+    key: `train-segment:${idText}:${index}`,
+    project,
+    prFocusKey: `train-detail-pr:${project}:${target}:${idText}`,
     fields: segmentDetailFields(entry),
     blockerText,
     failureText,
@@ -2349,7 +2370,7 @@ function resourceDetailFields(resource) {
   ];
 }
 
-function detailSnapshot(detail) {
+function detailSnapshot(detail, project, target) {
   if (!isObject(detail)) {
     return null;
   }
@@ -2394,7 +2415,7 @@ function detailSnapshot(detail) {
     segmentsHeading: t("Queued segments"),
     segmentsEmpty: t("No queued segments."),
     segments: segments.map((segment, index) =>
-      segmentDetailSnapshot(segment, index),
+      segmentDetailSnapshot(segment, index, project, target),
     ),
     resourcesHeading: t("Resources"),
     resourcesEmpty: t("No resource status."),
@@ -2404,7 +2425,7 @@ function detailSnapshot(detail) {
   };
 }
 
-function queueSegmentSnapshot(segment, single, index) {
+function queueSegmentSnapshot(segment, single, index, project, target) {
   const entry = isObject(segment) ? segment : {};
   const failurePresent =
     entry.failure !== null &&
@@ -2431,6 +2452,11 @@ function queueSegmentSnapshot(segment, single, index) {
   return {
     key: `queue-segment:${idText}:${index}`,
     label: tag !== "" ? tag : t("segment {id}", { id: idText }),
+    project,
+    issue: tagIssue(project, tag),
+    issueFocusKey: `train-issue:${project}:${target}:${idText}`,
+    checkPr: checkPrNumber(entry.check_pr),
+    prFocusKey: `train-pr:${project}:${target}:${idText}`,
     stateLabel,
     tone: failurePresent ? "critical" : "info",
     hasFailure: failurePresent,
@@ -2444,14 +2470,14 @@ function queueSegmentSnapshot(segment, single, index) {
   };
 }
 
-function trainQueueSnapshot(entry, single) {
+function trainQueueSnapshot(entry, single, project, target) {
   const detail = isObject(entry.detail) ? entry.detail : null;
   const segments =
     detail !== null && Array.isArray(detail.segments)
       ? detail.segments.filter(isObject)
       : [];
   const normalized = segments.map((segment, index) =>
-    queueSegmentSnapshot(segment, single, index),
+    queueSegmentSnapshot(segment, single, index, project, target),
   );
   const failed = normalized.filter((segment) => segment.hasFailure);
   const queued = normalized.filter((segment) => !segment.hasFailure);
@@ -2474,7 +2500,7 @@ function targetSnapshot(project, target, single, view, now) {
   const failedSegments = countOrZero(entry.failed_segments);
   const busy =
     entry.busy === true || openSegments > 0 || failedSegments > 0;
-  const detail = detailSnapshot(entry.detail);
+  const detail = detailSnapshot(entry.detail, project, name);
   const detailError = text(entry.detailError);
   const source = text(entry.source);
   const head = text(entry.head);
@@ -2509,7 +2535,7 @@ function targetSnapshot(project, target, single, view, now) {
         ? t("Train details unavailable: {error}", { error: detailError })
         : "",
     loadingText: t("Loading train details..."),
-    queue: busy ? trainQueueSnapshot(entry, single) : null,
+    queue: busy ? trainQueueSnapshot(entry, single, project, name) : null,
     pager: pagerCount(uiGet(view, `pager:segments:${project}:${name}`, 0)),
   };
 }
@@ -2607,6 +2633,8 @@ function landingSnapshot(landing, group, single, now, index) {
   return {
     key: `landing:${project}:${target}:${segmentIdText}:${index}`,
     tagText: tag || "—",
+    issue: tagIssue(project, tag),
+    issueFocusKey: `landing-issue:${project}:${target}:${segmentIdText}`,
     whereText,
     whereTitle,
     segmentText: segmentIdText === "—" ? "—" : `#${segmentIdText}`,
@@ -2671,7 +2699,8 @@ function recentLandingsSnapshot(groups, single, now) {
 function trainsSnapshot(model, ctx) {
   const root = isObject(model) ? model : {};
   const view = isObject(ctx) ? ctx : {};
-  const single = Boolean(root.ctx && root.ctx.single);
+  const rctx = displayContext(root, view);
+  const single = rctx.single;
   const now = Number.isFinite(root.now) ? root.now : Date.now();
   const rawGroups = objectList(root.trains);
   const sortedGroups = rawGroups
@@ -2691,6 +2720,7 @@ function trainsSnapshot(model, ctx) {
   return {
     locale: currentLocale(view),
     single,
+    refProject: rctx.project,
     title: t("Merge train"),
     mode:
       rawGroups.length === 0
@@ -2706,10 +2736,15 @@ function trainsSnapshot(model, ctx) {
   };
 }
 
-function appendDetailFields(parent, fields) {
+function appendDetailFields(parent, fields, valueNode) {
   fields.forEach((field, index) => {
     if (index > 0) {
       appendText(parent, t(" · "));
+    }
+    const node = typeof valueNode === "function" ? valueNode(field) : null;
+    if (node) {
+      appendMessageNode(parent, "{label}: {value}", { label: t(field.label) }, "value", node);
+      return;
     }
     appendText(
       parent,
@@ -2840,7 +2875,11 @@ function buildTrainDetail(target) {
     for (const segment of detail.segments) {
       const row = h("div", { class: "train-segment", "data-render-key": segment.key });
       const meta = h("div", { class: "train-segment-meta" });
-      appendDetailFields(meta, segment.fields);
+      appendDetailFields(meta, segment.fields, (field) =>
+        Number.isInteger(field.pr)
+          ? addFocusKey(pullRef(segment.project, field.pr, field.value), segment.prFocusKey)
+          : null,
+      );
       row.appendChild(meta);
       if (segment.blockerText !== "") {
         row.appendChild(h("div", { class: "train-segment-blocker" }, segment.blockerText));
@@ -2873,11 +2912,16 @@ function buildTrainDetail(target) {
   return wrap;
 }
 
-function buildQueueSegment(segment) {
+function buildQueueSegment(segment, rctx) {
   const main = h(
     "span",
     { class: "segment-main" },
-    h("span", { class: "mono" }, raw(segment.label)),
+    segment.issue !== ""
+      ? addFocusKey(ref({ issue: segment.issue }, rctx), segment.issueFocusKey)
+      : h("span", { class: "mono" }, raw(segment.label)),
+    segment.checkPr !== null
+      ? addFocusKey(pullRef(segment.project, segment.checkPr), segment.prFocusKey)
+      : null,
     tag(segment.stateLabel, segment.tone),
     h("span", { class: "muted nowrap" }, segment.ageText),
     h("span", { class: "muted" }, raw(segment.requestedBy)),
@@ -2905,7 +2949,7 @@ function buildQueueSegment(segment) {
   return row;
 }
 
-function buildTrainTarget(target, view) {
+function buildTrainTarget(target, view, rctx) {
   let detailRequested = false;
   const summary = h(
     "div",
@@ -2967,14 +3011,14 @@ function buildTrainTarget(target, view) {
       if (queue.first.length > 0 || queue.rest.length > 0) {
         const list = h("ol", { class: "segments train-queue" });
         for (const segment of queue.first) {
-          list.appendChild(buildQueueSegment(segment));
+          list.appendChild(buildQueueSegment(segment, rctx));
         }
         if (queue.rest.length > 0) {
           const pagerNode = pager(
             view.ui,
             `segments:${target.project}:${target.target}`,
             queue.rest,
-            (segment) => buildQueueSegment(segment),
+            (segment) => buildQueueSegment(segment, rctx),
             0,
             SEGMENT_STEP,
           );
@@ -2991,7 +3035,7 @@ function buildTrainTarget(target, view) {
   return article;
 }
 
-function buildTrainGroup(group, view) {
+function buildTrainGroup(group, view, rctx) {
   const nodes = [];
   if (group.heading !== "") {
     nodes.push(
@@ -3028,7 +3072,7 @@ function buildTrainGroup(group, view) {
       nodes.push(empty(group.emptyTrainsText));
     }
     for (const target of group.targets) {
-      nodes.push(buildTrainTarget(target, view));
+      nodes.push(buildTrainTarget(target, view, rctx));
     }
     if (group.idleText !== "") {
       nodes.push(
@@ -3051,7 +3095,7 @@ function buildTrainGroup(group, view) {
   );
 }
 
-function buildRecentLandings(snapshot) {
+function buildRecentLandings(snapshot, rctx) {
   const nodes = [
     h(
       "h3",
@@ -3071,11 +3115,17 @@ function buildRecentLandings(snapshot) {
         h(
           "li",
           { class: "train-landing", "data-render-key": item.key },
-          h(
-            "span",
-            { class: "train-landing-tag mono", title: item.tagText },
-            raw(item.tagText),
-          ),
+          item.issue !== ""
+            ? h(
+                "span",
+                { class: "train-landing-tag" },
+                addFocusKey(ref({ issue: item.issue }, rctx), item.issueFocusKey),
+              )
+            : h(
+                "span",
+                { class: "train-landing-tag mono", title: item.tagText },
+                raw(item.tagText),
+              ),
           h(
             "span",
             { class: "landing-where muted", title: item.whereTitle },
@@ -3105,6 +3155,7 @@ function buildRecentLandings(snapshot) {
 }
 
 function buildTrains(snapshot, view) {
+  const rctx = { single: snapshot.single, project: snapshot.refProject };
   const body = [];
   if (snapshot.mode === "empty") {
     body.push(empty(snapshot.emptyText));
@@ -3113,21 +3164,21 @@ function buildTrains(snapshot, view) {
   } else {
     if (snapshot.single) {
       for (const group of snapshot.groups) {
-        body.push(buildTrainGroup(group, view));
+        body.push(buildTrainGroup(group, view, rctx));
       }
     } else {
       const list = pager(
         view.ui,
         "trains",
         snapshot.groups,
-        (group) => buildTrainGroup(group, view),
+        (group) => buildTrainGroup(group, view, rctx),
         TRAIN_GROUPS_INITIAL,
         TRAIN_GROUPS_STEP,
       );
       list.setAttribute("data-render-key", "pager:trains");
       body.push(list);
     }
-    body.push(buildRecentLandings(snapshot.recentLandings));
+    body.push(buildRecentLandings(snapshot.recentLandings, rctx));
   }
   const section = panel(
     snapshot.title,

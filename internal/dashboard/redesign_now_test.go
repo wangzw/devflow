@@ -2093,8 +2093,8 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     { id: 2, position: 2, kind: "fix", state: "", phase: "checking", tag: "f2",
       requested_by: "", accepted_at: at(-30), age_seconds: 30,
       blocker: { reason: "conflict", detail: null }, failure: "boom" },
-    { id: 10, position: 3, kind: "fix", state: "checking", phase: "waiting", tag: "t10",
-      requested_by: "eng10", accepted_at: at(-90), age_seconds: 90,
+    { id: 10, position: 3, kind: "fix", state: "checking", phase: "waiting", tag: "#41",
+      requested_by: "eng10", accepted_at: at(-90), age_seconds: 90, check_pr: 101,
       blocker: { reason: "", detail: { files: ["a.go", "b.go"] } }, failure: null },
     { id: 11, position: 4, kind: "docs", state: "", phase: "", tag: "",
       requested_by: "", accepted_at: at(0), age_seconds: 0,
@@ -2119,7 +2119,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     ...trainBody("quiet", [
       { id: 7, position: 2, kind: "fix", branch: "b", base: "ba", head: "h",
         state: "checking", phase: "waiting", tag: "v2", requested_by: "engineer-2",
-        accepted_at: at(-200), age_seconds: 90,
+        accepted_at: at(-200), age_seconds: 90, check_pr: 107,
         blocker: { reason: "conflict", detail: { files: ["a.go"] } }, failure: null },
       { id: 8, position: 3, kind: "docs", branch: "b", base: "ba", head: "h",
         state: "passed", phase: "", tag: "", requested_by: "",
@@ -2214,8 +2214,14 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(Boolean(mainQueue), "main direct queue exists");
   const rows = Array.from(mainQueue.querySelectorAll("li.segment"));
   eq(rows.length, 5, "failed segments plus three queued head shown directly");
-  eq(rows.map((row) => row.querySelector(".segment-main .mono").textContent),
-    ["segment 1", "f2", "t10", "segment 11", "t12"], "direct queue labels");
+  eq(rows.map((row) => row.querySelector(".segment-main > :first-child").textContent),
+    ["segment 1", "f2", "#41", "segment 11", "t12"], "direct queue labels");
+  const rowLinks = (row) => Array.from(row.querySelectorAll(".segment-main a")).map((link) =>
+    [link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")]);
+  eq(rows.map(rowLinks), [[], [], [
+    ["#41", "https://github.com/example/app/issues/41", "_blank", "noopener"],
+    ["PR #101", "https://github.com/example/app/pull/101", "_blank", "noopener"],
+  ], [], []], "a #N tag links to its issue and a check pull request follows it");
   eq(rows.map((row) => row.querySelector(".segment-main .tag").textContent),
     ["failed", "checking", "checking", "queued", "passed"], "direct queue state labels");
   eq(rows.map((row) => row.querySelector(".segment-main .nowrap").textContent),
@@ -2277,18 +2283,20 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   const quietSegments = Array.from(quietBody.querySelectorAll(".train-segments .train-segment"));
   eq(quietSegments.length, 3, "detail segment count");
   eq(quietSegments[0].querySelector(".train-segment-meta").textContent,
-    "Position: 2 · ID: 7 · Kind: fix · State: checking · Phase: waiting · Tag: v2 · Requested by: engineer-2 · Age: 1m",
+    "Position: 2 · ID: 7 · Kind: fix · State: checking · Phase: waiting · Tag: v2 · PR: #107 · Requested by: engineer-2 · Age: 1m",
     "detail segment fields");
+  eq(quietSegments[0].querySelector(".train-segment-meta a").getAttribute("href"),
+    "https://github.com/example/app/pull/107", "detail segment PR links to the check pull request");
   eq(quietSegments[0].querySelector(".train-segment-blocker").textContent,
     'Blocker reason: conflict; Detail: {"files":["a.go"]}', "detail segment blocker");
   eq(quietSegments[1].querySelector(".train-segment-meta").textContent,
-    "Position: 3 · ID: 8 · Kind: docs · State: passed · Phase: — · Tag: — · Requested by: — · Age: 1h",
+    "Position: 3 · ID: 8 · Kind: docs · State: passed · Phase: — · Tag: — · PR: — · Requested by: — · Age: 1h",
     "detail segment empty values");
   eq(quietSegments[1].querySelector(".train-segment-blocker"), null, "detail blocker omitted");
   eq(quietSegments[1].querySelector(".train-segment-failure").textContent,
     'Failure: {"job":"lint"}', "detail segment failure");
   eq(quietSegments[2].querySelector(".train-segment-meta").textContent,
-    "Position: 4 · ID: 9 · Kind: fix · State: orbiting · Phase: drifting · Tag: v9 · Requested by: engineer-9 · Age: 30s",
+    "Position: 4 · ID: 9 · Kind: fix · State: orbiting · Phase: drifting · Tag: v9 · PR: — · Requested by: engineer-9 · Age: 30s",
     "detail segment state and phase the page does not know stay as sent");
   const quietResources = Array.from(quietBody.querySelectorAll(".train-resources .train-resource"));
   eq(quietResources.map((node) => node.textContent), [
@@ -2552,7 +2560,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     ...reportTarget("main", [
       mkLanding(11, "v1.1", -60, 90),
       mkLanding(12, "", -120, 30),
-      mkLanding(13, "v3", -180, 3600),
+      mkLanding(13, "#41", -180, 3600),
       mkLanding(14, "t4", -240, 5),
       mkLanding(15, "t5", -300, 60),
       mkLanding(16, "t6", -360, 45),
@@ -2576,8 +2584,14 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(singleRows.map((row) => row.querySelector(".train-landing-segment").textContent),
     ["#11", "#12", "#13", "#14", "#15"],
     "single landings newest first");
-  eq(singleRows.map((row) => row.querySelector(".train-landing-tag").textContent),
-    ["v1.1", "—", "v3", "t4", "t5"], "landing tags");
+  const landingTag = (row) => {
+    const node = row.querySelector(".train-landing-tag");
+    const link = node.querySelector("a");
+    return [node.textContent, link ? link.getAttribute("href") : ""];
+  };
+  eq(singleRows.map(landingTag), [
+    ["v1.1", ""], ["—", ""], ["#41", "https://github.com/example/app/issues/41"], ["t4", ""], ["t5", ""],
+  ], "landing tags, a #N tag linked to its issue");
   eq(singleRows.map((row) => row.querySelector(".train-landing-duration").textContent),
     ["1m", "30s", "1h", "5s", "1m"], "landing durations");
   eq(singleRows[0].querySelector(".landing-where").textContent, "main", "single landing target");
@@ -2587,7 +2601,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
 
   const appReport = reportBody([{
     ...reportTarget("main", [
-      mkLanding(21, "app1", -30, 60),
+      mkLanding(21, "#7", -30, 60),
       mkLanding(22, "", -200, 15),
       mkLanding(23, "app3", -500, 20),
       mkLanding(24, "app-invalid", null, 5),
@@ -2595,7 +2609,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   }], [{ target: "main", cause: "boom" }, { target: "", cause: "x" }]);
   const webReport = reportBody([{
     ...reportTarget("main", [
-      mkLanding(31, "web1", -10, 30),
+      mkLanding(31, "#7", -10, 30),
       mkLanding(32, "web2", -90, 40),
       mkLanding(33, "web3", -150, 50),
       mkLanding(34, "web4", -400, 60),
@@ -2631,8 +2645,11 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     "cross project landing project and target");
   eq(multiRows[0].querySelector(".landing-where").getAttribute("title"),
     "example/web main", "cross project landing full title");
-  eq(multiRows.map((row) => row.querySelector(".train-landing-tag").textContent),
-    ["web1", "app1", "web2", "web3", "—"], "cross project tags");
+  eq(multiRows.map(landingTag), [
+    ["web#7", "https://github.com/example/web/issues/7"],
+    ["app#7", "https://github.com/example/app/issues/7"],
+    ["web2", ""], ["web3", ""], ["—", ""],
+  ], "cross project tags, a #N tag linked to the issue of its own project");
   const appGroup = multiPanel.querySelector('.train-group[data-render-key="train-group:example/app"]');
   eq(Array.from(appGroup.querySelectorAll(".trains-report-error")).map((node) => node.textContent),
     ["main: recent landings unavailable", "unknown target: recent landings unavailable"],
@@ -3658,7 +3675,7 @@ func TestRedesignNowAccessibility(t *testing.T) {
     responder: baseResponder({
       raw,
       fleetBody: fleetBody([fleetTarget("main", 0, 0)]),
-      reportBody: reportBody([reportTarget("main", [landing(5)])]),
+      reportBody: reportBody([reportTarget("main", [landing(5, "#5")])]),
     }),
   });
   const controller = h.create({ views: nowViews(h) });

@@ -350,6 +350,8 @@ type redesignUIRefInfo struct {
 type redesignUIIssueResult struct {
 	HrefValid    string            `json:"hrefValid"`
 	HrefInvalid  []string          `json:"hrefInvalid"`
+	PullValid    string            `json:"pullValid"`
+	PullInvalid  []string          `json:"pullInvalid"`
 	Labels       map[string]string `json:"labels"`
 	Single       redesignUIRefInfo `json:"single"`
 	Multi        redesignUIRefInfo `json:"multi"`
@@ -1114,6 +1116,12 @@ func TestRedesignUI(t *testing.T) {
 			return {
 				hrefValid: ui.issueHref("acme/app#12"),
 				hrefInvalid: [ui.issueHref("bad"), ui.issueHref("acme/app#0"), ui.issueHref(""), ui.issueHref(null)],
+				pullValid: ui.pullHref("acme/app", 101),
+				pullInvalid: [
+					ui.pullHref("bad", 101), ui.pullHref("acme/app@2", 101), ui.pullHref("acme/app", 0),
+					ui.pullHref("acme/app", -3), ui.pullHref("acme/app", 1.5), ui.pullHref("", 101),
+					ui.pullHref("acme/app", null),
+				],
 				labels: {
 					single: ui.issueLabel(item, singleCtx),
 					multi: ui.issueLabel(item, multiCtx),
@@ -1140,6 +1148,12 @@ func TestRedesignUI(t *testing.T) {
 		}
 		if !slices.Equal(got.HrefInvalid, []string{"", "", "", ""}) {
 			t.Errorf("issueHref invalid = %v, want empty strings", got.HrefInvalid)
+		}
+		if got.PullValid != "https://github.com/acme/app/pull/101" {
+			t.Errorf("pullHref valid = %q", got.PullValid)
+		}
+		if !slices.Equal(got.PullInvalid, []string{"", "", "", "", "", "", ""}) {
+			t.Errorf("pullHref invalid = %v, want empty strings", got.PullInvalid)
 		}
 		wantLabels := map[string]string{
 			"single": "#12", "multi": "app#12", "long": "very-long-repository-name#9",
