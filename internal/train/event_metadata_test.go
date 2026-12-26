@@ -175,8 +175,8 @@ func TestEventMetadataSubmitSessionAndReplay(t *testing.T) {
 	eventMetadataAssertActor(t, rows[0], 41)
 	eventMetadataAssertSegmentColumns(t, rows[0], req.Branch, req.Head, 41)
 	calls, txNil := sess.snapshot()
-	if calls != 1 || txNil {
-		t.Errorf("Require calls = %d txNil=%v, want 1 call inside a transaction", calls, txNil)
+	if calls != 2 || txNil {
+		t.Errorf("Require calls = %d txNil=%v, want 2 calls inside transactions", calls, txNil)
 	}
 
 	sess.setCaller(99)
@@ -403,6 +403,10 @@ func TestEventMetadataCallerFallbacks(t *testing.T) {
 				if useSessions {
 					sess.setErr(eventMetadataCallerError(mode))
 				}
+				wantCalls := 1
+				if op == "submit" {
+					wantCalls = 2
+				}
 				switch op {
 				case "submit":
 					base := submitTestSHA('1')
@@ -519,8 +523,8 @@ func TestEventMetadataCallerFallbacks(t *testing.T) {
 				}
 				if useSessions {
 					calls, txNil := sess.snapshot()
-					if calls != 1 || txNil {
-						t.Errorf("Require calls = %d txNil=%v, want 1 call inside a transaction", calls, txNil)
+					if calls != wantCalls || txNil {
+						t.Errorf("Require calls = %d txNil=%v, want %d calls inside transactions", calls, txNil, wantCalls)
 					}
 				}
 			})

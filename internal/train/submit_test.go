@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 const submitTestHang = 5 * time.Second
@@ -2157,6 +2158,12 @@ func TestSubmitDecisionTable(t *testing.T) {
 	sameTargetDifferentHead.Head = head2
 	otherTargetUrgent := seg1
 	otherTargetUrgent.Target = "other"
+	heldExpires := submitTestTime.Add(5 * time.Minute)
+	heldWindow := submitWindowRow{
+		ID: 21, Repo: target.Repo, Target: target.Target, SessionID: 777,
+		Tag: "held-tag", RequestedBy: "holder", Segments: 1, State: string(submitWindowHeld),
+		ClaimedAt: submitTestTime, GrantedAt: submitTestTimePtr(submitTestTime), ExpiresAt: &heldExpires,
+	}
 
 	type testCase struct {
 		name           string
@@ -2167,6 +2174,8 @@ func TestSubmitDecisionTable(t *testing.T) {
 		req            SubmitRequest
 		mode           string
 		capacity       int
+		heldWindow     *submitWindowRow
+		callerID       session.SessionID
 		wantReplayID   int64
 		wantVoidFromID int64
 		wantStatus     int
@@ -2209,6 +2218,22 @@ func TestSubmitDecisionTable(t *testing.T) {
 			wantTitle:  "branch is already in flight",
 			wantDetail: "branch already has an open segment with a different mode",
 			wantExt:    apperr.Extensions{"branch_in_flight": seg1.ID},
+		},
+		{
+			name:       "held window precedes same branch different mode",
+			target:     target,
+			open:       []segmentRow{sameTargetDifferentMode},
+			sameBranch: sameBranchSegment(sameTargetDifferentMode),
+			req:        SubmitRequest{Target: "main", Branch: seg1.Branch, Head: head1, Base: other, RequestedBy: "dev", Mode: submitModeNormal},
+			mode:       submitModeNormal,
+			capacity:   4,
+			heldWindow: &heldWindow,
+			callerID:   session.SessionID(778),
+			wantStatus: 409,
+			wantCode:   "conflict",
+			wantTitle:  "submit window is held",
+			wantDetail: "another session holds the submit window for this target; claim the window and submit when it is granted",
+			wantExt:    apperr.Extensions{"window_holder": submitWindowHolderOf(heldWindow), "next_base": head1},
 		},
 		{
 			name:       "same branch in same target with a different head precedes stale base",
@@ -2498,7 +2523,7 @@ func TestSubmitDecisionTable(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			plan, perr := decideSubmit(tc.target, tc.open, tc.sameBranch, tc.undecided, tc.req, tc.mode, tc.capacity)
+			plan, perr := decideSubmit(tc.target, tc.open, tc.sameBranch, tc.undecided, tc.req, tc.mode, tc.capacity, tc.heldWindow, tc.callerID)
 			if tc.wantStatus == 0 {
 				if perr != nil {
 					t.Fatalf("decideSubmit() error = %+v, want no error", perr)

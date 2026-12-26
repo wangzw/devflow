@@ -517,7 +517,7 @@ func TestSpecErrorBodyFields(t *testing.T) {
 		fields []string
 	}{
 		{"InvalidRequestErrorBody", InvalidRequestErrorBody{}, []string{"type", "title", "status", "detail", "instance", "target", "allowed_targets"}},
-		{"ConflictErrorBody", ConflictErrorBody{}, []string{"type", "title", "status", "detail", "instance", "next_base", "current_target_head", "insert_points", "actual_head", "branch_in_flight", "capacity", "max_targets", "landing_segment_id"}},
+		{"ConflictErrorBody", ConflictErrorBody{}, []string{"type", "title", "status", "detail", "instance", "next_base", "current_target_head", "insert_points", "actual_head", "branch_in_flight", "capacity", "max_targets", "landing_segment_id", "window_holder"}},
 	}
 	for _, testCase := range cases {
 		got := jsonFieldNames(reflect.TypeOf(testCase.value))

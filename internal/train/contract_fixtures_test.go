@@ -713,7 +713,7 @@ var (
 var contractFixtureErrorBodies = []contractErrorBodyFixture{
 	{"Problem", nil},
 	{"InvalidRequestErrorBody", []string{"target", "allowed_targets"}},
-	{"ConflictErrorBody", []string{"next_base", "current_target_head", "insert_points", "actual_head", "branch_in_flight", "capacity", "max_targets", "landing_segment_id"}},
+	{"ConflictErrorBody", []string{"next_base", "current_target_head", "insert_points", "actual_head", "branch_in_flight", "capacity", "max_targets", "landing_segment_id", "window_holder"}},
 }
 
 var contractFixtureComponentSchemas = []string{
@@ -737,7 +737,7 @@ var contractFixtureComponentSchemasByType = []contractComponentSchemaFixture{
 	{Name: "BreakageStatus", Properties: []string{"failing", "last_passed", "since"}, RequiredFields: []string{"failing", "last_passed", "since"}},
 	{Name: "CancelResponse", Properties: []string{"next_base", "voided_segments"}, RequiredFields: []string{"next_base", "voided_segments"}},
 	{Name: "ConfigResponse", Properties: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "submit_window_timeout", "targets", "train_capacity"}, RequiredFields: []string{"allowed_targets", "cleanup_interval", "default_target", "event_retention", "failure_timeout", "history_retention", "max_concurrent_jobs", "max_targets", "poll_interval", "self_hosted_labels", "submit_window_timeout", "targets", "train_capacity"}},
-	{Name: "ConflictErrorBody", Properties: []string{"actual_head", "branch_in_flight", "capacity", "current_target_head", "detail", "insert_points", "instance", "landing_segment_id", "max_targets", "next_base", "status", "title", "type"}, RequiredFields: []string{"status", "type"}},
+	{Name: "ConflictErrorBody", Properties: []string{"actual_head", "branch_in_flight", "capacity", "current_target_head", "detail", "insert_points", "instance", "landing_segment_id", "max_targets", "next_base", "status", "title", "type", "window_holder"}, RequiredFields: []string{"status", "type"}},
 	{Name: "FailureCheck", Properties: []string{"app_id", "check", "conclusion", "job", "log_url", "run_id", "source", "state", "target_url", "tests"}, RequiredFields: []string{"app_id", "check", "conclusion", "job", "log_url", "run_id", "source", "state", "target_url", "tests"}},
 	{Name: "FailureEvidence", Properties: []string{"attempts", "checks", "diff_file_count", "diff_files"}, RequiredFields: []string{"attempts", "checks", "diff_file_count", "diff_files"}},
 	{Name: "InvalidRequestErrorBody", Properties: []string{"allowed_targets", "detail", "instance", "status", "target", "title", "type"}, RequiredFields: []string{"status", "type"}},

@@ -79,6 +79,25 @@ func (s *store) openSubmitWindows(tx *gorm.DB, repo, target string) ([]submitWin
 	return rows, nil
 }
 
+func (s *store) heldSubmitWindow(tx *gorm.DB, repo, target string) (*submitWindowRow, error) {
+	if err := requireRepo(repo); err != nil {
+		return nil, err
+	}
+	var rows []submitWindowRow
+	if err := s.handle(tx).Table("train_submit_windows").
+		Where("repo = ? AND target = ? AND state = ?", repo, target, string(submitWindowHeld)).
+		Order("id ASC").
+		Limit(1).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	row := canonicalSubmitWindow(rows[0])
+	return &row, nil
+}
+
 func submitWindowNullableString(value *string) any {
 	if value == nil {
 		return nil
