@@ -8,7 +8,7 @@
 
 底部有权限模式一行，例如 `auto mode on`、`bypass permissions on`，旁边是 `shift+tab to cycle`。正在工作时还有 `esc to interrupt`。这种画面不用处理。
 
-输入框里灰色的字是 Claude Code 给的输入建议，不是谁打进去的，不要当成待发送的内容。
+输入框里灰色的字是 Claude Code 给的输入建议，不是谁打进去的，不要当成待发送的内容；`watch.py` 把只有灰字的输入框当作空的。
 
 有后台任务或子代理在运行时，状态行下面多出一张列表：可能有一行 `↑/↓ to select`，可能有一行 `● main`，下面每个任务或子代理一行。列表可能很长，有几十行，行数太多时会折成一行 `↓ N more`（向上滚动后是 `↑ N more`），这一行也算列表行，只有任务没有子代理时不一定有 `● main` 行。这不是对话框，不用回答，也不用按键。输入框里偶尔出现的灰色文字是 Claude Code 预测的下一句话，不是用户正在输入，过一会儿自己消失。两样都不要去按键。
 
@@ -42,9 +42,15 @@
 
 在输入框里打 `/exit` 之后，会话有后台任务（例如查询通知的定时任务）时会再问一次：`Exit and stop tasks` 和 `Stay`，底部是 `enter to confirm · esc to cancel`。这是用户安排的重启里你自己发起的退出，按 `Enter` 确认。
 
+## 用量限额
+
+受管会话停在 5 小时限额或 7 天限额上时，会话记录里能看到 `You've hit your 5-hour limit · resets …`、`∷ Usage limit reached · set to continue automatically at …` 这样的提示，输入框下面是 `⚠ Usage limit reached · limit resets … · clau.de/wrap-up` 和 `Continuing automatically at … · esc to cancel`，再下面是平常的底栏。7 天限额的画面没见过，按同一模板推测，写的是 `weekly limit`。
+
+这种画面不用回答，也不要按任何键，尤其不要按 `Escape`，那会取消 Claude Code 自带的到点自动继续。`watch.py` 会自己往输入框打重试，每次尝试记在状态目录的 `limit-retry.log` 里。
+
 ## 只有用户能解决的
 
-屏幕上出现额度用尽、要求重新登录、账户余额这类信息时，按键解决不了。告诉用户，并经 peers 或输入框告诉那个会话原因。额度恢复的时间到了之后，提醒它继续。
+屏幕上出现登录失效、余额不足、花费限额这类信息时，按键解决不了。告诉用户，并经 peers 或输入框告诉那个会话原因。
 
 ## 会话已退出
 
