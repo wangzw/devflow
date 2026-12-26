@@ -443,6 +443,7 @@ func contractCheckAnomalySummary(t *testing.T, path string, summary anomalySumma
 		}
 	}
 	for name, window := range map[string]anomalyWindow{
+		"1d":  summary.Windows.Days1,
 		"7d":  summary.Windows.Days7,
 		"30d": summary.Windows.Days30,
 	} {

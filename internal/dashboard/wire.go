@@ -126,6 +126,7 @@ type anomalySummary struct {
 }
 
 type anomalyWindows struct {
+	Days1  anomalyWindow `json:"1d"`
 	Days7  anomalyWindow `json:"7d"`
 	Days30 anomalyWindow `json:"30d"`
 }

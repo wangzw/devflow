@@ -339,6 +339,22 @@
   "anomaly_summary": {
     "active": 1,
     "windows": {
+      "1d": {
+        "raised": 1,
+        "cleared": 0,
+        "dismissed": 0,
+        "recurring": 0,
+        "by_kind": [
+          {
+            "kind": "issue-unrecorded",
+            "raised": 1,
+            "cleared": 0,
+            "dismissed": 0,
+            "recurring": 0
+          }
+        ],
+        "top_dismiss_reasons": []
+      },
       "7d": {
         "raised": 1,
         "cleared": 0,

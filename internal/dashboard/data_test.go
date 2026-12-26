@@ -2582,6 +2582,23 @@ func TestDataAnomalySummary(t *testing.T) {
 		want := anomalySummary{
 			Active: 2,
 			Windows: anomalyWindows{
+				Days1: anomalyWindow{
+					Raised: 8, Cleared: 2, Dismissed: 5, Recurring: 2,
+					ByKind: wireSlice[anomalyKindSummary]{
+						{Kind: reconcile.KindCommitMismatch, Cleared: 1},
+						{Kind: reconcile.KindIssueUnrecorded, Raised: 2},
+						{Kind: reconcile.KindOriginConflict, Raised: 1, Dismissed: 1},
+						{Kind: reconcile.KindOverdue, Raised: 3, Dismissed: 2, Recurring: 2},
+						{Kind: reconcile.KindPreviousMismatch, Raised: 1, Dismissed: 1},
+						{Kind: reconcile.KindRefUnrecorded, Cleared: 1},
+						{Kind: reconcile.KindRulesInvalid, Raised: 1, Dismissed: 1},
+					},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{
+						{Reason: "known upstream", Dismissed: 3, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue, reconcile.KindPreviousMismatch}},
+						{Reason: "alpha reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindRulesInvalid}},
+						{Reason: "beta reason", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOriginConflict}},
+					},
+				},
 				Days7: anomalyWindow{
 					Raised: 10, Cleared: 2, Dismissed: 5, Recurring: 4,
 					ByKind: wireSlice[anomalyKindSummary]{
@@ -2713,6 +2730,57 @@ func TestDataAnomalySummary(t *testing.T) {
 		}
 	})
 
+	t.Run("one day window bounds", func(t *testing.T) {
+		t.Parallel()
+
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		dayStart := dataNow.Add(-24 * time.Hour)
+		f.rec.history = map[external.ProjectID][]reconcile.AnomalyRecord{
+			app.ID: {
+				{ID: 1, Kind: reconcile.KindOverdue, RaisedAt: dayStart},
+				{ID: 2, Kind: reconcile.KindOverdue, RaisedAt: dayStart.Add(-time.Nanosecond)},
+				{ID: 3, Kind: reconcile.KindOverdue, RaisedAt: dataNow},
+			},
+		}
+
+		resp := f.readOK(t, app.Name)
+		raw, err := json.Marshal(resp.AnomalySummary.Windows)
+		if err != nil {
+			t.Fatalf("marshal windows: %v", err)
+		}
+		var windows map[string]anomalyWindow
+		if err := json.Unmarshal(raw, &windows); err != nil {
+			t.Fatalf("unmarshal windows %s: %v", raw, err)
+		}
+		keys := make([]string, 0, len(windows))
+		for key := range windows {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		if want := []string{"1d", "30d", "7d"}; !reflect.DeepEqual(keys, want) {
+			t.Fatalf("window keys = %v, want %v", keys, want)
+		}
+		wantDay := anomalyWindow{
+			Raised: 2, Recurring: 2,
+			ByKind:            wireSlice[anomalyKindSummary]{{Kind: reconcile.KindOverdue, Raised: 2, Recurring: 2}},
+			TopDismissReasons: wireSlice[anomalyReasonSummary]{},
+		}
+		if !reflect.DeepEqual(windows["1d"], wantDay) {
+			t.Errorf("1d window = %#v, want %#v", windows["1d"], wantDay)
+		}
+		wantLonger := anomalyWindow{
+			Raised: 3, Recurring: 2,
+			ByKind:            wireSlice[anomalyKindSummary]{{Kind: reconcile.KindOverdue, Raised: 3, Recurring: 2}},
+			TopDismissReasons: wireSlice[anomalyReasonSummary]{},
+		}
+		for _, key := range []string{"7d", "30d"} {
+			if !reflect.DeepEqual(windows[key], wantLonger) {
+				t.Errorf("%s window = %#v, want %#v", key, windows[key], wantLonger)
+			}
+		}
+	})
+
 	t.Run("recurrence ordering", func(t *testing.T) {
 		t.Parallel()
 
@@ -2738,6 +2806,7 @@ func TestDataAnomalySummary(t *testing.T) {
 			t.Errorf("active = %d, want 0", resp.AnomalySummary.Active)
 		}
 		for name, window := range map[string]anomalyWindow{
+			"1d":  resp.AnomalySummary.Windows.Days1,
 			"7d":  resp.AnomalySummary.Windows.Days7,
 			"30d": resp.AnomalySummary.Windows.Days30,
 		} {
@@ -5187,7 +5256,7 @@ func TestDataNoProjects(t *testing.T) {
 		TopDismissReasons: wireSlice[anomalyReasonSummary]{},
 	}
 	wantSummary := anomalySummary{
-		Windows:            anomalyWindows{Days7: emptyWindow, Days30: emptyWindow},
+		Windows:            anomalyWindows{Days1: emptyWindow, Days7: emptyWindow, Days30: emptyWindow},
 		ImprovementSignals: wireSlice[anomalyImprovementSignal]{},
 		ActiveDetails:      wireSlice[anomalyActiveDetail]{},
 	}

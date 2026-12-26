@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	anomalyWindowDay   = 24 * time.Hour
 	anomalyWindowShort = 7 * 24 * time.Hour
 	anomalyWindowLong  = 30 * 24 * time.Hour
 	anomalyTopReasons  = 5
@@ -20,6 +21,13 @@ const (
 type anomalyHistoryRecord struct {
 	project external.ProjectID
 	record  reconcile.AnomalyRecord
+}
+
+type anomalyGroupKey struct {
+	project external.ProjectID
+	kind    reconcile.Kind
+	hasItem bool
+	item    ledger.ItemID
 }
 
 type anomalyWindowBounds struct {
@@ -45,6 +53,7 @@ func (d *dataRead) buildAnomalySummary() anomalySummary {
 	summary := anomalySummary{
 		Active: len(d.anomalies),
 		Windows: anomalyWindows{
+			Days1:  newAnomalyWindow(),
 			Days7:  newAnomalyWindow(),
 			Days30: newAnomalyWindow(),
 		},
@@ -52,10 +61,14 @@ func (d *dataRead) buildAnomalySummary() anomalySummary {
 		ActiveDetails:      make(wireSlice[anomalyActiveDetail], 0),
 	}
 	end := d.now.Add(time.Nanosecond)
+	day := anomalyWindowBounds{start: d.now.Add(-anomalyWindowDay), end: end}
 	short := anomalyWindowBounds{start: d.now.Add(-anomalyWindowShort), end: end}
 	long := anomalyWindowBounds{start: d.now.Add(-anomalyWindowLong), end: end}
-	shortWindow, _ := d.anomalyWindowSummary(short)
-	longWindow, signals := d.anomalyWindowSummary(long)
+	earlier := d.anomalyHasEarlier()
+	dayWindow, _ := d.anomalyWindowSummary(day, earlier)
+	shortWindow, _ := d.anomalyWindowSummary(short, earlier)
+	longWindow, signals := d.anomalyWindowSummary(long, earlier)
+	summary.Windows.Days1 = dayWindow
 	summary.Windows.Days7 = shortWindow
 	summary.Windows.Days30 = longWindow
 	summary.ImprovementSignals = signals
@@ -63,16 +76,16 @@ func (d *dataRead) buildAnomalySummary() anomalySummary {
 	return summary
 }
 
-func (d *dataRead) anomalyWindowSummary(bounds anomalyWindowBounds) (anomalyWindow, wireSlice[anomalyImprovementSignal]) {
+func (d *dataRead) anomalyWindowSummary(bounds anomalyWindowBounds, earlier []bool) (anomalyWindow, wireSlice[anomalyImprovementSignal]) {
 	window := newAnomalyWindow()
 	kinds := make(map[reconcile.Kind]*anomalyKindSummary)
 	reasons := make(map[string]*anomalyReasonAggregate)
-	for _, entry := range d.anomalyHistory {
+	for i, entry := range d.anomalyHistory {
 		record := entry.record
 		raised := anomalyInWindow(record.RaisedAt, bounds)
 		dismissed := anomalyInWindow(record.DismissedAt, bounds)
 		cleared := anomalyInWindow(record.ClearedAt, bounds) && !dismissed
-		recurring := raised && d.anomalyHasEarlier(entry)
+		recurring := raised && earlier[i]
 		if raised {
 			window.Raised++
 		}
@@ -167,19 +180,28 @@ func (d *dataRead) anomalyWindowSummary(bounds anomalyWindowBounds) (anomalyWind
 	return window, signals
 }
 
-func (d *dataRead) anomalyHasEarlier(entry anomalyHistoryRecord) bool {
-	for _, other := range d.anomalyHistory {
-		if other.project != entry.project || other.record.Kind != entry.record.Kind {
-			continue
-		}
-		if !anomalySameItem(other.record.Item, entry.record.Item) {
-			continue
-		}
-		if anomalyRecordBefore(other.record, entry.record) {
-			return true
+func (d *dataRead) anomalyHasEarlier() []bool {
+	first := make(map[anomalyGroupKey]reconcile.AnomalyRecord, len(d.anomalyHistory))
+	for _, entry := range d.anomalyHistory {
+		key := anomalyGroupKeyOf(entry)
+		if current, ok := first[key]; !ok || anomalyRecordBefore(entry.record, current) {
+			first[key] = entry.record
 		}
 	}
-	return false
+	earlier := make([]bool, len(d.anomalyHistory))
+	for i, entry := range d.anomalyHistory {
+		earlier[i] = anomalyRecordBefore(first[anomalyGroupKeyOf(entry)], entry.record)
+	}
+	return earlier
+}
+
+func anomalyGroupKeyOf(entry anomalyHistoryRecord) anomalyGroupKey {
+	key := anomalyGroupKey{project: entry.project, kind: entry.record.Kind}
+	if entry.record.Item != nil {
+		key.hasItem = true
+		key.item = *entry.record.Item
+	}
+	return key
 }
 
 func (d *dataRead) buildAnomalyActiveDetails(signals wireSlice[anomalyImprovementSignal], bounds anomalyWindowBounds) wireSlice[anomalyActiveDetail] {

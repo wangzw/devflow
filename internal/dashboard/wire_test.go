@@ -219,6 +219,14 @@ func TestWireFilledResponse(t *testing.T) {
 		AnomalySummary: anomalySummary{
 			Active: 1,
 			Windows: anomalyWindows{
+				Days1: anomalyWindow{
+					Raised:            1,
+					Cleared:           0,
+					Dismissed:         1,
+					Recurring:         1,
+					ByKind:            wireSlice[anomalyKindSummary]{{Kind: reconcile.KindOverdue, Raised: 1, Dismissed: 1, Recurring: 1}},
+					TopDismissReasons: wireSlice[anomalyReasonSummary]{{Reason: "known upstream", Dismissed: 1, Kinds: wireSlice[reconcile.Kind]{reconcile.KindOverdue}}},
+				},
 				Days7: anomalyWindow{
 					Raised:            2,
 					Cleared:           1,
@@ -428,6 +436,9 @@ func TestWireFilledResponse(t *testing.T) {
   "anomaly_summary": {
     "active": 1,
     "windows": {
+      "1d": {"raised": 1, "cleared": 0, "dismissed": 1, "recurring": 1,
+             "by_kind": [{"kind": "overdue", "raised": 1, "cleared": 0, "dismissed": 1, "recurring": 1}],
+             "top_dismiss_reasons": [{"reason": "known upstream", "dismissed": 1, "kinds": ["overdue"]}]},
       "7d": {"raised": 2, "cleared": 1, "dismissed": 2, "recurring": 1,
              "by_kind": [{"kind": "overdue", "raised": 2, "cleared": 1, "dismissed": 2, "recurring": 1}],
              "top_dismiss_reasons": [{"reason": "known upstream", "dismissed": 2, "kinds": ["overdue"]}]},
@@ -523,6 +534,7 @@ func TestWireZeroValues(t *testing.T) {
   "anomaly_summary": {
     "active": 0,
     "windows": {
+      "1d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
       "7d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
       "30d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []}
     },
@@ -595,6 +607,7 @@ func TestWireZeroValues(t *testing.T) {
 			want: `{
   "active": 0,
   "windows": {
+    "1d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
     "7d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
     "30d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []}
   },
@@ -606,6 +619,7 @@ func TestWireZeroValues(t *testing.T) {
 			name:  "anomalyWindows",
 			value: anomalyWindows{},
 			want: `{
+  "1d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
   "7d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []},
   "30d": {"raised": 0, "cleared": 0, "dismissed": 0, "recurring": 0, "by_kind": [], "top_dismiss_reasons": []}
 }`,

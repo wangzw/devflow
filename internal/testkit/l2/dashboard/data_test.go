@@ -124,6 +124,7 @@ type dataAnomalyWindow struct {
 }
 
 type dataAnomalyWindows struct {
+	Days1  dataAnomalyWindow `json:"1d"`
 	Days7  dataAnomalyWindow `json:"7d"`
 	Days30 dataAnomalyWindow `json:"30d"`
 }
@@ -1528,7 +1529,7 @@ func TestDataNoProjects(t *testing.T) {
 		TopDismissReasons: []dataAnomalyReasonSummary{},
 	}
 	wantSummary := dataAnomalySummary{
-		Windows:            dataAnomalyWindows{Days7: emptyWindow, Days30: emptyWindow},
+		Windows:            dataAnomalyWindows{Days1: emptyWindow, Days7: emptyWindow, Days30: emptyWindow},
 		ImprovementSignals: []dataAnomalyImprovementSignal{},
 		ActiveDetails:      []dataAnomalyActiveDetail{},
 	}
