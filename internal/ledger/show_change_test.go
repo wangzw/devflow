@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func showChangeRawEvent(t *testing.T, raw json.RawMessage, id EventID) map[string]json.RawMessage {
@@ -274,17 +275,10 @@ func TestShowChangeReadFailure(t *testing.T) {
 
 	var fired atomic.Bool
 	const callbackName = "ledger-test-fail-event-changes-read"
-	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table == "event_changes" {
 			fired.Store(true)
 			tx.AddError(errors.New("event_changes read injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering event_changes read failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing event_changes read failure: %v", err)
 		}
 	})
 

@@ -26,6 +26,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/worker"
 )
 
@@ -983,16 +984,9 @@ func TestModuleLifecycleLogger(t *testing.T) {
 	}
 
 	const callbackName = "ledger-test-fail-module-corrections"
-	if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table == "corrections" {
 			tx.AddError(errors.New("module corrections injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering corrections failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing corrections failure: %v", err)
 		}
 	})
 	if got, err := svc.Corrections(f.db, external.ProjectID(1), f.clock.Now()); err == nil || got != 0 {

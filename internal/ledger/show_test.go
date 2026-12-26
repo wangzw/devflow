@@ -22,6 +22,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 type showEnv struct {
@@ -1720,14 +1721,7 @@ func showRunAfterFirstQuery(t *testing.T, e *showEnv, commit func() error) (<-ch
 			mu.Unlock()
 		})
 	}
-	if err := e.f.db.Callback().Query().After("gorm:query").Register("show-test:after-first-query", callback); err != nil {
-		t.Fatalf("registering query callback: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove("show-test:after-first-query"); err != nil {
-			t.Errorf("removing query callback: %v", err)
-		}
-	})
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().After("gorm:query"), "show-test:after-first-query", callback)
 	return errCh, func() error {
 		select {
 		case <-fired:

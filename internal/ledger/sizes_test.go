@@ -474,16 +474,9 @@ func TestSizeOfQueryFailureLogsError(t *testing.T) {
 	}
 
 	const callbackName = "ledger-test-fail-size-read"
-	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table == "event_sizes" {
 			tx.AddError(errors.New("size read injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering size read failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing size read failure: %v", err)
 		}
 	})
 
@@ -530,20 +523,13 @@ func TestSizeOfEventsQueryFailureLogsError(t *testing.T) {
 	e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	sizeQueried, eventsQueried := false, false
 	const callbackName = "ledger-test-fail-events-read"
-	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		switch tx.Statement.Table {
 		case "event_sizes":
 			sizeQueried = true
 		case "events":
 			eventsQueried = true
 			tx.AddError(errors.New("events read injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering events read failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing events read failure: %v", err)
 		}
 	})
 

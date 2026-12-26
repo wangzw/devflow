@@ -220,22 +220,14 @@ func utEqualStrings(a, b []string) bool {
 func utWatchReadQueries(t *testing.T, db *gorm.DB, fn func(tx *gorm.DB)) {
 	t.Helper()
 	const name = "ledger-test-read-query-watch"
-	cb := db.Callback().Query()
 	type writeTransaction interface {
 		IsWriteTransaction() bool
 	}
-	if err := cb.Before("gorm:query").Register(name, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, db.Callback().Query().Before("gorm:query"), name, func(tx *gorm.DB) {
 		if writeTx, ok := tx.Statement.ConnPool.(writeTransaction); ok && writeTx.IsWriteTransaction() {
 			return
 		}
 		fn(tx)
-	}); err != nil {
-		t.Fatalf("registering query watcher: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := cb.Remove(name); err != nil {
-			t.Errorf("removing query watcher: %v", err)
-		}
 	})
 }
 

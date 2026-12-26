@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func waitsBoolPtr(value bool) *bool {
@@ -1003,16 +1004,9 @@ func TestWaitsQueryFailures(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		const name = "ledger-test-fail-waits-read"
-		if err := f.db.Callback().Query().Before("gorm:query").Register(name, func(tx *gorm.DB) {
+		dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), name, func(tx *gorm.DB) {
 			if tx.Statement != nil && tx.Statement.Table == "waits" {
 				tx.AddError(errors.New("injected waits read failure"))
-			}
-		}); err != nil {
-			t.Fatalf("registering waits read failure: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := f.db.Callback().Query().Remove(name); err != nil {
-				t.Errorf("removing waits read failure: %v", err)
 			}
 		})
 		var waits []Wait
@@ -1033,16 +1027,9 @@ func TestWaitsQueryFailures(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		const name = "ledger-test-fail-inprogress-items"
-		if err := f.db.Callback().Query().Before("gorm:query").Register(name, func(tx *gorm.DB) {
+		dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), name, func(tx *gorm.DB) {
 			if tx.Statement != nil && tx.Statement.Table == "items" {
 				tx.AddError(errors.New("injected items read failure"))
-			}
-		}); err != nil {
-			t.Fatalf("registering items read failure: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := f.db.Callback().Query().Remove(name); err != nil {
-				t.Errorf("removing items read failure: %v", err)
 			}
 		})
 		var got bool
@@ -1072,14 +1059,7 @@ func TestWaitsQueryFailures(t *testing.T) {
 				tx.AddError(errors.New("injected events read failure"))
 			}
 		}
-		if err := f.db.Callback().Row().Before("gorm:row").Register(name, inject); err != nil {
-			t.Fatalf("registering events read failure: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := f.db.Callback().Row().Remove(name); err != nil {
-				t.Errorf("removing events read failure: %v", err)
-			}
-		})
+		dbtest.TemporaryCallback(t, f.db.Callback().Row().Before("gorm:row"), name, inject)
 		var got bool
 		err := dbtx.Read(t.Context(), f.db, func(tx *gorm.DB) error {
 			var readErr error
@@ -1109,18 +1089,11 @@ func TestWaitsQueryFailures(t *testing.T) {
 			id := f.sessions.add("engineer-1", project)
 			name := "ledger-test-fail-lastrecorded-" + strings.ReplaceAll(tc.name, " ", "-")
 			var queries atomic.Int32
-			if err := f.db.Callback().Query().Before("gorm:query").Register(name, func(tx *gorm.DB) {
+			dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), name, func(tx *gorm.DB) {
 				if tx.Statement != nil && tx.Statement.Table == "waits" {
 					if queries.Add(1) == tc.failOn {
 						tx.AddError(errors.New("injected waits read failure"))
 					}
-				}
-			}); err != nil {
-				t.Fatalf("registering waits read failure: %v", err)
-			}
-			t.Cleanup(func() {
-				if err := f.db.Callback().Query().Remove(name); err != nil {
-					t.Errorf("removing waits read failure: %v", err)
 				}
 			})
 			var recorded time.Time

@@ -260,22 +260,10 @@ func landingCheckCountQueries(t *testing.T, db *gorm.DB, fn func()) int {
 	var count atomic.Int64
 	const name = "ledger-test-landing-count-queries"
 	inc := func(*gorm.DB) { count.Add(1) }
-	queryCB := db.Callback().Query()
-	if err := queryCB.After("gorm:query").Register(name, inc); err != nil {
-		t.Fatalf("registering query counter: %v", err)
-	}
-	rowCB := db.Callback().Row()
-	if err := rowCB.After("gorm:row").Register(name, inc); err != nil {
-		t.Fatalf("registering row counter: %v", err)
-	}
-	defer func() {
-		if err := queryCB.Remove(name); err != nil {
-			t.Errorf("removing query counter: %v", err)
-		}
-		if err := rowCB.Remove(name); err != nil {
-			t.Errorf("removing row counter: %v", err)
-		}
-	}()
+	offQuery := dbtest.TemporaryCallback(t, db.Callback().Query().After("gorm:query"), name, inc)
+	offRow := dbtest.TemporaryCallback(t, db.Callback().Row().After("gorm:row"), name, inc)
+	defer offQuery()
+	defer offRow()
 	fn()
 	return int(count.Load())
 }

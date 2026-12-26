@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func TestContentSnapshotCandidatesAndEvents(t *testing.T) {
@@ -325,16 +326,9 @@ func TestSizeOfManyQueryFailureLogsError(t *testing.T) {
 	}
 
 	const callbackName = "ledger-test-fail-size-many-read"
-	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table == "event_sizes" {
 			tx.AddError(errors.New("sizes read injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering sizes read failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing sizes read failure: %v", err)
 		}
 	})
 	if got, err := e.f.svc.SizeOfMany(e.f.db, []EventID{submitted}); err == nil || len(got) != 0 {
@@ -372,20 +366,13 @@ func TestSizeOfManyKindQueryFailureLogsError(t *testing.T) {
 	e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	sizeQueried, eventsQueried := false, false
 	const callbackName = "ledger-test-fail-size-many-kinds"
-	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		switch tx.Statement.Table {
 		case "event_sizes":
 			sizeQueried = true
 		case "events":
 			eventsQueried = true
 			tx.AddError(errors.New("events read injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering events read failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing events read failure: %v", err)
 		}
 	})
 

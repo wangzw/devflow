@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -555,16 +556,9 @@ func TestAgentLinksSingleQuery(t *testing.T) {
 
 	var queries int
 	const name = "ledger-test-count-agent-links"
-	if err := f.db.Callback().Query().Before("gorm:query").Register(name, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), name, func(tx *gorm.DB) {
 		if tx.Statement != nil && tx.Statement.Table == "agent_links" {
 			queries++
-		}
-	}); err != nil {
-		t.Fatalf("registering agent_links query counter: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := f.db.Callback().Query().Remove(name); err != nil {
-			t.Errorf("removing agent_links query counter: %v", err)
 		}
 	})
 
@@ -582,16 +576,9 @@ func TestAgentLinksQueryFailure(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	const name = "ledger-test-fail-agent-links-read"
-	if err := f.db.Callback().Query().Before("gorm:query").Register(name, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), name, func(tx *gorm.DB) {
 		if tx.Statement != nil && tx.Statement.Table == "agent_links" {
 			tx.AddError(errors.New("injected agent links read failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering agent_links read failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := f.db.Callback().Query().Remove(name); err != nil {
-			t.Errorf("removing agent_links read failure: %v", err)
 		}
 	})
 	var links []AgentLink

@@ -16,6 +16,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func showSizeShow(t *testing.T, e *sizeEnv, item ItemID) (ledgerShowOutput, json.RawMessage) {
@@ -522,17 +523,10 @@ func TestShowSizeReadFailure(t *testing.T) {
 
 	var fired atomic.Bool
 	const callbackName = "ledger-test-fail-event-sizes-read"
-	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table == "event_sizes" {
 			fired.Store(true)
 			tx.AddError(errors.New("event_sizes read injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering event_sizes read failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing event_sizes read failure: %v", err)
 		}
 	})
 

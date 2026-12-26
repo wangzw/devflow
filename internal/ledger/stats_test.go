@@ -12,6 +12,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 type statsEnv struct {
@@ -550,22 +551,10 @@ func statsCaptureStatements(t *testing.T, db *gorm.DB, fn func()) []statsCapture
 		})
 		mu.Unlock()
 	}
-	queryCB := db.Callback().Query()
-	if err := queryCB.After("gorm:query").Register(name, capture); err != nil {
-		t.Fatalf("registering query statement capture: %v", err)
-	}
-	rowCB := db.Callback().Row()
-	if err := rowCB.After("gorm:row").Register(name, capture); err != nil {
-		t.Fatalf("registering row statement capture: %v", err)
-	}
-	defer func() {
-		if err := queryCB.Remove(name); err != nil {
-			t.Errorf("removing query statement capture: %v", err)
-		}
-		if err := rowCB.Remove(name); err != nil {
-			t.Errorf("removing row statement capture: %v", err)
-		}
-	}()
+	offQuery := dbtest.TemporaryCallback(t, db.Callback().Query().After("gorm:query"), name, capture)
+	offRow := dbtest.TemporaryCallback(t, db.Callback().Row().After("gorm:row"), name, capture)
+	defer offQuery()
+	defer offRow()
 	fn()
 	return out
 }

@@ -1216,7 +1216,7 @@ func TestChangeWorkerStopWaitsForRetryScheduler(t *testing.T) {
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseQuery) }) }
 	const callbackName = "ledger-test:retry-scheduler-query"
-	if err := e.f.db.Callback().Row().After("gorm:row").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Row().After("gorm:row"), callbackName, func(tx *gorm.DB) {
 		if !strings.Contains(tx.Statement.SQL.String(), "FROM event_changes AS ec") {
 			return
 		}
@@ -1225,10 +1225,7 @@ func TestChangeWorkerStopWaitsForRetryScheduler(t *testing.T) {
 		}
 		close(queryBlocked)
 		<-releaseQuery
-	}); err != nil {
-		t.Fatalf("register retry scheduler query callback: %v", err)
-	}
-	t.Cleanup(func() { _ = e.f.db.Callback().Row().Remove(callbackName) })
+	})
 
 	if err := e.f.svc.changes.start(t.Context()); err != nil {
 		t.Fatalf("starting change worker: %v", err)

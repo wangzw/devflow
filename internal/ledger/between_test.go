@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func betweenAdvance(e *showEnv, d time.Duration) time.Time {
@@ -422,16 +423,9 @@ func TestContentSnapshotSkipsEventCorrections(t *testing.T) {
 
 	corrections := 0
 	const callbackName = "ledger-test-count-corrections"
-	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table == "corrections" {
 			corrections++
-		}
-	}); err != nil {
-		t.Fatalf("registering corrections count: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing corrections count: %v", err)
 		}
 	})
 

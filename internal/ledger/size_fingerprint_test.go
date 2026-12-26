@@ -19,6 +19,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 // TestSizeFingerprintCoversReadyRows checks ready fields, state transitions,
@@ -248,16 +249,9 @@ func TestSizeFingerprintQueryFailureLogsError(t *testing.T) {
 	var logBuf bytes.Buffer
 	e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	const callbackName = "ledger-test-fail-fingerprint-query"
-	if err := e.f.db.Callback().Row().Before("gorm:row").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Row().Before("gorm:row"), callbackName, func(tx *gorm.DB) {
 		if strings.Contains(tx.Statement.SQL.String(), "FROM event_sizes") {
 			tx.AddError(errors.New("fingerprint query injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering fingerprint query failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Row().Remove(callbackName); err != nil {
-			t.Errorf("removing fingerprint query failure: %v", err)
 		}
 	})
 	decode := func() map[string]any {
@@ -379,7 +373,7 @@ func newReadySizeEnv(t *testing.T) *sizeEnv {
 func installCancelSizeFingerprintQuery(t *testing.T, e *sizeEnv, expire func()) {
 	t.Helper()
 	const callbackName = "ledger-test-cancel-size-fingerprint"
-	if err := e.f.db.Callback().Row().After("gorm:row").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Row().After("gorm:row"), callbackName, func(tx *gorm.DB) {
 		if !strings.Contains(tx.Statement.SQL.String(), "FROM event_sizes") {
 			return
 		}
@@ -390,13 +384,6 @@ func installCancelSizeFingerprintQuery(t *testing.T, e *sizeEnv, expire func()) 
 		}
 		expire()
 		waitCanceledSizeRows(t, rows)
-	}); err != nil {
-		t.Fatalf("registering fingerprint cancellation callback: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Row().Remove(callbackName); err != nil {
-			t.Errorf("removing fingerprint cancellation callback: %v", err)
-		}
 	})
 }
 

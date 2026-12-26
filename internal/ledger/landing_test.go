@@ -819,17 +819,10 @@ func TestLandingIdleKeepsTailAfterPositionReadFailure(t *testing.T) {
 
 	var fired atomic.Bool
 	const callbackName = "ledger-test-fail-position-read"
-	if err := r.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, r.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table == "ledger_positions" {
 			fired.Store(true)
 			tx.AddError(errors.New("position read injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering position read failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := r.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing position read failure: %v", err)
 		}
 	})
 

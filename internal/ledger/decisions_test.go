@@ -934,15 +934,8 @@ func TestDecisionsSinceFiltersInSQL(t *testing.T) {
 
 	var statements []string
 	const callbackName = "ledger-test-decisions-since-sql"
-	if err := e.f.db.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().After("gorm:query"), callbackName, func(tx *gorm.DB) {
 		statements = append(statements, tx.Statement.SQL.String())
-	}); err != nil {
-		t.Fatalf("registering query capture: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing query capture: %v", err)
-		}
 	})
 
 	got := decIDs(e.decisions(Filter{Project: e.project, Since: cutoff}))

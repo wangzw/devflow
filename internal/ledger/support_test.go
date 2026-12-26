@@ -941,9 +941,8 @@ func countEventRowsRead(t *testing.T, db *gorm.DB, fn func()) int {
 	t.Helper()
 	var rows atomic.Int64
 	const name = "ledger-test-count-event-rows"
-	cb := db.Callback().Query()
 	eventSlice := reflect.TypeOf([]eventRow{})
-	if err := cb.After("gorm:query").Register(name, func(tx *gorm.DB) {
+	off := dbtest.TemporaryCallback(t, db.Callback().Query().After("gorm:query"), name, func(tx *gorm.DB) {
 		if tx.Statement == nil || tx.Statement.Dest == nil {
 			return
 		}
@@ -957,14 +956,8 @@ func countEventRowsRead(t *testing.T, db *gorm.DB, fn func()) int {
 		if value.Kind() == reflect.Slice && value.Type() == eventSlice {
 			rows.Add(int64(value.Len()))
 		}
-	}); err != nil {
-		t.Fatalf("registering event row counter: %v", err)
-	}
-	defer func() {
-		if err := cb.Remove(name); err != nil {
-			t.Errorf("removing event row counter: %v", err)
-		}
-	}()
+	})
+	defer off()
 	fn()
 	return int(rows.Load())
 }

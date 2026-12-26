@@ -2652,16 +2652,9 @@ func TestCorrectionsCount(t *testing.T) {
 	}
 
 	const callbackName = "ledger-test-fail-corrections-count"
-	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+	dbtest.TemporaryCallback(t, e.f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 		if tx.Statement.Table == "corrections" {
 			tx.AddError(errors.New("corrections count injected failure"))
-		}
-	}); err != nil {
-		t.Fatalf("registering corrections count failure: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
-			t.Errorf("removing corrections count failure: %v", err)
 		}
 	})
 	if got, err := e.f.svc.Corrections(e.f.db, e.project, since); err == nil || got != 0 {

@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func wtSignal(t *testing.T, ch <-chan struct{}) {
@@ -586,16 +587,9 @@ func TestChangeOfQueryFailureLogsError(t *testing.T) {
 		}
 
 		const callbackName = "ledger-test-fail-change-row-read"
-		if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 			if tx.Statement.Table == "event_changes" {
 				tx.AddError(errors.New("change row read injected failure"))
-			}
-		}); err != nil {
-			t.Fatalf("registering change row read failure: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := f.db.Callback().Query().Remove(callbackName); err != nil {
-				t.Errorf("removing change row read failure: %v", err)
 			}
 		})
 		if _, readErr := f.svc.changeOf(f.db, submitted); readErr == nil {
@@ -636,16 +630,9 @@ func TestChangeOfQueryFailureLogsError(t *testing.T) {
 		var logBuf bytes.Buffer
 		f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		const callbackName = "ledger-test-fail-change-kind-read"
-		if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 			if tx.Statement.Table == "events" {
 				tx.AddError(errors.New("events read injected failure"))
-			}
-		}); err != nil {
-			t.Fatalf("registering events read failure: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := f.db.Callback().Query().Remove(callbackName); err != nil {
-				t.Errorf("removing events read failure: %v", err)
 			}
 		})
 
@@ -759,16 +746,9 @@ func TestChangeOfManyQueryFailureLogsError(t *testing.T) {
 		}
 
 		const callbackName = "ledger-test-fail-change-many-row-read"
-		if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 			if tx.Statement.Table == "event_changes" {
 				tx.AddError(errors.New("change rows read injected failure"))
-			}
-		}); err != nil {
-			t.Fatalf("registering change rows read failure: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := f.db.Callback().Query().Remove(callbackName); err != nil {
-				t.Errorf("removing change rows read failure: %v", err)
 			}
 		})
 		if got, err := f.svc.ChangeOfMany(f.db, []EventID{submitted}); err == nil || got != nil {
@@ -803,16 +783,9 @@ func TestChangeOfManyQueryFailureLogsError(t *testing.T) {
 		var logBuf bytes.Buffer
 		f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		const callbackName = "ledger-test-fail-change-many-kinds"
-		if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 			if tx.Statement.Table == "events" {
 				tx.AddError(errors.New("events read injected failure"))
-			}
-		}); err != nil {
-			t.Fatalf("registering events read failure: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := f.db.Callback().Query().Remove(callbackName); err != nil {
-				t.Errorf("removing events read failure: %v", err)
 			}
 		})
 
@@ -843,20 +816,13 @@ func TestChangeOfManyQueryFailureLogsError(t *testing.T) {
 		f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		eventChangeQueries := 0
 		const callbackName = "ledger-test-fail-change-many-chunk"
-		if err := f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		dbtest.TemporaryCallback(t, f.db.Callback().Query().Before("gorm:query"), callbackName, func(tx *gorm.DB) {
 			if tx.Statement.Table != "event_changes" {
 				return
 			}
 			eventChangeQueries++
 			if eventChangeQueries == 2 {
 				tx.AddError(errors.New("second chunk injected failure"))
-			}
-		}); err != nil {
-			t.Fatalf("registering chunk failure: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := f.db.Callback().Query().Remove(callbackName); err != nil {
-				t.Errorf("removing chunk failure: %v", err)
 			}
 		})
 
