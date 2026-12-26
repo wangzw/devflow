@@ -2396,6 +2396,97 @@ function segmentDetailFields(segment, project) {
   ];
 }
 
+const FAILURE_URL = /^https?:\/\//i;
+
+function hasFailure(value) {
+  return (
+    value !== null &&
+    value !== undefined &&
+    !(typeof value === "string" && value.trim() === "")
+  );
+}
+
+function failureCheckList(failure) {
+  return isObject(failure) && Array.isArray(failure.checks) ? failure.checks : null;
+}
+
+function failureTests(check) {
+  if (!Array.isArray(check.tests)) {
+    return [];
+  }
+  return check.tests.map((name) => text(name).trim()).filter((name) => name !== "");
+}
+
+function failureSummary(failure) {
+  if (typeof failure === "string") {
+    return failure;
+  }
+  const checks = failureCheckList(failure);
+  if (checks === null) {
+    return t("Failed");
+  }
+  const names = [];
+  const tests = [];
+  for (const rawCheck of checks) {
+    const check = isObject(rawCheck) ? rawCheck : {};
+    const name = text(check.check).trim();
+    if (name !== "" && !names.includes(name)) {
+      names.push(name);
+    }
+    for (const test of failureTests(check)) {
+      tests.push(test);
+    }
+  }
+  const parts = [];
+  if (names.length > 0) {
+    parts.push(names.join(t(", ")));
+  }
+  if (tests.length > 0) {
+    parts.push(
+      tests.length > 1
+        ? t("{test} and {n} more", { test: tests[0], n: num(tests.length - 1) })
+        : tests[0],
+    );
+  }
+  if (numberValue(failure.attempts) > 1) {
+    parts.push(t("Attempt {n}", { n: num(numberValue(failure.attempts)) }));
+  }
+  return parts.length > 0 ? joinPhrase(parts) : t("Failed");
+}
+
+function failureDetail(failure) {
+  const checks = failureCheckList(failure);
+  if (checks === null) {
+    return {
+      line: typeof failure === "string"
+        ? t("Failure: {failure}", { failure: failureSummary(failure) })
+        : t("Failed"),
+    };
+  }
+  const items = checks.map((rawCheck) => {
+    const check = isObject(rawCheck) ? rawCheck : {};
+    let href = "";
+    for (const candidate of [check.log_url, check.target_url]) {
+      if (typeof candidate === "string" && FAILURE_URL.test(candidate)) {
+        href = candidate;
+        break;
+      }
+    }
+    return {
+      name: text(check.check).trim() || "—",
+      href,
+      tests: failureTests(check),
+    };
+  });
+  return {
+    fields: [
+      { label: "Failed checks", checks: items, value: items.length === 0 ? "—" : "" },
+      { label: "Attempts", value: numberOrDash(failure.attempts) },
+      { label: "Changed files", value: numberOrDash(failure.diff_file_count) },
+    ],
+  };
+}
+
 function segmentDetailSnapshot(segment, index, project, target, byId) {
   const entry = isObject(segment) ? segment : {};
   const blocker = isObject(entry.blocker) ? entry.blocker : null;
@@ -2418,13 +2509,6 @@ function segmentDetailSnapshot(segment, index, project, target, byId) {
       detail: rawText(blocker.detail),
     });
   }
-  const failurePresent =
-    entry.failure !== null &&
-    entry.failure !== undefined &&
-    !(typeof entry.failure === "string" && entry.failure.trim() === "");
-  const failureText = failurePresent
-    ? t("Failure: {failure}", { failure: rawText(entry.failure) })
-    : "";
   return {
     key: `train-segment:${idText}:${index}`,
     project,
@@ -2433,7 +2517,7 @@ function segmentDetailSnapshot(segment, index, project, target, byId) {
     fields: segmentDetailFields(entry, project),
     predecessor,
     blockerText,
-    failureText,
+    failure: hasFailure(entry.failure) ? failureDetail(entry.failure) : null,
   };
 }
 
@@ -2513,10 +2597,8 @@ function detailSnapshot(detail, project, target) {
 
 function queueSegmentSnapshot(segment, single, index, project, target, byId) {
   const entry = isObject(segment) ? segment : {};
-  const failurePresent =
-    entry.failure !== null &&
-    entry.failure !== undefined &&
-    !(typeof entry.failure === "string" && entry.failure.trim() === "");
+  const failurePresent = hasFailure(entry.failure);
+  const failureFull = failurePresent ? failureSummary(entry.failure) : "";
   const idText = textOrDash(entry.id);
   const tag = text(entry.tag);
   const blocker = isObject(entry.blocker) ? entry.blocker : null;
@@ -2558,9 +2640,10 @@ function queueSegmentSnapshot(segment, single, index, project, target, byId) {
     predecessor,
     blockerText: blockerFull === "" ? "" : truncate(blockerFull, 90),
     blockerTitle: blockerFull,
-    failureText: failurePresent
-      ? t("Failure: {failure}", { failure: rawText(entry.failure) })
-      : "",
+    failureText: failureFull === ""
+      ? ""
+      : t("Failure: {failure}", { failure: truncate(failureFull, 90) }),
+    failureTitle: failureFull,
   };
 }
 
@@ -2850,6 +2933,36 @@ function buildFieldTable(className, fields, valueNode) {
   );
 }
 
+function buildFailureChecks(items) {
+  return h(
+    "ul",
+    { class: "detail-list" },
+    items.map((item) =>
+      h(
+        "li",
+        null,
+        item.href !== ""
+          ? h("a", { href: item.href, target: "_blank", rel: "noopener" }, raw(item.name))
+          : h("span", null, raw(item.name)),
+        item.tests.length > 0
+          ? h(
+              "ul",
+              { class: "detail-list" },
+              item.tests.map((name) => h("li", { class: "muted" }, raw(name))),
+            )
+          : null,
+      ),
+    ),
+  );
+}
+
+function buildFailureTable(failure) {
+  return buildFieldTable("train-segment-failure", failure.fields, (field) =>
+    Array.isArray(field.checks) && field.checks.length > 0
+      ? buildFailureChecks(field.checks)
+      : null);
+}
+
 function buildTrainHead(target) {
   const indicator =
     target.statusIcon === "alert"
@@ -3004,13 +3117,15 @@ function buildTrainDetail(target, rctx) {
       } else if (segment.blockerText !== "") {
         row.appendChild(h("div", { class: "train-segment-blocker" }, segment.blockerText));
       }
-      if (segment.failureText !== "") {
+      if (segment.failure !== null) {
         row.appendChild(
-          h(
-            "div",
-            { class: "train-segment-failure", data: { tone: "critical" } },
-            segment.failureText,
-          ),
+          segment.failure.fields
+            ? buildFailureTable(segment.failure)
+            : h(
+                "div",
+                { class: "train-segment-failure", data: { tone: "critical" } },
+                segment.failure.line,
+              ),
         );
       }
       segments.appendChild(row);
@@ -3065,7 +3180,7 @@ function buildQueueSegment(segment, rctx) {
     row.appendChild(
       h(
         "span",
-        { class: "segment-note", data: { tone: "critical" } },
+        { class: "segment-note", data: { tone: "critical" }, title: segment.failureTitle },
         raw(segment.failureText),
       ),
     );

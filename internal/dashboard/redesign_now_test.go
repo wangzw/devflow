@@ -2252,7 +2252,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(rows.map((row) => row.querySelectorAll(".segment-main .muted")[1].textContent),
     ["engineer-f", "", "eng10", "", "eng12"], "direct queue requested by");
   eq(rows[0].querySelector('.segment-note[data-tone="critical"]').textContent,
-    'Failure: {"job":"test","log":"boom"}', "failure object JSON");
+    "Failure: Failed", "unknown failure shape falls back to Failed");
   eq(rows[1].querySelector('.segment-note[data-tone="critical"]').textContent, "Failure: boom",
     "string failure raw");
   const jsonBlocker = rows[2].querySelector(".segment-note.muted");
@@ -2329,7 +2329,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   ], "detail segment empty values");
   eq(quietSegments[1].querySelector(".train-segment-blocker"), null, "detail blocker omitted");
   eq(quietSegments[1].querySelector(".train-segment-failure").textContent,
-    'Failure: {"job":"lint"}', "detail segment failure");
+    "Failed", "detail segment unknown failure shape");
   eq(fieldRows(quietSegments[2].querySelector(".train-segment-meta")), [
     ["Position", "4"], ["Segment ID", "9"], ["Kind", "fix"], ["State", "orbiting"],
     ["Phase", "drifting"], ["Tag", "v9"], ["PR", "—"], ["Requested by", "engineer-9"], ["Age", "30s"],
@@ -2355,6 +2355,92 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   check(emptyBody.textContent.includes("No resource status."), "empty detail resources state");
   eq(panel.querySelector(".trains-report .empty").textContent, "No recent landings.",
     "recent landings empty state");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("a structured failure shows checks tests and counts instead of JSON", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const diffFiles = Array.from({ length: 40 }, (_, index) => "pkg/file-" + index + ".go");
+  const failure = {
+    checks: [
+      { check: "unit", app_id: 1, source: "check_run", run_id: 9, job: "unit",
+        tests: ["TestAlpha", "TestBeta"], conclusion: "failure", state: null,
+        log_url: "https://example.test/logs/unit", target_url: null },
+      { check: "lint", app_id: 0, source: "commit_status", run_id: null, job: null,
+        tests: [], conclusion: null, state: "failure",
+        log_url: null, target_url: "https://example.test/status/lint" },
+    ],
+    diff_files: diffFiles,
+    diff_file_count: 42,
+    attempts: 3,
+  };
+  const segments = [
+    { id: 1, position: 1, kind: "fix", state: "failed", phase: "failed", tag: "",
+      requested_by: "engineer", accepted_at: at(-60), age_seconds: 60,
+      blocker: { reason: "", detail: null }, failure },
+  ];
+  const detail = {
+    ...trainBody("main", segments),
+    head: "head-main", next_base: "next-main", phase: "running",
+    observed_at: at(-30), paused: null, breakage: null, resources: [],
+  };
+  const fleet = fleetBody([
+    fleetTarget("main", 1, 1, { source: "configured", head: "head-main", observed_at: at(-30) }),
+  ]);
+  const h = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) return jsonResponse(200, baseRaw({ projects: ["example/app"] }));
+      if (url.startsWith("/api/v1/observe/trains/main")) return jsonResponse(200, detail);
+      if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleet);
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+      return jsonResponse(404, {});
+    },
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+
+  const panel = document.getElementById("trains");
+  check(!panel.textContent.includes('{"') && !panel.textContent.includes("diff_files")
+    && !panel.textContent.includes("diff_file_count"), "no failure JSON fragments in the page");
+  const main = panel.querySelector("article.train[data-target='main']");
+  const queueRow = main.querySelector("ol.segments.train-queue li.segment");
+  const failureNote = queueRow.querySelector(".segment-note[data-tone='critical']");
+  eq(failureNote.textContent,
+    "Failure: unit, lint · TestAlpha and 1 more · Attempt 3", "queue failure summary");
+  eq(failureNote.getAttribute("title"),
+    "unit, lint · TestAlpha and 1 more · Attempt 3", "queue failure full summary title");
+
+  const details = main.querySelector("details");
+  details.querySelector("summary").click();
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  const detailSegment = details.querySelector(".train-detail .train-segments .train-segment");
+  check(Boolean(detailSegment), "segment detail exists");
+  const failureTable = detailSegment === null ? null : detailSegment.querySelector("dl.train-segment-failure");
+  check(Boolean(failureTable), "structured failure renders as a field table");
+  const rows = failureTable === null ? [] : Array.from(failureTable.querySelectorAll(":scope > .detail-row"));
+  eq(rows.map((row) => row.querySelector("dt").textContent),
+    ["Failed checks", "Attempts", "Changed files"], "failure field labels");
+  eq(rows.length === 3 ? [rows[1].querySelector("dd").textContent, rows[2].querySelector("dd").textContent] : null,
+    ["3", "42"], "attempts and changed file count");
+  const checkItems = rows.length > 0 ? Array.from(rows[0].querySelectorAll(":scope > dd > ul > li")) : [];
+  eq(checkItems.length, 2, "one failed check item per check");
+  const linkAttrs = (item) => {
+    const link = item === undefined ? null : item.querySelector("a");
+    return link === null ? null : [link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")];
+  };
+  eq(linkAttrs(checkItems[0]),
+    ["unit", "https://example.test/logs/unit", "_blank", "noopener"], "check name links to the job log");
+  eq(checkItems.length > 0 ? Array.from(checkItems[0].querySelectorAll("ul > li")).map((item) => item.textContent) : null,
+    ["TestAlpha", "TestBeta"], "failed tests listed under their check");
+  eq(linkAttrs(checkItems[1]),
+    ["lint", "https://example.test/status/lint", "_blank", "noopener"], "check name falls back to the status link");
+  eq(checkItems.length > 1 ? checkItems[1].querySelector("ul") : null, null, "check without tests has no test list");
+
+  check(!panel.textContent.includes("pkg/file-39.go"), "changed file names are not listed");
   await h.cleanup();
 `)
 	})
