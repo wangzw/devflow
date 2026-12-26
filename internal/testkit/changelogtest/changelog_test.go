@@ -230,9 +230,8 @@ func TestStartFailsOnStreamErrors(t *testing.T) {
 		},
 	}
 
-	// Run before the table starts so their exiting goroutines are not in baseline.
 	t.Run("no drive remains", func(t *testing.T) {
-		baseline := runtime.NumGoroutine()
+		before := goroutineIDs()
 		assembly, stop, err := start(t, Options{},
 			[]core.Module{Streams(
 				changelog.Stream{Name: "test.duplicate"},
@@ -256,7 +255,7 @@ func TestStartFailsOnStreamErrors(t *testing.T) {
 			t.Error("start returned a stop function alongside an error")
 		}
 		waitForDriveExit(t, coretest.Scale(5*time.Second))
-		waitForGoroutinesAtMost(t, baseline, coretest.Scale(5*time.Second))
+		waitForNoNewGoroutines(t, before, coretest.Scale(5*time.Second))
 	})
 
 	for _, tc := range cases {
@@ -301,12 +300,35 @@ func waitForDriveExit(r reporter, limit time.Duration) {
 	})
 }
 
-func waitForGoroutinesAtMost(r reporter, want int, limit time.Duration) {
+var goroutineHeader = regexp.MustCompile(`(?m)^goroutine (\d+) \[`)
+
+// goroutineIDs returns the IDs of the goroutines alive now. The runtime never
+// reuses an ID, so a goroutine missing from an earlier result started later.
+func goroutineIDs() map[string]bool {
+	ids := make(map[string]bool)
+	for _, match := range goroutineHeader.FindAllSubmatch(goroutineStacks(), -1) {
+		ids[string(match[1])] = true
+	}
+	return ids
+}
+
+func newGoroutines(before map[string]bool) []string {
+	var ids []string
+	for _, match := range goroutineHeader.FindAllSubmatch(goroutineStacks(), -1) {
+		if id := string(match[1]); !before[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func waitForNoNewGoroutines(r reporter, before map[string]bool, limit time.Duration) {
 	r.Helper()
 	waitUntil(r, limit, func() bool {
-		return runtime.NumGoroutine() <= want
+		return len(newGoroutines(before)) == 0
 	}, func() string {
-		return fmt.Sprintf("goroutines = %d, want at most %d", runtime.NumGoroutine(), want)
+		ids := newGoroutines(before)
+		return fmt.Sprintf("goroutines started after the baseline still alive: %d (IDs %s)", len(ids), strings.Join(ids, ", "))
 	})
 }
 
@@ -334,10 +356,10 @@ func (r *recorder) Fatalf(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
 }
 
-// TestWaitForGoroutinesAtMostAcceptsLateExit checks that a goroutine which
-// exits well after the wait begins is still accepted.
-func TestWaitForGoroutinesAtMostAcceptsLateExit(t *testing.T) {
-	baseline := runtime.NumGoroutine()
+// TestWaitForNoNewGoroutinesAcceptsLateExit checks that the wait waits for a
+// goroutine which exits well after the wait begins and then accepts it.
+func TestWaitForNoNewGoroutinesAcceptsLateExit(t *testing.T) {
+	before := goroutineIDs()
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
@@ -346,16 +368,22 @@ func TestWaitForGoroutinesAtMostAcceptsLateExit(t *testing.T) {
 	t.Cleanup(func() { <-exited })
 
 	var r recorder
-	waitForGoroutinesAtMost(&r, baseline, coretest.Scale(5*time.Second))
+	waitForNoNewGoroutines(&r, before, coretest.Scale(5*time.Second))
 	if len(r.failures) != 0 {
 		t.Errorf("the wait failed on a goroutine that exits after 100ms: %v", r.failures)
 	}
+	select {
+	case <-exited:
+	default:
+		t.Error("the wait returned before the goroutine it waits for exited")
+	}
 }
 
-// TestWaitForGoroutinesAtMostFailsOnStuckGoroutine checks that a goroutine
+// TestWaitForNoNewGoroutinesFailsOnStuckGoroutine checks that a goroutine
 // which never exits within the limit fails the wait and the failure carries
 // the goroutine stacks.
-func TestWaitForGoroutinesAtMostFailsOnStuckGoroutine(t *testing.T) {
+func TestWaitForNoNewGoroutinesFailsOnStuckGoroutine(t *testing.T) {
+	before := goroutineIDs()
 	release := make(chan struct{})
 	exited := make(chan struct{})
 	go func() {
@@ -367,16 +395,14 @@ func TestWaitForGoroutinesAtMostFailsOnStuckGoroutine(t *testing.T) {
 		<-exited
 	})
 
-	// The running test itself is always a goroutine, so zero is never reached
-	// whatever other goroutines are still exiting.
 	var r recorder
-	waitForGoroutinesAtMost(&r, 0, 50*time.Millisecond)
+	waitForNoNewGoroutines(&r, before, 50*time.Millisecond)
 	if len(r.failures) != 1 {
 		t.Fatalf("failures = %v, want exactly one", r.failures)
 	}
 	// The test function's own goroutine is running, not blocked on a channel,
 	// so only the stuck goroutine can produce this header and frame.
-	stuck := regexp.MustCompile(`goroutine \d+ \[chan receive\]:\n\s*\S*TestWaitForGoroutinesAtMostFailsOnStuckGoroutine\.func\d+\(`)
+	stuck := regexp.MustCompile(`goroutine \d+ \[chan receive\]:\n\s*\S*TestWaitForNoNewGoroutinesFailsOnStuckGoroutine\.func\d+\(`)
 	if !stuck.MatchString(r.failures[0]) {
 		t.Errorf("failure does not carry the stack of the stuck goroutine: %s", r.failures[0])
 	}
