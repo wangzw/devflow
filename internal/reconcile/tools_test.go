@@ -1250,6 +1250,45 @@ func TestToolsDismissErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("reason not inline markdown", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			reason string
+			detail string
+		}{
+			{"over the limit", strings.Repeat("a", 401), "reason: 401 characters, at most 400"},
+			{"with a line break", "first line\nsecond line", "reason: must be one line"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f.sess.resetCalls()
+				f.led.resetCalls()
+				f.resetAnomalyQueries()
+				rec := f.dismiss(map[string]any{"ids": []int64{int64(normal.ID)}, "reason": tc.reason})
+				requireToolsProblem(t, rec, http.StatusBadRequest, apperr.InvalidArgument, tc.detail)
+				if len(f.led.decisionCallsSnapshot()) != 0 {
+					t.Errorf("rejected reason recorded %d decisions, want 0", len(f.led.decisionCallsSnapshot()))
+				}
+				rows := loadDismissTestRows(t, f.db, normal.ID)
+				if rows[normal.ID].DismissedAt != nil {
+					t.Errorf("rejected reason dismissed the anomaly: %+v", rows[normal.ID])
+				}
+			})
+		}
+	})
+
+	t.Run("reason at the limit", func(t *testing.T) {
+		f.sess.resetCalls()
+		f.led.resetCalls()
+		f.resetAnomalyQueries()
+		atLimit := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/limit", 12, "dismissible at the limit", base, &raised, rules.RoleOwner))
+		rec := f.dismiss(map[string]any{"ids": []int64{int64(atLimit.ID)}, "reason": strings.Repeat("a", 400)})
+		out := decodeToolsDismiss(t, rec)
+		if !slices.Equal(out.Dismissed, []int64{int64(atLimit.ID)}) {
+			t.Errorf("dismissed = %v, want [%d]", out.Dismissed, atLimit.ID)
+		}
+	})
+
 	t.Run("require before validation", func(t *testing.T) {
 		f.sess.resetCalls()
 		f.led.resetCalls()

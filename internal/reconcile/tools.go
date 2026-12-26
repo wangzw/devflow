@@ -17,6 +17,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/mdtext"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -90,7 +91,7 @@ var reconcileListOperation = speedhttp.NewOperation[reconcileListInput, reconcil
 
 type reconcileDismissInput struct {
 	IDs    []int64 `json:"ids" required:"true" description:"Anomaly IDs; they may belong to different projects"`
-	Reason string  `json:"reason" required:"true" description:"Why they are not handled; cannot be empty"`
+	Reason string  `json:"reason" required:"true" description:"Why they are not handled; cannot be empty; one line of inline Markdown, at most 400 characters"`
 }
 
 type reconcileDismissOutput struct {
@@ -305,6 +306,9 @@ func (t *reconcileTools) dismiss(ctx context.Context, in reconcileDismissInput) 
 	err := dbtx.Write(ctx, t.s.db, func(tx *gorm.DB) error {
 		caller, err := t.session.Require(ctx, tx)
 		if err != nil {
+			return err
+		}
+		if err = mdtext.DismissReason.Check("reason", in.Reason); err != nil {
 			return err
 		}
 		dismissed, gone, err = t.s.dismiss(tx, caller.Session.ID, ids, in.Reason, t.s.clock.Now())
