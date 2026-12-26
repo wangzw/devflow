@@ -296,7 +296,7 @@ func TestTypesStatusResponseWire(t *testing.T) {
 	fields := wi1Decode(t, encoded)
 	wantKeys := []string{
 		"broken", "next_base", "observed_at", "paused",
-		"resources", "segments", "target", "target_head",
+		"resources", "segments", "submit_window", "target", "target_head",
 	}
 	if got := wi1MapKeys(fields); !slices.Equal(got, wantKeys) {
 		t.Errorf("StatusResponse keys = %v, want %v", got, wantKeys)
@@ -345,6 +345,9 @@ func TestTypesStatusResponseWire(t *testing.T) {
 	}
 	if zeroFields["broken"] != nil {
 		t.Errorf("zero StatusResponse broken = %#v, want null", zeroFields["broken"])
+	}
+	if zeroFields["submit_window"] != nil {
+		t.Errorf("zero StatusResponse submit_window = %#v, want null", zeroFields["submit_window"])
 	}
 	if zeroFields["paused"] != false {
 		t.Errorf("zero StatusResponse paused = %#v, want false", zeroFields["paused"])

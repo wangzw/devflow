@@ -240,6 +240,27 @@ func statusTestSeedSegment(t *testing.T, env *statusTestEnv, branch string, muta
 	return row
 }
 
+func statusTestSeedSubmitWindow(t *testing.T, env *statusTestEnv, mutate func(*submitWindowRow)) submitWindowRow {
+	t.Helper()
+	row := submitWindowRow{
+		Repo:        env.repo,
+		Target:      env.cfg.DefaultTarget,
+		SessionID:   1,
+		Tag:         "tag",
+		RequestedBy: "tester",
+		Segments:    1,
+		State:       string(submitWindowWaiting),
+		ClaimedAt:   env.now,
+	}
+	if mutate != nil {
+		mutate(&row)
+	}
+	if err := env.db.Create(&row).Error; err != nil {
+		t.Fatalf("seeding submit window for session %d: %v", row.SessionID, err)
+	}
+	return row
+}
+
 func statusTestSeedRun(t *testing.T, env *statusTestEnv, segmentID, githubRunID int64, attempt int, started, ended *time.Time) runRow {
 	t.Helper()
 	row := runRow{
@@ -661,6 +682,176 @@ func TestStatusSnapshotShapeAndFields(t *testing.T) {
 	if _, ok := secondJSON["failure"].(map[string]any); !ok {
 		t.Errorf("second segment JSON failure = %#v, want object", secondJSON["failure"])
 	}
+}
+
+// TestStatusSubmitWindow checks the submit_window snapshot: null without open
+// windows, the held holder and claim-ordered waiters, and exclusion of ended rows.
+func TestStatusSubmitWindow(t *testing.T) {
+	t.Run("no open window is null", func(t *testing.T) {
+		env := newStatusTestEnv(t, nil)
+		statusTestSeedTarget(t, env, nil)
+		statusTestSeedSubmitWindow(t, env, func(row *submitWindowRow) {
+			row.SessionID = 20
+			row.Tag = "issue-ended"
+			row.RequestedBy = "engineer/session-ended"
+			row.State = string(submitWindowEnded)
+			row.EndReason = statusTestStringPtr(string(submitWindowEndReasonReleased))
+			row.EndedAt = statusTestTimePtr(env.now.Add(-time.Minute))
+		})
+		resp, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		if err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		if value := statusTestSubmitWindowJSON(t, resp); value != nil {
+			t.Errorf("submit_window = %#v, want null", value)
+		}
+	})
+
+	t.Run("held holder and waiting order", func(t *testing.T) {
+		env := newStatusTestEnv(t, nil)
+		statusTestSeedTarget(t, env, nil)
+		zone := time.FixedZone("CST", 8*3600)
+		claimed := time.Date(2026, 12, 14, 9, 39, 0, 0, zone)
+		granted := time.Date(2026, 12, 14, 9, 40, 0, 0, zone)
+		expires := time.Date(2026, 12, 14, 9, 45, 0, 0, zone)
+		statusTestSeedSubmitWindow(t, env, func(row *submitWindowRow) {
+			row.SessionID = 10
+			row.Tag = "issue-70"
+			row.RequestedBy = "engineer/session-c"
+			row.Segments = 3
+			row.Submitted = 1
+			row.State = string(submitWindowHeld)
+			row.ClaimedAt = claimed
+			row.GrantedAt = statusTestTimePtr(granted)
+			row.ExpiresAt = statusTestTimePtr(expires)
+			row.SegmentID = statusTestInt64Ptr(42)
+		})
+		// Insert the later claim first so insertion order differs from claim order.
+		statusTestSeedSubmitWindow(t, env, func(row *submitWindowRow) {
+			row.SessionID = 11
+			row.Tag = "issue-71"
+			row.RequestedBy = "engineer/session-d"
+			row.State = string(submitWindowWaiting)
+			row.ClaimedAt = claimed.Add(2 * time.Minute)
+		})
+		statusTestSeedSubmitWindow(t, env, func(row *submitWindowRow) {
+			row.SessionID = 12
+			row.Tag = "issue-72"
+			row.RequestedBy = "engineer/session-e"
+			row.State = string(submitWindowWaiting)
+			row.ClaimedAt = claimed.Add(time.Minute)
+		})
+		statusTestSeedSubmitWindow(t, env, func(row *submitWindowRow) {
+			row.SessionID = 13
+			row.Tag = "issue-73"
+			row.RequestedBy = "engineer/session-f"
+			row.State = string(submitWindowEnded)
+			row.EndReason = statusTestStringPtr(string(submitWindowEndReasonReleased))
+			row.ClaimedAt = claimed.Add(-time.Minute)
+			row.EndedAt = statusTestTimePtr(env.now.Add(-time.Minute))
+		})
+
+		resp, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		if err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		want := map[string]any{
+			"holder": map[string]any{
+				"tag":          "issue-70",
+				"requested_by": "engineer/session-c",
+				"segments":     float64(3),
+				"submitted":    float64(1),
+				"granted_at":   "2026-12-14T01:40:00Z",
+				"expires_at":   "2026-12-14T01:45:00Z",
+			},
+			"waiting": []any{
+				map[string]any{
+					"tag":          "issue-72",
+					"requested_by": "engineer/session-e",
+					"claimed_at":   "2026-12-14T01:40:00Z",
+				},
+				map[string]any{
+					"tag":          "issue-71",
+					"requested_by": "engineer/session-d",
+					"claimed_at":   "2026-12-14T01:41:00Z",
+				},
+			},
+		}
+		if got := statusTestSubmitWindowJSON(t, resp); !reflect.DeepEqual(got, want) {
+			t.Errorf("submit_window = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("held without waiters has empty waiting array", func(t *testing.T) {
+		env := newStatusTestEnv(t, nil)
+		statusTestSeedTarget(t, env, nil)
+		statusTestSeedSubmitWindow(t, env, func(row *submitWindowRow) {
+			row.SessionID = 30
+			row.Tag = "issue-80"
+			row.RequestedBy = "engineer/session-g"
+			row.Segments = 2
+			row.State = string(submitWindowHeld)
+			row.GrantedAt = statusTestTimePtr(env.now)
+			row.ExpiresAt = statusTestTimePtr(env.now.Add(5 * time.Minute))
+		})
+		resp, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		if err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		want := map[string]any{
+			"holder": map[string]any{
+				"tag":          "issue-80",
+				"requested_by": "engineer/session-g",
+				"segments":     float64(2),
+				"submitted":    float64(0),
+				"granted_at":   statusTestNow.Format(time.RFC3339),
+				"expires_at":   statusTestNow.Add(5 * time.Minute).Format(time.RFC3339),
+			},
+			"waiting": []any{},
+		}
+		if got := statusTestSubmitWindowJSON(t, resp); !reflect.DeepEqual(got, want) {
+			t.Errorf("submit_window = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("waiting without holder has null holder", func(t *testing.T) {
+		env := newStatusTestEnv(t, nil)
+		statusTestSeedTarget(t, env, nil)
+		statusTestSeedSubmitWindow(t, env, func(row *submitWindowRow) {
+			row.SessionID = 40
+			row.Tag = "issue-81"
+			row.RequestedBy = "engineer/session-h"
+			row.State = string(submitWindowWaiting)
+			row.ClaimedAt = statusTestNow.Add(-time.Minute)
+		})
+		resp, err := env.svc.Status(context.Background(), StatusRequest{Target: "main"})
+		if err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		want := map[string]any{
+			"holder": nil,
+			"waiting": []any{
+				map[string]any{
+					"tag":          "issue-81",
+					"requested_by": "engineer/session-h",
+					"claimed_at":   statusTestNow.Add(-time.Minute).Format(time.RFC3339),
+				},
+			},
+		}
+		if got := statusTestSubmitWindowJSON(t, resp); !reflect.DeepEqual(got, want) {
+			t.Errorf("submit_window = %#v, want %#v", got, want)
+		}
+	})
+}
+
+func statusTestSubmitWindowJSON(t *testing.T, resp StatusResponse) any {
+	t.Helper()
+	doc := statusTestDecodeJSON(t, resp)
+	value, ok := doc["submit_window"]
+	if !ok {
+		t.Fatalf("StatusResponse JSON has no submit_window: %#v", doc)
+	}
+	return value
 }
 
 // TestStatusTargetDefaultExplicitInvalid checks default target selection,

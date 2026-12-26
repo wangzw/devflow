@@ -115,6 +115,7 @@ func (s *Service) statusSnapshotContext(ctx context.Context, target string) (Sta
 	var (
 		row        targetRow
 		open       []segmentRow
+		windows    []submitWindowRow
 		targetInfo targetRuntimeInfo
 		segInfos   []segmentRuntimeInfo
 	)
@@ -133,6 +134,10 @@ func (s *Service) statusSnapshotContext(ctx context.Context, target string) (Sta
 			return err
 		}
 		open, err = s.store.openSegments(tx, repo, target)
+		if err != nil {
+			return err
+		}
+		windows, err = s.store.openSubmitWindows(tx, repo, target)
 		if err != nil {
 			return err
 		}
@@ -217,20 +222,50 @@ func (s *Service) statusSnapshotContext(ctx context.Context, target string) (Sta
 		}
 	}
 
+	var submitWindow *SubmitWindowStatus
+	if len(windows) > 0 {
+		submitWindow = &SubmitWindowStatus{Waiting: make([]SubmitWindowWaiter, 0, len(windows))}
+		for _, window := range windows {
+			switch window.State {
+			case string(submitWindowHeld):
+				holder := &SubmitWindowHolderStatus{
+					Tag:         window.Tag,
+					RequestedBy: window.RequestedBy,
+					Segments:    window.Segments,
+					Submitted:   window.Submitted,
+				}
+				if window.GrantedAt != nil {
+					holder.GrantedAt = window.GrantedAt.UTC()
+				}
+				if window.ExpiresAt != nil {
+					holder.ExpiresAt = window.ExpiresAt.UTC()
+				}
+				submitWindow.Holder = holder
+			case string(submitWindowWaiting):
+				submitWindow.Waiting = append(submitWindow.Waiting, SubmitWindowWaiter{
+					Tag:         window.Tag,
+					RequestedBy: window.RequestedBy,
+					ClaimedAt:   window.ClaimedAt.UTC(),
+				})
+			}
+		}
+	}
+
 	var observedAt time.Time
 	if row.ObservedAt != nil {
 		observedAt = row.ObservedAt.UTC()
 	}
 
 	return StatusResponse{
-		Target:     row.Target,
-		TargetHead: row.TargetHead,
-		NextBase:   nextBase,
-		Segments:   segments,
-		Resources:  resources,
-		Broken:     broken,
-		Paused:     paused,
-		ObservedAt: observedAt,
+		Target:       row.Target,
+		TargetHead:   row.TargetHead,
+		NextBase:     nextBase,
+		Segments:     segments,
+		Resources:    resources,
+		Broken:       broken,
+		Paused:       paused,
+		SubmitWindow: submitWindow,
+		ObservedAt:   observedAt,
 	}, row.LastCursor, nil
 }
 

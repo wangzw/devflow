@@ -375,7 +375,7 @@ func TestSpecRequestAndResponseFields(t *testing.T) {
 		value  any
 		fields []string
 	}{
-		{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at"}},
+		{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "submit_window", "observed_at"}},
 		{"SegmentStatus", SegmentStatus{}, []string{"segment_id", "kind", "branch", "base", "head", "state", "check_pr", "tag", "requested_by", "accepted_at", "blocked_by", "blocked_detail", "failure"}},
 		{"SegmentResponse", SegmentResponse{}, []string{"segment_id", "target", "branch", "base", "head", "tag", "state", "accepted_failure", "failed", "voided", "landed_at", "failure"}},
 		{"SegmentVoided", SegmentVoided{}, []string{"reason", "reason_detail", "at"}},

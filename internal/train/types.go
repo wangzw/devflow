@@ -30,6 +30,8 @@ type StatusResponse struct {
 	Broken *BreakageStatus `json:"broken" required:"true" nullable:"true" description:"Breakage state, or null when the target is healthy."`
 	// Paused is false when the target is not paused, otherwise an object with since and reason.
 	Paused PausedStatus `json:"paused" required:"true" description:"False when the target is not paused, otherwise an object with since and reason."`
+	// SubmitWindow is the submit window snapshot, or null when no submit window is open.
+	SubmitWindow *SubmitWindowStatus `json:"submit_window" required:"true" nullable:"true" description:"Submit window snapshot, or null when no submit window is open."`
 	// ObservedAt is the time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response.
 	ObservedAt time.Time `json:"observed_at" required:"true" description:"Time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response."`
 }
@@ -202,6 +204,40 @@ func (p *PausedStatus) UnmarshalJSON(data []byte) error {
 // JSONSchemaBytes publishes the union of false and the pause object.
 func (PausedStatus) JSONSchemaBytes() ([]byte, error) {
 	return []byte(`{"oneOf":[{"type":"boolean","const":false},{"type":"object","properties":{"since":{"type":"string","format":"date-time","description":"When the target was paused."},"reason":{"type":"string","description":"Reason the target was paused."}},"required":["since","reason"],"additionalProperties":false}]}`), nil
+}
+
+// SubmitWindowStatus describes the open submit window of a target.
+type SubmitWindowStatus struct {
+	// Holder is the held submit window, or null when no window is held.
+	Holder *SubmitWindowHolderStatus `json:"holder" required:"true" nullable:"true" description:"Held submit window, or null when no window is held."`
+	// Waiting lists waiting submit windows in claim order.
+	Waiting []SubmitWindowWaiter `json:"waiting" required:"true" description:"Waiting submit windows in claim order."`
+}
+
+// SubmitWindowHolderStatus describes the session holding a submit window.
+type SubmitWindowHolderStatus struct {
+	// Tag is the opaque caller tag.
+	Tag string `json:"tag" required:"true" description:"Opaque caller tag."`
+	// RequestedBy is the caller that claimed the submit window.
+	RequestedBy string `json:"requested_by" required:"true" description:"Caller that claimed the submit window."`
+	// Segments is the number of segments requested in the submit window.
+	Segments int `json:"segments" required:"true" description:"Number of segments requested in the submit window."`
+	// Submitted is the number of segments accepted in the submit window.
+	Submitted int `json:"submitted" required:"true" description:"Number of segments accepted in the submit window."`
+	// GrantedAt is when the submit window was granted, in UTC.
+	GrantedAt time.Time `json:"granted_at" required:"true" description:"When the submit window was granted, in UTC."`
+	// ExpiresAt is when the submit window expires, in UTC.
+	ExpiresAt time.Time `json:"expires_at" required:"true" description:"When the submit window expires, in UTC."`
+}
+
+// SubmitWindowWaiter describes a session waiting for a submit window.
+type SubmitWindowWaiter struct {
+	// Tag is the opaque caller tag.
+	Tag string `json:"tag" required:"true" description:"Opaque caller tag."`
+	// RequestedBy is the caller that claimed the submit window.
+	RequestedBy string `json:"requested_by" required:"true" description:"Caller that claimed the submit window."`
+	// ClaimedAt is when the submit window was claimed, in UTC.
+	ClaimedAt time.Time `json:"claimed_at" required:"true" description:"When the submit window was claimed, in UTC."`
 }
 
 // ResourceStatus reports capacity for one pool. Hosted pools set MaxConcurrentJobs

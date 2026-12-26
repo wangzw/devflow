@@ -86,7 +86,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "contract_test.go", Test: "TestContractOpenAPIDocument", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "generated OpenAPI unique operationIds and 11-operation count; every operation present; every operation 200 JSON and x-speed-mcp; no old event/watch paths, 410 or event-stream responses; requestBody required exactly for request-body operations; 31 component schema names; selected component property sets; SegmentResponse conditional fields",
+		Assertions:                 "generated OpenAPI unique operationIds and 11-operation count; every operation present; every operation 200 JSON and x-speed-mcp; no old event/watch paths, 410 or event-stream responses; requestBody required exactly for request-body operations; 34 component schema names; selected component property sets; SegmentResponse conditional fields",
 		Overlaps:                   "TestOpenAPIDocumentStructure (committed operation IDs, method/path, x-speed-mcp, Problem), TestContractFilesOpenAPI (committed operations, statuses, media, request bodies, components and fields), TestContractErrorSchemas (refs), TestOpenAPIRequestAndResponseSchemas (component fields)",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 openapi_test.go schema semantics with shared fixtures; retain generated-document coverage once and drop duplicate generated/committed field lists.",
@@ -111,7 +111,7 @@ var contractFixtureCoverageMatrix = []contractCoverageEntry{
 	},
 	{
 		File: "contract_files_test.go", Test: "TestContractFilesOpenAPI", Layer: contractLayerSchemaSemantics,
-		Assertions:                 "committed train.json openapi and info version/title; unique operation IDs, 11-operation count, method and path; closed statuses; non-empty response descriptions; 200 media types and schema refs; error media types and refs; Retry-After; every operation carries x-speed-mcp; six request body schemas; submit mode enum; 31 components; Problem fields, required and primitive types; component field sets including SegmentResponse conditional fields; SegmentStatus blocked_by/state enums; SegmentResponse state enum; ResourceStatus nullable max and optional fields; three error bodies; no public cursor properties; all refs resolve and Problem is referenced",
+		Assertions:                 "committed train.json openapi and info version/title; unique operation IDs, 11-operation count, method and path; closed statuses; non-empty response descriptions; 200 media types and schema refs; error media types and refs; Retry-After; every operation carries x-speed-mcp; six request body schemas; submit mode enum; 34 components; Problem fields, required and primitive types; component field sets including SegmentResponse conditional fields; SegmentStatus blocked_by/state enums; SegmentResponse state enum; ResourceStatus nullable max and optional fields; three error bodies; no public cursor properties; all refs resolve and Problem is referenced",
 		Overlaps:                   "TestOpenAPIDocumentStructure, TestOpenAPIClosedResponseStatuses, TestContractClosedErrorStatuses, TestOpenAPIRetryAfterHeader, TestContractRetryAfterHeader, TestContractOpenAPIDocument, TestOpenAPIRequestAndResponseSchemas, TestOpenAPIErrorSchemasCarryExtensions, TestContractErrorSchemas, TestOpenAPIResourceStatusHostedLimitNullability",
 		CrossLayerMirroringAllowed: true,
 		Destination:                "WI4 handles remaining schema semantics in contract_files_test.go using shared fixtures; retain unique non-empty response descriptions, request property types, submit mode enum, SegmentStatus enums, all-refs-resolve and Problem-referenced checks; drop duplicates.",
@@ -499,8 +499,8 @@ var contractFixtureManifestEntries = []contractManifestEntryFixture{
 		Name:             "train.status",
 		InputProperties:  []string{"project", "target"},
 		InputRequired:    []string{"target"},
-		OutputProperties: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"},
-		OutputRequired:   []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"},
+		OutputProperties: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "submit_window", "target", "target_head"},
+		OutputRequired:   []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "submit_window", "target", "target_head"},
 	},
 	{
 		Name:             "train.submit",
@@ -581,7 +581,7 @@ type contractGoSchemaFixture struct {
 }
 
 var contractFixtureGoSchemas = []contractGoSchemaFixture{
-	{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "observed_at"}},
+	{"StatusResponse", StatusResponse{}, []string{"target", "target_head", "next_base", "segments", "resources", "broken", "paused", "submit_window", "observed_at"}},
 	{"SegmentStatus", SegmentStatus{}, []string{"segment_id", "kind", "branch", "base", "head", "state", "check_pr", "tag", "requested_by", "accepted_at", "blocked_by", "blocked_detail", "failure"}},
 	{"SegmentRequest", SegmentRequest{}, nil},
 	{"SegmentResponse", SegmentResponse{}, []string{"segment_id", "target", "branch", "base", "head", "tag", "state", "accepted_failure", "failed", "voided", "landed_at", "failure"}},
@@ -616,6 +616,9 @@ var contractFixtureGoSchemas = []contractGoSchemaFixture{
 	{"FailureCheck", FailureCheck{}, []string{"check", "app_id", "source", "run_id", "job", "tests", "conclusion", "state", "log_url", "target_url"}},
 	{"FailureEvidence", FailureEvidence{}, []string{"checks", "diff_files", "diff_file_count", "attempts"}},
 	{"BreakageStatus", BreakageStatus{}, []string{"since", "failing", "last_passed"}},
+	{"SubmitWindowStatus", SubmitWindowStatus{}, []string{"holder", "waiting"}},
+	{"SubmitWindowHolderStatus", SubmitWindowHolderStatus{}, []string{"tag", "requested_by", "segments", "submitted", "granted_at", "expires_at"}},
+	{"SubmitWindowWaiter", SubmitWindowWaiter{}, []string{"tag", "requested_by", "claimed_at"}},
 }
 
 type contractGoBindingFixture struct {
@@ -670,7 +673,7 @@ var contractFixtureComponentSchemas = []string{
 	"ReportResponse", "ReportLanded", "ReportVoided", "ReportBreakage", "ReportChecks",
 	"ReportRates", "ReportPerformance", "ReportHistogram", "ReportJob", "ReportHasMore", "SyncResponse",
 	"PauseResponse", "ResumeResponse", "ConfigResponse", "TargetConfig", "InvalidRequestErrorBody",
-	"ConflictErrorBody",
+	"ConflictErrorBody", "SubmitWindowStatus", "SubmitWindowHolderStatus", "SubmitWindowWaiter",
 }
 
 type contractComponentSchemaFixture struct {
@@ -706,8 +709,11 @@ var contractFixtureComponentSchemasByType = []contractComponentSchemaFixture{
 	{Name: "SegmentResponse", Properties: []string{"accepted_failure", "base", "branch", "failed", "failure", "head", "landed_at", "segment_id", "state", "tag", "target", "voided"}, RequiredFields: []string{"accepted_failure", "base", "branch", "failed", "head", "segment_id", "state", "tag", "target"}},
 	{Name: "SegmentStatus", Properties: []string{"accepted_at", "base", "blocked_by", "blocked_detail", "branch", "check_pr", "failure", "head", "kind", "requested_by", "segment_id", "state", "tag"}, RequiredFields: []string{"accepted_at", "base", "blocked_by", "blocked_detail", "branch", "check_pr", "failure", "head", "kind", "requested_by", "segment_id", "state", "tag"}},
 	{Name: "SegmentVoided", Properties: []string{"at", "reason", "reason_detail"}, RequiredFields: []string{"at", "reason", "reason_detail"}},
-	{Name: "StatusResponse", Properties: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"}, RequiredFields: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "target", "target_head"}},
+	{Name: "StatusResponse", Properties: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "submit_window", "target", "target_head"}, RequiredFields: []string{"broken", "next_base", "observed_at", "paused", "resources", "segments", "submit_window", "target", "target_head"}},
 	{Name: "SubmitResponse", Properties: []string{"accepted_at", "position", "segment_id", "state", "voided_segments"}, RequiredFields: []string{"accepted_at", "position", "segment_id", "state", "voided_segments"}},
+	{Name: "SubmitWindowHolderStatus", Properties: []string{"expires_at", "granted_at", "requested_by", "segments", "submitted", "tag"}, RequiredFields: []string{"expires_at", "granted_at", "requested_by", "segments", "submitted", "tag"}},
+	{Name: "SubmitWindowStatus", Properties: []string{"holder", "waiting"}, RequiredFields: []string{"holder", "waiting"}},
+	{Name: "SubmitWindowWaiter", Properties: []string{"claimed_at", "requested_by", "tag"}, RequiredFields: []string{"claimed_at", "requested_by", "tag"}},
 	{Name: "SyncResponse", Properties: []string{"observed_at"}, RequiredFields: []string{"observed_at"}},
 	{Name: "TargetConfig", Properties: []string{"name", "source"}, RequiredFields: []string{"name", "source"}},
 }

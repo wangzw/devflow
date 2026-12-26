@@ -1393,7 +1393,7 @@
     {
       "name": "train.status",
       "title": "Read a target status snapshot",
-      "description": "Returns the target head, next base, open segments with their blocked reasons, resources, breakage and pause state, and observation time. observed_at is the time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets read only the SQLite snapshot. Returns 400 invalid-argument with target and allowed_targets when the target is not allowed, 404 not-found when the target or branch does not exist, 409 conflict with max_targets when the target limit is reached, 502 github-error or auth-error when GitHub fails, 503 rate-limited, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
+      "description": "Returns the target head, next base, open segments with their blocked reasons, resources, breakage and pause state, the submit window snapshot, and observation time. observed_at is the time the target head in the snapshot was last recorded from GitHub, updated by the periodic tick, sync or landing; submit validation also reads GitHub but does not update it. It is not the time of this query; it may be earlier than this call and earlier than accepted_at of a segment in the same response. New or invalid targets matching allowed-targets are registered by reading the remote target head from GitHub; existing valid targets read only the SQLite snapshot. Returns 400 invalid-argument with target and allowed_targets when the target is not allowed, 404 not-found when the target or branch does not exist, 409 conflict with max_targets when the target limit is reached, 502 github-error or auth-error when GitHub fails, 503 rate-limited, or 500 for an unexpected internal error. The request is scoped to a project: the optional project query parameter is the project full name owner/repo; omitted uses the current session's default project; HTTP calls without a session must provide it. The request returns 400 invalid-argument when the project is invalid or cannot be resolved, and 404 not-found when the project does not exist.",
       "method": "GET",
       "path": "/trains/targets/{target}/status",
       "annotations": {
@@ -1737,6 +1737,95 @@
               "failure"
             ],
             "type": "object"
+          },
+          "SubmitWindowHolderStatus": {
+            "properties": {
+              "expires_at": {
+                "description": "When the submit window expires, in UTC.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "granted_at": {
+                "description": "When the submit window was granted, in UTC.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "requested_by": {
+                "description": "Caller that claimed the submit window.",
+                "type": "string"
+              },
+              "segments": {
+                "description": "Number of segments requested in the submit window.",
+                "type": "integer"
+              },
+              "submitted": {
+                "description": "Number of segments accepted in the submit window.",
+                "type": "integer"
+              },
+              "tag": {
+                "description": "Opaque caller tag.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tag",
+              "requested_by",
+              "segments",
+              "submitted",
+              "granted_at",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "SubmitWindowStatus": {
+            "properties": {
+              "holder": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/SubmitWindowHolderStatus"
+                  }
+                ],
+                "description": "Held submit window, or null when no window is held."
+              },
+              "waiting": {
+                "description": "Waiting submit windows in claim order.",
+                "items": {
+                  "$ref": "#/$defs/SubmitWindowWaiter"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "holder",
+              "waiting"
+            ],
+            "type": "object"
+          },
+          "SubmitWindowWaiter": {
+            "properties": {
+              "claimed_at": {
+                "description": "When the submit window was claimed, in UTC.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "requested_by": {
+                "description": "Caller that claimed the submit window.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "Opaque caller tag.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tag",
+              "requested_by",
+              "claimed_at"
+            ],
+            "type": "object"
           }
         },
         "properties": {
@@ -1778,6 +1867,17 @@
             },
             "type": "array"
           },
+          "submit_window": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/SubmitWindowStatus"
+              }
+            ],
+            "description": "Submit window snapshot, or null when no submit window is open."
+          },
           "target": {
             "description": "Target branch name.",
             "type": "string"
@@ -1795,6 +1895,7 @@
           "resources",
           "broken",
           "paused",
+          "submit_window",
           "observed_at"
         ],
         "type": "object"

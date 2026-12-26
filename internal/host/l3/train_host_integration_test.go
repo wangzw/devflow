@@ -140,7 +140,8 @@ var trainIntegrationExpectedSchemas = []string{
 	"ReportJob", "ReportLanded", "ReportPerformance", "ReportRates",
 	"ReportResponse", "ReportVoided", "ResourceStatus", "ResumeResponse",
 	"RetryResponse", "SegmentResponse", "SegmentStatus", "SegmentVoided",
-	"StatusResponse", "SubmitResponse", "SyncResponse", "TargetConfig",
+	"StatusResponse", "SubmitResponse", "SubmitWindowHolderStatus",
+	"SubmitWindowStatus", "SubmitWindowWaiter", "SyncResponse", "TargetConfig",
 }
 
 var trainIntegrationExpectedTools = []string{
