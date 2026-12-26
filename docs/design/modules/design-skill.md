@@ -222,7 +222,7 @@ content:
 # 一种等待记录最长开多久
 waits:
   - {wait: answer, limit: 2h}
-  - {wait: load, limit: 6h}
+  - {wait: load, limit: 30m}
   - {wait: conflict, limit: 24h}
   - {wait: external, limit: 168h}
 
@@ -561,7 +561,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 按对应表改单元和任务的 issue（REQ-workflow-015、REQ-workflow-016） | “事件与 issue 状态” | issue 状态对不上的异常 |
 | 不在 issue 上设依赖；提问和答复的内容不登记（REQ-workflow-018、REQ-workflow-019） | “事件与 issue 状态”“等待记录” | 看不出 |
 | 提出要等答复的问题时登记等待记录，收到答复之后结束（REQ-workflow-052） | “等待记录” | 漏登记的看不出；登记了没有结束的，开得太久的异常 |
-| 因负载、冲突或外部条件暂不开工时登记等待记录；开工的起因写这次开工结束的等待记录，答复引起开工的等答复记录也可以写（REQ-workflow-053、REQ-workflow-054） | “等待记录”“动作的次序” | 漏登记的看不出，派发之后的时限照样提出；等负载时本机空着、等的冲突条目已结束的异常 |
+| 因负载、冲突或外部条件暂不开工时登记等待记录，其中 load 只指本机资源不够，`reason` 写当时量到的数；开工的起因写这次开工结束的等待记录，答复引起开工的等答复记录也可以写（REQ-workflow-053、REQ-workflow-054） | “等待记录”“动作的次序” | 漏登记的看不出，派发之后的时限照样提出；等负载时本机空着、等的冲突条目已结束的异常；登记 load 等待时 owner 收到 `wait-load-started` |
 | 等用户的事用待定事项，不登记等待记录（REQ-workflow-055） | “待定事项和决策”“等待记录” | 用户在 Dashboard 的 Now 视图 Needs you 面板里看不到这件事 |
 | 规则文件为四种等待记录写明最长时限（REQ-workflow-056） | `rules.yaml` 的 `waits` 段 | 规则文件没有这种等待的时限时，不提出 `wait-overdue` |
 | 规则文件写明三种规模上限（REQ-workflow-058） | `rules.yaml` 的 `limits` 段 | 规则文件没有写的那一种不核对 |
@@ -649,6 +649,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 逐项核对送审的验证结果在送审的提交上运行或者写明了中间的改动为什么不影响它，写了汇总行，证据里的用例确实运行过，只写通过的按问题退回（REQ-architect-068） | “怎样评审” | 看不出；合并段检查失败 |
 | 发现上游项目的问题，查清所属项目和它已登记的 issue 之后带证据告诉那个项目的 architect，要等上游的单元登记跨项目依赖或在计划里写明前提（REQ-architect-069） | “上游项目的问题” | 看不出 |
 | 为 Bug issue 建立的修复单元，在写计划、派发和评审中的同一类事上先于功能单元，派发时写明优先（REQ-architect-070） | “流程”“计划和派发” | 账上修复单元的派发或结论晚于同时在等的功能单元 |
+| 登记 load 等待记录时收到 `wait-load-started`，看原因里量到的数当场决定要不要改派：本机确实忙的不用处理；理由不是本机资源不够或者没有写量到的数的，告诉 engineer 这不算 load，结束等待并开工；engineer 接不动、项目有别的 engineer 的，照“换 engineer”把没开工的单元改派给更空的 engineer（REQ-architect-071） | “收到通知”“收到异常” | 不算 load 的等待留着，单元停在等负载；接不动的单元没人改派 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
 
@@ -698,6 +699,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 收到派发先在账上核对单元、issue、assignee 和消息写的计划文件，对不上的不照做、不建任何东西；消息没写计划文件而要读计划的，向 owner 要（REQ-engineer-065） | “收到派发” | 照着建了分支的，没有对应条目的分支的异常 |
 | 发现上游项目的问题，带证据告诉条目的 owner（REQ-engineer-066） | “决定由谁作” | 看不出 |
 | 核对落地或部署带来了什么时，看前后目标分支末端之间的全部提交（REQ-engineer-067） | “落地” | 看不出 |
+| 每次送审、每次上车以及单元结束、收到派发、收到等负载的等待异常时重新量本机负载，能开工的全部开工，不再成立的 load 等待当场结束，仍不能开工的结束等待并写明真实原因；项目有不止一个 engineer 时自己接不动的未开工单元不登记 load，告诉 owner 改派，只有一个 engineer 的照常开工（REQ-engineer-072） | “并发和容量” | 等负载的等待超过时限；本机资源够却登记 load 的，owner 收到 `wait-load-started`；只有一个 engineer 却排队的单元停在未开工 |
 
 ### 项目的准备
 
