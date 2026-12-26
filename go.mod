@@ -10,6 +10,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/vislake/speed/pkg v0.0.0
 	github.com/wangzw/peers v0.16.1
+	github.com/yuin/goldmark v1.8.7
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk/metric v1.48.0

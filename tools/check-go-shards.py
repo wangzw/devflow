@@ -202,6 +202,7 @@ SERVICES_PACKAGES = [
     "./internal/clock",
     "./internal/dashboard",
     "./internal/host",
+    "./internal/mdtext",
     "./internal/notify/...",
     "./internal/peers/...",
     "./internal/session",
