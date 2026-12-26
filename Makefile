@@ -127,7 +127,7 @@ check-go-l2-rest-3:
 	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./internal/testkit/changelogtest ./internal/testkit/l2/contract ./internal/testkit/l2/query ./internal/testkit/l2/session ./internal/testkit/l2/stats ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
 
 check-go-services:
-	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host ./internal/mdtext ./internal/notify/... ./internal/peers/... ./internal/session ./internal/stats/... ./internal/telemetry ./internal/testkit/browser ./internal/worker
+	go test -race -count=1 -timeout 8m $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host ./internal/hostload ./internal/mdtext ./internal/notify/... ./internal/peers/... ./internal/session ./internal/stats/... ./internal/telemetry ./internal/testkit/browser ./internal/worker
 
 # Full local target; kept for package ownership and local full runs. Not used by CI.
 check-go-l3:

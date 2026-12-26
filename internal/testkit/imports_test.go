@@ -44,7 +44,7 @@ const (
 // businessPackages lists the business packages from highest to lowest in the dependency order.
 var businessPackages = []string{"host", "dashboard", "observe", "stats", "telemetry", "reconcile", "notify", "ledger", "train", "session", "external", "peers"}
 
-var commonPackages = []string{"clock", "apperr", "dbtx", "metrics", "mdtext", "worker"}
+var commonPackages = []string{"clock", "apperr", "dbtx", "hostload", "metrics", "mdtext", "worker"}
 
 const (
 	ruleTestkitTestOnly            = "testkit-test-only"
