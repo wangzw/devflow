@@ -1,10 +1,12 @@
 package notify
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	speeddb "github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify/recipients"
@@ -27,22 +30,23 @@ const (
 )
 
 type trainIntegrationEnv struct {
-	t        *testing.T
-	base     time.Time
-	clock    *testclock.Clock
-	db       *gorm.DB
-	ext      *fakeExternal
-	led      *fakeLedger
-	sess     *fakeSession
-	fm       *fakeTrainManager
-	assembly *notifyAssembly
+	t            *testing.T
+	base         time.Time
+	clock        *testclock.Clock
+	db           *gorm.DB
+	ext          *fakeExternal
+	led          *fakeLedger
+	sess         *fakeSession
+	fm           *fakeTrainManager
+	trainService train.ManagerService
+	assembly     *notifyAssembly
 }
 
 func newTrainIntegrationEnv(t *testing.T) *trainIntegrationEnv {
 	t.Helper()
 	base := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
 	clock := testclock.New(base)
-	assembly := openNotifyDB(t, Options{})
+	assembly := openNotifyDB(t, Options{}, train.MigrationModule())
 	env := &trainIntegrationEnv{
 		t:        t,
 		base:     base,
@@ -85,7 +89,11 @@ func (e *trainIntegrationEnv) newModule(withTrain bool) *module {
 	register("test-ledger", (*ledger.Service)(nil), e.led)
 	registerChangelogProviders(reg, e.assembly)
 	if withTrain {
-		register("test-train", (*train.ManagerService)(nil), e.fm)
+		var manager any = e.fm
+		if e.trainService != nil {
+			manager = e.trainService
+		}
+		register("test-train", (*train.ManagerService)(nil), manager)
 	}
 	instance, err := Module(Options{Clock: e.clock, Retention: time.Hour}).New(e.t.Context(), reg)
 	if err != nil {
@@ -128,6 +136,31 @@ func (e *trainIntegrationEnv) inject(m *module, ev train.SourceEvent, wantPositi
 	waitProcessorFor(e.t, fmt.Sprintf("train event %d at position %d", ev.ID, wantPosition), func() bool {
 		return e.position(streamTrain) == wantPosition && m.Idle()
 	})
+}
+
+type trainIntegrationTrainManager struct {
+	*train.Manager
+	mu   sync.Mutex
+	subs []chan struct{}
+}
+
+func (m *trainIntegrationTrainManager) Subscribe() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ch := make(chan struct{}, 1)
+	m.subs = append(m.subs, ch)
+	return ch
+}
+
+func (m *trainIntegrationTrainManager) signal() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, ch := range m.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 type trainIntegrationNotice struct {
@@ -480,4 +513,109 @@ func TestTrainNotificationIntegration(t *testing.T) {
 	if got := e.position(streamTrain); got != 35 {
 		t.Fatalf("train position after resumed event = %d, want 35", got)
 	}
+
+	real := newTrainIntegrationEnv(t)
+	cfg := train.DefaultConfig()
+	cfg.DefaultTarget = "main"
+	const (
+		windowSessionA = session.SessionID(61)
+		windowSessionB = session.SessionID(62)
+	)
+	execSQL(t, real.db, `INSERT INTO train_targets
+		(repo, target, target_head, next_base, last_landed_head, updated)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		"project:2", "main", trainIntegrationHeadD, trainIntegrationHeadD, trainIntegrationHeadD, real.base)
+	manager, err := train.NewManager(train.ManagerOptions{
+		DB:       real.db,
+		External: real.ext,
+		Sessions: real.sess,
+		Clock:    real.clock,
+		ConfigFor: func(external.Project) (train.Config, error) {
+			return cfg, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("train NewManager: %v", err)
+	}
+	realManager := &trainIntegrationTrainManager{Manager: manager}
+	real.trainService = realManager
+	realService, err := train.New(train.Options{
+		Project:  external.Project{ID: 2, Name: "example/app", Target: "main"},
+		Config:   cfg,
+		DB:       real.db,
+		External: real.ext,
+		Sessions: real.sess,
+		Clock:    real.clock,
+	})
+	if err != nil {
+		t.Fatalf("train New: %v", err)
+	}
+	t.Cleanup(func() { _ = realService.Stop(context.Background()) })
+	realModule := real.newModule(true)
+	real.migrate(realModule)
+	real.start(realModule)
+	waitProcessorFor(t, "real train idle after start", realModule.Idle)
+	if got := real.position(streamTrain); got != 0 {
+		t.Fatalf("train position after real train start = %d, want 0", got)
+	}
+	requireTrainIntegrationNotices(t, real.db, nil)
+
+	real.sess.setCaller(session.Caller{Session: session.Session{ID: windowSessionA, Name: "engineer-a"}})
+	claimA, err := realService.Claim(t.Context(), train.ClaimRequest{
+		Target: "main", Tag: "#41", RequestedBy: "engineer-a",
+	})
+	if err != nil {
+		t.Fatalf("claim A: %v", err)
+	}
+	if claimA.State != "held" || claimA.NextBase == nil || *claimA.NextBase != trainIntegrationHeadD || claimA.ExpiresAt == nil {
+		t.Fatalf("claim A = %+v, want held window at %s", claimA, trainIntegrationHeadD)
+	}
+	realManager.signal()
+	waitProcessorFor(t, "real train event 1 processed", func() bool {
+		return real.position(streamTrain) == 1 && realModule.Idle()
+	})
+	requireTrainIntegrationNotices(t, real.db, nil)
+
+	real.sess.setCaller(session.Caller{Session: session.Session{ID: windowSessionB, Name: "engineer-b"}})
+	claimB, err := realService.Claim(t.Context(), train.ClaimRequest{
+		Target: "main", Tag: "#42", RequestedBy: "engineer-b",
+	})
+	if err != nil {
+		t.Fatalf("claim B: %v", err)
+	}
+	if claimB.State != "waiting" || claimB.Position != 1 || claimB.Holder == nil || claimB.Holder.Tag != "#41" {
+		t.Fatalf("claim B = %+v, want waiting behind #41", claimB)
+	}
+	realManager.signal()
+	waitProcessorFor(t, "real train event 2 processed", func() bool {
+		return real.position(streamTrain) == 2 && realModule.Idle()
+	})
+	requireTrainIntegrationNotices(t, real.db, nil)
+
+	real.sess.setCaller(session.Caller{Session: session.Session{ID: windowSessionA, Name: "engineer-a"}})
+	releaseA, err := realService.Release(t.Context(), train.ReleaseRequest{Target: "main"})
+	if err != nil {
+		t.Fatalf("release A: %v", err)
+	}
+	if releaseA.State != "ended" || releaseA.EndReason != "released" {
+		t.Fatalf("release A = %+v, want ended/released", releaseA)
+	}
+	realManager.signal()
+	waitProcessorFor(t, "real train events through 4 processed", func() bool {
+		return real.position(streamTrain) == 4 && realModule.Idle()
+	})
+	expiresAt := real.base.Add(cfg.SubmitWindowTimeout)
+	wantText := fmt.Sprintf("Submit window on main granted\n"+
+		"Tag: #42\n"+
+		"Next base %s\n"+
+		"Expires at %s",
+		trainIntegrationHeadD[:7], clock.Local(expiresAt).Format(time.RFC3339))
+	requireTrainIntegrationNotices(t, real.db, []trainIntegrationWant{{
+		event:      recipients.EventSubmitWindowGranted,
+		itemID:     0,
+		text:       wantText,
+		recipients: []session.SessionID{windowSessionB},
+		train:      storedTrainMetadata{Target: "main", EventID: 4},
+		at:         real.base,
+	}})
 }
