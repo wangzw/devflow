@@ -705,7 +705,7 @@ func TestRedesignNowBanner(t *testing.T) {
   eq(banner.querySelector("strong").textContent, "Nothing needs you", "good banner title");
   eq(banner.querySelectorAll(".chip").length, 0, "good banner has no chips");
   eq(banner.querySelector(".banner-note").textContent,
-    "2 in progress · 1 in review · 1 ready to land · last landing 30m ago",
+    "2 in progress · 1 in review · 1 ready to land, last landing 30m ago",
     "good banner summary");
   eq(document.querySelector('[data-view="now"] .badge'), null, "no badge without attention");
   await h.cleanup();
@@ -907,6 +907,8 @@ func TestRedesignNowFlow(t *testing.T) {
   ], "flow notes");
   eq(cells.map((cell) => cell.getAttribute("data-tone")),
     [null, "warn", null, "warn", null], "flow warning tones");
+  eq(cells.map((cell) => cell.getAttribute("data-empty")),
+    ["false", "false", "false", "false", "false"], "stations with units are not empty");
 
   const calls = [];
   const directFlow = nowMod.nowView.blocks(h.nowModel, {
@@ -939,6 +941,8 @@ func TestRedesignNowFlow(t *testing.T) {
   const emptyFlow = document.querySelector(".flow");
   eq(Array.from(emptyFlow.querySelectorAll(".flow-count")).map((node) => node.textContent),
     ["0", "0", "0", "0", "0"], "empty flow counts");
+  eq(Array.from(emptyFlow.querySelectorAll(".flow-cell")).map((cell) => cell.getAttribute("data-empty")),
+    ["true", "true", "true", "true", "true"], "stations without units are empty");
   eq(Array.from(emptyFlow.querySelectorAll(".flow-note")).map((node) => node.textContent), [
     "Nothing queued", "Nothing in progress", "Nothing in review", "Nothing ready",
     "0 units in 1 hour · 0 units in 8 hours",

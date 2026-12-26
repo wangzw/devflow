@@ -99,6 +99,7 @@ export const ZH = {
   "unblocks {n}": "挡着 {n} 个",
   ", ": "、",
   " · ": " · ",
+  "banner|, ": "，",
   "; ": "；",
   "{label}: {value}": "{label}：{value}",
   "usual {d}": "平时 {d}",

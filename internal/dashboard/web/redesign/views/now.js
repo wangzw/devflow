@@ -1,6 +1,6 @@
 // "Now": what needs the supervisor, and whether work is flowing.
 
-import { locale, t, tn } from "/shared/i18n.js";
+import { locale, t, tc, tn } from "/shared/i18n.js";
 import {
   STAGES,
   absTime,
@@ -278,7 +278,7 @@ function buildBanner(snapshot, model, ctx) {
   if (snapshot.mode === "none") {
     const note = h("span", { class: "banner-note" }, snapshot.noteText);
     if (snapshot.last) {
-      note.appendChild(h("span", null, t(" · "), t("last landing"), " "));
+      note.appendChild(h("span", null, tc("banner", ", "), t("last landing"), " "));
       note.appendChild(
         snapshot.last.at === null
           ? h("span", { class: "muted" }, "—")
@@ -662,6 +662,7 @@ function flowSnapshot(model, ctx) {
       key: stage.key,
       label: t(stage.label),
       count: num(stageUnits.length),
+      empty: stageUnits.length === 0,
       warn,
       note,
     });
@@ -672,6 +673,7 @@ function flowSnapshot(model, ctx) {
     key: "done",
     label: t("Landed today"),
     count: num(landedCount("day")),
+    empty: landedCount("day") === 0,
     warn: false,
     note: joinPhrase([
       tn(landedCount("hour"), "{n} unit in 1 hour", "{n} units in 1 hour"),
@@ -690,11 +692,11 @@ function buildFlow(snapshot, ctx) {
   snapshot.cells.forEach((cell, index) => {
     if (index > 0) {
       section.appendChild(
-        h("span", { class: "flow-arrow", "aria-hidden": "true" }, icon("chevron")),
+        h("span", { class: "flow-arrow", "aria-hidden": "true" }),
       );
     }
     const key = `flow:${cell.key}`;
-    const data = { stage: cell.key, key };
+    const data = { stage: cell.key, key, empty: String(cell.empty) };
     if (cell.warn) {
       data.tone = "warn";
     }
@@ -1010,7 +1012,6 @@ function navButton(key, label, ctx, targetView, anchor) {
       },
     },
     label,
-    icon("arrow"),
   );
 }
 
@@ -3025,7 +3026,7 @@ function buildQueueSegment(segment, rctx) {
     { class: "segment-main" },
     segment.issue !== ""
       ? addFocusKey(ref({ issue: segment.issue }, rctx), segment.issueFocusKey)
-      : h("span", { class: "mono" }, raw(segment.label)),
+      : h("span", null, raw(segment.label)),
     segment.checkPr !== null
       ? addFocusKey(pullRef(segment.project, segment.checkPr), segment.prFocusKey)
       : null,
@@ -3234,7 +3235,7 @@ function buildRecentLandings(snapshot, rctx) {
               )
             : h(
                 "span",
-                { class: "train-landing-tag mono", title: item.tagText },
+                { class: "train-landing-tag", title: item.tagText },
                 raw(item.tagText),
               ),
           h(
@@ -3245,12 +3246,12 @@ function buildRecentLandings(snapshot, rctx) {
           item.checkPr !== null
             ? h(
                 "span",
-                { class: "train-landing-segment mono" },
+                { class: "train-landing-segment" },
                 addFocusKey(pullRef(item.project, item.checkPr), item.prFocusKey),
               )
             : h(
                 "span",
-                { class: "train-landing-segment mono", title: item.segmentTitle },
+                { class: "train-landing-segment", title: item.segmentTitle },
                 raw(item.segmentText),
               ),
           h("span", { class: "train-landing-time" }, timeNode(item.landed, "—")),
@@ -3406,7 +3407,6 @@ function auditLinkButton(key, label, view) {
       },
     },
     label,
-    icon("arrow"),
   );
 }
 
@@ -3688,7 +3688,7 @@ function buildActivityItem(item, rctx) {
     h(
       "time",
       {
-        class: "muted mono",
+        class: "muted",
         datetime: item.datetime || null,
         title: item.timeTitle,
       },
