@@ -1815,6 +1815,9 @@ func TestRedesignNowSessions(t *testing.T) {
     mkSession("old", { offline_since: at(-7200), last_call_at: null }),
     mkSession("running", { last_recorded: at(-60), last_received: at(-60), offline_since: null, last_call_at: at(-30) }),
   ];
+  for (let index = 0; index < 6; index += 1) {
+    sessions.push(mkSession("gone" + index, { offline_since: at(-10800), last_call_at: at(-14400) }));
+  }
   const h = makeHarness({ responder: baseResponder({ raw: baseRaw({ projects: ["example/app"], sessions }) }) });
   h.create({ views: nowViews(h) }).start();
   await h.flush();
@@ -1829,7 +1832,7 @@ func TestRedesignNowSessions(t *testing.T) {
     return node ? node.textContent : null;
   };
   eq(summaryText("strong"), "Offline", "offline group title text");
-  eq(summaryText(".count"), "2", "offline group count");
+  eq(summaryText(".count"), "8", "offline group count");
   eq(summary && summary.getAttribute("aria-expanded"), "false", "offline group starts collapsed");
   eq(panel.querySelectorAll("article.session").length, 1, "collapsed offline group draws no cards");
   if (summary) {
@@ -1840,7 +1843,8 @@ func TestRedesignNowSessions(t *testing.T) {
   const openSummary = panel.querySelector('details[data-state-key="sessions:offline"] summary');
   eq(openSummary && openSummary.getAttribute("aria-expanded"), "true", "offline group opens");
   const cards = Array.from(panel.querySelectorAll("article.session"));
-  eq(cards.map((card) => card.querySelector(".session-name").textContent), ["running", "away", "old"],
+  eq(cards.map((card) => card.querySelector(".session-name").textContent),
+    ["running", "away", "old", "gone0", "gone1", "gone2", "gone3"],
     "offline sessions listed after the running one");
   eq(document.querySelector('[data-key="attention:telemetry"]'), null, "offline sessions are not counted as without telemetry");
   eq(panel.querySelectorAll(".session-head .dot.live").length, 1, "only the running card draws the live dot");
@@ -1855,6 +1859,22 @@ func TestRedesignNowSessions(t *testing.T) {
   check(away.querySelector(".session-load").textContent.includes("owner of 1"), "offline owner units shown");
   check(cards[0].querySelector(".session-meta").textContent.includes("offline since") === false,
     "running card has no offline text");
+
+  const offlineNames = () =>
+    Array.from(document.querySelectorAll('#sessions details[data-state-key="sessions:offline"] article.session'))
+      .map((card) => card.querySelector(".session-name").textContent);
+  const secondPage = ["away", "old", "gone0", "gone1", "gone2", "gone3", "gone4", "gone5"];
+  panel.querySelector('.pager-more[data-focus-key="pager:sessions-offline"]').click();
+  await h.flush();
+  eq(offlineNames(), secondPage, "the offline group shows its second page");
+  await h.advance(5000);
+  await h.flush();
+  eq(offlineNames(), secondPage, "the offline second page is kept after a refresh");
+  i18n.setLocale("zh");
+  await h.flush();
+  eq(offlineNames(), secondPage, "the offline second page is kept after a language switch");
+  i18n.setLocale("en");
+  await h.flush();
   await h.cleanup();
 `)
 	})
