@@ -460,7 +460,7 @@ func TestNormalizeRecordDismissBodyWrapper(t *testing.T) {
 func TestNormalizeRecordDecisionQuestionAnomalyPrefix(t *testing.T) {
 	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	questionText := "Unit 10 (acme/demo#2 Export migration): plan estimates 4200 lines of code; limit 3000 (dispatched, event 24)"
-	makeRec := func(anomalyID int64) Record {
+	makeRec := func(anomalyID int64, format string) Record {
 		anomaly, err := json.Marshal(map[string]any{
 			"id":    anomalyID,
 			"since": base.Format(time.RFC3339Nano),
@@ -479,7 +479,7 @@ func TestNormalizeRecordDecisionQuestionAnomalyPrefix(t *testing.T) {
 						"decisions": []any{map[string]any{
 							"id":       1,
 							"at":       base.Add(time.Second).Format(time.RFC3339Nano),
-							"question": fmt.Sprintf("%d %s", anomalyID, questionText),
+							"question": fmt.Sprintf(format, anomalyID, questionText),
 						}},
 					},
 				},
@@ -497,8 +497,24 @@ func TestNormalizeRecordDecisionQuestionAnomalyPrefix(t *testing.T) {
 			Ledger: ledger,
 		}
 	}
-	gotA := normalizeRecord(makeRec(12), NormalizeInfo{})
-	gotB := normalizeRecord(makeRec(13), NormalizeInfo{})
+	for _, tc := range []struct {
+		name   string
+		format string
+		want   string
+	}{
+		{"legacy line", "%d %s", "1 " + questionText},
+		{"anomaly line", "anomaly %d: %s", "anomaly 1: " + questionText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkDecisionQuestionNormalized(t, makeRec, tc.format, tc.want)
+		})
+	}
+}
+
+func checkDecisionQuestionNormalized(t *testing.T, makeRec func(int64, string) Record, format, want string) {
+	t.Helper()
+	gotA := normalizeRecord(makeRec(12, format), NormalizeInfo{})
+	gotB := normalizeRecord(makeRec(13, format), NormalizeInfo{})
 	firstJSON, _ := json.Marshal(gotA)
 	secondJSON, _ := json.Marshal(gotB)
 	if !bytes.Equal(firstJSON, secondJSON) {
@@ -520,7 +536,6 @@ func TestNormalizeRecordDecisionQuestionAnomalyPrefix(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("normalized decisions = %+v", decisions)
 	}
-	want := "1 " + questionText
 	if decisions[0].Question != want {
 		t.Errorf("decision question = %q, want %q", decisions[0].Question, want)
 	}

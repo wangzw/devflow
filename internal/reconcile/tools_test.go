@@ -1110,7 +1110,7 @@ func TestToolsDismiss(t *testing.T) {
 		t.Fatalf("AddDecision calls = %d, want 1", len(decisionCalls))
 	}
 	decision := decisionCalls[0].decision
-	wantQuestion := fmt.Sprintf("%d problem one\n%d problem two", live1.ID, live2.ID)
+	wantQuestion := fmt.Sprintf("anomaly %d: problem one\nanomaly %d: problem two", live1.ID, live2.ID)
 	if decision.Project != 1 || decision.Item != 12 || decision.Question != wantQuestion ||
 		!slices.Equal(decision.Options, []string{"Handle", "Do not handle"}) || decision.Choice != "Do not handle" ||
 		decision.Reason != reason || decision.Undo != "No undo is needed after correcting it" || decision.By != 7 || !decision.At.Equal(now) {

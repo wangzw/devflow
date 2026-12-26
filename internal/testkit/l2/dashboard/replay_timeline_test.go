@@ -1284,7 +1284,7 @@ func TestReplayTimelineDataSide(t *testing.T) {
 			sharedCount++
 			var lines []string
 			for _, anomaly := range sharedAnomalies {
-				lines = append(lines, fmt.Sprintf("%d %s", anomaly.ID, anomaly.Text))
+				lines = append(lines, fmt.Sprintf("anomaly %d: %s", anomaly.ID, anomaly.Text))
 			}
 			if entry.Source != "session" || entry.By != "architect-a" || !entry.At.Equal(dismissAt) ||
 				entry.Reason != dismissReason || entry.Choice != "Do not handle" ||

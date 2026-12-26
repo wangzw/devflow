@@ -118,7 +118,7 @@ func (s *service) dismiss(tx *gorm.DB, by session.SessionID, ids []AnomalyID, re
 		})
 		lines := make([]string, len(groupRows))
 		for i, row := range groupRows {
-			lines[i] = fmt.Sprintf("%d %s", row.ID, row.Text)
+			lines[i] = fmt.Sprintf("anomaly %d: %s", row.ID, row.Text)
 		}
 		decision := ledger.Decision{
 			Project:  key.project,

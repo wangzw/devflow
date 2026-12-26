@@ -1688,7 +1688,7 @@ func TestOriginDismissSharedDecisionAndColumns(t *testing.T) {
 		if !ok || decision.ID == 0 {
 			t.Fatalf("no decision for item %d", item)
 		}
-		wantQuestion := fmt.Sprintf("%d %s\n%d %s", group[0].ID, group[0].Text, group[1].ID, group[1].Text)
+		wantQuestion := fmt.Sprintf("anomaly %d: %s\nanomaly %d: %s", group[0].ID, group[0].Text, group[1].ID, group[1].Text)
 		if decision.Question != wantQuestion {
 			t.Errorf("decision for item %d question = %q, want %q", item, decision.Question, wantQuestion)
 		}

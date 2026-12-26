@@ -1405,7 +1405,7 @@ func TestDataOverview(t *testing.T) {
 			t.Fatalf("decision order = %+v, want dismiss decision before session decision", resp.Decisions)
 		}
 		dismissDec := resp.Decisions[0]
-		wantQuestion := fmt.Sprintf("%d %s", dismissAnomaly, dismissText)
+		wantQuestion := fmt.Sprintf("anomaly %d: %s", dismissAnomaly, dismissText)
 		if dismissDec.Project != dataApp || dismissDec.Source != "session" ||
 			dismissDec.Question != wantQuestion ||
 			!reflect.DeepEqual(dismissDec.Options, []string{"Handle", "Do not handle"}) ||

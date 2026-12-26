@@ -1890,7 +1890,7 @@ func TestListWalkthrough(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions after 17:00 dismiss, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 12, fmt.Sprintf("4 %s", row4.Text), reason, by, dismissedAt)
+	assertDismissTestDecision(t, decisions[0], 1, 12, fmt.Sprintf("anomaly 4: %s", row4.Text), reason, by, dismissedAt)
 
 	// 17:01 and 17:05: same basis keeps the dismissed row unchanged and silent.
 	sameBasis := reopened31
@@ -2004,7 +2004,7 @@ func TestListDismissedAfterApplyUpdate(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions after dismiss, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 1, fmt.Sprintf("%d %s", id, updatedRow.Text), reason, by, dismissedAt)
+	assertDismissTestDecision(t, decisions[0], 1, 1, fmt.Sprintf("anomaly %d: %s", id, updatedRow.Text), reason, by, dismissedAt)
 
 	rows = listTestAllRows(t, db)
 	if len(rows) != 1 || rows[0].DismissedAt == nil || !rows[0].DismissedAt.Equal(dismissedAt) ||
