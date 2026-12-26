@@ -1752,12 +1752,7 @@ function rawText(value) {
   if (typeof value === "number" || typeof value === "boolean") {
     return String(value);
   }
-  try {
-    const encoded = JSON.stringify(value);
-    return encoded === undefined || encoded === "" ? "—" : encoded;
-  } catch (_) {
-    return "—";
-  }
+  return t("Unknown");
 }
 
 function appendText(parent, value) {
@@ -2417,14 +2412,7 @@ function failureTests(check) {
   return check.tests.map((name) => text(name).trim()).filter((name) => name !== "");
 }
 
-function failureSummary(failure) {
-  if (typeof failure === "string") {
-    return failure;
-  }
-  const checks = failureCheckList(failure);
-  if (checks === null) {
-    return t("Failed");
-  }
+function failureCheckSummary(checks, attempts) {
   const names = [];
   const tests = [];
   for (const rawCheck of checks) {
@@ -2448,10 +2436,22 @@ function failureSummary(failure) {
         : tests[0],
     );
   }
-  if (numberValue(failure.attempts) > 1) {
-    parts.push(t("Attempt {n}", { n: num(numberValue(failure.attempts)) }));
+  if (numberValue(attempts) > 1) {
+    parts.push(t("Attempt {n}", { n: num(numberValue(attempts)) }));
   }
-  return parts.length > 0 ? joinPhrase(parts) : t("Failed");
+  return joinPhrase(parts);
+}
+
+function failureSummary(failure) {
+  if (typeof failure === "string") {
+    return failure;
+  }
+  const checks = failureCheckList(failure);
+  if (checks === null) {
+    return t("Failed");
+  }
+  const summary = failureCheckSummary(checks, failure.attempts);
+  return summary !== "" ? summary : t("Failed");
 }
 
 function failureDetail(failure) {
@@ -2487,6 +2487,24 @@ function failureDetail(failure) {
   };
 }
 
+function blockerDetailText(detail) {
+  return typeof detail === "string" ? rawText(detail) : t("Unknown");
+}
+
+function breakageFailingText(failing) {
+  if (Array.isArray(failing) && failing.length === 0) {
+    return "—";
+  }
+  if (
+    !Array.isArray(failing) ||
+    !failing.every((item) => isObject(item) && typeof item.check === "string")
+  ) {
+    return t("Unknown");
+  }
+  const summary = failureCheckSummary(failing, 0);
+  return summary !== "" ? summary : t("Unknown");
+}
+
 function segmentDetailSnapshot(segment, index, project, target, byId) {
   const entry = isObject(segment) ? segment : {};
   const blocker = isObject(entry.blocker) ? entry.blocker : null;
@@ -2506,7 +2524,7 @@ function segmentDetailSnapshot(segment, index, project, target, byId) {
   ) {
     blockerText = t("Blocker reason: {reason}; Detail: {detail}", {
       reason: text(blocker.reason) || "—",
-      detail: rawText(blocker.detail),
+      detail: blockerDetailText(blocker.detail),
     });
   }
   return {
@@ -2580,7 +2598,7 @@ function detailSnapshot(detail, project, target) {
         : [
             { label: "Breakage since", value: absoluteInfo(breakage.since, "—").text },
             { label: "Last passed", value: breakageLast },
-            { label: "Failing", value: rawText(breakage.failing) },
+            { label: "Failing", value: breakageFailingText(breakage.failing) },
           ],
     segmentsHeading: t("Queued segments"),
     segmentsEmpty: t("No queued segments."),
@@ -2614,7 +2632,7 @@ function queueSegmentSnapshot(segment, single, index, project, target, byId) {
     detailValue !== null &&
     detailValue !== undefined &&
     !(typeof detailValue === "string" && detailValue.trim() === "");
-  const blockerFull = hasBlocker ? rawText(detailValue) : "";
+  const blockerFull = hasBlocker ? blockerDetailText(detailValue) : "";
   const age = durationText(entry.age_seconds);
   const state = text(entry.state);
   const phase = text(entry.phase);

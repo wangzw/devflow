@@ -2256,8 +2256,8 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(rows[1].querySelector('.segment-note[data-tone="critical"]').textContent, "Failure: boom",
     "string failure raw");
   const jsonBlocker = rows[2].querySelector(".segment-note.muted");
-  eq(jsonBlocker.textContent, '{"files":["a.go","b.go"]}', "object blocker detail JSON");
-  eq(jsonBlocker.getAttribute("title"), '{"files":["a.go","b.go"]}', "object blocker full title");
+  eq(jsonBlocker.textContent, "Unknown", "object blocker detail falls back to Unknown");
+  eq(jsonBlocker.getAttribute("title"), "Unknown", "object blocker full title falls back to Unknown");
   const longBlocker = rows[3].querySelector(".segment-note.muted");
   eq(longBlocker.textContent.length, 90, "long blocker detail truncated");
   check(longBlocker.textContent.endsWith("…"), "truncated blocker ellipsis");
@@ -2306,7 +2306,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(fieldRows(quietBody.querySelector(".train-detail-breakage")), [
     ["Breakage since", ui.absTime(Date.parse(at(-600)))],
     ["Last passed", "abc123"],
-    ["Failing", '{"check":"unit","attempts":2}'],
+    ["Failing", "Unknown"],
   ], "detail breakage fields");
   eq(Array.from(quietBody.querySelectorAll(".train-detail-heading")).map((node) => node.textContent),
     ["Queued segments", "Resources"], "detail headings");
@@ -2322,7 +2322,7 @@ func TestRedesignNowMergeTrain(t *testing.T) {
     ["#107", "https://github.com/example/app/pull/107", "_blank", "noopener"],
   ], "detail segment #N tag links to its issue and PR links to the check pull request");
   eq(quietSegments[0].querySelector(".train-segment-blocker").textContent,
-    'Blocker reason: conflict; Detail: {"files":["a.go"]}', "detail segment blocker");
+    "Blocker reason: conflict; Detail: Unknown", "detail segment blocker");
   eq(fieldRows(quietSegments[1].querySelector(".train-segment-meta")), [
     ["Position", "3"], ["Segment ID", "8"], ["Kind", "docs"], ["State", "passed"],
     ["Phase", "—"], ["Tag", "—"], ["PR", "—"], ["Requested by", "—"], ["Age", "1h"],
@@ -2441,6 +2441,67 @@ func TestRedesignNowMergeTrain(t *testing.T) {
   eq(checkItems.length > 1 ? checkItems[1].querySelector("ul") : null, null, "check without tests has no test list");
 
   check(!panel.textContent.includes("pkg/file-39.go"), "changed file names are not listed");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("object blocker details and breakage failing arrays show text instead of JSON", func(t *testing.T) {
+		evaluateRedesignNowKernelChecks(t, ctx, `
+  const at = (seconds) => new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  const segments = [
+    { id: 1, position: 1, kind: "fix", state: "checking", phase: "blocked", tag: "t1",
+      requested_by: "engineer", accepted_at: at(-60), age_seconds: 60,
+      blocker: { reason: "resources", detail: { pool: "linux", demand: 2, available: 1 } },
+      failure: null },
+  ];
+  const detail = {
+    ...trainBody("main", segments),
+    head: "head-main", next_base: "next-main", phase: "broken",
+    observed_at: at(-30), paused: null,
+    breakage: { since: at(-600), last_passed: "abc123", failing: [
+      { check: "unit", tests: ["TestAlpha", "TestBeta"] },
+      { check: "lint", tests: [] },
+    ] },
+    resources: [],
+  };
+  const fleet = fleetBody([
+    fleetTarget("main", 1, 0, { phase: "broken", source: "configured", head: "head-main", observed_at: at(-30) }),
+  ]);
+  const h = makeHarness({
+    responder: (call) => {
+      const url = call.url;
+      if (url.startsWith("/api/v1/dashboard")) return jsonResponse(200, baseRaw({ projects: ["example/app"] }));
+      if (url.startsWith("/api/v1/observe/trains/main")) return jsonResponse(200, detail);
+      if (url.startsWith("/api/v1/observe/trains?")) return jsonResponse(200, fleet);
+      if (url.startsWith("/api/v1/observe/report?")) return jsonResponse(200, reportBody([]));
+      return jsonResponse(404, {});
+    },
+  });
+  h.create({ views: nowViews(h) }).start();
+  await h.flush();
+
+  const panel = document.getElementById("trains");
+  const jsonFragments = () => ['{"', '["', '"pool"', '"check"', '"tests"'].filter(
+    (fragment) => panel.textContent.includes(fragment));
+  eq(jsonFragments(), [], "no JSON fragments in the page");
+
+  const main = panel.querySelector("article.train[data-target='main']");
+  const rows = Array.from(main.querySelectorAll("ol.segments.train-queue li.segment"));
+  eq(rows.length, 1, "queue rows");
+  const blockerNote = rows[0].querySelector(".segment-note.muted");
+  eq(blockerNote === null ? null : [blockerNote.textContent, blockerNote.getAttribute("title")],
+    ["Unknown", "Unknown"], "object blocker detail falls back to Unknown");
+
+  const details = main.querySelector("details");
+  details.querySelector("summary").click();
+  details.dispatchEvent(new Event("toggle"));
+  await h.flush();
+  const breakageRows = Array.from(details.querySelectorAll(".train-detail-breakage > .detail-row"));
+  eq(breakageRows.map((row) => [row.querySelector("dt").textContent, row.querySelector("dd").textContent])[2],
+    ["Failing", "unit, lint · TestAlpha and 1 more"], "breakage failing checks shown by content");
+  eq(details.querySelector(".train-segment-blocker").textContent,
+    "Blocker reason: resources; Detail: Unknown", "detail blocker object detail falls back to Unknown");
+  eq(jsonFragments(), [], "no JSON fragments after expanding details");
   await h.cleanup();
 `)
 	})
