@@ -297,9 +297,15 @@ SANDBOX_SWITCHES = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxe
 def sandbox_defaults():
     """What every engineer's sandbox allows on top of the sandbox's own
     defaults, whatever the project is written in or built with: git runs
-    outside it and the user's cache directory is writable."""
+    outside it, and the user's XDG cache, state and data directories are
+    writable, except for the few places of the development environment itself."""
+    cache = os.environ.get("XDG_CACHE_HOME") or "~/.cache"
+    state = os.environ.get("XDG_STATE_HOME") or "~/.local/state"
+    data = os.environ.get("XDG_DATA_HOME") or "~/.local/share"
     return {"excludedCommands": ["git *"],
-            "filesystem": {"allowWrite": [os.environ.get("XDG_CACHE_HOME") or "~/.cache"]}}
+            "filesystem": {"allowWrite": [cache, state, data],
+                           "denyWrite": [os.path.join(data, "devflow"), os.path.join(state, "devflow"), STATE_DIR,
+                                         os.path.join(data, "claude"), os.path.join(state, "claude")]}}
 
 
 def merge_sandbox(base, extra):
@@ -336,6 +342,13 @@ def engineer_settings(project):
     if "allowWrite" in fs:
         # A write path must exist on Linux, or the sandbox fails to start.
         fs["allowWrite"] = [v for v in fs["allowWrite"] if os.path.isdir(os.path.expanduser(v))]
+    if "denyWrite" in fs:
+        # A deny path that does not exist makes the sandbox put a placeholder
+        # there, which can block the host from creating that directory for the
+        # first time. Nothing in a missing directory can be damaged, and the
+        # settings are regenerated at every planned restart, so the directory is
+        # protected from the next one after it exists.
+        fs["denyWrite"] = [v for v in fs["denyWrite"] if os.path.exists(os.path.expanduser(v))]
     sandbox.update(SANDBOX_SWITCHES)
     return {"sandbox": sandbox}
 

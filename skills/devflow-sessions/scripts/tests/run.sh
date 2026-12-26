@@ -253,17 +253,22 @@ has "$o" 'report this instead' "the refusal says to report"
 
 # Sandbox additions the user agreed to reach a session at a restart the user
 # arranged, and only then: recovering from an unexpected exit changes nothing.
-mkdir -p "$root/extra-dir"
-printf '{"filesystem": {"allowWrite": ["%s", "%s/missing"]}, "network": {"allowAllUnixSockets": true}, "excludedCommands": ["docker *"], "allowUnsandboxedCommands": false, "enabled": false, "failIfUnavailable": false}\n' \
+mkdir -p "$root/extra-dir" "$root/xdg-state/devflow" "$root/xdg-state/claude" "$root/xdg-data/devflow" "$root/xdg-data/claude"
+printf '{"filesystem": {"allowWrite": ["%s", "%s/missing"], "denyWrite": []}, "network": {"allowAllUnixSockets": true}, "excludedCommands": ["docker *"], "allowUnsandboxedCommands": false, "enabled": false, "failIfUnavailable": false}\n' \
   "$root/extra-dir" "$root" >"$DS_STATE_DIR/demo-proj/sandbox-extra.json"
 sf="$DS_STATE_DIR/demo-proj/demo-proj-engineer-default.settings.json"
 o=$(ds resume "$E" --again 2>&1); code $? 0 "an exited engineer is brought back on purpose"
 case "$(cat "$sf")" in *extra-dir*) bad "recovering from an unexpected exit leaves the settings alone" ;; *) ok "recovering from an unexpected exit leaves the settings alone" ;; esac
 sleep 5
 ds say "$E" --text 'exit 0' >/dev/null; sleep 2
-o=$(ds resume "$E" --planned 2>&1); code $? 0 "an engineer is restarted as the user arranged"
+o=$(XDG_STATE_HOME="$root/xdg-state" XDG_DATA_HOME="$root/xdg-data" ds resume "$E" --planned 2>&1); code $? 0 "an engineer is restarted as the user arranged"
 has "$o" '"settings_refreshed": true' "resume reports that it rewrote the settings"
 s=$(cat "$sf")
+has "$s" "\"$root/xdg-state\"" "every engineer may write the user's state directory"
+has "$s" "\"$root/xdg-data\"" "every engineer may write the user's data directory"
+deny() { python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["sandbox"]["filesystem"]["denyWrite"]))' "$1"; }
+want=$(printf '%s\n' "$root/xdg-data/devflow" "$root/xdg-state/devflow" "$DS_STATE_DIR" "$root/xdg-data/claude" "$root/xdg-state/claude")
+if [ "$(deny "$sf")" = "$want" ]; then ok "the development environment's own places stay read-only, whatever the project adds"; else bad "the development environment's own places stay read-only, whatever the project adds" "got: $(deny "$sf" | tr '\n' ' ')"; fi
 has "$s" '"docker *"' "a planned restart picks up the project's sandbox additions"
 has "$s" '"git *"' "an addition is joined to what every engineer gets"
 has "$s" '"allowAllUnixSockets": true' "nested additions are merged"
@@ -272,6 +277,14 @@ case "$s" in *missing*) bad "a write path that does not exist is left out" ;; *)
 has "$s" '"allowUnsandboxedCommands": true' "additions cannot keep a command inside the sandbox"
 has "$s" '"enabled": true' "additions cannot switch the sandbox off"
 has "$s" '"failIfUnavailable": true' "additions cannot let a session start without the sandbox"
+sleep 4
+ds say "$E" --text 'exit 0' >/dev/null; sleep 2
+o=$(XDG_STATE_HOME="$root/xdg-state" XDG_DATA_HOME="$root/no-xdg-data" ds resume "$E" --planned 2>&1); code $? 0 "an engineer is restarted again as the user arranged"
+s=$(cat "$sf")
+has "$s" "\"$root/xdg-state\"" "the state directory stays writable when the data directory is missing"
+case "$s" in *"\"$root/no-xdg-data\""*) bad "a data directory that does not exist is not writable" ;; *) ok "a data directory that does not exist is not writable" ;; esac
+want=$(printf '%s\n' "$root/xdg-state/devflow" "$DS_STATE_DIR" "$root/xdg-state/claude")
+if [ "$(deny "$sf")" = "$want" ]; then ok "a read-only place that does not exist is left out, the others stay"; else bad "a read-only place that does not exist is left out, the others stay" "got: $(deny "$sf" | tr '\n' ' ')"; fi
 sleep 4
 
 ds say "$A" --text 'exit 0' >/dev/null; sleep 2
