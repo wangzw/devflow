@@ -74,17 +74,17 @@ architect 派发单元之前，必须写好计划并登记其中的工作项。
 
 ### REQ-architect-008
 
-一个项目同时必须只有一个 engineer：architect 必须把项目的单元都派给它，不得为分担工作另派第二个 engineer。换 engineer 时，architect 必须把原来的 engineer 在这个项目里没有结束的单元都交给新的，新旧两个会话只可以在交接期间同时有这个项目的未结束单元。
+一个项目可以有几个 engineer，但一个单元任何时候只有一个 assignee：architect 必须把单元整个派给一个 engineer，不得把它的工作项分给几个 engineer。选 engineer 时，architect 必须先选手上已有改同一批文件或同一块区域的未结束单元的 engineer，其次尽量选这个单元开工所等的单元的 engineer，其余选手上未结束单元最少的。换 engineer 时，architect 只移交被换下的 engineer 名下的单元，不得改动别的 engineer 的单元。
 
-- **验收**：项目里同时进行的三个单元，其中两个改同一个文件，assignee 都是 engineer-1；engineer-1 手上的单元很多时，architect 没有把新单元派给别的会话；换成 engineer-2 之后，engineer-1 在这个项目里没有未结束的单元。
+- **验收**：项目里有 engineer-1 和 engineer-2，三个单元同时进行，其中两个改同一个文件，assignee 都是 engineer-1，第三个不碰这个文件，派给手上没有单元的 engineer-2；engineer-1 的单元的工作项都由 engineer-1 和它派出的 subagent 登记开工和完成；换掉 engineer-1 之后，engineer-2 名下单元的 assignee 没有变。
 - **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-architect-009
 
-派发的消息必须写明 issue 号和计划文件的路径。
+派发的消息必须写明 issue 号和计划文件的路径。登记派发时，architect 必须在 `note` 里写计划文件的绝对路径；计划文件换了位置的，计划变更的 `note` 写新路径。
 
-- **验收**：engineer 只凭这条消息就找到 issue 和计划。
+- **验收**：engineer 只凭这条消息就找到 issue 和计划；另一个 engineer 只凭账上最近一次派发的 `note` 就找到这份计划。
 - **状态**：已实现
 - **端到端测试**：未实现
 
