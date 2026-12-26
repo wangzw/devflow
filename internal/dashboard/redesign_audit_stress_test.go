@@ -391,7 +391,7 @@ func openRedesignAuditStressPage(t *testing.T, raw map[string]any, location, lan
 			fetchState.observeSettled === fetchState.observeCount &&
 			fetchState.settled === fetchState.count;
 		return Boolean(document.getElementById('decisions') && document.getElementById('anomalies') && observeReady);
-	})()`, projects*3))
+	})()`, projects*2))
 	for _, key := range []string{"decision-days:7", "anomaly-window:30"} {
 		redesignAuditClickFocusKey(t, ctx, key)
 		waitAppCondition(t, ctx, fmt.Sprintf(
@@ -585,7 +585,7 @@ func advanceRedesignAuditStress(t *testing.T, ctx context.Context, requests *red
 		const state = globalThis.__devflowFetchCounter;
 		return Boolean(state && state.count === %d && state.settled === state.count &&
 			state.observeCount === %d && state.observeSettled === state.observeCount);
-	})()`, beforeFetch.Count+3, beforeFetch.ObserveCount+72))
+	})()`, beforeFetch.Count+3, beforeFetch.ObserveCount+48))
 	settleAppFrames(t, ctx)
 	return redesignAuditStressWindow{
 		Dashboard: requests.dashboard.Load() - beforeDashboard,
@@ -672,10 +672,11 @@ func TestRedesignAuditStress(t *testing.T) {
 	if refresh.Dashboard != 3 {
 		t.Errorf("stress dashboard refresh cycles = %d, want exactly 3", refresh.Dashboard)
 	}
-	for name, got := range map[string]int32{"fleet": refresh.Fleet, "report": refresh.Report, "detail": refresh.Detail} {
-		if got != 24 {
-			t.Errorf("stress observe %s requests = %d per 3 cycles, want 24 (8 projects x 3)", name, got)
-		}
+	if refresh.Fleet != 24 || refresh.Report != 24 {
+		t.Errorf("stress observe fleet/report requests = %d/%d per 3 cycles, want 24 each (8 projects x 3)", refresh.Fleet, refresh.Report)
+	}
+	if refresh.Detail != 0 {
+		t.Errorf("stress observe detail requests = %d per 3 cycles, want 0: TrainView is requested only in Work's Board layout", refresh.Detail)
 	}
 	if rounds := readRedesignAuditStressProbe(t, ctx); rounds.Builds > 3 || rounds.Calls > 3 {
 		t.Errorf("3 refresh rounds with 12 open groups = %+v, want at most one signature pass and one build per round and none for the observe answers", rounds)

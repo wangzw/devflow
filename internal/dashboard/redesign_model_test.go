@@ -721,6 +721,23 @@ eq(appGroup.landings.length, 5, "recent landings capped at five");
 eq(appGroup.landingsTotal, 7, "landings total counts raw report window before cap");
 eq(appGroup.landings, trainsMod.collectRecentLandings(reportApp), "landings reuse trains.js");
 eq(appGroup.landings[0], { target: "main", segment_id: 6, tag: "t6", landed_at: iso(-60), duration_seconds: 65, check_pr: 101 }, "first landing");
+eq(appGroup.landings.some((entry) => entry.target === "release/1"), false, "release landing outside recent top five");
+eq([mainTarget.lastLandedAt, releaseTarget.lastLandedAt, pausedTarget.lastLandedAt], [iso(-60), iso(-900), ""], "last landed comes from each target report");
+const invalidLastReport = trainsMod.normalizeReportView({
+  schema: "devflow.observe.report/v1", from: iso(-7200), to: nowIso,
+  targets: [{ target: "main", landed: [
+    { ...landing(1, "bad", 30, 1), landed_at: "not-a-time" },
+    landing(2, "valid", 60, 1),
+  ] }],
+  total: { landed: 2 }, errors: [],
+});
+const invalidLastModel = mod.buildModel(raw, "example/app", {
+  "example/app": {
+    fleet: fleetApp, report: invalidLastReport, details: {}, fleetError: "", reportError: "",
+    detailErrors: {}, loading: {}, updatedAt: "", stale: false, unavailable: false,
+  },
+}, {});
+eq(invalidLastModel.trains[0].targets[0].lastLandedAt, iso(-60), "invalid landed_at skipped for lastLandedAt");
 const checkPrReport = trainsMod.normalizeReportView({
   schema: "devflow.observe.report/v1", from: iso(-7200), to: nowIso,
   targets: [{ target: "main", landed: [101, undefined, null, 0, -4, 1.5, "102"].map((value, index) => landing(index + 1, "t", 60, 1, value)) }],

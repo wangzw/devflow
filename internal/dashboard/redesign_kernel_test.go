@@ -691,10 +691,10 @@ func TestRedesignKernel(t *testing.T) {
   check(Boolean(dashboards[0].signal), "dashboard abort signal");
 
   const observe = h.observeCalls();
-  eq(observe.length, 3, "observe call count");
+  eq(observe.length, 2, "observe call count");
   eq(h.fleetCalls().length, 1, "fleet call count");
   eq(h.reportCalls().length, 1, "report call count");
-  eq(h.trainCalls().length, 1, "busy target detail call count");
+  eq(h.trainCalls().length, 0, "no detail call on Now");
   for (const call of observe) {
     eq(call.method, "GET", "observe method " + call.url);
     eq(call.cache, "no-store", "observe cache " + call.url);
@@ -704,7 +704,6 @@ func TestRedesignKernel(t *testing.T) {
   }
   eq(urlProject(h.fleetCalls()[0].url), "example/app", "fleet project");
   eq(urlProject(h.reportCalls()[0].url), "example/app", "report project");
-  eq(urlTarget(h.trainCalls()[0].url), "release/v1", "busy target requested");
 
   const ctx = h.ctx;
   check(Boolean(ctx), "fixture received ctx");
@@ -719,9 +718,7 @@ func TestRedesignKernel(t *testing.T) {
   eq(group.targets.length, 2, "train target count");
   const busyTarget = group.targets.find((target) => target.target === "release/v1");
   const idleTarget = group.targets.find((target) => target.target === "main");
-  check(Boolean(busyTarget) && busyTarget.busy && busyTarget.detail !== null, "busy target has detail");
-  eq(busyTarget.detail.head, "head-release/v1", "detail head normalized");
-  eq(busyTarget.detail.segments.length, 1, "detail segments normalized");
+  check(Boolean(busyTarget) && busyTarget.busy && busyTarget.detail === null, "busy target without detail on Now");
   eq(busyTarget.loading, false, "busy target not loading");
   check(Boolean(idleTarget) && !idleTarget.busy && idleTarget.detail === null, "idle target detail not fetched");
   eq(group.landings.length, 1, "recent landing count");
@@ -732,6 +729,39 @@ func TestRedesignKernel(t *testing.T) {
   const summary = document.querySelector('[data-render-key="fixture-summary"]');
   check(Boolean(summary) && summary.textContent.includes("target") === false, "fixture summary rendered");
   check((document.querySelector('[data-render-key="trains:example/app"]') || {}).textContent.includes("landing:release/v1:42"), "fixture shows landing");
+
+  const fleetsBeforeBoard = h.fleetCalls().length;
+  const reportsBeforeBoard = h.reportCalls().length;
+  ctx.navigate("work", "board");
+  await h.flush();
+  eq(h.ctx.view, "work", "entered work view");
+  eq(h.ctx.layout, "board", "entered board layout");
+  eq(h.fleetCalls().length, fleetsBeforeBoard, "entering board sends no fleet request");
+  eq(h.reportCalls().length, reportsBeforeBoard, "entering board sends no report request");
+  eq(h.trainCalls().length, 1, "busy target detail call count");
+  const detailCall = h.trainCalls()[0];
+  eq(detailCall.method, "GET", "detail method");
+  eq(detailCall.cache, "no-store", "detail cache");
+  eq(detailCall.accept, "application/vnd.devflow.observe+json; version=1", "detail Accept");
+  eq(detailCall.headerKeys, ["Accept"], "detail header keys");
+  check(Boolean(detailCall.signal), "detail abort signal");
+  eq(urlTarget(detailCall.url), "release/v1", "busy target requested");
+  const detailGroup = h.ctx.model.trains[0];
+  const busyDetailTarget = detailGroup.targets.find((target) => target.target === "release/v1");
+  check(Boolean(busyDetailTarget) && busyDetailTarget.busy && busyDetailTarget.detail !== null, "busy target has detail");
+  eq(busyDetailTarget.detail.head, "head-release/v1", "detail head normalized");
+  eq(busyDetailTarget.detail.segments.length, 1, "detail segments normalized");
+  eq(busyDetailTarget.loading, false, "busy target not loading");
+  const idleDetailTarget = detailGroup.targets.find((target) => target.target === "main");
+  check(Boolean(idleDetailTarget) && !idleDetailTarget.busy && idleDetailTarget.detail === null, "idle target detail not fetched");
+
+  h.ctx.navigate("work", "plan");
+  await h.flush();
+  const trainsBeforePlanRound = h.trainCalls().length;
+  await h.advance(5000);
+  eq(h.fleetCalls().length, 2, "plan round fleet call count");
+  eq(h.reportCalls().length, 2, "plan round report call count");
+  eq(h.trainCalls().length, trainsBeforePlanRound, "plan round requests no detail");
 
   const beforeEnsure = h.trainCalls().length;
   const first = ctx.ensureTrainDetail("example/app", "main");
@@ -747,6 +777,47 @@ func TestRedesignKernel(t *testing.T) {
   await h.ctx.ensureTrainDetail("example/app", "main");
   await h.flush();
   eq(h.trainCalls().length, beforeEnsure + 1, "cached detail is not requested again");
+  await h.cleanup();
+`)
+	})
+
+	t.Run("entering Board lays out loading once for all detail targets", func(t *testing.T) {
+		evaluateRedesignKernelChecks(t, ctx, `
+  const seen = [];
+  const h = makeHarness({
+    responder: baseResponder({
+      raw: baseRaw({
+        projects: ["example/app"],
+        active: { tasks: [], units: [mkUnit("example/app", 1, "In progress")] },
+      }),
+      fleetBody: fleetBody([
+        fleetTarget("a", 1, 0),
+        fleetTarget("b", 1, 0),
+        fleetTarget("c", 1, 0),
+      ]),
+      reportBody: reportBody([]),
+    }),
+  });
+  const captureViews = (harness) => viewsMod.VIEWS.map((view) => ({
+    key: view.key,
+    label: view.label,
+    badge(model) { return view.badge(model); },
+    blocks(model, ctx) {
+      if (view.key === "work") seen.push(model);
+      harness.ctx = ctx;
+      return view.blocks(model, ctx);
+    },
+  }));
+  const controller = h.create({ views: captureViews(h) });
+  controller.start();
+  await h.flush();
+  eq(h.trainCalls().length, 0, "Now requests no TrainView details");
+  seen.length = 0;
+  h.ctx.navigate("work", "board");
+  eq(seen.length > 0, true, "entering Board renders the Work view");
+  eq(new Set(seen).size, 1, "all detail targets load in one model build");
+  await h.flush();
+  eq(h.trainCalls().length, 3, "every busy target detail is requested");
   await h.cleanup();
 `)
 	})
@@ -1248,7 +1319,7 @@ func TestRedesignKernel(t *testing.T) {
       list.push({ call: call, resolve: resolve });
       return promise;
     };
-    const h = makeHarness();
+    const h = makeHarness({ search: "?view=work" });
     h.setResponder((call) => {
       const url = call.url;
       if (url.startsWith("/api/v1/dashboard")) {
@@ -1362,7 +1433,7 @@ func TestRedesignKernel(t *testing.T) {
   let fleetMode = "ok";
   let reportMode = "ok";
   let trainMode = "ok";
-  const h = makeHarness();
+  const h = makeHarness({ search: "?view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -1668,7 +1739,7 @@ func TestRedesignKernel(t *testing.T) {
   await h2.cleanup();
 
   let fleetPaused = true;
-  const h3 = makeHarness();
+  const h3 = makeHarness({ search: "?view=work" });
   h3.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -1712,7 +1783,7 @@ func TestRedesignKernel(t *testing.T) {
 		evaluateRedesignKernelChecks(t, ctx, `
   let fleetMode = "busy";
   let trainMode = "fail";
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -1796,7 +1867,7 @@ func TestRedesignKernel(t *testing.T) {
   let fleetBusy = true;
   let trainMode = "ok";
   let heldMain = null;
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -1828,7 +1899,12 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      return view.blocks(model, ctx);
+      // Until Work renders the Merge train panel, reuse Now's blocks for work.
+      const blocks = view.blocks(model, ctx);
+      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
+        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
+      }
+      return blocks;
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -1887,7 +1963,7 @@ func TestRedesignKernel(t *testing.T) {
   let fleetBusy = true;
   let trainMode = "ok";
   let heldMain = null;
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -1917,7 +1993,12 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      return view.blocks(model, ctx);
+      // Until Work renders the Merge train panel, reuse Now's blocks for work.
+      const blocks = view.blocks(model, ctx);
+      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
+        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
+      }
+      return blocks;
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -1956,7 +2037,7 @@ func TestRedesignKernel(t *testing.T) {
   let fleetBusy = true;
   let trainMode = "fail";
   let heldMain = null;
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -1986,7 +2067,12 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      return view.blocks(model, ctx);
+      // Until Work renders the Merge train panel, reuse Now's blocks for work.
+      const blocks = view.blocks(model, ctx);
+      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
+        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
+      }
+      return blocks;
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -2030,7 +2116,7 @@ func TestRedesignKernel(t *testing.T) {
   let trainHead = "head-main-v1";
   let trainFail = false;
   const requested = [];
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -2060,7 +2146,12 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      return view.blocks(model, ctx);
+      // Until Work renders the Merge train panel, reuse Now's blocks for work.
+      const blocks = view.blocks(model, ctx);
+      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
+        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
+      }
+      return blocks;
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -2109,7 +2200,7 @@ func TestRedesignKernel(t *testing.T) {
   let appFleetMode = "hold";
   const appFleetCalls = [];
   const appReportCalls = [];
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -2180,7 +2271,7 @@ func TestRedesignKernel(t *testing.T) {
 
   let trainHold = true;
   let heldTrainCall = null;
-  const h2 = makeHarness({ search: "?project=example%2Fapp" });
+  const h2 = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h2.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -2215,7 +2306,7 @@ func TestRedesignKernel(t *testing.T) {
   check(Boolean(heldTrainCall) && !heldTrainCall.aborted, "old detail request pending before switch");
   const contentText2 = () => document.getElementById("content").textContent;
 
-  h2.popstate("?project=example%2Fweb");
+  h2.popstate("?project=example%2Fweb&view=work");
   await h2.flush();
   check(heldTrainCall.aborted, "project switch aborts old detail request");
   check(!contentText2().includes("head-release/v1"), "old detail not shown for new project");
@@ -2225,7 +2316,7 @@ func TestRedesignKernel(t *testing.T) {
   check(!contentText2().includes("head-release/v1"), "old detail result discarded after switch");
 
   trainHold = false;
-  h2.popstate("?project=example%2Fapp");
+  h2.popstate("?project=example%2Fapp&view=work");
   await h2.flush();
   check(!contentText2().includes("head-release/v1"), "discarded old detail stays out of cached old project");
   check(Boolean(h2.trainCalls().slice(-1)[0]) && !h2.trainCalls().slice(-1)[0].signal.aborted, "new project detail request starts");
@@ -2709,6 +2800,12 @@ func TestRedesignKernel(t *testing.T) {
   eq(h.history.calls.slice(-1)[0], "./?project=example%2Fapp", "now URL omits view and layout");
   eq(document.querySelector('#views [data-focus-key="nav:now"]').getAttribute("aria-current"), "page", "now current");
   check(summary().startsWith("now|example/app|plan|"), "now summary keeps layout");
+
+  h.ctx.navigate("work", "trains");
+  await h.flush();
+  eq(h.ctx.view, "work", "trains navigate view");
+  eq(h.ctx.layout, "board", "trains navigate layout");
+  eq(h.history.calls.slice(-1)[0], "./?project=example%2Fapp&view=work", "trains URL omits layout");
 
   h.ctx.navigate("audit", "missing-anchor");
   await h.flush();
@@ -3412,7 +3509,7 @@ func TestRedesignKernel(t *testing.T) {
   let failMain = false;
   let pendingMain = null;
   const requested = [];
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -3448,7 +3545,12 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      return view.blocks(model, ctx);
+      // Until Work renders the Merge train panel, reuse Now's blocks for work.
+      const blocks = view.blocks(model, ctx);
+      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
+        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
+      }
+      return blocks;
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -3667,7 +3769,7 @@ func TestRedesignKernel(t *testing.T) {
   let fleetBusy = true;
   let trainHead = "head-main-v1";
   const requested = [];
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -3694,7 +3796,12 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      return view.blocks(model, ctx);
+      // Until Work renders the Merge train panel, reuse Now's blocks for work.
+      const blocks = view.blocks(model, ctx);
+      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
+        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
+      }
+      return blocks;
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -3731,7 +3838,7 @@ func TestRedesignKernel(t *testing.T) {
   let fleetBusy = true;
   let trainMode = "fail";
   const requested = [];
-  const h = makeHarness({ search: "?project=example%2Fapp" });
+  const h = makeHarness({ search: "?project=example%2Fapp&view=work" });
   h.setResponder((call) => {
     const url = call.url;
     if (url.startsWith("/api/v1/dashboard")) {
@@ -3759,7 +3866,12 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      return view.blocks(model, ctx);
+      // Until Work renders the Merge train panel, reuse Now's blocks for work.
+      const blocks = view.blocks(model, ctx);
+      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
+        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
+      }
+      return blocks;
     },
   }));
   const controller = h.create({ views: captureViews(h) });

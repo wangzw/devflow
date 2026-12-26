@@ -1367,10 +1367,17 @@ export function createController(options = {}) {
     renderContent(EMPTY_VIEW, null, makeCtx(null));
   }
 
-  // A view entry sets usesObserve: false when none of its blocks reads
-  // observe data; any other view is rendered for observe answers.
+  // A view entry sets usesObserve to false, or to a function of the current
+  // layout, when it stops reading observe data; any other view is rendered
+  // for observe answers.
   function viewUsesObserve(view) {
-    return !isObject(view) || view.usesObserve !== false;
+    if (!isObject(view)) {
+      return true;
+    }
+    if (typeof view.usesObserve === "function") {
+      return Boolean(view.usesObserve(state.layout));
+    }
+    return view.usesObserve !== false;
   }
 
   // An observe answer renders the active view only if the view uses observe
@@ -1583,6 +1590,61 @@ export function createController(options = {}) {
       (Number(target.open_segments) > 0 || Number(target.failed_segments) > 0);
   }
 
+  function trainDetailsShown() {
+    return state.view === "work" && state.layout !== "plan";
+  }
+
+  function detailTargets(project) {
+    const entry = ensureObserveEntry(project);
+    if (entry.unavailable || !entry.fleet || !Array.isArray(entry.fleet.targets)) {
+      return [];
+    }
+    const targets = new Set();
+    for (const target of entry.fleet.targets) {
+      if (!isObject(target) || typeof target.target !== "string" || target.target === "") {
+        continue;
+      }
+      const name = target.target;
+      const expanded = ui.get(`train:${project}:${name}`, false) === true;
+      const hasDetail =
+        hasOwn(entry.details, name) && entry.details[name] !== null && entry.details[name] !== undefined;
+      if (targetBusy(target) || expanded || hasDetail) {
+        targets.add(name);
+      }
+    }
+    return Array.from(targets);
+  }
+
+  function visibleProjects() {
+    if (state.project !== "") {
+      return [state.project];
+    }
+    return uniqueStrings(state.raw && Array.isArray(state.raw.projects) ? state.raw.projects : []);
+  }
+
+  function requestVisibleTrainDetails() {
+    if (stopped || state.unknownProject || state.noProjects || !trainDetailsShown()) {
+      return;
+    }
+    const requests = [];
+    for (const project of visibleProjects()) {
+      for (const target of detailTargets(project)) {
+        requests.push([project, target]);
+      }
+    }
+    if (requests.length === 0) {
+      return;
+    }
+    const batch = beginRenderBatch();
+    try {
+      for (const [project, target] of requests) {
+        startDetailRequest(project, target, batch);
+      }
+    } finally {
+      endRenderBatch(batch);
+    }
+  }
+
   function pruneDetailErrors(entry, project) {
     if (!entry.fleet || !Array.isArray(entry.fleet.targets)) {
       return;
@@ -1673,23 +1735,7 @@ export function createController(options = {}) {
     }
     applyObserveStreams(entry, fleetResult, reportResult, project, trains);
     requestRender({ header: true }, batch);
-    if (entry.unavailable || !entry.fleet || !Array.isArray(entry.fleet.targets)) {
-      return { project, targets: [] };
-    }
-    const targets = new Set();
-    for (const target of entry.fleet.targets) {
-      if (!isObject(target) || typeof target.target !== "string" || target.target === "") {
-        continue;
-      }
-      const name = target.target;
-      const expanded = ui.get(`train:${project}:${name}`, false) === true;
-      const hasDetail =
-        hasOwn(entry.details, name) && entry.details[name] !== null && entry.details[name] !== undefined;
-      if (targetBusy(target) || expanded || hasDetail) {
-        targets.add(name);
-      }
-    }
-    return { project, targets: Array.from(targets) };
+    return { project, targets: detailTargets(project) };
   }
 
   function detailSettledForRefresh(project, target) {
@@ -1738,6 +1784,9 @@ export function createController(options = {}) {
     round = (async () => {
       const prepared = await Promise.all(projects.map((project) => refreshObserveStreams(project, batch)));
       if (stopped || epoch !== observeEpoch || activeRenderBatch !== batch) {
+        return;
+      }
+      if (!trainDetailsShown()) {
         return;
       }
       const detailWork = [];
@@ -2047,14 +2096,18 @@ export function createController(options = {}) {
       return;
     }
     const keepUrl = isObject(options) && options.keepUrl === true;
-    const nextLayout = viewKey === "work" && (anchor === "plan" || anchor === "board")
-      ? anchor
+    const nextLayout = viewKey === "work" && (anchor === "plan" || anchor === "board" || anchor === "trains")
+      ? (anchor === "plan" ? "plan" : "board")
       : state.layout;
+    const detailsShown = trainDetailsShown();
     const changed = state.view !== viewKey || state.layout !== nextLayout;
     state.view = viewKey;
     state.layout = nextLayout;
     if (changed && !keepUrl) {
       syncUrl();
+    }
+    if (!detailsShown && trainDetailsShown()) {
+      requestVisibleTrainDetails();
     }
     renderHeader();
     renderViews({ header: false, reuseModel: true });
@@ -2119,6 +2172,7 @@ export function createController(options = {}) {
     }
     const projectChanged = parsed.project !== currentProject;
     const viewChanged = parsed.view !== state.view || parsed.layout !== state.layout;
+    const detailsShown = trainDetailsShown();
     if (projectChanged) {
       cancelDashboardRequest();
       cancelObserve();
@@ -2126,11 +2180,17 @@ export function createController(options = {}) {
       state.view = parsed.view;
       state.layout = parsed.layout;
       resetProjectForLoad();
+      if (!detailsShown && trainDetailsShown()) {
+        requestVisibleTrainDetails();
+      }
       requestDashboard();
       return;
     }
     state.view = parsed.view;
     state.layout = parsed.layout;
+    if (!detailsShown && trainDetailsShown()) {
+      requestVisibleTrainDetails();
+    }
     if (viewChanged) {
       renderHeader();
       renderViews({ header: false, reuseModel: true });

@@ -2002,18 +2002,18 @@ func statsOpenPreviewPage(t *testing.T, base, location, language string, width, 
 	return ctx, log
 }
 
-func statsWaitTrainDetailCount(t *testing.T, log *redesignNetLog, base string, want int, timeout time.Duration) {
+func statsAssertTrainDetailCount(t *testing.T, log *redesignNetLog, base string, want int) {
 	t.Helper()
 	prefix := base + "/api/v1/observe/trains/"
-	log.waitFor(t, timeout, fmt.Sprintf("%d train detail responses", want), func(requests []redesignNetRequest, _ int) bool {
-		count := 0
-		for _, request := range requests {
-			if strings.HasPrefix(request.URL, prefix) && request.Status == http.StatusOK {
-				count++
-			}
+	count := 0
+	for _, request := range log.snapshot() {
+		if strings.HasPrefix(request.URL, prefix) && request.Status == http.StatusOK {
+			count++
 		}
-		return count >= want
-	})
+	}
+	if count != want {
+		t.Errorf("train detail responses = %d, want %d: TrainView is requested only in Work's Board layout", count, want)
+	}
 }
 
 type statsBuildCounts struct {
@@ -2095,8 +2095,8 @@ func statsOpenStressPage(t *testing.T, language string, width int, initSources .
 	})()`)
 	statsWaitDashboard(t, log, server.URL, "", 1, http.StatusOK, 10*time.Second)
 	statsWaitObserveRound(t, log, projects, 1, 10*time.Second)
-	statsWaitTrainDetailCount(t, log, server.URL, 9, 10*time.Second)
 	log.waitIdle(t, 10*time.Second, "initial Stress Stats requests")
+	statsAssertTrainDetailCount(t, log, server.URL, 0)
 	redesignSettleFrames(t, ctx)
 	return ctx, log, server.URL, projects
 }
@@ -2115,8 +2115,8 @@ func statsStressRounds(t *testing.T, ctx context.Context, log *redesignNetLog, b
 		round++
 		statsWaitDashboard(t, log, base, "", round, http.StatusOK, 10*time.Second)
 		statsWaitObserveRound(t, log, projects, round, 10*time.Second)
-		statsWaitTrainDetailCount(t, log, base, 9*round, 10*time.Second)
 		log.waitIdle(t, 10*time.Second, fmt.Sprintf("Stress Stats round %d requests", round))
+		statsAssertTrainDetailCount(t, log, base, 0)
 		redesignSettleFrames(t, ctx)
 		if each != nil {
 			each(round)
