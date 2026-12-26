@@ -333,7 +333,7 @@ advisories:
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知；`Shelved`，读取通知处理器搁置的变化；实现它声明的 `AnomalyStates`，方法 `Closed(tx, ids)` | 名单为空时不产生通知；提交之后不调用 notify 的任何方法，提交之后的信号由 notify 从变更日志得知提交之后发出；`host` 在 Init 阶段经 `notify` 的 `SetAnomalyStates` 把本模块交给 `notify`，`notify` 经 `AnomalyStates` 调用本模块，不导入本模块 |
-| [ledger](design-ledger.md) | 条目、事件和它们的自报内容、统计信息（含计划规模）、改动规模、改动身份、依赖、暂停的时段、平时用时、登记过的分支和提交，agent 归属，开着的等待记录，本机有没有进行中的工作，引入于、代码追溯的结果和缺陷来源的起点，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
+| [ledger](design-ledger.md) | 条目、事件和它们的自报内容、统计信息（含计划规模）、改动规模、改动身份、依赖、暂停的时段、平时用时、登记过的分支和提交，agent 归属，等待记录（开着的用于等待记录的核对，连同已结束的用于计时扣除），本机有没有进行中的工作，引入于、代码追溯的结果和缺陷来源的起点，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
 | [session](design-session.md) | 识别调用者，把会话编号换成名字 | 两个工具都先调用 `Require` |
 | [external](design-external.md) | 外部情况、读不到的时段、提交之间的关系、立即观察 | 查询提交和立即观察不在事务里调用 |
 | `internal/clock` | 当前时间、核对的间隔和立即核对之前的等待 | 测试时替换 |
@@ -577,6 +577,7 @@ flowchart TB
 | 读不到来源 | `external.Outages` | `expect` 含 `landed` 的看 `remote`，`target-ci-*` 看 `github` |
 | 服务没有运行，包括电脑休眠（REQ-reconcile-041） | `reconcile_gaps` | 全部 |
 | 项目 target 不可用 | [train](design-train.md) 的 `train_target_unavailable` 表保存的 `broken`、`paused`、`full` 区间，经 `train.TargetUnavailableReader` 按项目编号和规范 target 读取（REQ-reconcile-081、REQ-reconcile-082） | `after` 为 `Approved` 或 `Unboarded` 的条目规则，不论 `expect`、不限条目种类 |
+| 条目上的等待记录 | `ledger.Waits` 读出的本项目全部等待记录，含已结束的；每条从 `StartedAt` 到 `EndedAt`，开着的到现在，不看会话写的发生时间，不加恢复延长（REQ-reconcile-055） | 等待记录所属条目的、`after` 是事件的规则：`load`、`conflict`、`external` 只用于 `expect` 含 `started` 的，`answer` 用于条目当前适用的全部，其他种类不用；不属于任何条目的不用，工作项上的不用于所属单元的规则，单元上的也不用于它的工作项的规则 |
 
 读不到来源和服务没有运行这两种时段在恢复之后再延长一个核对间隔。恢复时 `ledger` 还要登记期间的落地，延长这一段可以避免把已经落地的单元当成超时。
 
@@ -588,7 +589,7 @@ flowchart TB
 
 `expect` 含 `dispatched` 的 `Created`/`Reopened` 单元事件规则扣除单元自己的限制开工依赖阻塞历史时段，这是对 #373 按 `expect` 选择阻塞步骤的定点修订：只扣单元自己的限制开工依赖（`Blocks == start`）的 `StepStart` 阻塞历史时段，不扣工作项级开工依赖，也不扣单元的限制上车依赖，工作项或其他种类即使匹配同一规则也不扣除自己的 `StepStart` 时段；工作项全部被挡住（包括 `unit-start-dependency-gap` 的正例）或者只有上车依赖的单元仍按原时限产生 `created -> dispatched` 超时，其他状态的阻塞步骤选择、上车计时以及 #467 的 `unit-start-dependency-gap` 异常资格和工作项有效开工时间线都不变（REQ-reconcile-074）。历史时段取自 `ledger.BlockedSpans`，核对按现有读取为 `Created`/`Reopened` 的未结束单元取从最近一次 `created`/`reopened` 起的时段，不增加查询，也不改变 ledger 的查询语义；账上按依赖满足和不满足的变更保留已关闭、仍在进行和多段，不按最新依赖或最新事件倒推。依赖满足后再次不满足（例如已批准或已落地的被等条目被退回、撤回、重新开始，或者依赖登记变化）时再次暂停，再次满足后恢复，已过去的等待不追溯取消；有效可派发时间从建立或重新开始且所有单元级限制开工依赖都满足的时段累计。规则起点、说明原因后的重新计时和 `now` 的裁剪仍按前面的步骤处理；这些时段和待定事项、服务中断、读不到来源的时段一起合并，重叠只扣一次。没有单元级限制开工依赖的单元保持原来的结果（REQ-reconcile-074）。
 
-开着的等待记录不在上表里，不暂停任何时限（REQ-reconcile-055）。会话登记了等负载而迟迟不开工，派发之后的时限照样到期；等待记录自己开得太久，另由 `wait-overdue` 提出。
+等待记录只扣它所属条目的计时，不在条目之间传递：工作项上的不扣所属单元的规则，单元上的也不扣它的工作项的规则，不属于任何条目的不扣任何计时。等待结束之后接着计，结束之前已扣的时段保留；等待记录自己开得太久，照常由 `wait-overdue` 提出。每次核对按当前的等待记录重新计算已有 `overdue` 的已计时长：扣除后不超过时限的，按[与清单比较](#与清单比较)自动清除；仍超过的，保留原行和编号，只更新说明文字。时段从登记的时刻算起，所以超过时限之后才登记的等待不会清除已提出的 `overdue`；会话说明原因之后，计时从说明的时刻重新开始，说明之前的等待随起点裁掉，之后的照扣，等待开着期间不再提出，等待结束之后满一个时限再提出。依据仍是 `from:<起点>`；说明文字中的已计时长本来就是扣除后的，不追加短语（REQ-reconcile-055）。
 
 时限写成倍数时，取倍数乘平时用时和保底时长中较长的一个（REQ-reconcile-020）。平时用时是 `ledger.Usual` 给出的、同一个项目同一种条目从 `after` 到 `expect` 的中位数，CI 取 `ledger.UsualCI`；记录不满 5 次时只用保底时长（REQ-reconcile-021）。
 
@@ -688,7 +689,7 @@ flowchart TB
 
 ### 等待记录
 
-会话登记的[等待记录](../../glossary.md)由 `ledger.Waits` 读出，每次核对检查全部开着的。异常属于等待记录所属的条目，不属于任何条目的只属于它的项目；`key` 是等待记录的编号。
+会话登记的[等待记录](../../glossary.md)由 `ledger.Waits` 读出，每次核对检查全部开着的。本节的核对只看开着的，等待记录对所属条目计时的扣除见[时限](#时限)。异常属于等待记录所属的条目，不属于任何条目的只属于它的项目；`key` 是等待记录的编号。
 
 | 种类 | 什么时候成立 | 宽限时间 | 接收者 |
 |---|---|---|---|
@@ -833,7 +834,7 @@ flowchart TB
 |---|---|---|
 | 规则文件的格式、校验和重新读取 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/rulesfile.go` |
 | 外部系统与账不一致的核对 | 已实现 | `internal/reconcile/judge_external.go`、`internal/reconcile/judge_issues.go`、`internal/reconcile/judge_refs.go`、`internal/reconcile/judge_commits.go` |
-| 时限、次序和条件的核对 | 已实现 | `internal/reconcile/judge_flow.go`、`internal/reconcile/judge_timing.go`、`internal/reconcile/judge_order.go` |
+| 时限、次序和条件的核对 | 已实现 | `internal/reconcile/judge_flow.go`、`internal/reconcile/judge_timing.go`、`internal/reconcile/judge_order.go`、`internal/reconcile/gather.go` |
 | 批准内容的核对 | 已实现 | `internal/reconcile/judge_change.go`、`internal/reconcile/gather.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/judge_order.go`、`internal/reconcile/list.go` |
 | 自报内容的核对和质量 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/judge_content.go`、`internal/reconcile/quality.go`、`internal/reconcile/content_position.go`、`internal/reconcile/list.go`、`internal/reconcile/service.go`、`internal/reconcile/content_fingerprint.go` |
 | 读不到外部系统时的冻结和恢复 | 已实现 | `internal/reconcile/judge_shared.go`、`internal/reconcile/freeze.go` |
