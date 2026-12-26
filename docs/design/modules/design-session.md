@@ -1,6 +1,6 @@
 # session 模块
 
-`session` 回答一个问题：这次调用是哪个[会话](../../glossary.md)发出的，指哪个项目。它在 [external](design-external.md) 和 [peers](design-peers.md) 之上、[ledger](design-ledger.md) 之下，保存会话的名字、当前的标识和会话上报的 peers（[REF-peers](../../references.md)）地址，提供登记和改名两个工具，并让其他模块得到调用者。它不保存条目由谁负责，也不知道会话是 architect 还是 engineer。心智模型是：编号代表会话，名字可以改，标识每次启动都换；按用户的答复，离线会话的责任可以移交给另一个会话，记录随之注销。
+`session` 回答一个问题：这次调用是哪个[会话](../../glossary.md)发出的，指哪个项目。它在 [external](design-external.md) 和 [peers](design-peers.md) 之上、[ledger](design-ledger.md) 之下，保存会话的名字、当前的标识和会话上报的 peers（[REF-peers](../../references.md)）地址，提供登记和改名两个工具，并让其他模块得到调用者。它不保存条目由谁负责，也不知道会话是 architect 还是 engineer。心智模型是：编号代表会话，名字可以改，标识每次启动都换；按用户的答复，离线会话的责任可以移交给另一个会话，记录随之注销；会话也可以在用户安排的主动退出前注销自己。
 
 ## 核心概念
 
@@ -8,7 +8,7 @@
 
 账和通知里保存会话记录的编号。会话退出再恢复时标识变了，用原来的名字登记就接回同一个编号，负责的条目和没收到的通知都还在。改名只改这一条记录里的名字，以前的记录随之显示新名字。
 
-会话退出之后可能不回来，只有用户知道。用户答复一个离线的会话不回来、要交给另一个会话时，执行答复的会话调用 `session.handover`：离线会话现在的责任，即条目的 owner 和单元的 assignee、开着的等待记录、没读的通知，转给用户指定的会话，它登记过的事件、决策和待定事项仍算在它名下，它的记录随之注销。不回来而且名下没有没结束的东西的，用户答复不移交，调用 `session.retire` 只注销。注销的记录不能再登记、接回、移交或注销，名字不能再用，原标识之后一律答 `taken-over`。服务只核对会话已经标为离线，不判断它会不会回来（[ADR-session-handover](../../adr/adr-session-handover.md)，REQ-session-030、REQ-session-031、REQ-session-032）。
+会话意外退出之后可能不回来，只有用户知道。用户答复一个离线的会话不回来、要交给另一个会话时，执行答复的会话调用 `session.handover`：离线会话现在的责任，即条目的 owner 和单元的 assignee、开着的等待记录、没读的通知，转给用户指定的会话，它登记过的事件、决策和待定事项仍算在它名下，它的记录随之注销。不回来而且名下没有没结束的东西的，用户答复不移交，调用 `session.retire` 只注销。注销这个工具还可以由会话在用户安排的主动退出前对自己调用，只要名下没有没结束的东西，此时不要求它已经标为离线；注销别的在线会话仍被拒绝，移交时交出自己仍被拒绝。注销的记录不能再登记、接回、移交或注销，名字不能再用，原标识之后一律答 `taken-over`。移交或注销别的会话时，服务只核对它已经标为离线、之后没有再调用过服务，不判断它会不会回来；意外退出照旧等满离线时限标为离线、由服务问用户（[ADR-session-handover](../../adr/adr-session-handover.md)，REQ-session-030、REQ-session-031、REQ-session-032）。
 
 移交不同于合并。合并把一条记录的全部编号改成另一条的，以前登记的事从此显示另一个名字；移交不改任何已经登记的事的登记人，只改现在谁负责。两条记录仍是两条，原记录注销之后名字照旧显示在历史里。
 
@@ -27,7 +27,7 @@
 - 在编号和名字之间转换，供其他模块保存和显示。
 - 认出[注销](../../glossary.md)的记录：拒绝用它的标识调用、用它的名字登记和改名；给出编号对应的接手会话（`CurrentOf`），供其他模块改投（REQ-session-029）。
 - 由标识找到会话，已被接替的标识也算，供 [telemetry](design-telemetry.md) 把遥测归到会话名下（REQ-telemetry-002）。
-- 按用户的答复移交和注销离线的会话：在一个写事务里核对、注销原记录，并依次调用 ledger 和 notify 装配进来的[移交步骤](#进程内接口)，提交之后做各步骤交回的后续处理（REQ-session-030、REQ-session-031、REQ-session-032）。
+- 按用户的答复移交和注销离线的会话，以及会话主动退出时注销自己：在一个写事务里核对、注销原记录，并依次调用 ledger 和 notify 装配进来的[移交步骤](#进程内接口)，提交之后做各步骤交回的后续处理（REQ-session-030、REQ-session-031、REQ-session-032）。
 - 为每个标识提供接替通道，标识被替换的那次登记或改名提交之后立即关闭它，供 [notify](design-notify.md) 结束被接替的标识上的订阅（REQ-notice-071）。
 - 为每次工具调用写一条日志，含会话名、项目、工具名（speed 的 operation ID）、状态码和错误码；订阅的守卫重放不写日志，也不算调用。
 
@@ -106,7 +106,7 @@
 
 ### `session.handover`
 
-`POST /api/v1/session/handover`，把一个离线会话现在的全部责任移交给另一个会话，并注销它的记录。任何登记过的、没有注销的会话都可以调用，移交给谁由参数写明，不一定是调用者。
+`POST /api/v1/session/handover`，把一个离线会话现在的全部责任移交给另一个会话，并注销它的记录。任何登记过的、没有注销的会话都可以调用，移交给谁由参数写明，不一定是调用者；被移交的会话就是调用者自己时被拒绝。
 
 | 字段 | 必填 | 含义 |
 |---|---|---|
@@ -129,13 +129,13 @@
 
 ### `session.retire`
 
-`POST /api/v1/session/retire`，只注销一个离线会话，不移交。只用于名下没有没结束的东西的会话。
+`POST /api/v1/session/retire`，只注销一个会话，不移交。可以注销一个已经标为离线的会话，也可以由会话在用户安排的主动退出前对自己调用；两种都要求名下没有没结束的东西。注销别的在线会话仍被拒绝。
 
 | 字段 | 必填 | 含义 |
 |---|---|---|
-| `name` | 是 | 要注销的会话记录现在的名字 |
+| `name` | 是 | 要注销的会话记录现在的名字；可以就是调用者自己的名字 |
 
-返回 `{name, by, retired_at, ended, unread}`，都必有。`ended` 是仍写着它是 owner 或 assignee 的已结束条目数，留在原记录上；`unread` 是它没读的通知数，不再发给任何会话。
+返回 `{name, by, retired_at, ended, unread}`，都必有。`by` 是调用者，注销自己时是被注销的会话自己。`ended` 是仍写着它是 owner 或 assignee 的已结束条目数，留在原记录上；`unread` 是它没读的通知数，不再发给任何会话。
 
 ### 移交和注销的核对
 
@@ -145,11 +145,11 @@
 2. 参数为空，或者 `from` 与 `to` 相同：`invalid-argument`，`detail` 写明是哪一个。
 3. 名字没有记录：`unknown-session`，`detail` 与 `ByName` 相同。
 4. 被移交或注销的记录已经注销：`invalid-state`，`detail` 写明交给了谁、什么时候。
-5. 它没有标为离线，或者标为离线之后又成功调用过：`invalid-state`，`detail` 写明最近一次成功调用的时刻，以及不能跳过。又调用过，指内存里它现在的标识的最近调用时刻，或者保存的最近一次调用的时刻，晚于标为离线的时刻。调用者就是被移交或注销的那条记录的，同样 `invalid-state`，`detail` 写明调用者就是这个会话、它还在运行，标为离线之后的第一次调用也不放行。
+5. 它没有标为离线，或者标为离线之后又成功调用过：`invalid-state`，`detail` 写明最近一次成功调用的时刻，以及不能跳过。又调用过，指内存里它现在的标识的最近调用时刻，或者保存的最近一次调用的时刻，晚于标为离线的时刻。调用者就是被移交的那条记录的，同样 `invalid-state`，`detail` 写明调用者就是这个会话、它还在运行，标为离线之后的第一次调用也不放行。只注销而且被注销的记录就是调用者时，跳过这一步，不要求它标为离线；注销别的会话时仍照本步核对。
 6. 移交时接收的会话已经注销，或者标为离线之后没有再成功调用过：`invalid-state`。接收的会话就是调用者的，这次调用说明它在运行，即使标为离线也不拒绝。
 7. 移交时两条记录的默认项目不同：`project-mismatch`，`detail` 写明两边各是哪个项目；两边都没有项目算相同。
 8. 移交的步骤没有装配：`internal`。
-9. 注销原记录，依次执行步骤。只注销时，步骤判断名下有没有没结束的东西：原会话是没结束的条目的 owner、是已派发而没结束的单元的 assignee，或者有它登记的、问它的开着的等待记录，返回 `invalid-state`，`detail` 写明各有多少，要改用移交；未读通知和已结束的条目不挡。
+9. 注销原记录，依次执行步骤。只注销时，步骤判断名下有没有没结束的东西：原会话是没结束的条目的 owner、是已派发而没结束的单元的 assignee，或者有它登记的、问它的开着的等待记录，返回 `invalid-state`，`detail` 写明各有多少，要改用移交；注销自己时同样核对。未读通知和已结束的条目不挡。
 
 注销原记录写入 `retired_at`、`retired_by`（调用者）和 `handed_over_to`（只注销时为空），把原来的标识写进 `displaced_keys`，`key` 换成不会重复的占位值，清空 `peers_address`；名字、项目、目录和登记时刻不变。
 
@@ -395,7 +395,7 @@ stateDiagram-v2
 | `unknown-session` | `from`、owner 或 assignee 写的名字不存在 | 已有的名字 |
 | `project-mismatch` | 目录、项目和名字互相对不上 | 写明哪两项对不上，以及实际的值 |
 | `unknown-project` | 项目没有登记 | 已登记的项目 |
-| `invalid-state` | `session.handover` 和 `session.retire`：会话没有标为离线或之后又调用过，调用者就是被移交或注销的会话，已经注销，接收的会话已经注销，接收的会话标为离线而不是调用者本人，只注销时名下还有没结束的东西 | 写明是哪一种，具体内容见[移交和注销的核对](#移交和注销的核对) |
+| `invalid-state` | `session.handover` 和 `session.retire`：注销别的会话或移交时，被注销或移交的会话没有标为离线或之后又调用过；移交时调用者就是被移交的会话；已经注销；接收的会话已经注销；接收的会话标为离线而不是调用者本人；只注销时名下还有没结束的东西 | 写明是哪一种，具体内容见[移交和注销的核对](#移交和注销的核对) |
 | `invalid-argument` | 名字为空，目录不存在或者不在 git 仓库里，目录和项目只写了一个，需要项目而没有写明，或者 `peers_address` 超过 1024 字节、含控制字符 | 缺少或写错的是哪一项；`peers_address` 写错时不回显它的值 |
 
 `taken-over` 的状态码是 410 `Gone`。对被接替的标识答 `taken-over` 的是 `Require` 和 `ProjectOf`，以及不写 `from` 的 `session.rename`；经 `Require` 和 `ProjectOf` 认定调用者的有 ledger 和 reconcile 的工具、`notify.events` 和守卫 `notify.state`。`session.register` 不认定调用者，被接替的标识写明接替重新登记正是它的用途，它不答 `taken-over`。这些操作的应答列表都取自 `apperr.Responses()`，其中有一项不限定问题类型的 410，所以都声明了 410；speed 把没有声明的状态码改答 500 并丢掉问题类型，会话就认不出 `taken-over`。train 把 `taken-over` 按没有会话处理（见 `Require` 一行），它的操作不对外答 `taken-over`，也不声明 410。
@@ -410,7 +410,7 @@ stateDiagram-v2
 - 原来的会话在判断与提交之间又有调用成功的，照样被接替，它的下一次调用得到 `taken-over`。
 - `Require` 每次都查数据库，不缓存，接替和改名对下一次调用立即生效。
 - 移交和注销在一个写事务里完成：核对、注销原记录、各步骤依次执行，任何一步出错整体撤销，原样返回错误，被拒绝的调用什么都不改。事务持有与登记和改名相同的提交锁，认定调用者必须仍是当前标识。提交之后，session 去掉原标识在内存里的最近调用时刻，关闭它的接替通道，再调用各步骤交回的 `AfterCommit`。
-- 两次移交或注销同一条记录，写事务逐个执行，后执行的得到 `invalid-state`。原进程在移交之前回来调用的，这次调用之后再移交的得到 `invalid-state`；移交先提交的，原进程的下一次调用得到 `taken-over`，它的写入不生效。服务只挡得住工具调用，挡不住还在运行的进程写 worktree，所以执行答复的会话要先确认原进程已经退出，见 [skill](design-skill.md)。
+- 两次移交或注销同一条记录，写事务逐个执行，后执行的得到 `invalid-state`。原进程在移交或别的会话注销它之前回来调用的，这次调用之后再移交或注销的得到 `invalid-state`；移交或注销先提交的，原进程的下一次调用得到 `taken-over`，它的写入不生效；会话注销自己之后，它再调用工具同样得到 `taken-over`。服务只挡得住工具调用，挡不住还在运行的进程写 worktree，所以移交或注销别的会话的会话要先确认原进程已经退出，见 [skill](design-skill.md)。
 - 接替通道的表由一把锁保护，取通道、释放和提交之后的两件事（[接替通道](#接替通道)）都在这把锁里做，持有时不访问数据库。关闭旧标识的通道在登记或改名的事务提交之后，所以通道关闭时接替已经对 `Require` 可见。
 
 ## 实现状态
@@ -428,5 +428,5 @@ stateDiagram-v2
 | 守卫重放不写日志、不记成功调用 | 已实现 | `internal/session/middleware.go` |
 | `Displaced` 和接替通道 | 已实现 | `internal/session/displaced.go`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/types.go`、`internal/session/service.go` |
 | 注销的记录的认定和拒绝，`CurrentOf`，`sessions` 的注销和离线字段 | 已实现 | `internal/session/migrations/sqlite/0003_sessions_retire_presence.sql`、`internal/session/service.go`、`internal/session/register.go`、`internal/session/rename.go`、`internal/session/types.go` |
-| 移交和注销：`session.handover`、`session.retire`、`HandoverStep` 和 `SetHandoverSteps` | 已实现 | `internal/session/handover.go`、`internal/session/handover_step.go`、`internal/session/tools.go`、`internal/session/module.go` |
+| 移交和注销：`session.handover`、`session.retire`（包括会话自己注销自己）、`HandoverStep` 和 `SetHandoverSteps` | 已实现 | `internal/session/handover.go`、`internal/session/handover_step.go`、`internal/session/tools.go`、`internal/session/module.go` |
 | `taken-over` 答 410，各操作声明 410 | 已实现 | `internal/apperr/apperr.go`、`internal/session/service.go`、`internal/session/middleware.go`、`internal/observe/handlers.go`、`internal/host/openapi_responses_test.go`、`internal/observe/response_declarations_test.go`、`internal/testkit/l2/contract/openapi_responses_test.go` |

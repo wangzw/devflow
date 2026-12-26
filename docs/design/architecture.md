@@ -195,7 +195,7 @@ devflow 是单一的服务进程：同一个进程、同一个 SQLite 数据库�
 | `session` | 识别调用者 | 全部提供工具的模块 | 一次请求来自哪个会话、默认指哪个项目；observe 的 JSON 路由不使用会话默认项目 |
 | `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard`、`stats` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻；`CurrentOf`：编号当前由哪个会话负责，`notify` 和 `reconcile` 用它把已经注销的会话的接收者改投给接手的会话，`ledger` 用它在拒绝写入已经注销的会话时写明最终接手的会话 |
 | `session` | 会话记录和 peers 地址 | `notify` | 列出全部会话记录，供每个会话的查询记录和唤醒状态逐条给出；一个会话保存的 peers 地址，以及全部会话的地址；`Displaced`：请求上下文里的标识的接替通道，这个标识被接替的事务提交之后关闭，订阅据此不再匹配并立即结束 |
-| `ledger`、`notify` | 移交步骤 | `session` | 按用户的答复移交或注销离线会话时，在 `session` 的写事务里执行的一步：`ledger` 转条目、派发和开着的等待记录，`notify` 重发未读通知；接口 `HandoverStep` 由 `session` 声明，`host` 在全部模块构造之后、启动之前交给 `session` |
+| `ledger`、`notify` | 移交步骤 | `session` | 按用户的答复移交或注销离线会话时，在 `session` 的写事务里执行的一步：`ledger` 转条目、派发和开着的等待记录，`notify` 重发未读通知；会话主动退出前注销自己时同样执行；接口 `HandoverStep` 由 `session` 声明，`host` 在全部模块构造之后、启动之前交给 `session` |
 | `session` | 由标识查会话 | `telemetry` | 标识属于哪个会话，已被接替的标识也算 |
 | `telemetry` | 最近收到遥测的时刻 | `dashboard` | 每个会话最近一次收到并写入的遥测是什么时候到达的 |
 | `telemetry` | 回放的活动和明细 | `dashboard` | 会话按时间段的活动、每日汇总、原始的明细、每天丢弃的条数，以及原始遥测从什么时候起还在 |

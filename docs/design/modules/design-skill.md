@@ -89,8 +89,8 @@ worktree 建在项目根目录的 `.workflow/worktrees/<名字>/`，名字以单
 | 统计信息的名字 | [ledger](design-ledger.md#ledgerrecord) | architect 派发时报计划的工作项数、预计的代码行数和文件数，退回时报问题数；engineer 再次送审时报处理数。token 不用会话报，由遥测按 agent 归属得出 |
 | 缘由、起因和发生时间的写法 | [ledger](design-ledger.md#ledgerrecord) | 正文规定哪些事要写，缘由写成没有参与的人看得懂的一句话，起因写已知的那件事的编号 |
 | 自报内容怎样核对和更正 | [reconcile](design-reconcile.md#自报内容)、[ledger](design-ledger.md#ledgercorrect) | 正文规定收到 `content-incorrect` 之后更正，不删除重新登记 |
-| 会话的身份、登记和改名 | [session](design-session.md) | 正文规定什么时候登记、什么时候改名、什么时候接替，登记时写明目录和项目，对不上时怎么办；`session.handover` 和 `session.retire` 只在用户答复之后调用，调用前确认原来的进程已经退出 |
-| 服务提出的关于会话的问题 | [ledger](design-ledger.md) 和 [notify](design-notify.md) 的设计 | 正文规定会话自己不判断别的会话回不回得来；听到用户答复的会话用 `ledger.resolve` 记下用户的原话再执行，章节“会话退出之后” |
+| 会话的身份、登记和改名 | [session](design-session.md) | 正文规定什么时候登记、什么时候改名、什么时候接替，登记时写明目录和项目，对不上时怎么办；`session.handover` 和 `session.retire` 用于别的会话时只在用户答复之后调用，调用前确认原来的进程已经退出；用户安排的主动退出由会话在退出前调用 `session.retire` 注销自己 |
+| 服务提出的关于会话的问题 | [ledger](design-ledger.md) 和 [notify](design-notify.md) 的设计 | 正文规定会话不为别的会话判断它还在不在、会不会回来；用户安排本会话主动退出、不再回来时，会话在退出前注销自己，章节“主动退出”；听到用户答复的会话用 `ledger.resolve` 记下用户的原话再执行，章节“会话退出之后” |
 | 查询通知的参数和应答 | [notify](design-notify.md) 的 `notify.events` | 正文规定 `after` 只写最近一份查询应答的 `last`，拿不准就不带；因服务的唤醒消息来查询时照常带 `after`、另带 `woken`；因收到推送的事件来查询时照常带 `after`、另带 `pushed`，写事件的通知编号；按 `wake` 定空闲查询的周期，见到 `reset`、`delayed`、`closed_anomalies` 和 `report_peers_address` 时怎么办 |
 | 通知订阅 | [notify](design-notify.md) 的 `notify.event` 和守卫 `notify.state` | 正文规定客户端提供了订阅 MCP 事件的手段时打开订阅，要用户批准的只在用户能当场批准时打开，打开之后立即查询一次；收到推送的事件或截断标记时查询一次；订阅打开被拒或结束、原因是 `urn:devflow:taken-over` 时与得到 `taken-over` 一样停下 |
 | peers 地址和专用话题 | [session](design-session.md) 的 `session.register`、`session.rename`，[peers](design-peers.md) | 正文规定启动和恢复时在 `session.register` 里上报 `peers_address`，改名和重新上报时在 `session.rename` 里上报，应答带 `peers_topic` 的用 `join_topic` 加入；读不到地址或者加入失败的照常登记，之后每一轮空闲查询之前再试 |
@@ -540,7 +540,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 依赖永远不会满足 | 等待方的 owner | 下一次核对时提出的异常，不等宽限时间 |
 | 目标分支的 CI 失败 | 出问题的单元的 owner | 时限，本项目所有条目的 owner |
 
-负责的一方联系不上时，另一方重发一次消息之后不再催，等服务把它标为离线并问用户（REQ-engineer-040、REQ-architect-024、REQ-architect-046、REQ-workflow-097）；用户答复之后，听到的会话记下原话并执行，答复移交的，由移交把条目整体转给接收的会话，接收的会话照接手的步骤核对前任留下的状态并清理（REQ-workflow-096、REQ-workflow-099）。已经提出的异常不会重新通知接手的 engineer，由它自己查询（REQ-engineer-041）。两方都不在时，异常留在清单里，由用户在 Dashboard 的 Audit 视图 Agent anomalies 面板上看到。
+负责的一方联系不上时，另一方重发一次消息之后不再催，等服务把它标为离线并问用户（REQ-engineer-040、REQ-architect-024、REQ-architect-046、REQ-workflow-097）；用户让一个会话退出、不再回来时，会话在退出前照“主动退出”注销自己，不等这次提问。用户答复之后，听到的会话记下原话并执行，答复移交的，由移交把条目整体转给接收的会话，接收的会话照接手的步骤核对前任留下的状态并清理（REQ-workflow-096、REQ-workflow-099）。已经提出的异常不会重新通知接手的 engineer，由它自己查询（REQ-engineer-041）。两方都不在时，异常留在清单里，由用户在 Dashboard 的 Audit 视图 Agent anomalies 面板上看到。
 
 ### 要求写在哪里
 
@@ -555,7 +555,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 启动、恢复和压缩上下文之后查询时带最近一份查询应答里处理完的最后一个编号，拿不准就不带（REQ-workflow-007） | “会话启动和恢复”“查询通知” | 漏掉的事由时限和异常发现 |
 | 有 peers 工具的会话启动、恢复和改名时上报唯一地址，应答给出专用话题的加入；读不到地址或者加入失败的照常登记，之后每一轮空闲查询之前再试一次（REQ-workflow-064、REQ-workflow-065） | “会话启动和恢复”“查询通知” | 服务不经 peers 唤醒这个会话；会话没有有效的订阅时，它的 `wake` 为 `false`，会话靠 2 分钟一次的轮询得知通知 |
 | 收到重新上报地址的消息，或者应答要求重新上报时，以现在的名字调用 `session.rename` 上报，应答带专用话题的再加入；得到 `taken-over` 的停下（REQ-workflow-068） | “会话启动和恢复”“查询通知” | 应答一直带 `report_peers_address: true`，`wake` 不因 peers 为 `true` |
-| 会话不自己判断别的会话回不回得来，联系不上的重发一次后等服务提问；用户的答复用原话记下并执行；移交或注销之前确认原来的进程已经退出；接收的会话核对并清理前任留下的状态，执行的会话删掉前任的状态文件（REQ-workflow-096、REQ-workflow-097、REQ-workflow-098、REQ-workflow-099） | “会话退出之后” | 看不出；原来的进程回来之后调用工具得到 `taken-over` |
+| 会话不为别的会话判断它还在不在、会不会回来，联系不上的重发一次后等服务提问；用户安排本会话主动退出、不再回来时，退出前注销自己，名下还有没结束的东西的不注销；用户的答复用原话记下并执行；移交或注销别的会话之前确认原来的进程已经退出；接收的会话核对并清理前任留下的状态，执行的会话删掉前任的状态文件（REQ-workflow-096、REQ-workflow-097、REQ-workflow-098、REQ-workflow-099） | “主动退出”“会话退出之后” | 看不出；原来的进程回来之后调用工具得到 `taken-over` |
 | 两个会话都有 peers 工具时经 peers 发消息，收件地址从来信的发送者或 `list_agents` 的结果原样完整复制；有一方没有的用 Claude Code 自带的会话消息（REQ-workflow-087） | “会话之间发消息” | 用了自带的会话消息、两边权限模式又不同的，消息被接收方扣下等批准，对方的条目超过时限；地址拼错或过期的，发送报找不到对方 |
 | 建立条目先开 issue，登记完成之前先关 issue、做完清理（REQ-workflow-012、REQ-workflow-013） | “动作的次序” | issue 没有登记的异常；任务完成时立即核对 |
 | 按对应表改单元和任务的 issue（REQ-workflow-015、REQ-workflow-016） | “事件与 issue 状态” | issue 状态对不上的异常 |
@@ -780,7 +780,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 会话退出之后：记下并执行用户的答复、不自己判断、确认原来的进程已经退出、接手核对 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`tools/check-skill-text.sh` |
+| 主动退出和会话退出之后：主动退出时注销自己、记下并执行用户的答复、不自己判断、确认原来的进程已经退出、接手核对 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`tools/check-skill-text.sh` |
 | 共用流程和角色流程 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 规则文件 | 已实现 | `skills/devflow-workflow/rules.yaml` |
 | 规则接收者解析和 owner fallback | 已实现 | `skills/devflow-workflow/rules.yaml`、`internal/reconcile/service.go`、`skills/devflow-workflow/references/architect.md` |

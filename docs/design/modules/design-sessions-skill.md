@@ -23,6 +23,7 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 - 受管会话停在用量限额上时自动重试，每 5 分钟一次（REQ-supervision-032）；看护会话定时自检，确认看护在正常运行，并在自己碰上用量限额之后把看护接回来（REQ-supervision-033）。
 - 会话意外退出时，在原处用同一个会话编号恢复它，不等用户安排（REQ-supervision-019）。同一个会话几分钟内再次意外退出的，不再恢复，由看护会话报告用户：这是看护会话的做法，反复退出说明不是偶发，交给用户安排。
 - 用户安排的重启，更新 engineer 的设置之后恢复会话，不计入连续的意外退出（REQ-supervision-020）。
+- 用户安排永久关闭一个会话时，先请会话照 [skill](design-skill.md) 的“主动退出”注销自己，确认注销成功再关掉它的 pane；它没有注销的不关，告诉用户，由用户决定。
 - [控制话题](../../glossary.md)的名字为 `<项目>-<随机串>`，并记在 tmux session 上，供以后的创建和看护沿用（REQ-supervision-018）。
 
 ### 非职责
@@ -153,7 +154,7 @@ stateDiagram-v2
 
     [*] --> running: ds.py start
     running --> exited: 会话意外退出
-    running --> exited: 用户安排的重启，会话自己退出
+    running --> exited: 用户安排的重启或永久退出，会话自己退出
     exited --> running: ds.py resume，原地恢复
     exited --> running: ds.py resume --planned，engineer 先更新设置，再原地恢复
     running --> gone: pane 关掉了，或者主机重启后 tmux 整个没了
@@ -262,6 +263,10 @@ pane 已不存在的，用 `ds.py start --resume`，带上原来的角色、名�
 ### 计划内重启和沙箱放行
 
 用户安排重启一个会话时，看护会话先停掉 `watch.py`，让会话自己选好时点，等它空闲后用 `ds.py say` 打 `/exit`，会话退出之后 `ds.py resume <目标> --planned`，再启动 `watch.py`。放宽 engineer 沙箱的放行项经用户同意之后写进 `sandbox-extra.json`，在下一次 `resume --planned` 时进入设置，所以重启要用户安排；pane 不见了、用 `start --resume` 接回的会话，接回时也带上它。拿不准某一项有没有用的，先在要试的项目的 `.workflow/tmp/<用途>/` 下的临时克隆上用候选设置试，试完删掉，再重启会话。
+
+### 关闭会话
+
+用户说关闭一个会话时，看护会话让这个会话永久退出：先告诉它是用户安排它退出、不再回来，请它照 devflow-workflow 的“主动退出”注销自己，确认注销成功之后再调用 `ds.py close <目标>` 关掉它的 pane。确认的办法是它回复已经注销，或者 Dashboard 的会话列表里已经没有它。它没有注销的，不关它的 pane，把它说的告诉用户，由用户决定。有计划的重启不是永久退出，照上一节做，不请会话注销；意外退出照旧恢复。
 
 ### engineer 的设置
 
