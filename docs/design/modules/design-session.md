@@ -211,7 +211,7 @@ type HandoverResult struct {
 | `ByKey` | 标识是某个会话现在的标识，或者在 `displaced_keys` 里，返回那个会话；没有登记过的返回没有找到，不是错误。它不改变最近一次成功调用的时刻，所以遥测不使会话变为在线 |
 | `PeersAddress` | 一个会话保存的 peers 地址，没有保存时为空字符串；编号不存在返回 `unknown-session`。`notify` 用它得出唤醒消息发往哪里 |
 | `PeersAddresses` | 全部保存了 peers 地址的会话和各自的地址，没有地址的会话不在结果里。`notify` 用它判断专用话题里哪些地址没有绑定到会话记录 |
-| `CurrentOf` | 每个非零编号当前由哪个会话负责。没有注销的映射到自己；移交出去的沿接手的会话一路找到最后接手的、没有注销的会话；只注销不移交的映射到零；不存在的编号映射到自己。零编号不在结果里，空输入返回空映射。`notify` 和 `reconcile` 用它改投（REQ-notice-075、REQ-reconcile-087），`ledger` 用它拒绝写入注销的会话并写明最终接手的会话（REQ-ledger-101），`train` 的 `train.claim` 和 `train.release` 用它按接手关系认定调用者有没有未结束的提交窗口（REQ-queue-016、REQ-queue-018） |
+| `CurrentOf` | 每个非零编号当前由哪个会话负责。没有注销的映射到自己；移交出去的沿接手的会话一路找到最后接手的、没有注销的会话；只注销不移交的映射到零；不存在的编号映射到自己。零编号不在结果里，空输入返回空映射。`notify` 和 `reconcile` 用它改投（REQ-notice-075、REQ-reconcile-087），`ledger` 用它拒绝写入注销的会话并写明最终接手的会话（REQ-ledger-101），`train` 的 `train.claim`、`train.release` 和 `train.submit` 用它按接手关系认定调用者对未结束提交窗口的归属（REQ-queue-016、REQ-queue-018、REQ-queue-019） |
 | `SetHandoverSteps` | 设置移交和注销要依次执行的步骤，由 host 在全部模块构造之后、启动之前调用一次，再次调用以后一次为准；没有调用时两个工具返回 `internal` |
 | `Displaced` | 请求上下文里的标识的接替通道和一个释放函数，规则见[接替通道](#接替通道)。通道关闭表示这个标识已被替换。`notify` 在打开订阅时取得它，在这个订阅的 `Close` 里释放；打开失败的由打开时自己释放 |
 
