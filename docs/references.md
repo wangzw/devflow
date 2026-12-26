@@ -30,3 +30,5 @@
 | REF-atkinson-hyperlegible-next | Atkinson Hyperlegible Next | 无衬线字体，字形把易混淆的字符区分开，是可变字体，google/fonts 仓库收录它的发布文件和许可文本 | https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/atkinsonhyperlegiblenext | 2.001（google/fonts d50d12f） |
 | REF-atkinson-hyperlegible-mono | Atkinson Hyperlegible Mono | 等宽字体，字形把易混淆的字符区分开，google/fonts 仓库收录它的发布文件和许可文本 | https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/atkinsonhyperlegiblemono | 2.001（google/fonts d50d12f） |
 | REF-ofl | SIL Open Font License | 字体许可证，允许使用、研究、修改和再分发字体，附带声明保留字体名的机制 | https://openfontlicense.org | 1.1 |
+| REF-commonmark | CommonMark Spec | Markdown 的规范化定义，规定块级和行内元素的解析规则，包括 HTML 块、链接引用定义和列表怎样认出；devflow 用的 goldmark 实现它 | https://spec.commonmark.org/0.31.2/ | 0.31.2（goldmark v1.8.7 实现的版本） |
+| REF-goldmark | goldmark | Go 语言的 Markdown 解析器，实现 CommonMark，MIT 许可 | https://github.com/yuin/goldmark | v1.8.7 |

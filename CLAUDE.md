@@ -34,7 +34,7 @@ Never add Co-Authored-By trailers to commit messages.
 - `metrics`: `internal/metrics`, the metric catalog, recorder and OTel bridge shared by observe, train, notify and github
 - `stats`: `internal/stats`
 - `testing`: `internal/testkit`, `internal/clock`
-- `base`: `internal/apperr`, `internal/dbtx`, `internal/worker`, the packages shared by the modules
+- `base`: `internal/apperr`, `internal/dbtx`, `internal/mdtext`, `internal/worker`, the packages shared by the modules
 - `skill`: `skills/devflow-workflow`, except its scripts
 - `scripts`: `skills/devflow-workflow/scripts`
 - `sessions-skill`: `skills/devflow-sessions`, including its scripts

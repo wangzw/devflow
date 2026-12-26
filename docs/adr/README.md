@@ -19,6 +19,10 @@
 - [会话乐观提交合并段](adr-rebase-in-session.md)
 - [不做二分，cancel 时整体作废](adr-no-bisection.md)
 
+## 账上文字
+
+- [账上文字用限定写法的 Markdown，写入时校验](adr-ledger-text-markdown.md)
+
 ## 失败处理
 
 - [失败动作交给调用方](adr-failure-attribution-in-session.md)
