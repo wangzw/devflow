@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -1060,8 +1061,14 @@ func truncateBytes(s string, limit int) string {
 	return s[:limit]
 }
 
+var checkRequestIssueTag = regexp.MustCompile(`^#[1-9][0-9]*$`)
+
 func checkRequestBody(seg segmentRow) string {
-	return fmt.Sprintf("Check request for merge segment %d: %s..%s targeting %s", seg.ID, seg.Base, seg.Head, seg.Target)
+	body := fmt.Sprintf("Check request for merge segment %d: %s..%s targeting %s", seg.ID, seg.Base, seg.Head, seg.Target)
+	if tag := cleanCheckRequestTag(seg.Tag); checkRequestIssueTag.MatchString(tag) {
+		body += "\nIssue: " + tag
+	}
+	return body
 }
 
 func createCheckRequestHandler(s *Service, arb failureArbiterRuntime) actionHandler {

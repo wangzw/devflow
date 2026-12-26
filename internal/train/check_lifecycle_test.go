@@ -1144,6 +1144,31 @@ func TestCheckRequestTitle(t *testing.T) {
 	}
 }
 
+func TestCheckRequestBody(t *testing.T) {
+	const first = "Check request for merge segment 7: base1..head1 targeting main"
+	cases := []struct {
+		name string
+		tag  string
+		want string
+	}{
+		{name: "issue tag adds a link line", tag: "#1130", want: first + "\nIssue: #1130"},
+		{name: "padded issue tag is cleaned first", tag: " #7 ", want: first + "\nIssue: #7"},
+		{name: "empty tag", tag: "", want: first},
+		{name: "zero is not an issue", tag: "#0", want: first},
+		{name: "trailing letters", tag: "#12a", want: first},
+		{name: "free text tag", tag: "issue-101", want: first},
+		{name: "closing keyword is never copied", tag: "Fixes #5", want: first},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := checkRequestBody(segmentRow{ID: 7, Base: "base1", Head: "head1", Target: "main", Tag: tc.tag})
+			if got != tc.want {
+				t.Fatalf("checkRequestBody(tag %q) = %q, want %q", tc.tag, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckLifecycleScheduleChecks(t *testing.T) {
 	t.Run("capacity admits one segment and enqueues create", func(t *testing.T) {
 		env := newLCEnv(t, nil)
@@ -1212,6 +1237,9 @@ func TestCheckLifecycleScheduleChecks(t *testing.T) {
 		enqueued := env.act.enqueuedSnapshot()
 		if len(enqueued) != 1 || enqueued[0].intent.Title != "#41 Check merge segment train/main/tagged" {
 			t.Fatalf("enqueued actions = %+v, want one create with title %q", enqueued, "#41 Check merge segment train/main/tagged")
+		}
+		if !strings.HasSuffix(enqueued[0].intent.Body, "\nIssue: #41") {
+			t.Fatalf("create body = %q, want a final line %q", enqueued[0].intent.Body, "Issue: #41")
 		}
 	})
 
