@@ -764,6 +764,8 @@ func TestRedesignNowNeeds(t *testing.T) {
   eq(articles.length, 3, "first three needs open");
   eq(articles[0].querySelector(".need-head .tag").textContent, "Decision needed", "need kind tag");
   eq(articles[0].querySelector(".need-head time").textContent, "waiting 3h", "need waiting duration");
+  eq(articles[0].querySelector(".need-head .pending-id").textContent, "Pending 500",
+    "open need shows its pending id");
   eq(articles[0].querySelector("h3.need-question").textContent, "Question 0", "need question");
   eq(articles[0].querySelector(".need-context").textContent, "Context 0", "need context");
   eq(Array.from(articles[0].querySelectorAll("dl.need-fields dt")).map((node) => node.textContent),
@@ -804,6 +806,8 @@ func TestRedesignNowNeeds(t *testing.T) {
   const firstRest = restRows[0];
   eq(firstRest.querySelector(".need-head .tag").textContent, "Decision needed",
     "folded kind tag");
+  eq(firstRest.querySelector(".need-head .pending-id").textContent, "Pending 503",
+    "folded need shows its pending id");
   const line0 = firstRest.querySelector(".need-line");
   check(line0.textContent.length <= 120 && line0.textContent.endsWith("…"),
     "folded question truncated");
@@ -820,6 +824,14 @@ func TestRedesignNowNeeds(t *testing.T) {
   check(details505.textContent.includes("Question 5"), "folded body question");
   check(details505.textContent.includes("Context 5"), "folded body context");
   check(details505.textContent.includes("Recommendation 5"), "folded body recommendation");
+
+  i18n.setLocale("zh");
+  const zhNeeds = nowMod.nowView.blocks({
+    ...h.nowModel, ctx: { single: true, now: h.nowModel.now },
+  }, { ui: patch.createUiStore(), locale: "zh" }).find((block) => block.key === "needs").build();
+  eq(zhNeeds.querySelector("article.need .need-head .pending-id").textContent, "待定事项 500",
+    "pending id follows the locale");
+  i18n.setLocale("en");
 
   const noNeeds = nowMod.nowView.blocks({
     ...h.nowModel, ctx: { single: true, now: h.nowModel.now }, needs: [],

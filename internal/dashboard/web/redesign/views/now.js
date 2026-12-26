@@ -342,6 +342,10 @@ function waitingDuration(pending, now) {
 
 function needHead(pending, rctx) {
   const children = [tag(t(needKind(pending)), "critical", "stop")];
+  const pendingId = idText(pending.id);
+  if (pendingId !== "") {
+    children.push(h("span", { class: "pending-id muted nowrap" }, t("Pending {id}", { id: pendingId })));
+  }
   const project = text(pending.project);
   if (!rctx.single && project !== "") {
     children.push(h("span", { class: "project", title: project }, raw(project)));
@@ -563,7 +567,7 @@ function buildNeeds(snapshot, model, ctx) {
       aside: h(
         "span",
         { class: "muted" },
-        t("Answer in any session; the session records your decision."),
+        t("Answer in any session and quote the pending ID; the session records your decision."),
       ),
     },
     body,
