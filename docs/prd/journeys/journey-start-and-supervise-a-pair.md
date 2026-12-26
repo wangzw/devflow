@@ -62,6 +62,7 @@ devflow 服务在运行，项目已经登记；本机装了 tmux，以及 devflo
 - `REQ-supervision-028`
 - `REQ-supervision-029`
 - `REQ-supervision-030`
+- `REQ-supervision-031`
 
 ## 端到端测试
 

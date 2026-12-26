@@ -72,7 +72,7 @@ sessions-skill 模块是名为 devflow-sessions 的 skill，源文件在 `skills
 | `close` | 目标 | `closed`、`was_running` |
 | `note` | tmux session 名，`--topic`，`--manager` | 记录之后该 tmux session 的选项 |
 
-`start` 的 `--claude` 缺省 `claude`，`--split` 取 `right` 或 `below`，缺省 `right`。`--window` 给出要放进的 window，不存在时新建，存在时在其中最后一个会话的旁边分出 pane。`--beside` 给出要分开的会话。两者都不给时，会话独占一个以会话名命名的 window。话题和地址先取 tmux session 记着的值：记着的，沿用记着的话题和地址，给了 `--topic` 也不用它，不给 `--topic` 和 `--manager` 时同样沿用；`--manager` 与记着的地址不同时拒绝；都没记着的，才用 `--topic` 和 `--manager`。这样定下的话题和地址要么都有，要么都没有，都没有表示没有 peers。新建 tmux session 时，`start` 把话题和地址记在 session 上；已有的 session 没记话题和地址、这次给了 `--topic` 和 `--manager` 的，`start` 同样把它们记到 session 上。`note` 仍可单独补记。`--resume` 用于 pane 已不存在的会话，它和新建一样重写这个会话的补充提示词文件，engineer 的设置文件也照当前的缺省值和 `sandbox-extra.json` 重写。`resume --planned` 表示用户安排的重启，`--again` 表示明知几分钟内再次退出仍要恢复。
+`start` 的 `--claude` 缺省 `claude`，`--split` 取 `right` 或 `below`，缺省 `right`。`--window` 给出要放进的 window，不存在时新建，存在时在其中最后一个会话的旁边分出 pane。`--beside` 给出要分开的会话。两者都不给时，会话独占一个以会话名命名的 window。话题和地址先取 tmux session 记着的值：记着的，沿用记着的话题和地址，给了 `--topic` 也不用它，不给 `--topic` 和 `--manager` 时同样沿用；`--manager` 与记着的地址不同时拒绝；都没记着的，才用 `--topic` 和 `--manager`。这样定下的话题和地址要么都有，要么都没有，都没有表示没有 peers。新建 tmux session 时，`start` 把话题和地址记在 session 上；已有的 session 没记话题和地址、这次给了 `--topic` 和 `--manager` 的，`start` 同样把它们记到 session 上。`note` 仍可单独补记。新建的会话在启动命令里带 `--model default`，以默认模型启动，创建时不问模型；`--resume` 恢复的会话不带 `--model`，沿用它自己的模型。`--resume` 用于 pane 已不存在的会话，它和新建一样重写这个会话的补充提示词文件，engineer 的设置文件也照当前的缺省值和 `sandbox-extra.json` 重写。`resume --planned` 表示用户安排的重启，`--again` 表示明知几分钟内再次退出仍要恢复。
 
 退出码：0 完成；2 用法错误；3 拒绝执行，原因以 `{"refused": ...}` 写在标准错误；4 所需的工具失败，以 `{"failed": ...}` 写在标准错误。
 
@@ -126,7 +126,7 @@ tmux 选项：tmux session 上有 `@ds-managed`、`@ds-dir`、`@ds-topic`、`@ds
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| devflow-workflow 的 `scripts/cr.sh`（[skill](design-skill.md#启动脚本)） | 在 pane 里启动会话 | 本 skill 目录的上一级下的 `devflow-workflow/scripts/cr.sh`。用到 `<角色> --name <名字>`、`--resume <编号>`、`--permission-mode auto`、`--dangerously-skip-permissions`、`--settings <文件>`、`--append-system-prompt-file <文件>`，以及环境变量 `CR_CLAUDE` 和 `DEVFLOW_URL`。靠 `cr.sh` 把补充提示词接在角色说明之后、把 engineer 的设置与自己的合并成一个。不在时 `check` 把它列为问题，`start` 和 `resume` 以退出码 3 拒绝 |
+| devflow-workflow 的 `scripts/cr.sh`（[skill](design-skill.md#启动脚本)） | 在 pane 里启动会话 | 本 skill 目录的上一级下的 `devflow-workflow/scripts/cr.sh`。用到 `<角色> --name <名字>`、`--model default`（只在新建时）、`--resume <编号>`、`--permission-mode auto`、`--dangerously-skip-permissions`、`--settings <文件>`、`--append-system-prompt-file <文件>`，以及环境变量 `CR_CLAUDE` 和 `DEVFLOW_URL`。靠 `cr.sh` 把补充提示词接在角色说明之后、把 engineer 的设置与自己的合并成一个。不在时 `check` 把它列为问题，`start` 和 `resume` 以退出码 3 拒绝 |
 | devflow 服务的 `GET /api/v1/dashboard`（[dashboard](design-dashboard.md)） | `projects[]` 判断项目是否登记；`sessions[].name` 避开在用的名字；`sessions[].no_telemetry_received` 判断会话的遥测有没有到 | 只读。数据接口只供网页使用，不保证稳定；读不到时 `check` 报问题，`names` 给出警告，`start` 照常开 pane，但 pane 里的 `cr.sh` 查不到服务就退出，会话起不来 |
 | peers（[REF-peers](../../references.md)） | [看护会话](../../glossary.md)用 `list_agents` 读自己的地址，`join_topic` 加入[控制话题](../../glossary.md)，`send_message` 给会话带话 | 可选。脚本不调用 peers，由 `SKILL.md` 的流程调用；没有 peers 时不建控制话题，带话改为 `ds.py say` |
 | tmux | 承载会话：session、window、pane 和各种选项 | 用到 pane 选项、`respawn-pane`、`resize-window`、`window-size` 和控制模式的客户端，实测 3.4。缺省用用户平时的 tmux 服务 |
@@ -237,7 +237,7 @@ stateDiagram-v2
 1. 取该会话的 `@ds-crashes`，留下 600 秒以内的。非空，又没有 `--again` 或 `--planned` 的，拒绝：这说明不是偶发，报告用户，不再恢复。
 2. 按会话名在会话记录里找标题相同的会话，取它的编号；找不到的拒绝。同名的取最近修改的。
 3. 带 `--planned` 的，先用当前的缺省值和 `sandbox-extra.json` 重写这个会话的设置文件。
-4. 清空 `@ds-exit`，用 `respawn-pane -k` 在该会话的项目目录里重新运行同一条启动命令，只多一个 `--resume <编号>`；启动命令、补充提示词文件和设置文件都取自 pane 上记下的路径，所以想换设置要先改好那个文件。
+4. 清空 `@ds-exit`，用 `respawn-pane -k` 在该会话的项目目录里重新运行同一条启动命令，只多一个 `--resume <编号>`，不带 `--model`，会话沿用它自己的模型；启动命令、补充提示词文件和设置文件都取自 pane 上记下的路径，所以想换设置要先改好那个文件。
 5. 追加这次的时刻到 `@ds-resumes`；不是 `--planned` 的，也追加到 `@ds-crashes`。
 
 pane 已不存在的，用 `ds.py start --resume`，带上原来的角色、名字、启动命令、话题和地址，位置照创建时的办法定：它拒绝名字仍有 pane 的会话，按标题找到会话编号，在新 pane 里启动。
