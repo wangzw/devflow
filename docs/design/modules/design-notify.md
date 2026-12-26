@@ -607,7 +607,7 @@ train 关闭时没有第三个来源，来源是 `train` 的搁置的变化读�
 | `issue-comment` | `{条目} has a new issue comment` | `Author: ...`、`Link: ...`、`Comment: ...`，评论取前 500 个字 |
 | `issue-comments-before` | `{条目} has earlier issue comments` | 条数和最近一条的创建时间，例如 `3 comments, latest at 2026-12-16T14:20:00+08:00` |
 | `pending-resolved` | `Pending item 5 has a resolution: {待定事项的问题}` | `Resolution: ...` |
-| `wait-load-started` | `{条目} is waiting for local load` | `Wait 12`、`Registered by: engineer-1`、`Reason: ...` |
+| `wait-load-started` | `{条目} is waiting for local load` | `Wait 12`、`Registered by: engineer-1`、`Reason: ...`；取样成功时在原因之后再加一行，例如 `Load at registration: 13.20 on 128 CPUs, 92% of memory available` |
 | `target-ci-failed` | `Target branch main CI failed` | 提交和它属于哪个单元，不属于任何单元的也写明；失败的检查；链接。例如 `Commit a1b2c3d, in {条目}` 或 `Commit a1b2c3d, not in any unit`、`Failed checks: ...`、`Link: ...` |
 | `target-ci-recovered` | `Target branch main CI recovered` | 提交，例如 `Commit a1b2c3d` |
 | `segment-failed` | `Segment 31 on main failed checks` | 单元，找到几个写几行，例如 `Unit: {条目}`；分支和末端提交，例如 `Branch: ...`、`Head a1b2c3d` |

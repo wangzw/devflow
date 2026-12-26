@@ -370,6 +370,8 @@
 
 返回 `{wait, duplicate}`，`wait` 的字段与 `ledger.show` 的 `waits[]` 相同。同一个会话已有一条开着的等待记录，项目、条目、种类、被问的会话和冲突的条目都相同时，返回原来那条，`duplicate` 为真（REQ-ledger-071）。不属于任何条目的等答复要比较项目，否则在两个项目里等同一个会话会合成一条。原因和发生时间不参加比较，与原来不同的也不改写；要改原因的，结束原来那条，再登记一条。
 
+种类是 `load` 时，服务在登记时量一次本机的负载：1 分钟平均负载、在线的逻辑 CPU 数和可用内存占总内存的比例，写进新记录的 `host_load1`、`host_cpus` 和 `host_mem_available_ratio`；取样失败或者平台不支持的照常登记，三个字段为 `null`。`duplicate` 为真的不改写原来记下的值，与原因和发生时间相同。
+
 ### `ledger.end_wait`
 
 `POST /api/v1/ledger/end_wait`，结束一条等待记录（REQ-ledger-069）。
@@ -464,7 +466,7 @@
 | `introduced_by` | 只在单元上有。`{items[], unknown, at, by, history[]}`：现在的引入于，最近一次登记的时刻和会话；`history[]` 是以前的内容，按修改的次序，每一项 `{items[], unknown, at, by}`。没有登记时为空（REQ-ledger-097） |
 | `origin_traces[]` | 只在单元上有。各次落地的代码追溯，按落地的次序，写法见下（REQ-ledger-097） |
 
-等待记录写成 `{id, item, kind, waited_session, waited_item, reason, started_at, started_by, start_occurred_at, ended_at, ended_by, ended_how, end_occurred_at}`。`item` 和 `waited_item` 是条目，会话写当前的名字；开着的后四项为空，服务结束的 `ended_by` 为空，没有写发生时间的对应字段为空。
+等待记录写成 `{id, item, kind, waited_session, waited_item, reason, started_at, started_by, start_occurred_at, ended_at, ended_by, ended_how, end_occurred_at, host_load1, host_cpus, host_mem_available_ratio}`。`item` 和 `waited_item` 是条目，会话写当前的名字；开着的 `ended_at`、`ended_by`、`ended_how` 和 `end_occurred_at` 为空，服务结束的 `ended_by` 为空，没有写发生时间的对应字段为空。`host_load1`、`host_cpus` 和 `host_mem_available_ratio` 是登记 `load` 等待时量到的本机 1 分钟平均负载、在线的逻辑 CPU 数和可用内存占总内存的比例，负载保留两位小数，比例保留三位小数；只有 `load` 等待而且登记时取样成功的才有值，其他种类、既有记录和取样失败的三个都是 `null`，三个字段同时有值或者同时为 `null`。
 
 agent 归属写成 `{id, item, kind, ref, at, by, removed_at, removed_by, remove_reason}`，没有撤销的后三项为空。
 
@@ -962,7 +964,7 @@ sequenceDiagram
 | `corrections` | `id`、`project_id`、`event_id`、`decision_id`、`at`、`by`、`why`、`before` | `event_id` 和 `decision_id` 恰好有一个 |
 | `decisions` | `id`、`project_id`、`item_id`、`at`、`by`、`source`、`question`、`options`、`choice`、`reason`、`undo` | — |
 | `pending` | `id`、`project_id`、`item_id`、`session_id`、`kind`、`question`、`context`、`options`、`recommendation`、`raised_at`、`raised_by`、`resolution`、`resolved_at`、`resolved_by` | `session_id` 可空，是服务问的会话的编号；`session_id` 不为空、`resolved_at` 为空的行，每个会话最多一行（部分唯一索引） |
-| `waits` | `id`、`project_id`、`item_id`、`kind`、`waited_session_id`、`waited_item_id`、`reason`、`started_at`、`started_by`、`start_occurred_at`、`ended_at`、`ended_by`、`ended_how`、`end_occurred_at` | 开着的行里，登记人、项目、条目、种类和等待对象都相同的最多一行，登记时在写事务里检查 |
+| `waits` | `id`、`project_id`、`item_id`、`kind`、`waited_session_id`、`waited_item_id`、`reason`、`started_at`、`started_by`、`start_occurred_at`、`ended_at`、`ended_by`、`ended_how`、`end_occurred_at`、`host_load1`、`host_cpus`、`host_mem_available_ratio` | 开着的行里，登记人、项目、条目、种类和等待对象都相同的最多一行，登记时在写事务里检查 |
 | `agent_links` | `id`、`project_id`、`item_id`、`kind`、`ref`、`at`、`by`、`removed_at`、`removed_by`、`remove_reason` | 没有撤销的行里，`kind` 和 `ref` 相同的最多一行，登记时在写事务里检查 |
 | `defect_origins` | `item_id`、`unknown`、`at`、`by` | 每个单元最多一行；`unknown` 为空时至少有一行 `defect_origin_units` |
 | `defect_origin_units` | `item_id`、`origin_item_id` | 两个字段一起唯一 |
@@ -979,7 +981,7 @@ sequenceDiagram
 - `start_met` 只写在 `started` 上，`board_met` 只写在 `boarded` 上，`children_ended` 只写在任务的 `completed` 上，是登记那一刻的推导结果，供对账核对条件，工具不返回。补登的为空，因为登记时的条件不是事情发生时的条件。
 - `items` 的 `ended_start_met`、`ended_board_met` 和 `ended_children_ended` 记条目由没有结束变为已结束时，写入之前的开工依赖、上车依赖和任务单元是否全部结束；条目恢复为没有结束时清空，只供比较变化使用。
 - `decisions`、`pending`、`waits`、`event_causes`、`event_sizes` 和 `corrections` 同条目一样长期保留，供事后审计和还原经过。`event_changes` 随 `submitted`、`approved` 和 `boarded` 事件长期保留，删除事件时一起删除。
-- `waits` 的 `started_at` 和 `ended_at` 是登记的时刻，计时都用它们；`start_occurred_at` 和 `end_occurred_at` 是会话写明的发生时间，只用来还原经过，与事件的 `at` 和 `occurred_at` 相同。等待记录不存消息的内容，结束之后除了不能再结束，没有别的修改。
+- `waits` 的 `started_at` 和 `ended_at` 是登记的时刻，计时都用它们；`start_occurred_at` 和 `end_occurred_at` 是会话写明的发生时间，只用来还原经过，与事件的 `at` 和 `occurred_at` 相同。等待记录不存消息的内容，结束之后除了不能再结束，没有别的修改。`host_load1`、`host_cpus` 和 `host_mem_available_ratio` 记下登记 `load` 等待时量到的值，没有取样或者不是 `load` 的为空。
 - 计划规模不另建表，作为服务写入的三个统计信息记在派发或计划变更上。
 - 引入于和代码追溯的五张表同条目一样长期保留。引入于的修改不另建表，修改之前和之后的内容在 `item-updated` 里，`ledger.show` 的 `history[]` 由它得出。
 - `agent_links` 同条目一样长期保留。撤销只写上时刻、会话和原因，不删除这一行，所以单元的 token 用到过哪些归属、哪些撤销了，事后都查得到。
@@ -1419,6 +1421,7 @@ sequenceDiagram
 | 移交（`HandOver`） | 已实现 | `internal/ledger/handover.go`、`internal/ledger/types.go` |
 | 等待记录 | 已实现 | `internal/ledger/migrations/sqlite/0005_waits.sql`、`internal/ledger/waits.go`、`internal/ledger/wait_tools.go`、`internal/ledger/types.go`、`internal/ledger/tables.go`、`internal/ledger/load.go`、`internal/ledger/stats.go`、`internal/ledger/tool.go`、`internal/ledger/wire.go`、`internal/ledger/show.go`、`internal/ledger/record.go`、`internal/ledger/reported.go`、`internal/ledger/events.go`、`internal/ledger/correct.go`、`internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/write.go` |
 | 登记等待记录时追加 `wait-started`，`WaitFilter.ID` 按编号过滤 | 已实现 | `internal/ledger/types.go`、`internal/ledger/load.go`、`internal/ledger/wait_tools.go`；测试 `internal/ledger/wait_started_test.go` |
+| load 等待记下登记时的本机负载 | 已实现 | `internal/hostload/`、`internal/ledger/migrations/sqlite/0012_wait_host_load.sql`、`internal/ledger/tables.go`、`internal/ledger/types.go`、`internal/ledger/wait_tools.go`、`internal/ledger/wire.go`、`internal/ledger/module.go`、`internal/ledger/service.go`、`internal/notify/recipients/text.go` |
 | agent 归属 | 已实现 | `internal/ledger/agent_links.go`、`internal/ledger/migrations/sqlite/0007_agent_links.sql` |
 | 引入于和代码追溯 | 已实现 | `internal/ledger/introduced_by.go`、`internal/ledger/introduced_by_show.go`、`internal/ledger/migrations/sqlite/0008_introduced_by.sql`、`internal/ledger/traces.go`、`internal/ledger/trace_worker.go`、`internal/ledger/traces_show.go`、`internal/ledger/traces_landing.go`、`internal/ledger/traces_delete_correct.go`、`internal/ledger/migrations/sqlite/0009_origin_traces.sql`、`internal/ledger/show.go` |
 | 回放和统计用的读取：`EventsBetween`、`StatusAt`，`Waits` 和 `Pendings` 的时间段，按结束时刻筛选的 `List`，事件的更正时刻 | 已实现 | `internal/ledger/between.go`、`internal/ledger/queries.go`、`internal/ledger/waits.go`、`internal/ledger/pendings.go`、`internal/ledger/decisions.go`、`internal/ledger/decision_corrections.go`、`internal/ledger/stats.go` |

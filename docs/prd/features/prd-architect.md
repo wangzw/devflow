@@ -562,8 +562,8 @@ architect 评审时必须逐项核对送审写明的验证结果和附的证据�
 
 ### REQ-architect-071
 
-登记 load 等待记录时服务通知条目的 owner（`wait-load-started`），owner 就是登记人的不通知。architect 收到之后必须看原因里登记时量到的数（`ledger.show` 的 `waits` 里也有），当场决定要不要改派：本机确实忙的不用处理；理由不是本机资源不够或者没有写量到的数的，告诉 engineer 这不算 load，结束等待并开工；engineer 接不动、项目有别的 engineer 的，照“换 engineer”把没开工的单元改派给更空的 engineer。
+登记 load 等待记录时服务通知条目的 owner（`wait-load-started`），owner 就是登记人的不通知。architect 收到之后必须对照通知里登记时服务量到的负载和原因里的数（`ledger.show` 的 `waits` 里也有），当场决定要不要改派：本机确实忙的不用处理；理由不是本机资源不够或者没有写量到的数的，告诉 engineer 这不算 load，结束等待并开工；engineer 接不动、项目有别的 engineer 的，照“换 engineer”把没开工的单元改派给更空的 engineer。architect 收到放宽后的 `wait-load-idle` 异常时，先查清：账外的程序仍占着本机、需要继续等的，用 `reconcile.dismiss` 说明原因，写明这次量到的数，之后不再为这条记录提出这一种异常；本机确实空闲、可以开工或交出工作项的，用 `ledger.end_wait` 结束等待，告诉 engineer 开工或交出工作项。
 
-- **验收**：engineer-1 以“已有 10 个单元在实施”为由登记等负载，原因里没有量到的数，或者量到的负载只有核数的一成，architect-a 收到 `wait-load-started` 之后告诉 engineer-1 这不算负载，或者把没开工的单元改派给 engineer-2。
+- **验收**：engineer-1 以“已有 10 个单元在实施”为由登记等负载，原因里没有量到的数，或者量到的负载只有核数的一成，architect-a 收到 `wait-load-started`（通知正文里有登记时服务量到的负载）之后对照原因里的数告诉 engineer-1 这不算负载，或者把没开工的单元改派给 engineer-2。architect-a 收到放宽后的 `wait-load-idle` 异常：账外的程序仍占着本机的用 `reconcile.dismiss` 说明原因并写明这次量到的数，之后不再为这条记录提出这一种异常；本机确实空闲的用 `ledger.end_wait` 结束等待，告诉 engineer-1 开工或交出工作项。
 - **状态**：已实现
 - **端到端测试**：未实现

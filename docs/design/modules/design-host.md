@@ -158,7 +158,7 @@ http:
 
 speed 的变更日志模块 `changelog.db` 总是装配，不随任何开关变化。它在 `internal/host/modules.go` `DefaultModules` 给出的模块列表里，这份列表同时用于运行、`devflow migrate`、schema 指纹（`internal/host/fingerprint.go` `computeFingerprintModules`）和数据库检查的已知迁移（`internal/host/dbcheck.go` `declaredMigrations`），所以它的迁移集由数据库模块施加，进入指纹和已知迁移，与业务模块的迁移相同。它的配置取 speed 的缺省值，`changelog.db.poll-interval` 为 1 秒，`changelog.db.retire-every` 为 1 小时，devflow 不为它新增配置键。`notify` 声明流 `notify.notifications`，从 `changelog.db` 取得 `changelog.Log` 和 speed `pkg/changelog/changelog.go` 的 `changelog.Starter`，两者都是必需的依赖，由同一个实例交付；speed 按依赖次序先启动 `changelog.db`，再启动 `notify`。`notify` 把 `metrics.Recorder` 和 speed 的 `events.Registry` 列为可选依赖：只有 `metrics` 模块装配时它取得记录器，否则用空实现；取得 `events.Registry` 时登记 `notify.event` 的事件来源，取不到时跳过，见 [notify](design-notify.md)。
 
-每个业务模块登记为一个 speed 模块，名字与包名相同，用 speed 的依赖声明写出它用到的下层模块。构造函数由 `host` 调用，时钟作为参数传入。每次启动都新建一个注册表，业务模块不保存包级的可变状态，同一个测试进程里可以同时有几个服务。
+每个业务模块登记为一个 speed 模块，名字与包名相同，用 speed 的依赖声明写出它用到的下层模块。构造函数由 `host` 调用，时钟作为参数传入。需要本机负载的模块从 `host` 得到同一个取样器，与时钟一样：`host` 建一个 `hostload.System()`，同一个交给 `ledger` 和 `reconcile`。每次启动都新建一个注册表，业务模块不保存包级的可变状态，同一个测试进程里可以同时有几个服务。
 
 | 时机 | 业务模块做什么 |
 |---|---|
@@ -188,6 +188,7 @@ speed 的变更日志模块 `changelog.db` 总是装配，不随任何开关变�
 | [dashboard](design-dashboard.md)、[observe](design-observe.md)、[stats](design-stats.md)、[train](design-train.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[telemetry](design-telemetry.md)、[ledger](design-ledger.md)、[session](design-session.md)、[external](design-external.md)、[peers](design-peers.md) | 装配；登记项目时调用 `external`；统计命令用 `stats` 的渲染函数；peers、train 和 observe 按配置条件装配 |
 | `internal/metrics`、speed 的 `observability` 模块 | 仅在 observe/metrics 同时启用时装配 metrics 记录器和读取器；`observability` 按配置选择 OTel、OTLP 或 stdout |
 | `internal/clock` | 取得真实时钟，传给各模块，见 [testing](design-testing.md) |
+| `internal/hostload` | 量本机的 1 分钟平均负载、在线的逻辑 CPU 数和可用内存占总内存的比例，交给 `ledger` 和 `reconcile` |
 | 操作系统的文件锁 | 单例 |
 | SQLite 的完整性检查 | 启动时检查数据库是否损坏 |
 

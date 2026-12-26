@@ -135,6 +135,7 @@ Stats 视图按 `stats[]` 决定显示方式：没有 `stats[]` 时显示 `No st
 | `finished[].task` | 已完成单元所属的任务，任务已经结束也能给出；条目本身不是单元或没有上级时为 `null` |
 | `active.tasks[].units[].blocked[].item`、`active.units[].blocked[].item` | `kind` 是 `dependency` 时是未满足依赖的目标条目；`kind` 是 `pending` 时是 `null`。原来的 `kind` 和 `text` 不变 |
 | `active.tasks[].units[].blocked[].until`、`active.tasks[].all_units[].blocked[].until`、`active.units[].blocked[].until` | `kind` 是 `dependency` 时是依赖要等到的事件，取值 `started`、`submitted`、`approved`、`boarded`、`landed`、`completed`；`kind` 是 `pending` 时是 `null`；字段总是出现 |
+| `active.tasks[].units[].waits[]`、`active.tasks[].all_units[].waits[]`、`active.units[].waits[]`、`sessions[].waits[]` 的 `host_load1`、`host_cpus`、`host_mem_available_ratio` | 登记 `load` 等待时量到的 1 分钟平均负载、在线的逻辑 CPU 数和可用内存占总内存的比例，负载保留两位小数，比例保留三位小数，与 `ledger.show` 的 `waits[]` 相同；三个字段总是出现，只有 `load` 等待而且登记时取样成功的才有值，其他种类、既有记录和取样失败的三个都是 `null`，三个同时有值或者同时为 `null`（REQ-ledger-106） |
 | `stats[].phases[]` | 原有 `kind`、`from`、`from_label`、`median_seconds`、`count` 和 `trend` 保留字段名和类型，统计口径改为下面“Stats 视图”一节（REQ-dashboard-013、REQ-dashboard-041）；另加 `name`（完整的 `from..to` 转移名，例如 `started..submitted`）、`to`（目的状态）和 `to_label`（目的状态的显示名）；`from` 仍是出发状态 |
 | `stats[].outcomes` | 本机最近 30 个日历日内结束的条目数量（30 天窗口，原有字段都是 30 天窗口），固定包含 `units_landed`、`units_completed`、`work_items_completed`、`tasks_completed` 和 30 个本机日期桶的 `trend[]`；只计窗口内已结束且状态匹配的条目，撤回和未结束的不计，四个总数等于 `trend[]` 对应字段之和；`trend[]` 的日期与 `returned.trend`、`tokens.trend` 相同，零值写 0；旧服务端响应缺少这个对象时页面写 `Unavailable`。见下面“Stats 视图”一节（REQ-dashboard-041） |
 | `decisions[].category` | 决策分类，只能是 `user`、`agent` 或 `anomaly_dismissal`：`source` 是用户时为 `user`，否则被本轮历史异常引用的决策为 `anomaly_dismissal`，其余为 `agent`；不解析显示文字（REQ-dashboard-042） |
@@ -460,7 +461,7 @@ In flight 为空时显示 `No unit is in progress, in review or ready to land.`�
 - 头部 `.task-head`：issue 引用、标题（空时 `Untitled task`）、`owner <name>` 或 `no owner`。
 - 进度 `.task-progress`：`.progress[role="img"][aria-label="<breakdown>; <landed> of <total> landed"]`（两段之间是分段分隔符，中文为全角分号），按 `all_units` 中每个单元在 Work Board 所在阶段画一段（阶段顺序 Done、Ready to land、In review、In progress、Queued、Other、Withdrawn），不靠颜色单独表达；其旁 `.task-landed` 写 `<strong>landed</strong> / total landed`，数值来自 `landed_units` 和 `total_units`；另有可见文字明细 `.task-foot`，内容与 `aria-label` 分解一致（例如 `2 done · 1 ready to land · 1 in progress · 2 queued`，没有单元时 `No units`）。
 - 摘要 `.task-foot` 只保留一行数字与状态明细（与进度条 `aria-label` 同一口径，不再重复 `Unit status: ...` 行），以及任务最长依赖链 `N dependency step(s) to go`（`stepsLeft > 0` 时，取该任务未结束单元的最大依赖步数）。被挡住的单元不单独计数：单元行写 `after …`，流转条的 Queued 格写 `N waiting on dependencies`，任务行写依赖步数。
-- 任务上开着的等待记录用 `waitLine` 显示：图标 `aria-hidden="true"`，等谁/等什么、原因和相对已等时长；工作项等待前加工作项标题。
+- 任务上开着的等待记录用 `waitLine` 显示：图标 `aria-hidden="true"`，等谁/等什么、原因和相对已等时长；工作项等待前加工作项标题。种类是 `load` 而且 `host_load1`、`host_cpus`、`host_mem_available_ratio` 都是数的，在原因之后加一段淡色文字，例如 `at registration: load 13.2 on 128 CPUs, 92% memory available`，负载照原值写，核数写整数，比例换成整数百分比；三个字段有一个是 `null` 的不写。所有用 `waitLine` 的地方都显示，包括 Now 的任务等待、单元行和单元明细，以及 Work 的任务等待（REQ-dashboard-020、REQ-ledger-106）。
 - 任务行可展开，使用 `<button>` 或 `<details>` 带 `aria-expanded`、`aria-controls` 和稳定键 `task:<project>:<id>`；展开后列出 `all_units` 中全部单元（包括已落地、已完成、撤回），每行写 issue、标题、状态胶囊、会话、用时、等待记录和任务标记，被挡的单元与 In flight 一样用 `after` 和依赖目标的芯片代替用时，排队的单元写出等待文字（用 `units.js` 的 `waitPhrase` 现有文字，例如 `Waiting for machine load`，不新造），不写 `ready to start`，也不标 `5× usual`，说明文字只在该单元展开后的 `Blocked by` 明细里；类别 B 保留的“Tasks 展开后的全部单元”就在这里。刷新和失败回滚保持展开状态，新出现的任务行默认收起。
 - `Units without a task` 是 Tasks 最后一行，仅在过滤后的 `active.units` 非空时出现；它显示 `N open`、按 `active.units` 计算的进度条和单行文字明细，可展开查看全部根级单元（`active.units` 加上 `finished[]` 中 `task` 为空且未在活动列表中出现的单元，按项目名和编号去重排序；含已结束单元）。没有任务也没有根级单元时面板正文显示 `No open task.`；不提供任务行与单元视图之间的行内跳转链接。
 
@@ -582,7 +583,7 @@ Audit 的 Agent anomalies 完整面板（`<section class="panel" id="anomalies">
 | `content-incorrect` | Correct or complete the reported content. | The reported content matches the ledger. |
 | `over-limit` | Split the unit or explain why the split is not needed. | The unit fits the size limit or its explanation is recorded. |
 | `wait-conflict-ended` | Resolve or end the conflict wait. | The wait ends or the waited item is no longer conflicting. |
-| `wait-load-idle` | Start a unit or end the load wait. | A unit is in progress or the wait ends. |
+| `wait-load-idle` | Start a unit or end the load wait. | Work is in progress with the machine busy, or the wait ends. |
 | `wait-overdue` | Answer or end the wait, or explain the delay. | The wait ends. |
 | `external-unreadable` | Restore external access or check credentials. | The external source becomes readable. |
 | `rules-invalid` | Fix the project rules file. | The rules file parses and validates. |

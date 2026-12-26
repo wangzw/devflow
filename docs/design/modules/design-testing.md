@@ -23,6 +23,8 @@
 
 `internal/host` 自己的测试经 `host.Start` 起服务或执行离线迁移时，以及 L3 在测试进程里经 `host.Start` 起实例时，加载运行配置写出的诊断同样交给用例的日志，不写进程的标准错误。`LoadConfig` 读配置文件，只有配置里有 `observability.otlp` 才写出诊断，即敏感项 `observability.otlp.headers` 的那一行；host 包里读这类配置的测试经私有的 `loadConfig` 指定去向，同样把这一行交给用例的日志。生产的 `devflow migrate` 与 `devflow serve` 一样照旧把诊断写到标准错误，经 `host.Main` 运行 `migrate` 或经 `serve` 的启动路径起服务的测试与生产相同。
 
+需要固定本机负载的测试用 `internal/hostload` 的 `Fixed`，`Sample` 原样返回设定的值和错误，不读真实的 `/proc`；经 `host.DefaultModules` 起的服务、L2 和场景测试用真实的取样器，断言里不写死负载的数。
+
 测试分层统一为 L0 至 L3：
 
 - **L0**：不访问外部 I/O 的规则函数和状态表驱动测试，包括 ledger 推导、notify 接收者、reconcile 判定、train 状态转换/提交校验/资源计算；随机组合与固定用例都从同一组纯数据开始。
@@ -30,7 +32,7 @@
 - **L2**：验证 speed `http`、`mcp` 与网页入口上的行为：operation 的请求/应答、统一 `apperr.Error` 响应、`otel` 端点的错误响应为 OTLP Status、MCP 重放、`notify.event` 订阅的打开、事件、截断和结束以及守卫 `notify.state`、ETag/cursor/schema 头、生产缺省（通过 `LoadConfig` 或真实启动缺省启用 train/observe）、显式关闭、observe/train 依赖校验与 Harness 显式基线关闭行为；不启动真实进程，可注入手动时钟。
 - **L3**：启动真实 `devflow serve` 进程，使用临时数据目录、sandbox 仓库和 FakeGitHub；验证单例锁、配置/迁移/备份、停止与崩溃恢复、真实时间路径以及完整的单服务 MCP 和 train 旅程。需要精确控制时钟、长轮询和 observe 指标时间的用例放在 L2。
 
-必需检查把耗时的测试包拆成独立的 job：`internal/host/l3` 分成两个分片 job，`internal/testkit/l2/dashboard` 分成两个分片 job，`internal/testkit/l2/train` 整个包单独一个 job，其余 L2 包按包分到三个 `go-test-l2` 分片 job：`check-go-l2-rest` 只跑 `internal/testkit/l2/observe`，`check-go-l2-rest-2` 跑 `internal/testkit`、`internal/testkit/l2/notices`、`internal/testkit/l2/telemetry`，`check-go-l2-rest-3` 跑 `internal/testkit/evals/...` 以及 `internal/testkit` 下的 `changelogtest`、`sandbox`、`dbtest`、`fakegithub`、`testclock` 和 `internal/testkit/l2` 下的 `contract`、`query`、`session`、`stats`；`go-test-services` 只把 host 部分从 `./internal/host/...` 收窄为 `./internal/host`，不再包含 L3，其余 11 项包参数保持不变（共 12 项包参数）。L3 和 dashboard 的分片按精确的顶层测试名用 `-run` 选择：L3 的 111 个测试分成 51/60，dashboard 的 51 个测试分成 26/25，train 的 57 个测试由整个包的目标覆盖，三个 L2 rest 分片按显式包列表分别覆盖 1/3/13 个包；`tools/check-go-shards.py` 每次检查 L3 和 dashboard 每个分片包的所有可运行测试恰好属于一个分片，train 由整包目标覆盖，三个 rest 分片不重不漏地覆盖完整 L2 包集合减去 dashboard 和 train 后的全部包，新增、改名或移走的测试或包没有分片就会使检查失败。各分片是独立的进程和 job，同一个进程里用到沙箱仓库和代替 `gh` 的测试仍依次运行；测试不使用重试，也不放宽断言，`check-go-l2` 和 `check-go-l3` 整包目标只用于本地完整运行。
+必需检查把耗时的测试包拆成独立的 job：`internal/host/l3` 分成两个分片 job，`internal/testkit/l2/dashboard` 分成两个分片 job，`internal/testkit/l2/train` 整个包单独一个 job，其余 L2 包按包分到三个 `go-test-l2` 分片 job：`check-go-l2-rest` 只跑 `internal/testkit/l2/observe`，`check-go-l2-rest-2` 跑 `internal/testkit`、`internal/testkit/l2/notices`、`internal/testkit/l2/telemetry`，`check-go-l2-rest-3` 跑 `internal/testkit/evals/...` 以及 `internal/testkit` 下的 `changelogtest`、`sandbox`、`dbtest`、`fakegithub`、`testclock` 和 `internal/testkit/l2` 下的 `contract`、`query`、`session`、`stats`；`go-test-services` 只把 host 部分从 `./internal/host/...` 收窄为 `./internal/host`，不再包含 L3，其余 13 项包参数保持不变（共 14 项包参数）。L3 和 dashboard 的分片按精确的顶层测试名用 `-run` 选择：L3 的 111 个测试分成 51/60，dashboard 的 51 个测试分成 26/25，train 的 57 个测试由整个包的目标覆盖，三个 L2 rest 分片按显式包列表分别覆盖 1/3/13 个包；`tools/check-go-shards.py` 每次检查 L3 和 dashboard 每个分片包的所有可运行测试恰好属于一个分片，train 由整包目标覆盖，三个 rest 分片不重不漏地覆盖完整 L2 包集合减去 dashboard 和 train 后的全部包，新增、改名或移走的测试或包没有分片就会使检查失败。各分片是独立的进程和 job，同一个进程里用到沙箱仓库和代替 `gh` 的测试仍依次运行；测试不使用重试，也不放宽断言，`check-go-l2` 和 `check-go-l3` 整包目标只用于本地完整运行。
 
 `Makefile` 里运行 Go 的目标（`check-go`、`check-go` 开头的目标、`check-train-contract` 和 `perf`）把 make 的 `SHELL` 设成 `tools/with-tmpdir.sh`，配方本身不变，所以 `tools/check-go-shards.py` 和 `tools/check-go-groups.sh` 照旧解析（REQ-workflow-090）。它为每一行命令在所在检出根目录的 `.workflow/tmp/` 下新建一个目录，不认外面的 `TMPDIR`，把 `TMPDIR` 和 `GOTMPDIR` 都指到那里：`t.TempDir()` 和 `go test` 的构建文件跟着 `GOTMPDIR`，`os.MkdirTemp("", …)` 和浏览器跟着 `TMPDIR`。命令结束时整个目录删掉，成功、失败、超时和被中断都一样，超时的用例和被杀掉的子进程来不及清理的东西随之删掉；几个 worktree、同一个检出里的几次运行各用各的目录，只删自己的。脚本自己被 SIGKILL 时目录会留下，不在下次运行时清扫。直接运行时写成 `tools/with-tmpdir.sh go test …`。`tools/with-tmpdir-test.sh` 核对这些行为，并随 `make check-repo` 运行；它还扫描 `Makefile` 的配方，核对直接调用 `go`、`gofmt` 或 `golangci-lint` 的目标除 `evals` 外都经过 `tools/with-tmpdir.sh`。扫描只认配方里直接写出的命令名，经变量或别的脚本调用等认不出的写法列在测试脚本的注释里。`evals` 不经过 `tools/with-tmpdir.sh`，评测的结果目录要留给人看。
 
@@ -537,7 +539,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 核对流程规则与计时 | L0 | REQ-reconcile-019、REQ-reconcile-020、REQ-reconcile-021、REQ-reconcile-022、REQ-reconcile-023、REQ-reconcile-024、REQ-reconcile-025、REQ-reconcile-026、REQ-reconcile-027、REQ-reconcile-028、REQ-reconcile-029、REQ-reconcile-030、REQ-reconcile-041、REQ-reconcile-074 |
 | 核对自报内容 | L0 | REQ-reconcile-043、REQ-reconcile-044、REQ-reconcile-045、REQ-reconcile-046、REQ-reconcile-047、REQ-reconcile-048、REQ-reconcile-049、REQ-reconcile-051 |
 | 说明原因之后还提不提出 | L0 | REQ-reconcile-036、REQ-reconcile-037、REQ-reconcile-038、REQ-reconcile-039、REQ-reconcile-079 |
-| 核对等待记录 | L0 | REQ-reconcile-052、REQ-reconcile-053、REQ-reconcile-054、REQ-reconcile-055、REQ-reconcile-056 |
+| 核对等待记录 | L0 | REQ-reconcile-052、REQ-reconcile-053、REQ-reconcile-054、REQ-reconcile-055、REQ-reconcile-056、REQ-reconcile-088 |
 | 核对缺陷来源 | L0 | REQ-reconcile-057、REQ-reconcile-058、REQ-reconcile-059、REQ-reconcile-060、REQ-reconcile-061、REQ-reconcile-062 |
 | 核对单元规模的上限 | L0 | REQ-reconcile-063、REQ-reconcile-064、REQ-reconcile-065、REQ-reconcile-066、REQ-reconcile-067、REQ-reconcile-068、REQ-reconcile-069 |
 | 核对单元开工被工作项挡住 | L0 | REQ-reconcile-072、REQ-reconcile-073 |
@@ -551,7 +553,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 账上文字的格式和长度 | L1 | REQ-ledger-105 |
 | 改动规模与计划规模 | L1 | REQ-ledger-055、REQ-ledger-056、REQ-ledger-057、REQ-ledger-058、REQ-ledger-059、REQ-ledger-060、REQ-ledger-099、REQ-ledger-100 |
 | 决策、待定事项与统计 | L1 | REQ-ledger-027、REQ-ledger-028、REQ-ledger-029、REQ-ledger-030、REQ-ledger-032 |
-| 等待记录的登记与结束 | L1 | REQ-ledger-066、REQ-ledger-067、REQ-ledger-068、REQ-ledger-069、REQ-ledger-070、REQ-ledger-071、REQ-ledger-072、REQ-ledger-073、REQ-ledger-074、REQ-ledger-075、REQ-ledger-076、REQ-ledger-077、REQ-ledger-078 |
+| 等待记录的登记与结束 | L1 | REQ-ledger-066、REQ-ledger-067、REQ-ledger-068、REQ-ledger-069、REQ-ledger-070、REQ-ledger-071、REQ-ledger-072、REQ-ledger-073、REQ-ledger-074、REQ-ledger-075、REQ-ledger-076、REQ-ledger-077、REQ-ledger-078、REQ-ledger-106 |
 | 落地与 CI 耗时 | L1 | REQ-ledger-031、REQ-ledger-033、REQ-ledger-034 |
 | 遥测保存的内容 | L1 | REQ-telemetry-005、REQ-telemetry-006、REQ-telemetry-007、REQ-telemetry-008、REQ-telemetry-009、REQ-telemetry-010、REQ-telemetry-011、REQ-telemetry-012 |
 | 遥测的汇总与保留 | L1 | REQ-telemetry-013、REQ-telemetry-014、REQ-telemetry-015、REQ-telemetry-016 |

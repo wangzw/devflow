@@ -290,6 +290,8 @@ advisories:
 | `content` | `require` | 是 | 必须有的内容，至少一项，取 `reason`、`causes`、`base` 或会话能上报的[固定名字](design-ledger.md#ledgerrecord)。`base` 只能用于 `submitted` 和 `landed`，固定名字只能用于它适用的事件 |
 | `waits` | `wait` | 是 | 等待记录的种类：`answer`、`load`、`conflict` 或 `external` |
 | `waits` | `limit` | 是 | 最长开多久，只能写时长，因为等待记录没有平时用时。接收者固定，见[等待记录](#等待记录)，所以没有 `tell` |
+| `waits` | `idle-load` | 与 `idle-memory` 同写，只能写在 `load` 一行 | 本机空闲时 1 分钟负载与核数之比的上限，大于 0 的有限数，整数和小数都可以；1 分钟负载小于它乘核数算满足这一项，例如 0.5 表示负载低于核数的一半 |
+| `waits` | `idle-memory` | 与 `idle-load` 同写，只能写在 `load` 一行 | 本机空闲时可用内存占总内存比例的下限，大于 0、不大于 1 的有限数，整数和小数都可以；可用内存比例大于等于它算满足这一项 |
 | `limits` | `limit` | 是 | 上限的名字：`plan-work-items` 是计划的工作项数，`plan-code-lines` 是计划预计的代码行数，`submitted-code-lines` 是送审的代码行数，含义见[规模上限](#规模上限) |
 | `limits` | `max` | 是 | 允许的最大值，正整数；等于它不算超过。接收者固定为单元的 owner，所以没有 `tell` |
 | `advisories` | `check` | 是 | 复查检查的名字：`parallelism`、`shared-prerequisite`、`task-closeout`、`dependency-chain` 或 `size-drift`；每种最多一条，重复使规则文件无效。前三种的接收者固定为本项目所有条目的 owner，`dependency-chain` 只发给超限链上单元的当前 owner，`size-drift` 只发给单元的当前 owner，所以都没有 `tell` |
@@ -327,6 +329,7 @@ advisories:
 - `previous` 的 `same-change` 写了未知事件名、空值，或者写的事件不在本规则的 `previous` 中；`same-change` 在同一规则里出现多次，或者与 `same-commit` 并存。
 - 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state` 里有两条用于同一种条目的同一件事；`previous` 里同一种条目的同一件事如果 `same-change` 锚点不同，同样算冲突的重复规则。`content` 的重复以 `event` 和 `kind` 为单位，`kind` 不同（包括一条不写）不算重复。`waits` 里有两条的 `wait` 相同，`limits` 里有两条的 `limit` 相同，`advisories` 里有两条的 `check` 相同，也算重复。
 - `advisories` 的检查名不认识，缺少必填字段，出现不认识的字段，`min-ready`、`min-waiters`、`max-units`、`min-code-lines`、`min-review-lines`、`min-files` 不是正整数，`max-active` 不是非负整数，`ratio` 不是大于 1 的有限数，`min-age` 不是正时长，或者 `advisories` 不是列表、含有标量项或 `null` 项。
+- `waits` 的 `idle-load` 和 `idle-memory` 只写一个，写在 `load` 以外的行上，`idle-load` 不大于 0 或者不是有限数，`idle-memory` 不大于 0、大于 1 或者不是有限数，或者写成了非数。
 
 ## 依赖
 
@@ -694,18 +697,19 @@ flowchart TB
 | 种类 | 什么时候成立 | 宽限时间 | 接收者 |
 |---|---|---|---|
 | `wait-conflict-ended` | `conflict` 等的条目已经结束（REQ-reconcile-052）。等的是工作项而它所属的单元已经结束的，也算结束 | 没有 | 登记人，条目的 owner 和 assignee |
-| `wait-load-idle` | `load` 开着，而 `ledger.InProgress` 为假：本机全部已登记项目都没有进行中的单元或工作项（REQ-reconcile-053） | 有 | 登记人，条目的 owner 和 assignee |
+| `wait-load-idle` | `load` 开着，而 `ledger.InProgress` 为假（本机全部已登记项目都没有进行中的单元或工作项），或者服务量到的本机负载低于规则文件 `load` 一行写的两个阈值：1 分钟负载小于 `idle-load` 乘核数，而且可用内存比例不小于 `idle-memory`（REQ-reconcile-053）；规则文件没有写阈值的只看前一个条件 | 有 | 登记人，条目的 owner 和 assignee |
 | `wait-overdue` | 开着的时长超过规则文件 `waits` 为这种等待写的时限（REQ-reconcile-054） | 没有 | 登记人，条目的 owner 和 assignee；`answer` 另外发给被问的会话。不属于任何条目的 `answer` 发给登记人和被问的会话 |
 
 判断的细节：
 
 - 只核对开着的等待记录。等待记录结束之后，下一次核对时异常消失；条目开工、上车或结束时服务结束了等待记录的，异常也随之消失。
 - `InProgress` 每次核对只算一次，再用于每条开着的 `load`。服务管着本机的全部项目，所以本机有没有进行中的工作能从账上得出；账以外的程序占用的负载服务看不到，由登记人说明原因。宽限时间按[与清单比较](#与清单比较)的规则连续计算，服务恢复运行的，从恢复起重新算起。
+- `wait-load-idle` 的两个条件给出同一个候选键，条件在两者之间换的不重新起算宽限时间。有开着的 `load` 等待、`InProgress` 为真，而且当前生效的规则文件有效、`load` 一行写了阈值时，每次核对取样一次，本轮开着的 `load` 共用这一次的样；取样器为 nil 或者平台不支持的算没有取样。读取出错时，把这条等待记录的 `wait-load-idle` 候选键放进 `Frozen`，已有的行不增不减。没有阈值、规则文件无效或者没有取样的，只用 `InProgress` 这一个条件。
 - `wait-overdue` 的时长从等待记录登记开始的时刻算起，减去服务没有运行的时段（REQ-reconcile-041），不看会话写的发生时间，因为它是会话自己写的。说明过原因的，从说明的时刻起重新计时（REQ-reconcile-038）。规则文件没有为这种等待写时限的，不核对。
 - 条目的 owner 和 assignee 按现在的得出，单元换了 engineer，接手的会话也收到，登记人可能已经不在了；登记人和被问的会话取自等待记录。几处是同一个会话的只算一次。
 - `wait-conflict-ended` 和 `wait-load-idle` 说明原因之后，不再为这条等待记录提出（REQ-reconcile-056）。仍要核对的，会话结束它，再登记一条。
 
-说明文字写明是哪条等待记录、等的是什么和对不上的事实，例如“Wait 8 (Unit example/app#44, Export to CSV): waiting for an answer for 2 hours 5 minutes; limit 2 hours”“Wait 9 (Unit example/app#45, Import from CSV): waiting because of a conflict with Unit example/app#41, which has Landed”。
+说明文字写明是哪条等待记录、等的是什么和对不上的事实，例如“Wait 8 (Unit example/app#44, Export to CSV): waiting for an answer for 2 hours 5 minutes; limit 2 hours”“Wait 9 (Unit example/app#45, Import from CSV): waiting because of a conflict with Unit example/app#41, which has Landed”“Wait 12 (Unit example/app#44, Export to CSV): waiting for local load while the machine is idle: 1-minute load 3.20 on 128 CPUs, 91% of memory available”。
 
 ### 缺陷来源
 
