@@ -492,6 +492,7 @@ func TestObserveTypesSchemasAndJSONShapes(t *testing.T) {
 		{name: "head", required: true},
 		{name: "landed_at", required: true},
 		{name: "duration_seconds", required: true},
+		{name: "check_pr", required: true, nullable: true},
 	})
 	assertWireFields(t, reportVoided{}, []wireField{
 		{name: "segment_id", required: true},

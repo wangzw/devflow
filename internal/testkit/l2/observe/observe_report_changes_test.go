@@ -24,7 +24,7 @@ func TestObserveReportContract(t *testing.T) {
 	seg1 := observeL2InsertSegment(t, f.H, f.A.Name, observeL2SegmentSeed{
 		Branch: "train/main/first", Kind: "segment", Base: "base-1", Head: "head-1",
 		Tag: "alpha-landed-1", RequestedBy: "tester-alpha", State: "landed",
-		AcceptedAt: seg1Accepted, Ended: seg1Ended,
+		AcceptedAt: seg1Accepted, Ended: seg1Ended, CheckPR: observeL2IntPtr(101),
 	})
 	seg2Accepted := now.Add(-5*time.Minute - 41*time.Second)
 	seg2Ended := now.Add(-5 * time.Minute)
@@ -103,6 +103,9 @@ func TestObserveReportContract(t *testing.T) {
 		if target.Landed[0].Tag != "alpha-landed-2" || target.Landed[0].DurationSeconds != 41 ||
 			target.Landed[1].Tag != "alpha-landed-1" || target.Landed[1].DurationSeconds != 20 {
 			t.Errorf("observe l2: landed = %+v, want tags/durations 41 and 20", target.Landed)
+		}
+		if target.Landed[0].CheckPR != nil || target.Landed[1].CheckPR == nil || *target.Landed[1].CheckPR != 101 {
+			t.Errorf("observe l2: landed check_pr = %v/%v, want null then 101", target.Landed[0].CheckPR, target.Landed[1].CheckPR)
 		}
 		if len(target.Voided) != 1 || target.Voided[0].SegmentID != seg3 ||
 			target.Voided[0].Tag != "alpha-voided-1" || target.Voided[0].Reason != "cancelled" ||

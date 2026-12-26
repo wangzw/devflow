@@ -245,6 +245,7 @@ type reportLanded struct {
 	Head            string    `json:"head" required:"true"`
 	LandedAt        time.Time `json:"landed_at" required:"true"`
 	DurationSeconds int64     `json:"duration_seconds" required:"true"`
+	CheckPR         *int      `json:"check_pr" required:"true" nullable:"true"`
 }
 
 type reportVoided struct {

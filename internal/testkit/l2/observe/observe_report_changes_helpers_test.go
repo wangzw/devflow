@@ -30,6 +30,7 @@ type observeL2SegmentSeed struct {
 	State       string
 	AcceptedAt  time.Time
 	Ended       time.Time
+	CheckPR     *int
 }
 
 func observeL2RepoKey(t testing.TB, h *testkit.Harness, project string) string {
@@ -108,6 +109,8 @@ func observeL2SeedEvents(t testing.TB, h *testkit.Harness, project, target strin
 	return ids
 }
 
+func observeL2IntPtr(value int) *int { return &value }
+
 func observeL2InsertSegment(t testing.TB, h *testkit.Harness, project string, seed observeL2SegmentSeed) int64 {
 	t.Helper()
 	repo := observeL2RepoKey(t, h, project)
@@ -120,10 +123,10 @@ func observeL2InsertSegment(t testing.TB, h *testkit.Harness, project string, se
 	var id int64
 	err := h.DB().Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`INSERT INTO train_segments
-			(repo, target, branch, kind, base, head, tag, requested_by, state, accepted_at, ended)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(repo, target, branch, kind, base, head, tag, requested_by, state, accepted_at, ended, check_pr)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			repo, seed.Target, seed.Branch, seed.Kind, seed.Base, seed.Head, seed.Tag,
-			seed.RequestedBy, seed.State, seed.AcceptedAt.UTC(), seed.Ended.UTC()).Error; err != nil {
+			seed.RequestedBy, seed.State, seed.AcceptedAt.UTC(), seed.Ended.UTC(), seed.CheckPR).Error; err != nil {
 			return err
 		}
 		return tx.Raw(`SELECT last_insert_rowid()`).Scan(&id).Error
@@ -292,6 +295,7 @@ type observeL2ReportLanded struct {
 	Head            string    `json:"head"`
 	LandedAt        time.Time `json:"landed_at"`
 	DurationSeconds int64     `json:"duration_seconds"`
+	CheckPR         *int64    `json:"check_pr"`
 }
 
 type observeL2ReportVoided struct {

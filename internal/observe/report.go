@@ -189,6 +189,7 @@ func projectTargetReport(target string, report train.ReportResponse) TargetRepor
 			Head:            item.Head,
 			LandedAt:        item.LandedAt,
 			DurationSeconds: item.DurationSeconds,
+			CheckPR:         copyIntPtr(item.CheckPR),
 		})
 	}
 	voided := make([]reportVoided, 0, len(report.Voided))

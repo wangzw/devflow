@@ -59,6 +59,7 @@ func TestReportProjectTargetAndTotals(t *testing.T) {
 		}},
 	}
 	hasMore := train.ReportHasMore{Landed: true, Voided: true, Breakages: false}
+	checkPR := 101
 	source := train.ReportResponse{
 		Target: "main",
 		From:   t0.Add(-time.Hour),
@@ -70,6 +71,11 @@ func TestReportProjectTargetAndTotals(t *testing.T) {
 			Head:            "h1",
 			LandedAt:        landedAt,
 			DurationSeconds: 7,
+			CheckPR:         &checkPR,
+		}, {
+			SegmentID: 11,
+			Tag:       "issue-43",
+			LandedAt:  landedAt,
 		}},
 		Voided: []train.ReportVoided{{
 			SegmentID:    10,
@@ -100,13 +106,19 @@ func TestReportProjectTargetAndTotals(t *testing.T) {
 	if projected.Target != "main" {
 		t.Errorf("Target = %q, want main", projected.Target)
 	}
-	if len(projected.Landed) != 1 {
-		t.Fatalf("len(Landed) = %d, want 1", len(projected.Landed))
+	if len(projected.Landed) != 2 {
+		t.Fatalf("len(Landed) = %d, want 2", len(projected.Landed))
 	}
 	landed := projected.Landed[0]
 	if landed.SegmentID != 9 || landed.Tag != "issue-41" || landed.Base != "b1" || landed.Head != "h1" ||
 		!landed.LandedAt.Equal(landedAt) || landed.DurationSeconds != 7 {
 		t.Errorf("Landed[0] = %+v", landed)
+	}
+	if landed.CheckPR == nil || *landed.CheckPR != 101 || landed.CheckPR == source.Landed[0].CheckPR {
+		t.Errorf("Landed[0].CheckPR = %v, want a copy of 101", landed.CheckPR)
+	}
+	if projected.Landed[1].CheckPR != nil {
+		t.Errorf("Landed[1].CheckPR = %v, want nil", projected.Landed[1].CheckPR)
 	}
 	if len(projected.Voided) != 1 {
 		t.Fatalf("len(Voided) = %d, want 1", len(projected.Voided))
