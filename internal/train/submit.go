@@ -11,6 +11,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	github "github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 const (
@@ -84,9 +85,14 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 	actualHead, branchErr := gh.BranchHead(ctx, req.Branch)
 
 	var facts submitFacts
+	var callerID session.SessionID
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var loadErr error
 		facts, loadErr = s.loadSubmitFacts(tx, req.Target, req.Branch)
+		if loadErr != nil {
+			return loadErr
+		}
+		callerID, loadErr = s.callerSessionID(ctx, tx)
 		return loadErr
 	}, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -118,7 +124,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (SubmitResponse,
 	if !strings.HasPrefix(req.Branch, "train/"+req.Target+"/") || req.Branch == req.Target {
 		return SubmitResponse{}, newInvalidRequestProblem("branch must start with train/<target>/ and must not be the target", submitBranchInFlightFields(facts))
 	}
-	plan, decisionProblem := decideSubmit(facts.Target, facts.Open, facts.SameBranch, facts.Undecided, req, mode, s.cfg.TrainCapacity)
+	plan, decisionProblem := decideSubmit(facts.Target, facts.Open, facts.SameBranch, facts.Undecided, req, mode, s.cfg.TrainCapacity, facts.HeldWindow, callerID)
 	if decisionProblem != nil {
 		return SubmitResponse{}, decisionProblem
 	}
@@ -260,7 +266,11 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 		if !facts.Found {
 			return newNotFoundProblem("target not found", "target is not registered or is invalid")
 		}
-		plan, decisionProblem := decideSubmit(facts.Target, facts.Open, facts.SameBranch, facts.Undecided, req, mode, s.cfg.TrainCapacity)
+		callerID, callerErr := s.setCallerSession(ctx, tx, b)
+		if callerErr != nil {
+			return callerErr
+		}
+		plan, decisionProblem := decideSubmit(facts.Target, facts.Open, facts.SameBranch, facts.Undecided, req, mode, s.cfg.TrainCapacity, facts.HeldWindow, callerID)
 		if decisionProblem != nil {
 			return decisionProblem
 		}
@@ -268,10 +278,6 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 			resp = submitReplayResponse(facts.Open, *plan.Replay)
 			replayed = true
 			return nil
-		}
-		callerID, callerErr := s.setCallerSession(ctx, tx, b)
-		if callerErr != nil {
-			return callerErr
 		}
 		if mode == submitModeNormal {
 			seg := segmentRow{
@@ -313,6 +319,19 @@ func (s *Service) submitWriteAttempt(ctx context.Context, req SubmitRequest, mod
 					RequestedBy:   req.RequestedBy,
 				},
 			})
+			if facts.HeldWindow != nil && callerID != 0 && session.SessionID(facts.HeldWindow.SessionID) == callerID {
+				window := *facts.HeldWindow
+				window.Submitted++
+				segmentID := seg.ID
+				window.SegmentID = &segmentID
+				if window.Submitted >= window.Segments {
+					if err := s.endSubmitWindowTx(tx, b, window, submitWindowEndReasonSubmitted, now); err != nil {
+						return err
+					}
+				} else if err := s.store.updateSubmitWindow(tx, window); err != nil {
+					return err
+				}
+			}
 			updatedOpen := append(append([]segmentRow(nil), facts.Open...), seg)
 			resp = SubmitResponse{
 				SegmentID:      seg.ID,
@@ -432,6 +451,7 @@ type submitFacts struct {
 	Open       []segmentRow
 	SameBranch *segmentRow
 	Undecided  *segmentRow
+	HeldWindow *submitWindowRow
 }
 
 func (s *Service) loadSubmitFacts(tx *gorm.DB, target, branch string) (submitFacts, error) {
@@ -463,23 +483,47 @@ func (s *Service) loadSubmitFacts(tx *gorm.DB, target, branch string) (submitFac
 	if undecided != nil {
 		facts.Undecided = undecided
 	}
+	held, err := s.store.heldSubmitWindow(tx, repo, target)
+	if err != nil {
+		return submitFacts{}, err
+	}
+	if held != nil {
+		window := *held
+		if s.sessions != nil && window.SessionID != 0 {
+			current, currentErr := s.sessions.CurrentOf(tx, []session.SessionID{session.SessionID(window.SessionID)})
+			if currentErr != nil {
+				return submitFacts{}, currentErr
+			}
+			window.SessionID = int64(submitWindowEffectiveSession(window, current))
+		}
+		facts.HeldWindow = &window
+	}
 	return facts, nil
 }
 
-func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, undecided *segmentRow, req SubmitRequest, mode string, capacity int) (submitPlan, *apperr.Error) {
+func decideSubmit(target targetRow, open []segmentRow, sameBranch *segmentRow, undecided *segmentRow, req SubmitRequest, mode string, capacity int, heldWindow *submitWindowRow, callerID session.SessionID) (submitPlan, *apperr.Error) {
 	wantKind := submitKindForMode(mode)
 	if sameBranch != nil {
 		inTarget := sameBranch.Repo == target.Repo && sameBranch.Target == target.Target
-		if inTarget && sameBranch.Head == req.Head {
-			if sameBranch.Kind == wantKind {
-				replay := *sameBranch
-				return submitPlan{Replay: &replay}, nil
-			}
-			ext := submitConflictFields(mode, target, open, apperr.Extensions{"branch_in_flight": sameBranch.ID})
-			return submitPlan{}, newConflictProblem("branch is already in flight", "branch already has an open segment with a different mode", ext)
+		if inTarget && sameBranch.Head == req.Head && sameBranch.Kind == wantKind {
+			replay := *sameBranch
+			return submitPlan{Replay: &replay}, nil
+		}
+	}
+	if mode == submitModeNormal && heldWindow != nil && (callerID == 0 || session.SessionID(heldWindow.SessionID) != callerID) {
+		ext := submitConflictFields(mode, target, open, apperr.Extensions{
+			"window_holder": submitWindowHolderOf(*heldWindow),
+			"next_base":     nextBaseFor(target, open),
+		})
+		return submitPlan{}, newConflictProblem("submit window is held", "another session holds the submit window for this target; claim the window and submit when it is granted", ext)
+	}
+	if sameBranch != nil {
+		detail := "branch already has an open segment"
+		if sameBranch.Repo == target.Repo && sameBranch.Target == target.Target && sameBranch.Head == req.Head {
+			detail = "branch already has an open segment with a different mode"
 		}
 		ext := submitConflictFields(mode, target, open, apperr.Extensions{"branch_in_flight": sameBranch.ID})
-		return submitPlan{}, newConflictProblem("branch is already in flight", "branch already has an open segment", ext)
+		return submitPlan{}, newConflictProblem("branch is already in flight", detail, ext)
 	}
 
 	nextBase := nextBaseFor(target, open)

@@ -9,9 +9,9 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 )
 
-// callerSessionID resolves the calling session inside a write transaction.
-// A missing session service or absent, unregistered or displaced caller yields
-// zero; other errors propagate to the caller.
+// callerSessionID resolves the calling session inside a read-only or write
+// transaction. A missing session service or absent, unregistered or displaced
+// caller yields zero; other errors propagate to the caller.
 func (s *Service) callerSessionID(ctx context.Context, tx *gorm.DB) (session.SessionID, error) {
 	if s == nil || s.sessions == nil {
 		return 0, nil

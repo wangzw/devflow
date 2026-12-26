@@ -756,6 +756,8 @@ type ConflictErrorBody struct {
 	MaxTargets int `json:"max_targets,omitempty" description:"Configured maximum registered targets."`
 	// LandingSegmentID is the segment whose landing result is unknown.
 	LandingSegmentID int64 `json:"landing_segment_id,omitempty" description:"Segment whose landing result is unknown."`
+	// WindowHolder is the session holding the target's submit window.
+	WindowHolder *SubmitWindowHolder `json:"window_holder,omitempty" description:"Session holding the target's submit window."`
 }
 
 // FixedBy identifies what fixed a breakage. SegmentID is 0 when no merge
