@@ -54,6 +54,8 @@ AGENT_LIST_HINT = re.compile(r"^\s*↑/↓ to select\s*$", re.M)
 # than the usual bottom window, which then no longer reaches the footer. The
 # footer is looked for in a wider window and is the anchor of the screen.
 TASK_ROW = re.compile(r"^\s*(?:❯\s*)?[●◯] \S")
+# A list that is too long is cut and the rest is folded into one hint row.
+TASK_LIST_HINT = re.compile(r"^\s*(?:↑/↓ to select|[↑↓] \d+ more)\s*$")
 BOTTOM_LINES = 16
 FOOTER_SEARCH_LINES = 80
 TAIL_BYTES = 6 * 1024 * 1024
@@ -70,7 +72,7 @@ def window_above_task_list(lines):
     for i in range(len(seen) - 1, -1, -1):
         if NORMAL_PAT.search(seen[i]):
             below = seen[i + 1:]
-            if below and all(TASK_ROW.match(l) or AGENT_LIST_HINT.match(l) for l in below):
+            if below and all(TASK_ROW.match(l) or TASK_LIST_HINT.match(l) for l in below):
                 return seen[max(0, i + 1 - BOTTOM_LINES):i + 1]
             return None
     return None

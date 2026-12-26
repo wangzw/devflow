@@ -217,6 +217,10 @@ ds say "$A" --text tasks-dialog >/dev/null; sleep 1
 watch --interval 1 --max-seconds 30 --dialog-seconds 2 --startup-seconds 1 >"$root/w2e.out" 2>&1; code $? 3 "text other than tasks below the footer still raises an alarm"
 has "$(cat "$root/w2e.out")" "ALERT console-waiting target=$A" "the alarm for the dialog under the list names the window"
 ds say "$A" --text normal >/dev/null; sleep 1
+# Tasks folded into a "↓ 1 more" row are still tasks.
+ds say "$A" --text tasks-more >/dev/null; sleep 1
+watch --interval 1 --max-seconds 5 --dialog-seconds 1 --startup-seconds 1 >"$root/w2f.out" 2>&1; code $? 0 "a task list with a folded more row is not a missing footer"
+ds say "$A" --text normal >/dev/null; sleep 1
 
 ds say "$E" --text 'exit 7' >/dev/null; sleep 2
 watch --interval 1 --max-seconds 20 >"$root/w3.out" 2>&1; code $? 3 "watch raises an alarm when a session exits"
