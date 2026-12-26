@@ -146,7 +146,7 @@ func contentMissingFindings(it ledger.Item, evs []ledger.EventRecord, contentRul
 				f.Status = contentMissing
 				f.Basis = []string{"missing:" + req.Name}
 				f.Tell = req.Tell
-				f.Text = fmt.Sprintf("%s %d is missing %s", contentEventNoun(e.Event), e.ID, req.Name)
+				f.Text = fmt.Sprintf("%s is missing %s", contentEventRef(e.Event, e.ID), req.Name)
 			}
 			out = append(out, f)
 		}
@@ -274,14 +274,14 @@ func contentReturnCountFindings(it ledger.Item, evs []ledger.EventRecord, check 
 			f.Status = contentMissing
 			f.Basis = []string{fmt.Sprintf("return:%d:missing", ret.ID)}
 			f.Tell = []rules.Role{rules.RoleOwner, rules.RoleAssignee}
-			f.Text = fmt.Sprintf("submission %d reported no handled-items, return %d reported %s",
-				sub.ID, ret.ID, contentNumber(returned))
+			f.Text = fmt.Sprintf("%s reported no handled-items, %s reported %s",
+				contentEventRef(sub.Event, sub.ID), contentEventRef(ret.Event, ret.ID), contentNumber(returned))
 		case handled != returned:
 			f.Status = contentMismatched
 			f.Basis = []string{fmt.Sprintf("return:%d:mismatch", ret.ID)}
 			f.Tell = []rules.Role{rules.RoleOwner, rules.RoleAssignee}
-			f.Text = fmt.Sprintf("submission %d handled %s, return %d reported %s",
-				sub.ID, contentItems(handled), ret.ID, contentNumber(returned))
+			f.Text = fmt.Sprintf("%s handled %s, %s reported %s",
+				contentEventRef(sub.Event, sub.ID), contentItems(handled), contentEventRef(ret.Event, ret.ID), contentNumber(returned))
 		}
 		out = append(out, f)
 	}
@@ -316,8 +316,8 @@ func contentWorkItemCountFindings(it ledger.Item, evs []ledger.EventRecord, curr
 		f.Status = contentMismatched
 		f.Basis = []string{"work-items"}
 		f.Tell = []rules.Role{rules.RoleOwner}
-		f.Text = fmt.Sprintf("%s %d declared %s, the unit has %s",
-			contentEventNoun(e.Event), e.ID, contentWorkItems(declared), contentWorkItems(float64(current)))
+		f.Text = fmt.Sprintf("%s declared %s, the unit has %s",
+			contentEventRef(e.Event, e.ID), contentWorkItems(declared), contentWorkItems(float64(current)))
 	}
 	return []contentFinding{f}
 }
@@ -348,8 +348,8 @@ func contentEarlyBaseFindings(it ledger.Item, evs []ledger.EventRecord, sizes ma
 			f.Status = contentMismatched
 			f.Basis = []string{fmt.Sprintf("base-early:%d", size.ForeignItem)}
 			f.Tell = []rules.Role{rules.RoleAssignee}
-			f.Text = fmt.Sprintf("submission %d base contains commits from %s",
-				e.ID, contentItemDescription(items, describe, size.ForeignItem))
+			f.Text = fmt.Sprintf("%s base contains commits from %s",
+				contentEventRef(e.Event, e.ID), contentItemDescription(items, describe, size.ForeignItem))
 		}
 		out = append(out, f)
 	}
@@ -396,15 +396,15 @@ func contentLateBaseFindings(it ledger.Item, evs []ledger.EventRecord, sizes map
 		f.Basis = []string{"base-late"}
 		f.Tell = []rules.Role{rules.RoleAssignee}
 		if len(round) == 1 {
-			f.Text = fmt.Sprintf("submission %d changed %s, landing %d changed %s",
-				sub.ID, contentCodeLines(subLines), land.ID, contentCodeLines(landLines))
+			f.Text = fmt.Sprintf("%s changed %s, %s changed %s",
+				contentEventRef(sub.Event, sub.ID), contentCodeLines(subLines), contentEventRef(land.Event, land.ID), contentCodeLines(landLines))
 		} else {
 			ids := make([]string, 0, len(round))
 			for _, idx := range round {
 				ids = append(ids, strconv.FormatInt(int64(evs[idx].ID), 10))
 			}
-			f.Text = fmt.Sprintf("submissions %s changed %s in total, landing %d changed %s",
-				strings.Join(ids, ", "), contentCodeLines(subLines), land.ID, contentCodeLines(landLines))
+			f.Text = fmt.Sprintf("submitted events %s changed %s in total, %s changed %s",
+				strings.Join(ids, ", "), contentCodeLines(subLines), contentEventRef(land.Event, land.ID), contentCodeLines(landLines))
 		}
 	}
 	return []contentFinding{f}
@@ -473,9 +473,9 @@ func contentOccurredTimeFindings(it ledger.Item, evs []ledger.EventRecord, check
 			prevAt := contentEffectiveTime(prev)
 			if e.OccurredAt.Before(prevAt) {
 				basis = append(basis, fmt.Sprintf("occurred-before-event:%d", prev.ID))
-				clauses = append(clauses, fmt.Sprintf("%s %d occurred at %s, earlier than previous %s %d at %s",
-					contentEventNoun(e.Event), e.ID, contentTimeText(e.OccurredAt),
-					contentEventNoun(prev.Event), prev.ID, contentTimeText(prevAt)))
+				clauses = append(clauses, fmt.Sprintf("%s occurred at %s, earlier than previous %s at %s",
+					contentEventRef(e.Event, e.ID), contentTimeText(e.OccurredAt),
+					contentEventRef(prev.Event, prev.ID), contentTimeText(prevAt)))
 			}
 		}
 		if nextIdx >= 0 {
@@ -483,9 +483,9 @@ func contentOccurredTimeFindings(it ledger.Item, evs []ledger.EventRecord, check
 			nextAt := contentEffectiveTime(next)
 			if e.OccurredAt.After(nextAt) {
 				basis = append(basis, fmt.Sprintf("occurred-after-event:%d", next.ID))
-				clauses = append(clauses, fmt.Sprintf("%s %d occurred at %s, later than next %s %d at %s",
-					contentEventNoun(e.Event), e.ID, contentTimeText(e.OccurredAt),
-					contentEventNoun(next.Event), next.ID, contentTimeText(nextAt)))
+				clauses = append(clauses, fmt.Sprintf("%s occurred at %s, later than next %s at %s",
+					contentEventRef(e.Event, e.ID), contentTimeText(e.OccurredAt),
+					contentEventRef(next.Event, next.ID), contentTimeText(nextAt)))
 			}
 		}
 		if hasCommit && e.OccurredAt.Before(e.CommitAt) {
@@ -524,11 +524,11 @@ func contentEffectiveTime(e ledger.EventRecord) time.Time {
 func contentCommitTimeClause(e ledger.EventRecord) string {
 	commit := judgeOrderShortCommit(e.Commit)
 	if commit != "" {
-		return fmt.Sprintf("%s %d occurred at %s, earlier than commit %s at %s",
-			contentEventNoun(e.Event), e.ID, contentTimeText(e.OccurredAt), commit, contentTimeText(e.CommitAt))
+		return fmt.Sprintf("%s occurred at %s, earlier than commit %s at %s",
+			contentEventRef(e.Event, e.ID), contentTimeText(e.OccurredAt), commit, contentTimeText(e.CommitAt))
 	}
-	return fmt.Sprintf("%s %d occurred at %s, earlier than commit time at %s",
-		contentEventNoun(e.Event), e.ID, contentTimeText(e.OccurredAt), contentTimeText(e.CommitAt))
+	return fmt.Sprintf("%s occurred at %s, earlier than commit time at %s",
+		contentEventRef(e.Event, e.ID), contentTimeText(e.OccurredAt), contentTimeText(e.CommitAt))
 }
 
 func contentCandidates(in judgeInput, findings []contentFinding, describe func(ledger.ItemID) string) []candidate {
@@ -630,37 +630,8 @@ func contentItemDescription(items map[ledger.ItemID]ledger.Item, describe func(l
 	return fmt.Sprintf("unit %d", id)
 }
 
-func contentEventNoun(e ledger.Event) string {
-	switch e {
-	case ledger.EventCreated:
-		return "creation"
-	case ledger.EventDispatched:
-		return "dispatch"
-	case ledger.EventReplanned:
-		return "replan"
-	case ledger.EventStarted:
-		return "start"
-	case ledger.EventSubmitted:
-		return "submission"
-	case ledger.EventReturned:
-		return "return"
-	case ledger.EventApproved:
-		return "approval"
-	case ledger.EventBoarded:
-		return "boarding"
-	case ledger.EventUnboarded:
-		return "unboarding"
-	case ledger.EventLanded:
-		return "landing"
-	case ledger.EventCompleted:
-		return "completion"
-	case ledger.EventWithdrawn:
-		return "withdrawal"
-	case ledger.EventReopened:
-		return "reopening"
-	default:
-		return string(e)
-	}
+func contentEventRef(e ledger.Event, id ledger.EventID) string {
+	return fmt.Sprintf("%s event %d", e, id)
 }
 
 func contentNumber(value float64) string {

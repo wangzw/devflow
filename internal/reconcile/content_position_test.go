@@ -1087,7 +1087,7 @@ func TestContentTriggersCheck(t *testing.T) {
 		if row.RaisedAt == nil || !row.RaisedAt.Equal(later) {
 			t.Errorf("base-late raised at %v, want %v", row.RaisedAt, later)
 		}
-		if !strings.Contains(row.Text, "submission 20 changed 10 code lines") || !strings.Contains(row.Text, "landing 30 changed 200 code lines") {
+		if !strings.Contains(row.Text, "submitted event 20 changed 10 code lines") || !strings.Contains(row.Text, "landed event 30 changed 200 code lines") {
 			t.Errorf("base-late text = %q, want both sizes", row.Text)
 		}
 	})

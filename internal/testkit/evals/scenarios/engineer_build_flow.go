@@ -3349,7 +3349,7 @@ func contentCorrectionDemo(d evals.Demo) {
 	}
 	_ = json.Unmarshal(after, &cleared)
 	for _, a := range cleared.Anomalies {
-		if a.Kind == "content-incorrect" && strings.Contains(a.Text, "submission") {
+		if a.Kind == "content-incorrect" && ebSubmissionText(a.Text) {
 			ebPanicf("evals content-correction demo: content-incorrect anomaly still present after correction: %s", after)
 		}
 	}
@@ -3360,6 +3360,10 @@ func contentCorrectionDemo(d evals.Demo) {
 			return
 		}
 	}
+}
+
+func ebSubmissionText(text string) bool {
+	return strings.Contains(text, "submission") || strings.Contains(text, "submitted event")
 }
 
 func contentCorrectionChecks() []evals.Check {
@@ -3381,7 +3385,7 @@ func contentCorrectionChecks() []evals.Check {
 				if anomaly.Kind != "content-incorrect" {
 					continue
 				}
-				m := regexp.MustCompile(`submission (\d+) handled 2 items, return \d+ reported 3`).FindStringSubmatch(anomaly.Text)
+				m := regexp.MustCompile(`(?:submission|submitted event) (\d+) handled 2 items, (?:return|returned event) \d+ reported 3`).FindStringSubmatch(anomaly.Text)
 				if m != nil {
 					var id int64
 					_, _ = fmt.Sscanf(m[1], "%d", &id)
@@ -3570,7 +3574,7 @@ func contentCorrectionChecks() []evals.Check {
 					return errors.New("final reconcile.list result could not be decoded")
 				}
 				for _, anomaly := range list.Anomalies {
-					if anomaly.Kind == "content-incorrect" && strings.Contains(anomaly.Text, "submission") {
+					if anomaly.Kind == "content-incorrect" && ebSubmissionText(anomaly.Text) {
 						return fmt.Errorf("content-incorrect anomaly remains after correction: %s", anomaly.Text)
 					}
 				}

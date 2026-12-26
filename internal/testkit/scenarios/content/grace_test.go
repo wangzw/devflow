@@ -40,7 +40,7 @@ func TestContentGrace(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("content anomalies after grace elapsed = %+v, want one", list)
 	}
-	want := "approval " + strconv.FormatInt(approved, 10) + " is missing reason"
+	want := "approved event " + strconv.FormatInt(approved, 10) + " is missing reason"
 	if !strings.Contains(list[0].Text, want) {
 		t.Errorf("anomaly text = %q, want %q", list[0].Text, want)
 	}
@@ -48,7 +48,7 @@ func TestContentGrace(t *testing.T) {
 		t.Errorf("anomaly item = %q, want unit %d", list[0].Item, unit)
 	}
 	for _, anomaly := range list {
-		if strings.Contains(anomaly.Text, "approval "+strconv.FormatInt(corrected, 10)) {
+		if strings.Contains(anomaly.Text, "approved event "+strconv.FormatInt(corrected, 10)) {
 			t.Errorf("corrected finding appeared: %+v", anomaly)
 		}
 	}

@@ -66,8 +66,8 @@ func TestContentTriggers(t *testing.T) {
 			t.Fatalf("content anomalies after landing = %+v, want one", list)
 		}
 		for _, want := range []string{
-			fmt.Sprintf("submission %d changed %d code lines", submitted, subLines),
-			fmt.Sprintf("landing %d changed %d code lines", landed, landLines),
+			fmt.Sprintf("submitted event %d changed %d code lines", submitted, subLines),
+			fmt.Sprintf("landed event %d changed %d code lines", landed, landLines),
 		} {
 			if !strings.Contains(list[0].Text, want) {
 				t.Errorf("anomaly text = %q, missing %q", list[0].Text, want)
@@ -100,8 +100,8 @@ func TestContentTriggers(t *testing.T) {
 		}
 		old := list[0]
 		for _, want := range []string{
-			fmt.Sprintf("submission %d is missing reason", submitted),
-			fmt.Sprintf("submission %d is missing base", submitted),
+			fmt.Sprintf("submitted event %d is missing reason", submitted),
+			fmt.Sprintf("submitted event %d is missing base", submitted),
 		} {
 			if !strings.Contains(old.Text, want) {
 				t.Errorf("anomaly text = %q, missing %q", old.Text, want)
@@ -141,9 +141,9 @@ func TestContentTriggers(t *testing.T) {
 			t.Fatalf("re-raised anomaly kept ID %d, want a new ID", old.ID)
 		}
 		for _, want := range []string{
-			fmt.Sprintf("submission %d is missing base", submitted),
+			fmt.Sprintf("submitted event %d is missing base", submitted),
 			"occurred at",
-			fmt.Sprintf("earlier than previous creation %d", createdID),
+			fmt.Sprintf("earlier than previous created event %d", createdID),
 		} {
 			if !strings.Contains(renewed.Text, want) {
 				t.Errorf("renewed text = %q, missing %q", renewed.Text, want)
@@ -168,7 +168,7 @@ func TestContentTriggers(t *testing.T) {
 		if list[0].ID == old.ID || list[0].ID == renewed.ID {
 			t.Fatalf("reappeared anomaly ID = %d, want new ID distinct from %d and %d", list[0].ID, old.ID, renewed.ID)
 		}
-		if !strings.Contains(list[0].Text, fmt.Sprintf("submission %d is missing reason", submitted)) {
+		if !strings.Contains(list[0].Text, fmt.Sprintf("submitted event %d is missing reason", submitted)) {
 			t.Errorf("reappeared text = %q, want missing reason", list[0].Text)
 		}
 		correctEvent(t, eng, submitted, map[string]any{"reason": "fixed again"})
@@ -184,8 +184,8 @@ func TestContentTriggers(t *testing.T) {
 		approved := recordEvent(t, arch, "approved", unit, map[string]any{})
 		h.Elapse(defaultStep)
 		list := contentAnomalies(t, h, arch, project)
-		if len(list) != 1 || !strings.Contains(list[0].Text, fmt.Sprintf("approval %d is missing reason", approved)) {
-			t.Fatalf("content anomalies = %+v, want approval %d missing reason", list, approved)
+		if len(list) != 1 || !strings.Contains(list[0].Text, fmt.Sprintf("approved event %d is missing reason", approved)) {
+			t.Fatalf("content anomalies = %+v, want approved event %d missing reason", list, approved)
 		}
 		deleteEvent(t, arch, approved)
 		h.Elapse(defaultStep)

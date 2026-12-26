@@ -29,8 +29,8 @@ func TestContentRecipients(t *testing.T) {
 	first := recordEvent(t, eng1, "approved", unit, map[string]any{})
 	h.Elapse(defaultStep)
 	list := contentAnomalies(t, h, arch, project)
-	if len(list) != 1 || !strings.Contains(list[0].Text, fmt.Sprintf("approval %d is missing reason", first)) {
-		t.Fatalf("content anomalies = %+v, want approval %d missing reason", list, first)
+	if len(list) != 1 || !strings.Contains(list[0].Text, fmt.Sprintf("approved event %d is missing reason", first)) {
+		t.Fatalf("content anomalies = %+v, want approved event %d missing reason", list, first)
 	}
 	requireRecipients(t, list[0].Recipients, []string{"arch-recipients", "eng-recipients-1"})
 	firstNotice := anomalyNotice(t, h, arch, list[0].ID)
@@ -54,13 +54,13 @@ func TestContentRecipients(t *testing.T) {
 	}
 	var secondAnomalyID int64
 	for _, anomaly := range list {
-		if strings.Contains(anomaly.Text, fmt.Sprintf("approval %d is missing reason", second)) {
+		if strings.Contains(anomaly.Text, fmt.Sprintf("approved event %d is missing reason", second)) {
 			secondAnomalyID = anomaly.ID
 		}
 		requireRecipients(t, anomaly.Recipients, []string{"arch-recipients", "eng-recipients-1", "eng-recipients-2"})
 	}
 	if secondAnomalyID == 0 {
-		t.Fatalf("content anomalies = %+v, want approval %d anomaly", list, second)
+		t.Fatalf("content anomalies = %+v, want approved event %d anomaly", list, second)
 	}
 	notice := anomalyNotice(t, h, eng2, secondAnomalyID)
 	requireRecipients(t, notice.Recipients, []string{"arch-recipients", "eng-recipients-1", "eng-recipients-2"})

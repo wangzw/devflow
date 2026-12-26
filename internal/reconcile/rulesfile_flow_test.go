@@ -2926,7 +2926,7 @@ func TestRulesFileFlowContentMissing(t *testing.T) {
 	j := rfEvaluate(t, f, h)
 	rfRequireSingleFlow(t, f, j, "submission missing base", KindContentIncorrect, rfEventKey(submitID), unit, []rules.Role{rules.RoleAssignee})
 	c := j.Flow.Found[0]
-	for _, part := range []string{"submission", "missing base"} {
+	for _, part := range []string{"submitted event", "missing base"} {
 		if !strings.Contains(c.Text, part) {
 			t.Errorf("content text = %q, missing %q", c.Text, part)
 		}

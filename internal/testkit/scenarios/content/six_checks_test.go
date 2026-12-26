@@ -48,7 +48,7 @@ func TestContentSixChecks(t *testing.T) {
 		if list[0].Item != strconv.FormatInt(unit, 10) {
 			t.Errorf("anomaly item = %q, want unit %d", list[0].Item, unit)
 		}
-		want := fmt.Sprintf("submission %d is missing reason", sub)
+		want := fmt.Sprintf("submitted event %d is missing reason", sub)
 		if !strings.Contains(list[0].Text, want) {
 			t.Errorf("anomaly text = %q, want %q", list[0].Text, want)
 		}
@@ -76,8 +76,8 @@ func TestContentSixChecks(t *testing.T) {
 			t.Fatalf("content anomalies = %+v, want one", list)
 		}
 		for _, want := range []string{
-			fmt.Sprintf("submission %d handled 1 item", sub),
-			fmt.Sprintf("return %d reported 2", ret),
+			fmt.Sprintf("submitted event %d handled 1 item", sub),
+			fmt.Sprintf("returned event %d reported 2", ret),
 		} {
 			if !strings.Contains(list[0].Text, want) {
 				t.Errorf("anomaly text = %q, missing %q", list[0].Text, want)
@@ -106,7 +106,7 @@ func TestContentSixChecks(t *testing.T) {
 			t.Fatalf("content anomalies = %+v, want one", list)
 		}
 		for _, want := range []string{
-			fmt.Sprintf("dispatch %d declared 3 work items", dispatch),
+			fmt.Sprintf("dispatched event %d declared 3 work items", dispatch),
 			"the unit has 2 work items",
 		} {
 			if !strings.Contains(list[0].Text, want) {
@@ -137,8 +137,8 @@ func TestContentSixChecks(t *testing.T) {
 			t.Fatalf("content anomalies = %+v, want one", list)
 		}
 		for _, want := range []string{
-			fmt.Sprintf("approval %d occurred at %s", approved, occurred.In(time.Local).Format(time.RFC3339)),
-			fmt.Sprintf("earlier than previous creation %d at %s", createdID, created.At.In(time.Local).Format(time.RFC3339)),
+			fmt.Sprintf("approved event %d occurred at %s", approved, occurred.In(time.Local).Format(time.RFC3339)),
+			fmt.Sprintf("earlier than previous created event %d at %s", createdID, created.At.In(time.Local).Format(time.RFC3339)),
 		} {
 			if !strings.Contains(list[0].Text, want) {
 				t.Errorf("anomaly text = %q, missing %q", list[0].Text, want)
@@ -183,7 +183,7 @@ func TestContentSixChecks(t *testing.T) {
 			t.Fatalf("content anomalies = %+v, want one", list)
 		}
 		for _, want := range []string{
-			fmt.Sprintf("submission %d base contains commits from", subB),
+			fmt.Sprintf("submitted event %d base contains commits from", subB),
 			fmt.Sprintf("Unit %d (", unitA),
 		} {
 			if !strings.Contains(list[0].Text, want) {
@@ -237,8 +237,8 @@ func TestContentSixChecks(t *testing.T) {
 			t.Fatalf("content anomalies after landing = %+v, want one", list)
 		}
 		for _, want := range []string{
-			fmt.Sprintf("submission %d changed %d code lines", submitted, subLines),
-			fmt.Sprintf("landing %d changed %d code lines", landed, landLines),
+			fmt.Sprintf("submitted event %d changed %d code lines", submitted, subLines),
+			fmt.Sprintf("landed event %d changed %d code lines", landed, landLines),
 		} {
 			if !strings.Contains(list[0].Text, want) {
 				t.Errorf("anomaly text = %q, missing %q", list[0].Text, want)

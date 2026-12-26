@@ -72,7 +72,7 @@ func TestContentUpgradeBaseline(t *testing.T) {
 	if len(listB) != 1 {
 		t.Fatalf("project B content anomalies after new event = %+v, want one", listB)
 	}
-	if want := fmt.Sprintf("submission %d", freshSubB); !strings.Contains(listB[0].Text, want) {
+	if want := fmt.Sprintf("submitted event %d", freshSubB); !strings.Contains(listB[0].Text, want) {
 		t.Errorf("project B anomaly text = %q, want %q", listB[0].Text, want)
 	}
 	if got, ok := contentBaseline(t, h); !ok || got != oldMax {
@@ -110,7 +110,7 @@ func TestContentUpgradeBaseline(t *testing.T) {
 				t.Errorf("%s: old item anomaly appeared: %+v", label, anomaly)
 			}
 			for _, oldSub := range []int64{oldSubA, oldSubB} {
-				if strings.Contains(anomaly.Text, fmt.Sprintf("submission %d", oldSub)) {
+				if strings.Contains(anomaly.Text, fmt.Sprintf("submitted event %d", oldSub)) {
 					t.Errorf("%s: old submission anomaly appeared: %+v", label, anomaly)
 				}
 			}
@@ -121,7 +121,7 @@ func TestContentUpgradeBaseline(t *testing.T) {
 	if len(aList) != 1 {
 		t.Fatalf("project A content anomalies after re-adding = %+v, want one", aList)
 	}
-	if want := fmt.Sprintf("submission %d", freshSubA); !strings.Contains(aList[0].Text, want) {
+	if want := fmt.Sprintf("submitted event %d", freshSubA); !strings.Contains(aList[0].Text, want) {
 		t.Errorf("project A anomaly text = %q, want %q", aList[0].Text, want)
 	}
 	assertOldExcluded("after re-adding content (A)", aList)
@@ -129,7 +129,7 @@ func TestContentUpgradeBaseline(t *testing.T) {
 	if len(bList) != 1 {
 		t.Fatalf("project B content anomalies after re-adding = %+v, want one", bList)
 	}
-	if want := fmt.Sprintf("submission %d", freshSubB); !strings.Contains(bList[0].Text, want) {
+	if want := fmt.Sprintf("submitted event %d", freshSubB); !strings.Contains(bList[0].Text, want) {
 		t.Errorf("project B anomaly text = %q, want %q", bList[0].Text, want)
 	}
 	assertOldExcluded("after re-adding content (B)", bList)
@@ -148,12 +148,12 @@ func TestContentUpgradeBaseline(t *testing.T) {
 	}
 	found := false
 	for _, anomaly := range aList {
-		if strings.Contains(anomaly.Text, fmt.Sprintf("submission %d", afterRestartSub)) {
+		if strings.Contains(anomaly.Text, fmt.Sprintf("submitted event %d", afterRestartSub)) {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("project A anomalies after restart = %+v, want submission %d", aList, afterRestartSub)
+		t.Fatalf("project A anomalies after restart = %+v, want submitted event %d", aList, afterRestartSub)
 	}
 	assertOldExcluded("after restart", aList)
 	if got, ok := contentBaseline(t, h); !ok || got != oldMax {

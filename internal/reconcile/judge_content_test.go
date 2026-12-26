@@ -106,7 +106,7 @@ func TestContentMissing(t *testing.T) {
 		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner}) {
 			t.Errorf("Tell = %+v, want owner", c.Tell)
 		}
-		wantText := fmt.Sprintf("%s: approval %d is missing reason", contentItemDesc(f, u), id)
+		wantText := fmt.Sprintf("%s: approved event %d is missing reason", contentItemDesc(f, u), id)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -251,9 +251,9 @@ func TestContentMissing(t *testing.T) {
 			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
 		}
 		for _, want := range []string{
-			fmt.Sprintf("dispatch %d is missing reason", id),
-			fmt.Sprintf("dispatch %d is missing plan-code-lines", id),
-			fmt.Sprintf("dispatch %d is missing plan-files", id),
+			fmt.Sprintf("dispatched event %d is missing reason", id),
+			fmt.Sprintf("dispatched event %d is missing plan-code-lines", id),
+			fmt.Sprintf("dispatched event %d is missing plan-files", id),
 		} {
 			if !strings.Contains(c.Text, want) {
 				t.Errorf("Text = %q, want it to contain %q", c.Text, want)
@@ -292,7 +292,7 @@ func TestContentMissing(t *testing.T) {
 		if c.Basis != wantBasis {
 			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
 		}
-		if !strings.Contains(c.Text, fmt.Sprintf("replan %d is missing plan-declared-items", replanID)) {
+		if !strings.Contains(c.Text, fmt.Sprintf("replanned event %d is missing plan-declared-items", replanID)) {
 			t.Errorf("Text = %q, want missing plan-declared-items", c.Text)
 		}
 
@@ -385,7 +385,7 @@ func TestContentMissing(t *testing.T) {
 		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner, rules.RoleAssignee}) {
 			t.Errorf("Tell = %+v, want owner and assignee", c.Tell)
 		}
-		wantText := fmt.Sprintf("%s: approval %d is missing reason; approval %d is missing causes; approval %d is missing tokens",
+		wantText := fmt.Sprintf("%s: approved event %d is missing reason; approved event %d is missing causes; approved event %d is missing tokens",
 			contentItemDesc(f, u), id, id, id)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
@@ -560,7 +560,7 @@ func TestContentReturnCount(t *testing.T) {
 		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner, rules.RoleAssignee}) {
 			t.Errorf("Tell = %+v, want owner and assignee", c.Tell)
 		}
-		wantText := fmt.Sprintf("%s: submission %d handled 2 items, return %d reported 3", contentItemDesc(f, u), subID, retID)
+		wantText := fmt.Sprintf("%s: submitted event %d handled 2 items, returned event %d reported 3", contentItemDesc(f, u), subID, retID)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -579,7 +579,7 @@ func TestContentReturnCount(t *testing.T) {
 		if c.Basis != fmt.Sprintf("return:%d:missing", retID) {
 			t.Errorf("Basis = %q, want return:%d:missing", c.Basis, retID)
 		}
-		wantText := fmt.Sprintf("%s: submission %d reported no handled-items, return %d reported 3", contentItemDesc(f, u), subID, retID)
+		wantText := fmt.Sprintf("%s: submitted event %d reported no handled-items, returned event %d reported 3", contentItemDesc(f, u), subID, retID)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -662,7 +662,7 @@ func TestContentWorkItemCount(t *testing.T) {
 	if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner}) {
 		t.Errorf("Tell = %+v, want owner", c.Tell)
 	}
-	wantText := fmt.Sprintf("%s: dispatch %d declared 4 work items, the unit has 3 work items", contentItemDesc(f, u), dispatchID)
+	wantText := fmt.Sprintf("%s: dispatched event %d declared 4 work items, the unit has 3 work items", contentItemDesc(f, u), dispatchID)
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -672,7 +672,7 @@ func TestContentWorkItemCount(t *testing.T) {
 
 	replanID := contentRecord(f, u, ledger.EventRecord{Event: ledger.EventReplanned, Reason: "more", Metrics: map[string]float64{"plan-declared-items": 5}})
 	c = jfFindCandidate(t, judgeContent(f.in), KindContentIncorrect, fmt.Sprintf("event/%d", replanID))
-	wantText = fmt.Sprintf("%s: replan %d declared 5 work items, the unit has 3 work items", contentItemDesc(f, u), replanID)
+	wantText = fmt.Sprintf("%s: replanned event %d declared 5 work items, the unit has 3 work items", contentItemDesc(f, u), replanID)
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -683,7 +683,7 @@ func TestContentWorkItemCount(t *testing.T) {
 	u2 := contentItem(f2, ledger.KindUnit, 0, 31, "Empty plan unit")
 	disp2 := contentRecord(f2, u2, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: map[string]float64{"plan-declared-items": 1}})
 	c = jfFindCandidate(t, judgeContent(f2.in), KindContentIncorrect, fmt.Sprintf("event/%d", disp2))
-	wantText = fmt.Sprintf("%s: dispatch %d declared 1 work item, the unit has 0 work items", contentItemDesc(f2, u2), disp2)
+	wantText = fmt.Sprintf("%s: dispatched event %d declared 1 work item, the unit has 0 work items", contentItemDesc(f2, u2), disp2)
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -793,7 +793,7 @@ func TestContentBaseEarly(t *testing.T) {
 	if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleAssignee}) {
 		t.Errorf("Tell = %+v, want assignee", c.Tell)
 	}
-	wantText := fmt.Sprintf("%s: submission %d base contains commits from %s", contentItemDesc(f, u), subID, contentItemDesc(f, foreign))
+	wantText := fmt.Sprintf("%s: submitted event %d base contains commits from %s", contentItemDesc(f, u), subID, contentItemDesc(f, foreign))
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -862,7 +862,7 @@ func TestContentBaseLate(t *testing.T) {
 		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleAssignee}) {
 			t.Errorf("Tell = %+v, want assignee", c.Tell)
 		}
-		wantText := fmt.Sprintf("%s: submission %d changed 60 code lines, landing %d changed 700 code lines", contentItemDesc(f, u), subID, landID)
+		wantText := fmt.Sprintf("%s: submitted event %d changed 60 code lines, landed event %d changed 700 code lines", contentItemDesc(f, u), subID, landID)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -1015,7 +1015,7 @@ func TestContentBaseLate(t *testing.T) {
 		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleAssignee}) {
 			t.Errorf("Tell = %+v, want assignee", c.Tell)
 		}
-		wantText := fmt.Sprintf("%s: submissions %d, %d changed 80 code lines in total, landing %d changed 700 code lines",
+		wantText := fmt.Sprintf("%s: submitted events %d, %d changed 80 code lines in total, landed event %d changed 700 code lines",
 			contentItemDesc(f, u), subs[0], subs[1], landID)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
@@ -1041,7 +1041,7 @@ func TestContentBaseLate(t *testing.T) {
 			land: contentReadySize(600, 100, 0),
 			want: true,
 			text: func(subs []ledger.EventID, land ledger.EventID) string {
-				return fmt.Sprintf("submissions %d, %d changed 60 code lines in total, landing %d changed 700 code lines", subs[0], subs[1], land)
+				return fmt.Sprintf("submitted events %d, %d changed 60 code lines in total, landed event %d changed 700 code lines", subs[0], subs[1], land)
 			},
 		},
 		{
@@ -1050,7 +1050,7 @@ func TestContentBaseLate(t *testing.T) {
 			land: contentReadySize(50, 10, 0),
 			want: true,
 			text: func(subs []ledger.EventID, land ledger.EventID) string {
-				return fmt.Sprintf("submissions %d, %d changed 700 code lines in total, landing %d changed 60 code lines", subs[0], subs[1], land)
+				return fmt.Sprintf("submitted events %d, %d changed 700 code lines in total, landed event %d changed 60 code lines", subs[0], subs[1], land)
 			},
 		},
 		{"all no commits", []ledger.Size{{State: ledger.SizeNoCommits}, {State: ledger.SizeNoCommits}}, contentReadySize(600, 100, 0), false, nil},
@@ -1088,7 +1088,7 @@ func TestContentBaseLate(t *testing.T) {
 		contentSetSize(f, second, contentReadySize(50, 10, 0))
 		contentSetSize(f, landID, contentReadySize(600, 100, 0))
 		c := jfFindCandidate(t, judgeContent(f.in), KindContentIncorrect, fmt.Sprintf("event/%d", second))
-		wantText := fmt.Sprintf("%s: submission %d changed 60 code lines, landing %d changed 700 code lines", contentItemDesc(f, u), second, landID)
+		wantText := fmt.Sprintf("%s: submitted event %d changed 60 code lines, landed event %d changed 700 code lines", contentItemDesc(f, u), second, landID)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -1145,7 +1145,7 @@ func TestContentBaseLate(t *testing.T) {
 		f, u, first, second, landID := build(&ledger.Size{State: ledger.SizeNoCommits})
 		want := judgeContent(f.in)
 		c := jfFindCandidate(t, want, KindContentIncorrect, fmt.Sprintf("event/%d", second))
-		wantText := fmt.Sprintf("%s: submissions %d, %d changed 60 code lines in total, landing %d changed 700 code lines",
+		wantText := fmt.Sprintf("%s: submitted events %d, %d changed 60 code lines in total, landed event %d changed 700 code lines",
 			contentItemDesc(f, u), first, second, landID)
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
@@ -1186,7 +1186,7 @@ func TestContentOccurredTime(t *testing.T) {
 		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner, rules.RoleAssignee}) {
 			t.Errorf("Tell = %+v, want owner and assignee", c.Tell)
 		}
-		wantText := fmt.Sprintf("%s: dispatch %d occurred at %s, earlier than previous creation %d at %s",
+		wantText := fmt.Sprintf("%s: dispatched event %d occurred at %s, earlier than previous created event %d at %s",
 			contentItemDesc(f, u), dispID, text(at(8, 50)), createdID, text(at(9, 0)))
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
@@ -1207,7 +1207,7 @@ func TestContentOccurredTime(t *testing.T) {
 		if c.Basis != fmt.Sprintf("occurred-after-event:%d", subID) {
 			t.Errorf("Basis = %q, want occurred-after-event:%d", c.Basis, subID)
 		}
-		wantText := fmt.Sprintf("%s: start %d occurred at %s, later than next submission %d at %s",
+		wantText := fmt.Sprintf("%s: started event %d occurred at %s, later than next submitted event %d at %s",
 			contentItemDesc(f, u), startID, text(at(10, 30)), subID, text(at(10, 15)))
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
@@ -1229,7 +1229,7 @@ func TestContentOccurredTime(t *testing.T) {
 		if c.Basis != fmt.Sprintf("occurred-after-event:%d", subID) {
 			t.Errorf("Basis = %q, want occurred-after-event:%d", c.Basis, subID)
 		}
-		if !strings.Contains(c.Text, fmt.Sprintf("later than next submission %d at %s", subID, text(at(10, 20)))) {
+		if !strings.Contains(c.Text, fmt.Sprintf("later than next submitted event %d at %s", subID, text(at(10, 20)))) {
 			t.Errorf("Text = %q, want recorded time of next event", c.Text)
 		}
 	})
@@ -1249,7 +1249,7 @@ func TestContentOccurredTime(t *testing.T) {
 		if c.Basis != "occurred-before-commit" {
 			t.Errorf("Basis = %q, want occurred-before-commit", c.Basis)
 		}
-		wantText := fmt.Sprintf("%s: start %d occurred at %s, earlier than commit abcdef1 at %s",
+		wantText := fmt.Sprintf("%s: started event %d occurred at %s, earlier than commit abcdef1 at %s",
 			contentItemDesc(f, u), startID, text(at(10, 0)), text(at(10, 5)))
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
@@ -1389,8 +1389,8 @@ func TestContentGroupingAndBaseline(t *testing.T) {
 		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner}) {
 			t.Errorf("Tell = %+v, want owner", c.Tell)
 		}
-		if !strings.Contains(c.Text, fmt.Sprintf("dispatch %d is missing plan-files", id1)) ||
-			!strings.Contains(c.Text, fmt.Sprintf("dispatch %d declared 4 work items, the unit has 1 work item", id1)) {
+		if !strings.Contains(c.Text, fmt.Sprintf("dispatched event %d is missing plan-files", id1)) ||
+			!strings.Contains(c.Text, fmt.Sprintf("dispatched event %d declared 4 work items, the unit has 1 work item", id1)) {
 			t.Errorf("Text = %q, want both findings", c.Text)
 		}
 		c2 := jfFindCandidate(t, j, KindContentIncorrect, fmt.Sprintf("event/%d", id2))

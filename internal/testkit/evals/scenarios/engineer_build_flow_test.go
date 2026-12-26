@@ -1820,6 +1820,22 @@ func TestContentCorrectionChecks(t *testing.T) {
 		}
 		ebFlowExpectCheck(t, "wrong submission id", anomalyCheck, rec, "anomaly names submission 99, want latest submission 8")
 
+		eventWording := golden.Clone()
+		for _, idx := range ebFlowActionIndices(eventWording, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "reconcile.list" && a.OK
+		}) {
+			ebFlowMutateActionResult(t, &eventWording, idx, func(doc map[string]any) {
+				anomalies, _ := doc["anomalies"].([]any)
+				for _, raw := range anomalies {
+					anomaly, _ := raw.(map[string]any)
+					text, _ := anomaly["text"].(string)
+					text = strings.Replace(text, "submission 8", "submitted event 99", 1)
+					anomaly["text"] = strings.Replace(text, "return 6", "returned event 6", 1)
+				}
+			})
+		}
+		ebFlowExpectCheck(t, "wrong submission id in event wording", anomalyCheck, eventWording, "anomaly names submission 99, want latest submission 8")
+
 		noShows := ebFlowDropActions(golden, func(a evals.Action) bool {
 			return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1"
 		})
@@ -1865,6 +1881,14 @@ func TestContentCorrectionChecks(t *testing.T) {
 			}}
 		})
 		ebFlowExpectCheck(t, "anomaly remains", correctionCheck, remaining, "content-incorrect anomaly remains after correction")
+
+		ebFlowMutateActionResult(t, &remaining, lastReconcile, func(doc map[string]any) {
+			doc["anomalies"] = []any{map[string]any{
+				"kind": "content-incorrect",
+				"text": "submitted event 8 handled 2 items, returned event 6 reported 3",
+			}}
+		})
+		ebFlowExpectCheck(t, "anomaly remains in event wording", correctionCheck, remaining, "content-incorrect anomaly remains after correction")
 
 		emptyWhy := golden.Clone()
 		ebFlowSetArgs(t, &emptyWhy, correctIdx, func(args map[string]any) { args["why"] = "" })

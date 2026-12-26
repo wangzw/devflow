@@ -117,12 +117,12 @@ func TestContentQuality(t *testing.T) {
 	var dismissedID int64
 	for _, anomaly := range list {
 		if anomaly.Item == strconv.FormatInt(unit3, 10) &&
-			strings.Contains(anomaly.Text, "approval "+strconv.FormatInt(dismissedApproval, 10)+" is missing reason") {
+			strings.Contains(anomaly.Text, "approved event "+strconv.FormatInt(dismissedApproval, 10)+" is missing reason") {
 			dismissedID = anomaly.ID
 		}
 	}
 	if dismissedID == 0 {
-		t.Fatalf("content anomalies = %+v, want dismissed approval %d", list, dismissedApproval)
+		t.Fatalf("content anomalies = %+v, want dismissed approved event %d", list, dismissedApproval)
 	}
 	dismissAnomaly(t, arch, dismissedID, "the author will correct it")
 
