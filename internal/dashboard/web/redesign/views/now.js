@@ -267,17 +267,19 @@ function bannerSnapshot(model, ctx) {
       const title = Array.isArray(item.title)
         ? item.title.map(messageText).filter((part) => part !== "").join(t(", "))
         : messageText(item.title);
+      const targetView = text(target.view);
+      const targetAnchor =
+        target.anchor === null || target.anchor === undefined
+          ? ""
+          : String(target.anchor);
       return {
         key,
         tone: item.tone === "critical" ? "critical" : "warn",
         label: messageText(item.label),
         title,
         target: {
-          view: text(target.view),
-          anchor:
-            target.anchor === null || target.anchor === undefined
-              ? ""
-              : String(target.anchor),
+          view: targetView,
+          anchor: targetAnchor,
         },
       };
     }),
@@ -2804,7 +2806,39 @@ function targetSnapshot(project, target, single, view, now) {
   };
 }
 
-function groupSnapshot(group, single, view, now) {
+function targetSummarySnapshot(project, target, now) {
+  const entry = isObject(target) ? target : {};
+  const name = text(entry.target);
+  const status = targetStatus(entry);
+  const openSegments = countOrZero(entry.open_segments);
+  const failedSegments = countOrZero(entry.failed_segments);
+  return {
+    key: `train-line:${project}:${name}`,
+    project,
+    target: name,
+    nameText: name || "—",
+    statusText: t(status.labelKey),
+    statusTone: status.tone,
+    statusIcon:
+      status.tone === "critical" || status.tone === "warn" ? "alert" : "dot",
+    queueText: t("{open} open, {failed} failed", {
+      open: num(openSegments),
+      failed: num(failedSegments),
+    }),
+    lastLanded: timeInfo(entry.lastLandedAt, now, "—"),
+  };
+}
+
+function staleTextFor(stale, info) {
+  if (!stale) {
+    return "";
+  }
+  return info.ms !== null
+    ? t("Stale data, last updated {time}", { time: info.text })
+    : t("Stale data");
+}
+
+function groupBaseSnapshot(group, single) {
   const entry = isObject(group) ? group : {};
   const project = text(entry.project);
   const targetsRaw = objectList(entry.targets);
@@ -2835,32 +2869,28 @@ function groupSnapshot(group, single, view, now) {
         );
   const stale = entry.stale === true;
   const staleInfo = absoluteInfo(entry.updatedAt, "");
-  const staleText = stale
-    ? staleInfo.ms !== null
-      ? t("Stale data, last updated {time}", { time: staleInfo.text })
-      : t("Stale data")
-    : "";
   const fleetError = text(entry.fleetError);
   const reportError = text(entry.reportError);
+  const unavailable = entry.unavailable === true;
+  const streamStale = unavailable ? stale : fleetError !== "" || reportError !== "";
   const reportErrors = objectList(entry.reportErrors).map((error) =>
     t("{target}: recent landings unavailable", {
       target: text(error.target) || t("unknown target"),
     }),
   );
-  const unavailable = entry.unavailable === true;
   const landingsRaw = Array.isArray(entry.landings) ? entry.landings : [];
   const unavailableOnly =
     unavailable &&
     !stale &&
     targetsRaw.length === 0 &&
     landingsRaw.length === 0;
-  const targets = visibleTargets.map((target) =>
-    targetSnapshot(project, target, single, view, now),
-  );
   return {
     project,
     heading: single ? "" : project,
-    staleText,
+    visibleTargets,
+    stale,
+    streamStale,
+    staleInfo,
     unavailable,
     unavailableOnly,
     unavailableText: unavailable ? t("Trains data unavailable.") : "",
@@ -2877,9 +2907,52 @@ function groupSnapshot(group, single, view, now) {
       !unavailable && fleetError === "" && targetsRaw.length === 0
         ? t("No trains configured.")
         : "",
-    targets,
     idleText,
     idleTitle: idleNames,
+  };
+}
+
+function groupSnapshot(group, single, view, now) {
+  const base = groupBaseSnapshot(group, single);
+  const targets = base.visibleTargets.map((target) =>
+    targetSnapshot(base.project, target, single, view, now),
+  );
+  return {
+    project: base.project,
+    heading: base.heading,
+    staleText: staleTextFor(base.stale, base.staleInfo),
+    unavailable: base.unavailable,
+    unavailableOnly: base.unavailableOnly,
+    unavailableText: base.unavailableText,
+    fleetErrorText: base.fleetErrorText,
+    reportErrorText: base.reportErrorText,
+    reportErrors: base.reportErrors,
+    emptyTrainsText: base.emptyTrainsText,
+    targets,
+    idleText: base.idleText,
+    idleTitle: base.idleTitle,
+  };
+}
+
+function summaryGroupSnapshot(group, single, now) {
+  const base = groupBaseSnapshot(group, single);
+  const targets = base.visibleTargets.map((target) =>
+    targetSummarySnapshot(base.project, target, now),
+  );
+  return {
+    project: base.project,
+    heading: base.heading,
+    staleText: staleTextFor(base.streamStale, base.staleInfo),
+    unavailable: base.unavailable,
+    unavailableOnly: base.unavailableOnly,
+    unavailableText: base.unavailableText,
+    fleetErrorText: base.fleetErrorText,
+    reportErrorText: base.reportErrorText,
+    reportErrors: base.reportErrors,
+    emptyTrainsText: base.emptyTrainsText,
+    targets,
+    idleText: base.idleText,
+    idleTitle: base.idleTitle,
   };
 }
 
@@ -2963,12 +3036,9 @@ function recentLandingsSnapshot(groups, single, now) {
   };
 }
 
-function trainsSnapshot(model, ctx) {
-  const root = isObject(model) ? model : {};
-  const view = isObject(ctx) ? ctx : {};
+function trainsGroupsSnapshot(root, view, buildGroup, pagerKey) {
   const rctx = displayContext(root, view);
   const single = rctx.single;
-  const now = Number.isFinite(root.now) ? root.now : Date.now();
   const rawGroups = objectList(root.trains);
   const sortedGroups = rawGroups
     .map((group, index) => ({ group, index, key: groupSortKey(group) }))
@@ -2979,9 +3049,7 @@ function trainsSnapshot(model, ctx) {
         left.index - right.index,
     )
     .map((entry) => entry.group);
-  const groups = sortedGroups.map((group) =>
-    groupSnapshot(group, single, view, now),
-  );
+  const groups = sortedGroups.map((group) => buildGroup(group, single));
   const allUnavailable =
     groups.length > 0 && groups.every((group) => group.unavailableOnly);
   return {
@@ -2997,10 +3065,37 @@ function trainsSnapshot(model, ctx) {
           : "groups",
     emptyText: t("No trains configured."),
     unavailableText: t("Trains data unavailable."),
-    pager: pagerCount(uiGet(view, "pager:trains", 0)),
+    pager: pagerCount(uiGet(view, `pager:${pagerKey}`, 0)),
     groups,
-    recentLandings: recentLandingsSnapshot(rawGroups, single, now),
   };
+}
+
+function trainsSnapshot(model, ctx) {
+  const root = isObject(model) ? model : {};
+  const view = isObject(ctx) ? ctx : {};
+  const now = Number.isFinite(root.now) ? root.now : Date.now();
+  const snapshot = trainsGroupsSnapshot(
+    root,
+    view,
+    (group, single) => groupSnapshot(group, single, view, now),
+    "trains",
+  );
+  return {
+    ...snapshot,
+    recentLandings: recentLandingsSnapshot(objectList(root.trains), snapshot.single, now),
+  };
+}
+
+function trainsSummarySnapshot(model, ctx) {
+  const root = isObject(model) ? model : {};
+  const view = isObject(ctx) ? ctx : {};
+  const now = Number.isFinite(root.now) ? root.now : Date.now();
+  return trainsGroupsSnapshot(
+    root,
+    view,
+    (group, single) => summaryGroupSnapshot(group, single, now),
+    "trains-summary",
+  );
 }
 
 function buildFieldTable(className, fields, valueNode) {
@@ -3049,11 +3144,13 @@ function buildFailureTable(failure) {
       : null);
 }
 
+function trainIndicator(target) {
+  return target.statusIcon === "alert"
+    ? icon("alert")
+    : h("i", { class: "dot", "aria-hidden": "true" });
+}
+
 function buildTrainHead(target) {
-  const indicator =
-    target.statusIcon === "alert"
-      ? icon("alert")
-      : h("i", { class: "dot", "aria-hidden": "true" });
   return h(
     "div",
     { class: "train-head" },
@@ -3061,10 +3158,35 @@ function buildTrainHead(target) {
     h(
       "span",
       { class: "state", data: { tone: target.statusTone } },
-      indicator,
+      trainIndicator(target),
       target.statusText,
     ),
     h("span", { class: "muted nowrap" }, target.queueText),
+  );
+}
+
+function buildTrainLine(target) {
+  const landed = h("span", { class: "muted nowrap train-line-landed" });
+  appendMessageNode(landed, "Last landed: {value}", {}, "value", timeNode(target.lastLanded, "—"));
+  return h(
+    "div",
+    {
+      class: "train train-line",
+      "data-render-key": target.key,
+    },
+    h(
+      "div",
+      { class: "train-head" },
+      h("strong", { class: "train-name", title: target.target }, raw(target.nameText)),
+      h(
+        "span",
+        { class: "state", data: { tone: target.statusTone } },
+        trainIndicator(target),
+        target.statusText,
+      ),
+      h("span", { class: "muted nowrap train-line-queue" }, target.queueText),
+      landed,
+    ),
   );
 }
 
@@ -3360,7 +3482,7 @@ function buildTrainTarget(target, view, rctx) {
   return article;
 }
 
-function buildTrainGroup(group, view, rctx) {
+function buildTrainGroupNodes(group, targetNodes) {
   const nodes = [];
   if (group.heading !== "") {
     nodes.push(
@@ -3396,8 +3518,8 @@ function buildTrainGroup(group, view, rctx) {
     if (group.emptyTrainsText !== "" && group.targets.length === 0 && group.idleText === "") {
       nodes.push(empty(group.emptyTrainsText));
     }
-    for (const target of group.targets) {
-      nodes.push(buildTrainTarget(target, view, rctx));
+    for (const node of targetNodes) {
+      nodes.push(node);
     }
     if (group.idleText !== "") {
       nodes.push(
@@ -3413,10 +3535,24 @@ function buildTrainGroup(group, view, rctx) {
       );
     }
   }
+  return nodes;
+}
+
+function buildTrainGroup(group, view, rctx) {
+  const targets = group.targets.map((target) => buildTrainTarget(target, view, rctx));
   return h(
     "div",
     { class: "train-group", "data-render-key": `train-group:${group.project}` },
-    nodes,
+    buildTrainGroupNodes(group, targets),
+  );
+}
+
+function buildTrainSummaryGroup(group) {
+  const targets = group.targets.map((target) => buildTrainLine(target));
+  return h(
+    "div",
+    { class: "train-group", "data-render-key": `train-group:${group.project}` },
+    buildTrainGroupNodes(group, targets),
   );
 }
 
@@ -3519,6 +3655,43 @@ function buildTrains(snapshot, view) {
   const section = panel(
     snapshot.title,
     { id: "trains", class: "panel-trains now-block" },
+    body,
+  );
+  section.setAttribute("data-render-key", "panel:trains");
+  return section;
+}
+
+function buildTrainsSummary(snapshot, view) {
+  const body = [];
+  if (snapshot.mode === "empty") {
+    body.push(empty(snapshot.emptyText));
+  } else if (snapshot.mode === "unavailable") {
+    body.push(empty(snapshot.unavailableText));
+  } else {
+    if (snapshot.single) {
+      for (const group of snapshot.groups) {
+        body.push(buildTrainSummaryGroup(group));
+      }
+    } else {
+      const list = pager(
+        view.ui,
+        "trains-summary",
+        snapshot.groups,
+        (group) => buildTrainSummaryGroup(group),
+        TRAIN_GROUPS_INITIAL,
+        TRAIN_GROUPS_STEP,
+      );
+      list.setAttribute("data-render-key", "pager:trains-summary");
+      body.push(list);
+    }
+  }
+  const section = panel(
+    snapshot.title,
+    {
+      id: "trains",
+      class: "panel-trains now-block",
+      aside: navButton("trains:open-work", t("Details"), view, "work", "trains"),
+    },
     body,
   );
   section.setAttribute("data-render-key", "panel:trains");
@@ -3988,7 +4161,7 @@ export const nowView = {
     const tasks = tasksSnapshot(model, view);
     const queue = queueSnapshot(model, view);
     const sessions = sessionsSnapshot(model, view);
-    const trains = trainsSnapshot(model, view);
+    const trains = trainsSummarySnapshot(model, view);
     const anomalies = anomaliesSnapshot(model, view);
     const activity = activitySnapshot(model, view);
     return [
@@ -4029,7 +4202,7 @@ export const nowView = {
         key: "trains",
         group: "side",
         signature: stableSignature(trains),
-        build: () => buildTrains(trains, view),
+        build: () => buildTrainsSummary(trains, view),
       },
       {
         key: "anomalies",

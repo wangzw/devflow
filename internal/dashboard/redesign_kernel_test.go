@@ -3708,7 +3708,7 @@ func TestRedesignKernel(t *testing.T) {
   return Boolean(panel && panel.textContent.includes("main") &&
     panel.textContent.includes("Running") &&
     !panel.textContent.includes("Trains data unavailable.") &&
-    panel.querySelectorAll("article.train").length === 1 &&
+    panel.querySelectorAll(".train-line").length === 1 &&
     flight && flight.textContent.includes("Unit 1") &&
     state.h.dashboardCalls().length === 2 &&
     state.h.observeCalls().length === 2);
@@ -3720,7 +3720,7 @@ func TestRedesignKernel(t *testing.T) {
   const recovered = document.getElementById("trains");
   check(recovered.textContent.includes("main") && recovered.textContent.includes("Running"),
     "trains data appears after retry");
-  eq(recovered.querySelectorAll("article.train").length, 1, "recovered target count");
+  eq(recovered.querySelectorAll(".train-line").length, 1, "recovered target count");
   check(!recovered.textContent.includes("Trains data unavailable."), "unavailable fallback clears after retry");
   check(!recovered.textContent.includes("HTTP") &&
     !recovered.textContent.includes("urn:devflow") &&
