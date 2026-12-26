@@ -290,14 +290,15 @@ func TestRedesignWorkRefresh(t *testing.T) {
     return node ? { text: node.textContent, tone: node.getAttribute("data-tone") } : null;
   };
   const workEntry = viewsMod.VIEWS.find((view) => view.key === "work");
-  const renders = { blocks: 0, builds: 0 };
+  const renders = { builds: 0 };
   const workBlocks = workEntry.blocks;
   workEntry.blocks = function (...args) {
-    renders.blocks += 1;
     return workBlocks.apply(this, args).map((block) => ({
       ...block,
       build() {
-        renders.builds += 1;
+        if (block.key === "work") {
+          renders.builds += 1;
+        }
         return block.build();
       },
     }));
@@ -313,7 +314,7 @@ func TestRedesignWorkRefresh(t *testing.T) {
   await harness.advance(5000);
   check(await untilFrame(() => fleetCalls() === 2 && nowBadge() !== null && nowBadge().tone === "critical"), "the next observe round reached the header");
   eq(harness.dashboardCalls(), 2, "one more dashboard round");
-  eq(renders, rendersBefore, "an observe round with unchanged dashboard data does not render the Work view");
+  eq(renders, rendersBefore, "an observe round with unchanged dashboard data does not rebuild the Work block");
   const after = nowBadge();
   check(Boolean(after) && after.tone === "critical", "a broken train shows on the Now badge while Work is shown: " + JSON.stringify(after));
   check(Number(after && after.text) === Number(before ? before.text : 0) + 1, "the Now badge counts the broken train: " + JSON.stringify([before, after]));

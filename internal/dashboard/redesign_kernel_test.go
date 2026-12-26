@@ -1899,12 +1899,7 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      // Until Work renders the Merge train panel, reuse Now's blocks for work.
-      const blocks = view.blocks(model, ctx);
-      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
-        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
-      }
-      return blocks;
+      return view.blocks(model, ctx);
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -1993,12 +1988,7 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      // Until Work renders the Merge train panel, reuse Now's blocks for work.
-      const blocks = view.blocks(model, ctx);
-      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
-        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
-      }
-      return blocks;
+      return view.blocks(model, ctx);
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -2067,12 +2057,7 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      // Until Work renders the Merge train panel, reuse Now's blocks for work.
-      const blocks = view.blocks(model, ctx);
-      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
-        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
-      }
-      return blocks;
+      return view.blocks(model, ctx);
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -2146,12 +2131,7 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      // Until Work renders the Merge train panel, reuse Now's blocks for work.
-      const blocks = view.blocks(model, ctx);
-      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
-        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
-      }
-      return blocks;
+      return view.blocks(model, ctx);
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -3545,12 +3525,7 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      // Until Work renders the Merge train panel, reuse Now's blocks for work.
-      const blocks = view.blocks(model, ctx);
-      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
-        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
-      }
-      return blocks;
+      return view.blocks(model, ctx);
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -3796,12 +3771,7 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      // Until Work renders the Merge train panel, reuse Now's blocks for work.
-      const blocks = view.blocks(model, ctx);
-      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
-        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
-      }
-      return blocks;
+      return view.blocks(model, ctx);
     },
   }));
   const controller = h.create({ views: captureViews(h) });
@@ -3866,12 +3836,7 @@ func TestRedesignKernel(t *testing.T) {
     badge(model) { return view.badge(model); },
     blocks(model, ctx) {
       harness.ctx = ctx;
-      // Until Work renders the Merge train panel, reuse Now's blocks for work.
-      const blocks = view.blocks(model, ctx);
-      if (view.key === "work" && !blocks.some((block) => block && block.key === "trains")) {
-        return viewsMod.VIEWS.find((entry) => entry.key === "now").blocks(model, ctx);
-      }
-      return blocks;
+      return view.blocks(model, ctx);
     },
   }));
   const controller = h.create({ views: captureViews(h) });

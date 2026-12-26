@@ -294,8 +294,10 @@ func TestRedesignWorkBoard(t *testing.T) {
     check(result.ok, "render ok: " + (result.error ? result.error.message : ""));
     return result;
   };
-  const initialBlock = work.workView.blocks(model, ctx)[0];
-  check(Boolean(initialBlock), "work blocks returns a block");
+  const workBlockOf = (nextModel, nextCtx) =>
+    work.workView.blocks(nextModel, nextCtx).find((block) => block.key === "work");
+  const initialBlock = workBlockOf(model, ctx);
+  check(Boolean(initialBlock), "work blocks returns a work block");
   const initialSignature = initialBlock.signature;
   render(model, ctx);
 
@@ -425,7 +427,7 @@ func TestRedesignWorkBoard(t *testing.T) {
   eq(columns[0].querySelectorAll(".card").length, 14, "queued card count after paging");
   check(!queuedPager.querySelector(".pager-more"), "queued pager button removed at end");
   eq(uiStore.get("pager:board:queued", 0), 14, "queued pager state stored");
-  check(work.workView.blocks(model, ctx)[0].signature !== initialSignature, "pager state changes signature");
+  check(workBlockOf(model, ctx).signature !== initialSignature, "pager state changes signature");
 
   eq(
     cardUnits(columns[1]),
@@ -499,19 +501,21 @@ func TestRedesignWorkBoard(t *testing.T) {
   );
 
   const workEntry = viewsMod.VIEWS.find((entry) => entry.key === "work");
-  eq(workEntry.usesObserve, false, "the Work entry declares that it reads no observe data");
+  eq(workEntry.usesObserve("board"), true, "the Work entry reads observe data in the Board layout");
+  eq(workEntry.usesObserve("plan"), false, "the Work entry reads no observe data in the Plan layout");
   eq(workEntry.badge(model), { text: "57", label: "57 open units" }, "work badge");
   eq(workEntry.badge({ units: [], needs: [] }), { text: "0", label: "0 open units" }, "work badge without open units");
   eq(work.workView.badge(null), null, "empty model badge is null");
   const registered = workEntry.blocks(model, ctx);
-  eq(registered.length, 1, "registered work returns one block");
-  eq(registered[0].key, "work", "registered block key");
-  check(typeof registered[0].signature === "string", "registered signature string");
-  check(!registered[0].signature.includes(String(model.now)), "signature excludes raw now");
+  eq(registered.map((block) => block.key), ["trains", "work"], "registered board returns the trains and work blocks");
+  const registeredWork = registered[1];
+  check(typeof registeredWork.signature === "string", "registered signature string");
+  check(!registeredWork.signature.includes(String(model.now)), "signature excludes raw now");
+  eq(work.workView.blocks(model, { ...ctx, layout: "plan" }).map((block) => block.key), ["work"], "registered plan returns only the work block");
   eq(work.workView.blocks(null, ctx).length, 0, "no blocks for null model");
-  const planSignature = work.workView.blocks(model, { ...ctx, layout: "plan" })[0].signature;
-  check(planSignature !== work.workView.blocks(model, ctx)[0].signature, "plan signature differs from board");
-  const planNode = work.workView.blocks(model, { ...ctx, layout: "plan" })[0].build();
+  const planBlock = work.workView.blocks(model, { ...ctx, layout: "plan" })[0];
+  check(planBlock.signature !== registeredWork.signature, "plan signature differs from board");
+  const planNode = planBlock.build();
   eq(planNode.querySelector(".panel-head h2").textContent, "Plan", "plan panel title");
   check(!planNode.querySelector(".board"), "plan stub has no board");
   eq(
@@ -519,7 +523,7 @@ func TestRedesignWorkBoard(t *testing.T) {
     ["false", "true"],
     "plan layout pressed",
   );
-  const unknownNode = work.workView.blocks(model, { ...ctx, layout: "sideways" })[0].build();
+  const unknownNode = workBlockOf(model, { ...ctx, layout: "sideways" }).build();
   eq(unknownNode.querySelector(".panel-head h2").textContent, "Board", "unknown layout falls back to board");
   check(Boolean(unknownNode.querySelector(".board")), "unknown layout renders board");
 

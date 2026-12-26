@@ -3420,68 +3420,73 @@ function buildTrainGroup(group, view, rctx) {
   );
 }
 
-function buildRecentLandings(snapshot, rctx) {
-  const nodes = [
-    h(
-      "h3",
-      { class: "group-title trains-report-heading" },
-      snapshot.heading,
-      snapshot.totalText !== ""
-        ? h("span", { class: "muted report-window" }, snapshot.totalText)
-        : null,
-    ),
-  ];
-  if (snapshot.items.length === 0) {
-    nodes.push(empty(snapshot.emptyText));
-  } else {
-    const list = h("ul", { class: "landings" });
-    for (const item of snapshot.items) {
-      list.appendChild(
-        h(
-          "li",
-          { class: "train-landing", "data-render-key": item.key },
-          item.issue !== ""
-            ? h(
-                "span",
-                { class: "train-landing-tag" },
-                addFocusKey(ref({ issue: item.issue }, rctx), item.issueFocusKey),
-              )
-            : h(
-                "span",
-                { class: "train-landing-tag", title: item.tagText },
-                raw(item.tagText),
-              ),
+function buildRecentLandings(snapshot, view, rctx) {
+  const summary = h(
+    "span",
+    { class: "group-summary trains-report-heading" },
+    h("strong", null, snapshot.heading),
+    snapshot.totalText !== ""
+      ? h("span", { class: "muted report-window" }, snapshot.totalText)
+      : null,
+  );
+  const details = expandableDisclosure(
+    view.ui,
+    "trains:recent-landings",
+    summary,
+    () => {
+      if (snapshot.items.length === 0) {
+        return empty(snapshot.emptyText);
+      }
+      const list = h("ul", { class: "landings" });
+      for (const item of snapshot.items) {
+        list.appendChild(
           h(
-            "span",
-            { class: "landing-where muted", title: item.whereTitle },
-            raw(item.whereText),
+            "li",
+            { class: "train-landing", "data-render-key": item.key },
+            item.issue !== ""
+              ? h(
+                  "span",
+                  { class: "train-landing-tag" },
+                  addFocusKey(ref({ issue: item.issue }, rctx), item.issueFocusKey),
+                )
+              : h(
+                  "span",
+                  { class: "train-landing-tag", title: item.tagText },
+                  raw(item.tagText),
+                ),
+            h(
+              "span",
+              { class: "landing-where muted", title: item.whereTitle },
+              raw(item.whereText),
+            ),
+            item.checkPr !== null
+              ? h(
+                  "span",
+                  { class: "train-landing-segment" },
+                  addFocusKey(pullRef(item.project, item.checkPr), item.prFocusKey),
+                )
+              : h(
+                  "span",
+                  { class: "train-landing-segment", title: item.segmentTitle },
+                  raw(item.segmentText),
+                ),
+            h("span", { class: "train-landing-time" }, timeNode(item.landed, "—")),
+            h(
+              "span",
+              { class: "train-landing-duration muted nowrap", title: item.durationTitle || null },
+              item.durationText,
+            ),
           ),
-          item.checkPr !== null
-            ? h(
-                "span",
-                { class: "train-landing-segment" },
-                addFocusKey(pullRef(item.project, item.checkPr), item.prFocusKey),
-              )
-            : h(
-                "span",
-                { class: "train-landing-segment", title: item.segmentTitle },
-                raw(item.segmentText),
-              ),
-          h("span", { class: "train-landing-time" }, timeNode(item.landed, "—")),
-          h(
-            "span",
-            { class: "train-landing-duration muted nowrap", title: item.durationTitle || null },
-            item.durationText,
-          ),
-        ),
-      );
-    }
-    nodes.push(list);
-  }
+        );
+      }
+      return list;
+    },
+    "trains-report",
+  );
   return h(
     "div",
     { class: "trains-report", "data-render-key": "trains-report" },
-    nodes,
+    details,
   );
 }
 
@@ -3509,7 +3514,7 @@ function buildTrains(snapshot, view) {
       list.setAttribute("data-render-key", "pager:trains");
       body.push(list);
     }
-    body.push(buildRecentLandings(snapshot.recentLandings, rctx));
+    body.push(buildRecentLandings(snapshot.recentLandings, view, rctx));
   }
   const section = panel(
     snapshot.title,
@@ -3518,6 +3523,16 @@ function buildTrains(snapshot, view) {
   );
   section.setAttribute("data-render-key", "panel:trains");
   return section;
+}
+
+export function trainsBlock(model, ctx) {
+  const view = isObject(ctx) ? ctx : {};
+  const trains = trainsSnapshot(model, view);
+  return {
+    key: "trains",
+    signature: stableSignature(trains),
+    build: () => buildTrains(trains, view),
+  };
 }
 
 // ---- Agent anomalies summary ------------------------------------------------
