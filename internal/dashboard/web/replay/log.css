@@ -73,6 +73,7 @@
   background: none;
   color: var(--accent);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 
@@ -214,17 +215,27 @@
 .rp-tele-kpis {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-rows: repeat(3, auto);
+  gap: 0;
 }
 
+/* Each column spans the three shared rows, so a label that wraps lowers
+   every figure, not only its own. */
 .rp-tele-kpis .kpi {
   display: grid;
+  grid-row: span 3;
   grid-template-columns: minmax(0, 1fr);
-  align-content: start;
+  grid-template-rows: subgrid;
   gap: 1px 8px;
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  padding: 6px 12px;
+}
+
+.rp-tele-kpis .kpi:first-child {
+  padding-left: 0;
+}
+
+.rp-tele-kpis .kpi + .kpi {
+  border-left: 1px solid var(--line);
 }
 
 .rp-tele-kpis .kpi-label {
@@ -234,8 +245,9 @@
 }
 
 .rp-tele-kpis .kpi-value {
-  font-size: 20px;
-  font-weight: 650;
+  font-size: 21px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
   line-height: 1.2;
 }
 
