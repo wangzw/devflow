@@ -67,7 +67,13 @@ func evaluateRedesignStatsChecks(t *testing.T, ctx context.Context, body string)
   const statsMod = await import("/redesign/views/stats.js");
   const viewsMod = await import("/redesign/views.js");
   const modelMod = await import("/redesign/model.js");
-  const patch = await import("/redesign/patch.js");
+  const patchMod = await import("/redesign/patch.js");
+  const createUiStore = (initial) => {
+    const store = patchMod.createUiStore(initial);
+    store.set("stats-window", 30);
+    return store;
+  };
+  const patch = { ...patchMod, createUiStore };
   const statsView = statsMod.statsView;
 `
 	const suffix = `
@@ -390,8 +396,8 @@ func TestRedesignStats(t *testing.T) {
   );
   eq(comparePanel && comparePanel.querySelector(".count") && comparePanel.querySelector(".count").textContent, "2", "compare panel count");
   eq(
-    comparePanel && comparePanel.querySelector(".panel-aside") && comparePanel.querySelector(".panel-aside").textContent,
-    "last 30 days; select a project to see its charts",
+    comparePanel && comparePanel.querySelector(".panel-aside .muted") && comparePanel.querySelector(".panel-aside .muted").textContent,
+    "select a project to see its details",
     "compare panel aside",
   );
   const headers = Array.from(comparePanel.querySelectorAll("thead th")).map((node) => node.textContent);
@@ -735,13 +741,13 @@ func TestRedesignStats(t *testing.T) {
   eq(missingCI[4].spark, null, "missing ci sparkline");
   const noCIRecords = kpiCards(rootFor({ ci: { count: 0, median_seconds: null, trend: [] } }));
   eq(noCIRecords[4].value, "None", "ci count zero value");
-  eq(noCIRecords[4].note, "No merge train checks in the last 30 days", "ci count zero note");
+  eq(noCIRecords[4].note, "No merge train checks in this window", "ci count zero note");
   eq(noCIRecords[4].spark, null, "ci count zero sparkline");
   const noCIMedian = kpiCards(rootFor({
     ci: { count: 4, median_seconds: null, trend: [{ date: lastDate, median_seconds: 120, count: 4 }] },
   }));
   eq(noCIMedian[4].value, "None", "ci missing median value");
-  eq(noCIMedian[4].note, "No merge train checks in the last 30 days", "ci missing median note");
+  eq(noCIMedian[4].note, "No merge train checks in this window", "ci missing median note");
   eq(noCIMedian[4].spark, null, "ci missing median sparkline");
 
   const zeroCards = kpiCards(rootFor({
@@ -787,7 +793,7 @@ func TestRedesignStats(t *testing.T) {
   eq(zeroCards[3].note, "on finished units", "zero returns note");
   eq(zeroCards[3].spark, "Returns per day", "zero returns sparkline");
   eq(zeroCards[4].value, "None", "zero ci value");
-  eq(zeroCards[4].note, "No merge train checks in the last 30 days", "zero ci note");
+  eq(zeroCards[4].note, "No merge train checks in this window", "zero ci note");
   eq(zeroCards[4].spark, null, "zero ci sparkline");
   eq(zeroCards[5].value, "0", "zero tokens value");
   eq(zeroCards[5].note, "0 tokens", "zero tokens note");
@@ -1064,7 +1070,7 @@ func TestRedesignStats(t *testing.T) {
   eq(missingRoot.querySelector(".stats-cycle-time .phase-none").textContent, "Unavailable", "missing phases message");
   eq(missingRoot.querySelectorAll(".stats-cycle-time .phase-row").length, 0, "missing phases has no rows");
   const emptyPhasesRoot = buildStats(makeRaw([]), patch.createUiStore(), "en").root;
-  eq(emptyPhasesRoot.querySelector(".stats-cycle-time .phase-none").textContent, "No phase durations in the last 30 days.", "empty phases message");
+  eq(emptyPhasesRoot.querySelector(".stats-cycle-time .phase-none").textContent, "No phase durations in this window.", "empty phases message");
   eq(emptyPhasesRoot.querySelectorAll(".stats-cycle-time .phase-row").length, 0, "empty phases has no rows");
   const noTrendPhases = [
     { kind: "unit", name: "created..completed", from: "created", from_label: "Created", to: "completed", to_label: "Completed", median_seconds: 60, count: 1, trend: [] },
@@ -1419,8 +1425,8 @@ func TestRedesignStats(t *testing.T) {
     eq(noTrendCI.querySelector(".chart-empty"), null, "no-trend ci lays no message over the plot");
     eq(tableRows(noTrendCI.querySelector("details.trend-details")).length, 0, "no-trend ci table rows");
     eq(noTrendCI.querySelector(".chart-plot").getAttribute("aria-label"), "CI duration, Median duration, 2026-11-21 to 2026-12-20. No records", "no-trend ci aria");
-    check(!noTrendCIRoot.querySelector(".stats-flow-quality").textContent.includes("No merge train checks in the last 30 days"),
-      "No merge train checks in the last 30 days stays on the key number card");
+    check(!noTrendCIRoot.querySelector(".stats-flow-quality").textContent.includes("No merge train checks in this window"),
+      "No merge train checks in this window stays on the key number card");
   }
   const zeroDurationCI = buildStats({ ci: { count: 2, median_seconds: 0, trend: [{ date: "2026-12-20", median_seconds: 0, count: 2 }] } });
   const zeroCILine = keyFor(zeroDurationCI, "chart:example/app:ci");
@@ -1924,6 +1930,143 @@ func TestRedesignStats(t *testing.T) {
 `)
 	})
 
+	t.Run("window selection", func(t *testing.T) {
+		const fixture = `
+  document.getElementById("content").replaceChildren();
+  i18n.setLocale("en");
+  const dateList = (first, last) => {
+    const list = [];
+    for (let day = first; day <= last; day += 1) list.push("2026-12-" + String(day).padStart(2, "0"));
+    return list;
+  };
+  const windowData = (dates, k) => {
+    const last = dates[dates.length - 1];
+    const at = (date, value) => (date === last ? value : 0);
+    return {
+      phases: [{
+        kind: "unit", name: "approved..boarded", from: "approved", from_label: "Approved",
+        to: "boarded", to_label: "Boarded", median_seconds: 100 * k, count: k,
+        trend: [{ date: last, median_seconds: 100 * k, count: k }],
+      }],
+      returned: { count: 2 * k, trend: dates.map((date) => ({ date, count: at(date, 2 * k) })) },
+      ci: { median_seconds: 60 * k, count: k, trend: [{ date: last, median_seconds: 60 * k, count: k }] },
+      tokens: {
+        sum: 1000 * k, input: 600 * k, output: 200 * k, cache_read: 150 * k, cache_creation: 50 * k,
+        trend: dates.map((date) => ({
+          date, sum: at(date, 1000 * k), input: at(date, 600 * k), output: at(date, 200 * k),
+          cache_read: at(date, 150 * k), cache_creation: at(date, 50 * k),
+        })),
+      },
+      reported_content: { required: k, missing: 0, mismatched: 0, corrected: 0 },
+      outcomes: {
+        units_landed: k, units_completed: 0, work_items_completed: k, tasks_completed: k,
+        trend: dates.map((date) => ({
+          date, units_landed: at(date, k), units_completed: 0,
+          work_items_completed: at(date, k), tasks_completed: at(date, k),
+        })),
+      },
+    };
+  };
+  const statsEntry = (project, scale) => ({
+    project,
+    ...windowData(dateList(1, 20), 9 * scale),
+    windows: {
+      "1d": windowData(dateList(20, 20), 1 * scale),
+      "7d": windowData(dateList(14, 20), 4 * scale),
+    },
+  });
+  const raw = {
+    now: "2026-12-20T12:00:00Z",
+    projects: ["example/app", "example/web"],
+    waiting: [], anomalies: [], finished: [], decisions: [], sessions: [],
+    active: { tasks: [], units: [] },
+    stats: [statsEntry("example/app", 1), statsEntry("example/web", 2)],
+  };
+  const build = (store, localeValue) => {
+    const model = modelMod.buildModel(raw, "", {}, { now: Date.parse("2026-12-20T12:00:00Z") });
+    const ctx = {
+      model, view: "stats", project: "", layout: "board", ui: store,
+      locale: localeValue || "en", lastSeen: 0,
+      rerender() {}, navigate() {}, refreshNow() { return Promise.resolve(false); },
+      ensureTrainDetail() { return Promise.resolve(null); },
+    };
+    const block = statsView.blocks(model, ctx)[0];
+    return { root: block.build(), signature: block.signature };
+  };
+  const textOf = (root, selector) => {
+    const node = root.querySelector(selector);
+    return node ? node.textContent : null;
+  };
+  const kpi = (root, card) => textOf(root, '.kpi[data-card="' + card + '"] .kpi-value');
+  const pressed = (root) => Array.from(root.querySelectorAll(".segmented [aria-pressed=true]")).map((node) => node.getAttribute("data-key"));
+`
+		t.Run("the default window is one day", func(t *testing.T) {
+			evaluateRedesignStatsChecks(t, ctx, fixture+`
+  const { root } = build(patchMod.createUiStore());
+  eq(textOf(root, ".stats-window"), "Window: 2026-12-20 (today, local calendar day)", "one day window text");
+  eq(kpi(root, "units-finished"), "1", "units finished from windows 1d");
+  eq(kpi(root, "returns"), "2", "returns from windows 1d");
+  eq(textOf(root, ".stats-method-text"), "All statistics use today, the current local calendar day, from 00:00 through the end of the day.", "one day method text");
+  eq(pressed(root), ["stats-window:1"], "one day button pressed");
+  eq(root.querySelectorAll(".segmented").length, 1, "one window control on the page");
+`)
+		})
+
+		t.Run("choosing seven days swaps the numbers", func(t *testing.T) {
+			evaluateRedesignStatsChecks(t, ctx, fixture+`
+  const store = patchMod.createUiStore();
+  const first = build(store);
+  const button = first.root.querySelector('.segmented [data-key="stats-window:7"]');
+  check(button !== null, "seven day button exists");
+  if (button) button.click();
+  const { root, signature } = build(store);
+  check(signature !== first.signature, "view signature follows the window");
+  eq(pressed(root), ["stats-window:7"], "seven day button pressed");
+  eq(textOf(root, ".stats-window"), "Window: 2026-12-14 to 2026-12-20 (last 7 local calendar days)", "seven day window text");
+  eq(kpi(root, "units-finished"), "4", "units finished from windows 7d");
+  eq(textOf(root, 'tr[data-render-key="stats-compare:example/web"] .compare-value'), "8", "compare row of the other project from windows 7d");
+  eq(textOf(root, ".stats-projects .panel-aside .muted"), "select a project to see its details", "compare note");
+  check(root.querySelector(".spark") !== null, "seven days keep the trend lines");
+`)
+		})
+
+		t.Run("one day draws no daily charts", func(t *testing.T) {
+			evaluateRedesignStatsChecks(t, ctx, fixture+`
+  const { root } = build(patchMod.createUiStore());
+  eq(root.querySelectorAll(".spark").length, 0, "no trend lines");
+  eq(Array.from(root.querySelectorAll(".stat-chart")).map((node) => node.getAttribute("data-chart")), ["token-classes"], "only the token class ranking");
+  eq(textOf(root, ".stats-flow-quality .flow-daily-note"), "Daily charts appear for 7 or 30 days.", "flow and quality note");
+  check(root.querySelectorAll(".stats-cycle-time .phase-row").length > 0, "cycle time rows stay");
+  eq(root.querySelectorAll(".stats-cycle-time details").length, 0, "cycle time rows do not expand");
+`)
+		})
+
+		t.Run("the choice survives re-rendering and a language switch", func(t *testing.T) {
+			evaluateRedesignStatsChecks(t, ctx, fixture+`
+  const store = patchMod.createUiStore();
+  store.set("stats-window", 7);
+  eq(pressed(build(store).root), ["stats-window:7"], "kept after a re-render");
+  i18n.setLocale("zh");
+  const zh = build(store, "zh").root;
+  eq(pressed(zh), ["stats-window:7"], "kept after switching language");
+  eq(textOf(zh, ".stats-window"), "窗口：2026-12-14 到 2026-12-20（本机最近 7 个日历日）", "zh seven day window text");
+  eq(textOf(zh, ".stats-method-text"), "所有统计都取本机最近 7 个日历日，从第一天的 0 点到今天结束。", "zh seven day method text");
+  i18n.setLocale("en");
+`)
+		})
+
+		t.Run("Chinese text for the one day window", func(t *testing.T) {
+			evaluateRedesignStatsChecks(t, ctx, fixture+`
+  i18n.setLocale("zh");
+  const zh = build(patchMod.createUiStore(), "zh").root;
+  eq(textOf(zh, ".stats-window"), "窗口：2026-12-20（今天，本机日历日）", "zh one day window text");
+  eq(textOf(zh, ".stats-method-text"), "所有统计都取今天这个本机日历日，从 0 点到今天结束。", "zh one day method text");
+  eq(textOf(zh, ".stats-flow-quality .flow-daily-note"), "选 7 天或 30 天时显示按天的图表。", "zh flow and quality note");
+  i18n.setLocale("en");
+`)
+		})
+	})
+
 	t.Run("WI6 Chinese labels and catalog", func(t *testing.T) {
 		evaluateRedesignStatsChecks(t, ctx, `
   document.getElementById("content").replaceChildren();
@@ -2168,7 +2311,7 @@ func TestRedesignStats(t *testing.T) {
     reported_content: { required: 0, missing: 0, mismatched: 0, corrected: 0 },
     phases: [],
   })]), patch.createUiStore(), "zh");
-  eq(textOf(zeroRootZh, ".kpi[data-card=ci-duration] .kpi-note"), "近 30 天没有合并列车的检查", "zh zero ci note");
+  eq(textOf(zeroRootZh, ".kpi[data-card=ci-duration] .kpi-note"), "这个窗口内没有合并列车的检查", "zh zero ci note");
   eq(zeroRootZh.querySelectorAll(".stat-chart .chart-empty").length, 0, "zh all-zero charts lay no empty-state sentence over the plot");
   eq(textOf(zeroRootZh, '[data-chart-key="chart:example/app:outcomes:units_landed"] .chart-current'), "0 个/天 · 12-20", "zh zero outcomes caption");
   eq(textOf(zeroRootZh, '[data-chart-key="chart:example/app:returned"] .chart-current'), "0 次/天 · 12-20", "zh zero returns caption");
@@ -2176,7 +2319,7 @@ func TestRedesignStats(t *testing.T) {
   eq(Array.from(zeroRootZh.querySelectorAll('[data-chart-key="chart:example/app:token-classes"] .meter-share')).map((node) => node.textContent),
     ["—", "—", "—", "—"], "zh zero token classes write — for every share");
   const emptyPhasesRootZh = buildRoot(rawWith([baseEntry("example/app", { phases: [] })]), patch.createUiStore(), "zh");
-  eq(textOf(emptyPhasesRootZh, ".stats-cycle-time .phase-none"), "近 30 天没有阶段用时的记录。", "zh empty phases");
+  eq(textOf(emptyPhasesRootZh, ".stats-cycle-time .phase-none"), "这个窗口内没有阶段用时的记录。", "zh empty phases");
   const missingClassRootZh = buildRoot(rawWith([baseEntry("example/app", {
     tokens: { sum: 100, input: 10, output: 20, cache_read: 30, trend: [{ date: "2026-12-20", sum: 100, input: 10, output: 20, cache_read: 30 }] },
   })]), patch.createUiStore(), "zh");
@@ -2354,7 +2497,7 @@ func TestRedesignStats(t *testing.T) {
   eq(statsCalls, settled, "observe answers do not render the Stats view");
   eq(nowBadge(), "1", "Now badge follows the observe answers");
 
-  entry = { ...entry, returned: { count: 1, trend: [] } };
+  entry = { ...entry, windows: { "1d": { returned: { count: 1, trend: [] } } } };
   await h.advance(5000);
   eq(statsCalls, settled + 1, "a dashboard change renders the Stats view once");
   eq(document.querySelector('#content .kpi[data-card="returns"] .kpi-value')?.textContent, "1", "Stats shows the new dashboard data");

@@ -3,11 +3,14 @@
 // Chart geometry and tables stay in /shared/charts.js.
 
 import { t, tn, locale } from "/shared/i18n.js";
-import { compact, disclosure, dur, empty, h, num, panel, raw } from "/shared/ui.js";
+import { compact, daysPicker, daysValue, disclosure, dur, empty, h, num, panel, raw } from "/shared/ui.js";
 import { dataTable, dailyColumns, dailyLine, formatExactCount, formatShare, rankingBars, sparkline } from "/shared/charts.js";
 
+const STATS_WINDOW_KEY = "stats-window";
+const STATS_WINDOW_DAYS = [1, 7, 30];
+const DEFAULT_WINDOW_DAYS = 1;
+
 const METHOD_KEYS = [
-  "All statistics use the last 30 local calendar days, from 00:00 on the first day through the end of today.",
   "Phase durations and returns count ended items in that window" +
     ". Units count Landed and Completed; work items and tasks count Completed only. Withdrawn and unfinished items are excluded.",
   "Token usage counts tokens attributed to sessions recorded in the ledger, grouped by local calendar day.",
@@ -205,13 +208,48 @@ function projectWindow(entry) {
   return null;
 }
 
-function formatWindow(range) {
-  if (range === null) {
-    return t("Last 30 local calendar days");
+function windowDaysOf(ctx) {
+  return daysValue(ctx && ctx.ui, STATS_WINDOW_KEY, STATS_WINDOW_DAYS, DEFAULT_WINDOW_DAYS);
+}
+
+// The 30 day window is the entry itself; the other windows sit in entry.windows.
+function windowEntry(entry, days) {
+  if (days === 30) {
+    return entry;
   }
-  return t("Window: {first} to {last} (last 30 local calendar days)", {
+  const windows = isObject(entry && entry.windows) ? entry.windows : null;
+  const value = windows !== null ? windows[`${days}d`] : null;
+  return { project: entry && entry.project, ...(isObject(value) ? value : {}) };
+}
+
+function methodParagraphs(days) {
+  const first =
+    days === 1
+      ? t("All statistics use today, the current local calendar day, from 00:00 through the end of the day.")
+      : t(
+          "All statistics use the last {n} local calendar days, from 00:00 on the first day through the end of today.",
+          { n: String(days) },
+        );
+  return [first, ...METHOD_KEYS.map((key) => t(key))];
+}
+
+function windowNote(days) {
+  return days === 1 ? t("today") : t("last {n} days", { n: String(days) });
+}
+
+function formatWindow(range, days) {
+  if (range === null) {
+    return days === 1
+      ? t("Today (local calendar day)")
+      : t("Last {n} local calendar days", { n: String(days) });
+  }
+  if (days === 1) {
+    return t("Window: {first} (today, local calendar day)", { first: range.first });
+  }
+  return t("Window: {first} to {last} (last {n} local calendar days)", {
     first: range.first,
     last: range.last,
+    n: String(days),
   });
 }
 
@@ -625,7 +663,7 @@ function ciText(ci) {
   return t("Unavailable");
 }
 
-function normalizeKpiCards(data) {
+function normalizeKpiCards(data, days) {
   const outcomes = data.outcomes;
   const returned = data.returned;
   const ci = data.ci;
@@ -645,7 +683,7 @@ function normalizeKpiCards(data) {
     );
   } else if (ci.state === "none") {
     ciValue = t("None");
-    ciNote = t("No merge train checks in the last 30 days");
+    ciNote = t("No merge train checks in this window");
   }
   return [
     {
@@ -669,7 +707,7 @@ function normalizeKpiCards(data) {
         outcomes.workItemsCompleted !== null
           ? num(outcomes.workItemsCompleted)
           : t("Unavailable"),
-      note: outcomes.workItemsCompleted !== null ? t("last 30 days") : "",
+      note: outcomes.workItemsCompleted !== null ? windowNote(days) : "",
       spark:
         outcomes.workItemsCompleted !== null
           ? sparkDescriptor(outcomes.workItemsCompletedTrend, "Work items completed per day")
@@ -682,7 +720,7 @@ function normalizeKpiCards(data) {
         outcomes.tasksCompleted !== null
           ? num(outcomes.tasksCompleted)
           : t("Unavailable"),
-      note: outcomes.tasksCompleted !== null ? t("last 30 days") : "",
+      note: outcomes.tasksCompleted !== null ? windowNote(days) : "",
       spark:
         outcomes.tasksCompleted !== null
           ? sparkDescriptor(outcomes.tasksCompletedTrend, "Tasks completed per day")
@@ -722,6 +760,22 @@ function normalizeKpiCards(data) {
         : null,
     },
   ];
+}
+
+function withoutSpark(item, keep) {
+  return keep || item.spark === null ? item : { ...item, spark: null };
+}
+
+function withoutSparks(row, keep) {
+  if (keep) {
+    return row;
+  }
+  return {
+    ...row,
+    units: withoutSpark(row.units, false),
+    returns: withoutSpark(row.returns, false),
+    tokens: withoutSpark(row.tokens, false),
+  };
 }
 
 function normalizeCompareRow(data, selectedProject) {
@@ -841,10 +895,12 @@ function normalizeStatsView(model, ctx) {
       selectedIndex = found;
     }
   }
-  const selectedData = normalizeEntryData(entries[selectedIndex]);
+  const days = windowDaysOf(ctx);
+  const daily = days > 1;
+  const selectedData = normalizeEntryData(windowEntry(entries[selectedIndex], days));
   const selectedProject = selectedData.project;
   const range = selectedData.window;
-  const windowText = formatWindow(range);
+  const windowText = formatWindow(range, days);
   const dateRangeText = formatDateRange(range);
   const methodKey = `stats-method:${selectedProject}`;
   const methodOpen = Boolean(uiGet(ctx, methodKey, false));
@@ -852,7 +908,7 @@ function normalizeStatsView(model, ctx) {
     key: methodKey,
     open: methodOpen,
     summary: t("How these numbers are counted"),
-    paragraphs: METHOD_KEYS.map((key) => t(key)),
+    paragraphs: methodParagraphs(days),
   };
   const phaseOpen = selectedData.phases.items.map((item) => {
     const key = `stats-phase:${selectedProject}:${item.phaseKey}`;
@@ -864,7 +920,7 @@ function normalizeStatsView(model, ctx) {
       ? {
           id: "stats-projects",
           title: t("Projects"),
-          aside: t("last 30 days; select a project to see its charts"),
+          aside: t("select a project to see its details"),
           columns: [
             t("Project"),
             t("Units finished"),
@@ -873,9 +929,12 @@ function normalizeStatsView(model, ctx) {
             t("Token usage"),
           ],
           rows: entries.map((entry, index) =>
-            normalizeCompareRow(
-              index === selectedIndex ? selectedData : normalizeCompareEntry(entry),
-              selectedProject,
+            withoutSparks(
+              normalizeCompareRow(
+                index === selectedIndex ? selectedData : normalizeCompareEntry(windowEntry(entry, days)),
+                selectedProject,
+              ),
+              daily,
             ),
           ),
         }
@@ -884,12 +943,15 @@ function normalizeStatsView(model, ctx) {
     key: `stats:${selectedProject}`,
     project: selectedProject,
     showTitle: !single,
+    days,
+    daily,
     windowText,
     dateRangeText,
     method,
     data: selectedData,
-    kpis: normalizeKpiCards(selectedData),
+    kpis: normalizeKpiCards(selectedData, days).map((card) => withoutSpark(card, daily)),
     headings: {
+      flowQualityNote: t("Daily charts appear for 7 or 30 days."),
       cycleTime: t("Cycle time"),
       cycleTimeAside: t("open a row for its daily trend"),
       flowQuality: t("Flow and quality"),
@@ -900,6 +962,7 @@ function normalizeStatsView(model, ctx) {
   };
   const signatureData = {
     locale: lang,
+    days,
     mode: entries.length > 1 ? "multiple" : "single",
     selectedProject,
     compare: compare === null
@@ -936,6 +999,16 @@ function normalizeStatsView(model, ctx) {
     panel: panelData,
     signatureData,
   };
+}
+
+function buildWindowPicker(ctx) {
+  return daysPicker(
+    ctx && ctx.ui,
+    STATS_WINDOW_KEY,
+    STATS_WINDOW_DAYS,
+    DEFAULT_WINDOW_DAYS,
+    t("Window"),
+  );
 }
 
 function buildCompareCell(cell) {
@@ -1005,7 +1078,7 @@ function buildComparePanel(compare, ctx) {
       id: compare.id,
       class: "stats-projects",
       count: compare.rows.length,
-      aside: h("span", { class: "muted" }, compare.aside),
+      aside: [h("span", { class: "muted" }, compare.aside), buildWindowPicker(ctx)],
     },
     scroll,
   );
@@ -1165,7 +1238,7 @@ function phaseColumnWidths(items) {
   return { median: `${Math.ceil(median + 0.5)}ch`, count: `${Math.ceil(count + 0.5)}ch` };
 }
 
-function phaseRowSummary(item, peak) {
+function phaseRowSummary(item, peak, daily) {
   return h(
     "span",
     { class: "phase" },
@@ -1177,10 +1250,12 @@ function phaseRowSummary(item, peak) {
     }),
     h("span", { class: "phase-median" }, phaseMedianText(item)),
     h("span", { class: "phase-count muted" }, phaseCountText(item)),
-    sparkline(
-      item.trend.map((row) => row.median_seconds),
-      t("Daily median for {name}", { name: item.sparkName }),
-    ),
+    daily
+      ? sparkline(
+          item.trend.map((row) => row.median_seconds),
+          t("Daily median for {name}", { name: item.sparkName }),
+        )
+      : null,
   );
 }
 
@@ -1216,7 +1291,7 @@ function buildCycleTime(phases, panelData, ctx) {
     return h("p", { class: "stat-none phase-none" }, t("Unavailable"));
   }
   if (phases.items.length === 0) {
-    const node = empty(t("No phase durations in the last 30 days."));
+    const node = empty(t("No phase durations in this window."));
     node.classList.add("phase-none");
     return node;
   }
@@ -1245,10 +1320,22 @@ function buildCycleTime(phases, panelData, ctx) {
     );
     for (const item of group.items) {
       const stateKey = `stats-phase:${panelData.project}:${item.phaseKey}`;
+      if (!panelData.daily) {
+        const row = h(
+          "div",
+          {
+            class: "phase-row phase-toggle",
+            data: { kind: group.kind, phaseKey: item.phaseKey, renderKey: stateKey },
+          },
+          phaseRowSummary(item, peak, false),
+        );
+        section.appendChild(row);
+        continue;
+      }
       const details = disclosure(
         ctx && ctx.ui,
         stateKey,
-        phaseRowSummary(item, peak),
+        phaseRowSummary(item, peak, true),
         () => buildPhaseExpanded(item, panelData),
         { class: "phase-toggle" },
       );
@@ -1518,7 +1605,14 @@ function buildReportedContent(reported, headings) {
   );
 }
 
-function buildFlowQuality(data, project, rangeText) {
+function buildFlowQuality(data, project, rangeText, panelData) {
+  if (!panelData.daily) {
+    return h(
+      "div",
+      { class: "flow-quality" },
+      h("p", { class: "muted flow-daily-note" }, panelData.headings.flowQualityNote),
+    );
+  }
   const charts = h("div", { class: "flow-charts" });
   for (const config of OUTCOME_CHARTS) {
     const chart = buildOutcomeChart(project, data, config, rangeText);
@@ -1727,11 +1821,11 @@ function buildTokenClassesChart(project, data, rangeText) {
   });
 }
 
-function buildTokensGroup(data, project, rangeText) {
+function buildTokensGroup(data, project, rangeText, daily) {
   return h(
     "div",
     { class: "token-charts" },
-    buildTokenDailyChart(project, data, rangeText),
+    daily ? buildTokenDailyChart(project, data, rangeText) : null,
     buildTokenClassesChart(project, data, rangeText),
   );
 }
@@ -1742,7 +1836,7 @@ function buildStatGroup(title, className, body, aside) {
   return node;
 }
 
-function buildProjectPanel(panelData, ctx) {
+function buildProjectPanel(panelData, ctx, withPicker) {
   const head = h("header", { class: "stats-head" });
   if (panelData.showTitle) {
     const label = raw(panelData.project) || t("No project");
@@ -1755,6 +1849,9 @@ function buildProjectPanel(panelData, ctx) {
     );
   }
   head.appendChild(h("span", { class: "stats-window muted" }, panelData.windowText));
+  if (withPicker) {
+    head.appendChild(buildWindowPicker(ctx));
+  }
   head.appendChild(buildMethod(panelData.method, ctx));
   const root = h(
     "section",
@@ -1783,12 +1880,12 @@ function buildProjectPanel(panelData, ctx) {
         buildStatGroup(
           panelData.headings.flowQuality,
           "stats-flow-quality",
-          buildFlowQuality(panelData.data, panelData.project, panelData.dateRangeText),
+          buildFlowQuality(panelData.data, panelData.project, panelData.dateRangeText, panelData),
         ),
         buildStatGroup(
           panelData.headings.tokens,
           "stats-tokens",
-          buildTokensGroup(panelData.data, panelData.project, panelData.dateRangeText),
+          buildTokensGroup(panelData.data, panelData.project, panelData.dateRangeText, panelData.daily),
         ),
         buildReportedContent(panelData.data.reportedContent, panelData.headings),
       ),
@@ -1806,7 +1903,7 @@ function buildStatsView(view, ctx) {
   if (view.compare !== null) {
     root.appendChild(buildComparePanel(view.compare, ctx));
   }
-  root.appendChild(buildProjectPanel(view.panel, ctx));
+  root.appendChild(buildProjectPanel(view.panel, ctx, view.compare === null));
   return root;
 }
 
