@@ -25,6 +25,15 @@ waits:
     limit: 2h
 `
 
+const baseLoadWaitsBlock = `status-labels: []
+within: []
+previous: []
+issue-state: []
+waits:
+  - wait: load
+    limit: 6h
+`
+
 // TestWaitsParse checks the waits rules accepted by Parse and their parsed fields.
 func TestWaitsParse(t *testing.T) {
 	t.Parallel()
@@ -88,6 +97,44 @@ waits:
 			{Kind: ledger.WaitConflict, Limit: 24 * time.Hour},
 			{Kind: ledger.WaitExternal, Limit: 168 * time.Hour},
 		}
+		if !reflect.DeepEqual(got.Waits, want) {
+			t.Fatalf("Waits = %#v, want %#v", got.Waits, want)
+		}
+	})
+
+	t.Run("load thresholds parsed", func(t *testing.T) {
+		t.Parallel()
+		const data = `status-labels: []
+within: []
+previous: []
+issue-state: []
+waits:
+  - {wait: load, limit: 6h, idle-load: 0.5, idle-memory: 0.25}
+`
+		got, err := Parse([]byte(data))
+		if err != nil {
+			t.Fatalf("Parse returned error: %v", err)
+		}
+		want := []Wait{{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 0.5, IdleMemory: 0.25}}
+		if !reflect.DeepEqual(got.Waits, want) {
+			t.Fatalf("Waits = %#v, want %#v", got.Waits, want)
+		}
+	})
+
+	t.Run("load thresholds accept integers", func(t *testing.T) {
+		t.Parallel()
+		const data = `status-labels: []
+within: []
+previous: []
+issue-state: []
+waits:
+  - {wait: load, limit: 6h, idle-load: 1, idle-memory: 1}
+`
+		got, err := Parse([]byte(data))
+		if err != nil {
+			t.Fatalf("Parse returned error: %v", err)
+		}
+		want := []Wait{{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 1, IdleMemory: 1}}
 		if !reflect.DeepEqual(got.Waits, want) {
 			t.Fatalf("Waits = %#v, want %#v", got.Waits, want)
 		}
@@ -182,6 +229,77 @@ func TestWaitsInvalid(t *testing.T) {
 		wantLineMarker: "wait: 123",
 		want:           []string{"key 'wait' must be a string", "'123'"},
 	})
+	add(invalidCase{
+		name:           "idle-load without idle-memory",
+		base:           baseLoadWaitsBlock,
+		old:            "limit: 6h\n",
+		new:            "limit: 6h\n    idle-load: 0.5\n",
+		wantLineMarker: "  - wait: load",
+		want:           []string{"missing key 'idle-memory'", "idle-load and idle-memory must be written together"},
+	})
+	add(invalidCase{
+		name:           "idle-memory without idle-load",
+		base:           baseLoadWaitsBlock,
+		old:            "limit: 6h\n",
+		new:            "limit: 6h\n    idle-memory: 0.25\n",
+		wantLineMarker: "  - wait: load",
+		want:           []string{"missing key 'idle-load'", "idle-load and idle-memory must be written together"},
+	})
+	add(invalidCase{
+		name:           "idle-load on answer wait",
+		base:           baseWaitsBlock,
+		old:            "limit: 2h\n",
+		new:            "limit: 2h\n    idle-load: 0.5\n",
+		wantLineMarker: "    idle-load: 0.5",
+		want:           []string{"key 'idle-load' can only be written in a rule whose wait is load", "the current wait is 'answer'"},
+	})
+	add(invalidCase{
+		name:           "idle-memory on answer wait",
+		base:           baseWaitsBlock,
+		old:            "limit: 2h\n",
+		new:            "limit: 2h\n    idle-memory: 0.25\n",
+		wantLineMarker: "    idle-memory: 0.25",
+		want:           []string{"key 'idle-memory' can only be written in a rule whose wait is load", "the current wait is 'answer'"},
+	})
+	for _, tc := range []struct {
+		name string
+		new  string
+		want []string
+	}{
+		{"idle-load zero", "idle-load: 0", []string{"key 'idle-load' value '0' must be greater than zero"}},
+		{"idle-load negative", "idle-load: -0.5", []string{"key 'idle-load' value '-0.5' must be greater than zero"}},
+		{"idle-load string", "idle-load: half", []string{"key 'idle-load' must be a number greater than 0", "'half'"}},
+		{"idle-load NaN", "idle-load: .nan", []string{"key 'idle-load' value '.nan' must be a finite number greater than 0"}},
+		{"idle-load infinity", "idle-load: .inf", []string{"key 'idle-load' value '.inf' must be a finite number greater than 0"}},
+	} {
+		add(invalidCase{
+			name:           tc.name,
+			base:           baseLoadWaitsBlock,
+			old:            "limit: 6h\n",
+			new:            "limit: 6h\n    " + tc.new + "\n    idle-memory: 0.25\n",
+			wantLineMarker: "    " + tc.new,
+			want:           tc.want,
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		new  string
+		want []string
+	}{
+		{"idle-memory zero", "idle-memory: 0", []string{"key 'idle-memory' value '0' must be greater than zero"}},
+		{"idle-memory greater than one", "idle-memory: 1.5", []string{"key 'idle-memory' value '1.5' must be greater than zero and no more than 1"}},
+		{"idle-memory string", "idle-memory: half", []string{"key 'idle-memory' must be a number greater than 0 and no more than 1", "'half'"}},
+		{"idle-memory infinity", "idle-memory: .inf", []string{"key 'idle-memory' value '.inf' must be a finite number greater than 0 and no more than 1"}},
+	} {
+		add(invalidCase{
+			name:           tc.name,
+			base:           baseLoadWaitsBlock,
+			old:            "limit: 6h\n",
+			new:            "limit: 6h\n    idle-load: 0.5\n    " + tc.new + "\n",
+			wantLineMarker: "    " + tc.new,
+			want:           tc.want,
+		})
+	}
 	for _, tc := range []struct {
 		name string
 		new  string

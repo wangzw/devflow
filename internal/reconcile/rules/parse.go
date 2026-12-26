@@ -36,7 +36,7 @@ var (
 	previousKeys                = []string{"event", "kind", "previous", "same-commit", "same-change", "require", "tell"}
 	issueStateKeys              = []string{"event", "kind", "state", "by"}
 	contentKeys                 = []string{"event", "kind", "require", "tell"}
-	waitKeys                    = []string{"wait", "limit"}
+	waitKeys                    = []string{"wait", "limit", "idle-load", "idle-memory"}
 	limitsKeys                  = []string{"limit", "max"}
 	advisoryKeys                = []string{"check", "min-ready", "max-active", "min-waiters", "min-age", "max-units", "ratio", "min-code-lines", "min-review-lines", "min-files"}
 	advisoryParallelismKeys     = []string{"check", "min-ready", "max-active", "min-age"}
@@ -1463,6 +1463,7 @@ func (p *parser) parseWaitRule(m *yaml.Node) (Wait, bool) {
 		}
 	}
 
+	kindValid := false
 	if f, ok := fields["wait"]; ok {
 		if isAliasNode(f.value) {
 			compareOK = false
@@ -1470,6 +1471,7 @@ func (p *parser) parseWaitRule(m *yaml.Node) (Wait, bool) {
 			switch s {
 			case ledger.WaitAnswer, ledger.WaitLoad, ledger.WaitConflict, ledger.WaitExternal:
 				w.Kind = s
+				kindValid = true
 			default:
 				p.add(nodeLine(f.value), "key 'wait' value '%s' is unknown; it must be answer, load, conflict or external", s)
 				compareOK = false
@@ -1494,7 +1496,73 @@ func (p *parser) parseWaitRule(m *yaml.Node) (Wait, bool) {
 			}
 		}
 	}
+
+	idleLoadField, hasIdleLoad := fields["idle-load"]
+	idleMemoryField, hasIdleMemory := fields["idle-memory"]
+	switch {
+	case kindValid && w.Kind != ledger.WaitLoad:
+		if hasIdleLoad {
+			p.add(nodeLine(idleLoadField.key), "key 'idle-load' can only be written in a rule whose wait is load, but the current wait is '%s'", w.Kind)
+			compareOK = false
+		}
+		if hasIdleMemory {
+			p.add(nodeLine(idleMemoryField.key), "key 'idle-memory' can only be written in a rule whose wait is load, but the current wait is '%s'", w.Kind)
+			compareOK = false
+		}
+	case kindValid && w.Kind == ledger.WaitLoad:
+		if hasIdleLoad != hasIdleMemory && !hasMerge {
+			missing := "idle-memory"
+			if hasIdleMemory {
+				missing = "idle-load"
+			}
+			p.add(m.Line, "missing key '%s'; idle-load and idle-memory must be written together", missing)
+			compareOK = false
+		}
+		if hasIdleLoad {
+			if isAliasNode(idleLoadField.value) {
+				compareOK = false
+			} else if v, ok := p.parseWaitIdleThreshold(idleLoadField.value, "idle-load", false); ok {
+				w.IdleLoad = v
+			} else {
+				compareOK = false
+			}
+		}
+		if hasIdleMemory {
+			if isAliasNode(idleMemoryField.value) {
+				compareOK = false
+			} else if v, ok := p.parseWaitIdleThreshold(idleMemoryField.value, "idle-memory", true); ok {
+				w.IdleMemory = v
+			} else {
+				compareOK = false
+			}
+		}
+	}
 	return w, compareOK
+}
+
+func (p *parser) parseWaitIdleThreshold(n *yaml.Node, key string, atMostOne bool) (float64, bool) {
+	requirement := "greater than 0"
+	if atMostOne {
+		requirement = "greater than 0 and no more than 1"
+	}
+	if n == nil || n.Kind != yaml.ScalarNode || (n.Tag != "!!int" && n.Tag != "!!float") {
+		p.add(nodeLine(n), "key '%s' must be a number %s, but the current value is %s", key, requirement, describeValue(n))
+		return 0, false
+	}
+	var v float64
+	if err := n.Decode(&v); err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		p.add(nodeLine(n), "key '%s' value '%s' must be a finite number %s", key, n.Value, requirement)
+		return 0, false
+	}
+	if v <= 0 {
+		p.add(nodeLine(n), "key '%s' value '%s' must be greater than zero", key, n.Value)
+		return 0, false
+	}
+	if atMostOne && v > 1 {
+		p.add(nodeLine(n), "key '%s' value '%s' must be greater than zero and no more than 1", key, n.Value)
+		return 0, false
+	}
+	return v, true
 }
 
 func isSizeLimitName(s string) bool {

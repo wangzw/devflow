@@ -92,8 +92,10 @@ type Content struct {
 
 // Wait sets the longest time a wait record of one kind may stay open.
 type Wait struct {
-	Kind  string        // ledger.WaitAnswer, ledger.WaitLoad, ledger.WaitConflict, or ledger.WaitExternal
-	Limit time.Duration // longest duration the wait may stay open; positive
+	Kind       string        // ledger.WaitAnswer, ledger.WaitLoad, ledger.WaitConflict, or ledger.WaitExternal
+	Limit      time.Duration // longest duration the wait may stay open; positive
+	IdleLoad   float64       // load waits: upper bound for 1-minute load divided by CPUs; zero when unset
+	IdleMemory float64       // load waits: lower bound for available memory ratio; zero when unset
 }
 
 // SizeLimit sets the largest allowed value of one unit size limit.

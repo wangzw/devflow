@@ -130,16 +130,18 @@ var contentTable = []contentWant{
 }
 
 type waitWant struct {
-	kind  string
-	limit time.Duration
+	kind       string
+	limit      time.Duration
+	idleLoad   float64
+	idleMemory float64
 }
 
 // waitsTable holds the wait limits in docs/design/modules/design-skill.md and REQ-workflow-056.
 var waitsTable = []waitWant{
-	{ledger.WaitAnswer, 2 * time.Hour},
-	{ledger.WaitLoad, 30 * time.Minute},
-	{ledger.WaitConflict, 24 * time.Hour},
-	{ledger.WaitExternal, 168 * time.Hour},
+	{ledger.WaitAnswer, 2 * time.Hour, 0, 0},
+	{ledger.WaitLoad, 30 * time.Minute, 0, 0},
+	{ledger.WaitConflict, 24 * time.Hour, 0, 0},
+	{ledger.WaitExternal, 168 * time.Hour, 0, 0},
 }
 
 type limitWant struct {
@@ -1478,6 +1480,12 @@ func checkWaitsTable(r *rules.Rules) []string {
 		if got := r.Waits[matches[0]].Limit; got != want.limit {
 			problems = append(problems, fmt.Sprintf("REQ-workflow-056 rule wait=%s has limit %s, want %s", want.kind, got, want.limit))
 		}
+		if got := r.Waits[matches[0]].IdleLoad; got != want.idleLoad {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-056 rule wait=%s has idle-load %g, want %g", want.kind, got, want.idleLoad))
+		}
+		if got := r.Waits[matches[0]].IdleMemory; got != want.idleMemory {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-056 rule wait=%s has idle-memory %g, want %g", want.kind, got, want.idleMemory))
+		}
 	}
 	return problems
 }
@@ -1572,7 +1580,7 @@ func checkNoUnaccountedRules(r *rules.Rules) []string {
 	}
 	for _, w := range r.Waits {
 		if !accountedWait(w) {
-			problems = append(problems, fmt.Sprintf("waits rule wait=%s limit=%s is not required", w.Kind, w.Limit))
+			problems = append(problems, fmt.Sprintf("waits rule wait=%s limit=%s idle-load=%g idle-memory=%g is not required", w.Kind, w.Limit, w.IdleLoad, w.IdleMemory))
 		}
 	}
 	for _, l := range r.Limits {
@@ -1640,7 +1648,7 @@ func accountedContent(c rules.Content) bool {
 
 func accountedWait(w rules.Wait) bool {
 	for _, want := range waitsTable {
-		if w.Kind == want.kind && w.Limit == want.limit {
+		if w.Kind == want.kind && w.Limit == want.limit && w.IdleLoad == want.idleLoad && w.IdleMemory == want.idleMemory {
 			return true
 		}
 	}

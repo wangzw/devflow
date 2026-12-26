@@ -4,9 +4,23 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 )
+
+type hostLoadState uint8
+
+const (
+	hostLoadNone hostLoadState = iota
+	hostLoadRead
+	hostLoadFailed
+)
+
+type hostLoadReading struct {
+	State  hostLoadState
+	Sample hostload.Sample
+}
 
 type candidateKey struct {
 	Kind Kind
@@ -92,4 +106,5 @@ type judgeInput struct {
 	Waits             []ledger.Wait                          // open waits of the checked project ordered by ID
 	ItemWaits         map[ledger.ItemID][]ledger.Wait        // waits of the checked project grouped by item, including ended ones, ordered by ID; used only to subtract untimed periods
 	InProgress        bool                                   // whether any unit or work item across all projects is in progress
+	HostLoad          hostLoadReading                        // local load sampled once when a load wait is open, work is in progress and rules set thresholds
 }

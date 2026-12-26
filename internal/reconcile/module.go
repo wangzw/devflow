@@ -16,6 +16,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/session"
@@ -28,10 +29,11 @@ const ModuleName = "reconcile"
 
 // Options configures the reconcile module.
 type Options struct {
-	Clock    clock.Clock   // time source for checks and service records.
-	Rules    string        // path of the rules file shared by all projects.
-	Interval time.Duration // interval between scheduled checks.
-	Grace    time.Duration // time an external mismatch must persist before it is raised.
+	Clock    clock.Clock      // time source for checks and service records.
+	Rules    string           // path of the rules file shared by all projects.
+	Interval time.Duration    // interval between scheduled checks.
+	Grace    time.Duration    // time an external mismatch must persist before it is raised.
+	HostLoad hostload.Sampler // local machine load sampler; nil disables sampling.
 }
 
 //go:embed migrations

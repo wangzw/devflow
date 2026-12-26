@@ -14,6 +14,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
@@ -34,6 +35,7 @@ type service struct {
 	rulesFile         *rulesFile
 	interval          time.Duration
 	grace             time.Duration
+	hostLoad          hostload.Sampler
 	external          external.Service
 	ledger            ledger.Service
 	notifier          notify.Service
@@ -74,6 +76,7 @@ func newService(db *gorm.DB, ext external.Service, led ledger.Service, sessions 
 		rules:    o.Rules,
 		interval: o.Interval,
 		grace:    o.Grace,
+		hostLoad: o.HostLoad,
 		external: ext,
 		ledger:   led,
 		sessions: sessions,

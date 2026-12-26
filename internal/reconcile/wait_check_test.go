@@ -12,6 +12,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
@@ -489,6 +490,128 @@ func TestCheckWaitLoadIdle(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestCheckWaitLoadIdleThresholds checks an idle-machine sample raises
+// wait-load-idle after continuous grace while work is in progress and clears
+// the anomaly once the sample rises above the thresholds.
+func TestCheckWaitLoadIdleThresholds(t *testing.T) {
+	t.Parallel()
+
+	now := checkBase
+	sampler := &hostload.Fixed{Value: hostload.Sample{Load1: 3.20, CPUs: 128, MemAvailableRatio: 0.91}}
+	f := newCheckFixture(t, now, Options{Interval: time.Minute, Grace: 10 * time.Minute, HostLoad: sampler})
+	f.addProject(1, "example/app")
+	f.led.putItem(ledger.Item{ID: 15, Project: 1, Kind: ledger.KindUnit, Issue: 44, Title: "Export to CSV", Status: ledger.EventCreated, Owner: 1, Assignee: 2})
+	f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+	f.led.putWaits(ledger.Wait{ID: 1, Project: 1, Item: 15, Kind: ledger.WaitLoad, StartedAt: now.Add(-time.Hour), StartedBy: 3})
+	f.led.putInProgress(true)
+	r := waitCheckRules(t, rules.Wait{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 0.5, IdleMemory: 0.25})
+
+	req := checkRequest{Project: 1, Now: now, Rules: r}
+	if err := f.svc.check(t.Context(), req); err != nil {
+		t.Fatalf("first check: %v", err)
+	}
+	rows := loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 {
+		t.Fatalf("watching rows = %d, want 1: %+v", len(rows), rows)
+	}
+	if rows[0].Kind != KindWaitLoadIdle || rows[0].Key != "wait/1" || rows[0].RaisedAt != nil || rows[0].NotifiedAt != nil || !rows[0].Since.Equal(now) {
+		t.Errorf("watching row = %+v, want wait-load-idle watching since %v", rows[0], now)
+	}
+	if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+		t.Fatalf("notices during grace = %+v, want none", notices)
+	}
+
+	req.Now = now.Add(5 * time.Minute)
+	if err := f.svc.check(t.Context(), req); err != nil {
+		t.Fatalf("check within grace: %v", err)
+	}
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 || rows[0].RaisedAt != nil || !rows[0].Since.Equal(now) {
+		t.Errorf("row within grace = %+v, want still watching since %v", rows, now)
+	}
+	if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+		t.Fatalf("notices within grace = %+v, want none", notices)
+	}
+
+	req.Now = now.Add(10 * time.Minute)
+	if err := f.svc.check(t.Context(), req); err != nil {
+		t.Fatalf("check at grace: %v", err)
+	}
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 {
+		t.Fatalf("raised rows = %d, want 1: %+v", len(rows), rows)
+	}
+	wantText := "Wait 1 (Unit example/app#44, Export to CSV): waiting for local load while the machine is idle: 1-minute load 3.20 on 128 CPUs, 91% of memory available"
+	row := rows[0]
+	if row.RaisedAt == nil || !row.RaisedAt.Equal(req.Now) || row.NotifiedAt == nil || !row.NotifiedAt.Equal(req.Now) || row.Text != wantText {
+		t.Errorf("raised row = %+v, want raised and notified at %v with text %q", row, req.Now, wantText)
+	}
+	notices := loadStandInNotices(t, f.db)
+	if len(notices) != 1 {
+		t.Fatalf("notices = %d, want 1: %+v", len(notices), notices)
+	}
+	if notices[0].ItemID != 15 || !reflect.DeepEqual(noticeRowRecipients(t, notices[0]), []session.SessionID{1, 2, 3}) {
+		t.Errorf("notice item=%d recipients=%v, want item 15 and [1 2 3]", notices[0].ItemID, noticeRowRecipients(t, notices[0]))
+	}
+
+	sampler.Value = hostload.Sample{Load1: 80, CPUs: 128, MemAvailableRatio: 0.91}
+	req.Now = now.Add(11 * time.Minute)
+	if err := f.svc.check(t.Context(), req); err != nil {
+		t.Fatalf("check with busy machine: %v", err)
+	}
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 || rows[0].ID != row.ID || rows[0].ClearedAt == nil || !rows[0].ClearedAt.Equal(req.Now) {
+		t.Errorf("rows after load rose = %+v, want original cleared at %v", rows, req.Now)
+	}
+	current, err := f.svc.Current(f.db, []external.ProjectID{1}, nil)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	if len(current) != 0 {
+		t.Errorf("Current after load rose = %+v, want none", current)
+	}
+	if got := len(loadStandInNotices(t, f.db)); got != 1 {
+		t.Errorf("notices after load rose = %d, want original 1", got)
+	}
+}
+
+// TestCheckWaitLoadIdleUnsupportedSampler checks that an unsupported sampler
+// keeps the in-progress condition and deletes the watching row instead of
+// freezing it.
+func TestCheckWaitLoadIdleUnsupportedSampler(t *testing.T) {
+	t.Parallel()
+
+	now := checkBase
+	sampler := &hostload.Fixed{Value: hostload.Sample{Load1: 3.20, CPUs: 128, MemAvailableRatio: 0.91}}
+	f := newCheckFixture(t, now, Options{Interval: time.Minute, Grace: 10 * time.Minute, HostLoad: sampler})
+	f.addProject(1, "example/app")
+	f.led.putItem(ledger.Item{ID: 15, Project: 1, Kind: ledger.KindUnit, Issue: 44, Title: "Export to CSV", Status: ledger.EventCreated, Owner: 1, Assignee: 2})
+	f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+	f.led.putWaits(ledger.Wait{ID: 1, Project: 1, Item: 15, Kind: ledger.WaitLoad, StartedAt: now.Add(-time.Hour), StartedBy: 3})
+	f.led.putInProgress(true)
+	r := waitCheckRules(t, rules.Wait{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 0.5, IdleMemory: 0.25})
+
+	req := checkRequest{Project: 1, Now: now, Rules: r}
+	if err := f.svc.check(t.Context(), req); err != nil {
+		t.Fatalf("first check: %v", err)
+	}
+	if rows := loadCheckAnomalies(t, f.db); len(rows) != 1 {
+		t.Fatalf("watching rows = %d, want 1: %+v", len(rows), rows)
+	}
+
+	sampler.Err = hostload.ErrUnsupported
+	req.Now = now.Add(time.Minute)
+	if err := f.svc.check(t.Context(), req); err != nil {
+		t.Fatalf("check with unsupported sampler: %v", err)
+	}
+	if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
+		t.Errorf("rows with unsupported sampler = %+v, want the watching row deleted", rows)
+	}
+	if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+		t.Errorf("notices with unsupported sampler = %+v, want none", notices)
+	}
 }
 
 // TestCheckWaitOverdue checks wait limits, recipients, item-less answer waits,

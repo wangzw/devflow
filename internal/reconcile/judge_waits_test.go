@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 )
@@ -171,6 +172,153 @@ func TestJudgeWaitsLoadIdle(t *testing.T) {
 		j := judgeFlow(f.in)
 		if jwHas(t, j, KindWaitLoadIdle, "wait/13") {
 			t.Errorf("Found = %+v, want no wait-load-idle while work is in progress", j.Found)
+		}
+	})
+
+	t.Run("work in progress with idle machine", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		f.nextItem = 14
+		f.in.Rules = &rules.Rules{Waits: []rules.Wait{{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 0.5, IdleMemory: 0.25}}}
+		waitItem := f.item(ledger.KindUnit, 0, 44, "Export to CSV")
+		f.in.Waits = []ledger.Wait{{
+			ID: 12, Project: f.in.Project.ID, Item: waitItem, Kind: ledger.WaitLoad,
+			StartedAt: now.Add(-time.Hour), StartedBy: 3,
+		}}
+		f.in.InProgress = true
+		f.in.HostLoad = hostLoadReading{State: hostLoadRead, Sample: hostload.Sample{Load1: 3.20, CPUs: 128, MemAvailableRatio: 0.91}}
+
+		j := judgeFlow(f.in)
+		c := jwFind(t, j, KindWaitLoadIdle, "wait/12")
+		if c.Project != f.in.Project.ID || c.Item != waitItem || !c.Grace || c.Basis != "" || c.Sources != nil {
+			t.Errorf("candidate = %+v, want project/item, grace, empty basis and no sources", c)
+		}
+		if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner, rules.RoleAssignee}) {
+			t.Errorf("Tell = %+v, want owner and assignee", c.Tell)
+		}
+		want := "Wait 12 (Unit example/app#44, Export to CSV): waiting for local load while the machine is idle: 1-minute load 3.20 on 128 CPUs, 91% of memory available"
+		if c.Text != want {
+			t.Errorf("Text = %q, want %q", c.Text, want)
+		}
+		if slices.Contains(j.Frozen, c.candidateKey) {
+			t.Errorf("Frozen = %+v, want no freeze for the sampled wait", j.Frozen)
+		}
+
+		f.in.InProgress = false
+		original := jwFind(t, judgeFlow(f.in), KindWaitLoadIdle, "wait/12")
+		if original.candidateKey != c.candidateKey {
+			t.Errorf("candidate keys differ: %+v and %+v, want one key for both conditions", original.candidateKey, c.candidateKey)
+		}
+	})
+
+	t.Run("work in progress with one threshold not met", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			sample hostload.Sample
+		}{
+			{"load at threshold", hostload.Sample{Load1: 64, CPUs: 128, MemAvailableRatio: 0.91}},
+			{"memory below threshold", hostload.Sample{Load1: 3.20, CPUs: 128, MemAvailableRatio: 0.24}},
+		} {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newJudgeFixture(now)
+				f.in.Rules = &rules.Rules{Waits: []rules.Wait{{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 0.5, IdleMemory: 0.25}}}
+				waitItem := f.item(ledger.KindUnit, 0, 44, "Export to CSV")
+				f.in.Waits = []ledger.Wait{{
+					ID: 14, Project: f.in.Project.ID, Item: waitItem, Kind: ledger.WaitLoad,
+					StartedAt: now.Add(-time.Hour), StartedBy: 3,
+				}}
+				f.in.InProgress = true
+				f.in.HostLoad = hostLoadReading{State: hostLoadRead, Sample: tc.sample}
+
+				if j := judgeFlow(f.in); jwHas(t, j, KindWaitLoadIdle, "wait/14") {
+					t.Errorf("Found = %+v, want no wait-load-idle with sample %+v", j.Found, tc.sample)
+				}
+			})
+		}
+	})
+
+	t.Run("rules without thresholds use the original condition", func(t *testing.T) {
+		t.Parallel()
+		t.Run("work in progress and load rule without thresholds", func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(now)
+			f.in.Rules = &rules.Rules{Waits: []rules.Wait{{Kind: ledger.WaitLoad, Limit: 6 * time.Hour}}}
+			waitItem := f.item(ledger.KindUnit, 0, 44, "Export to CSV")
+			f.in.Waits = []ledger.Wait{{
+				ID: 15, Project: f.in.Project.ID, Item: waitItem, Kind: ledger.WaitLoad,
+				StartedAt: now.Add(-time.Hour), StartedBy: 3,
+			}}
+			f.in.InProgress = true
+			f.in.HostLoad = hostLoadReading{State: hostLoadRead, Sample: hostload.Sample{Load1: 3.20, CPUs: 128, MemAvailableRatio: 0.91}}
+
+			if j := judgeFlow(f.in); jwHas(t, j, KindWaitLoadIdle, "wait/15") {
+				t.Errorf("Found = %+v, want no wait-load-idle without thresholds while work is in progress", j.Found)
+			}
+		})
+
+		t.Run("idle machine with thresholds keeps original text", func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(now)
+			f.nextItem = 14
+			f.in.Rules = &rules.Rules{Waits: []rules.Wait{{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 0.5, IdleMemory: 0.25}}}
+			waitItem := f.item(ledger.KindUnit, 0, 44, "Export to CSV")
+			f.in.Waits = []ledger.Wait{{
+				ID: 12, Project: f.in.Project.ID, Item: waitItem, Kind: ledger.WaitLoad,
+				StartedAt: now.Add(-time.Hour), StartedBy: 3,
+			}}
+			f.in.InProgress = false
+			f.in.HostLoad = hostLoadReading{State: hostLoadRead, Sample: hostload.Sample{Load1: 3.20, CPUs: 128, MemAvailableRatio: 0.91}}
+
+			c := jwFind(t, judgeFlow(f.in), KindWaitLoadIdle, "wait/12")
+			want := "Wait 12 (Unit example/app#44, Export to CSV): waiting for local load while no unit or work item is in progress"
+			if c.Text != want {
+				t.Errorf("Text = %q, want %q", c.Text, want)
+			}
+		})
+
+		t.Run("work in progress without a sample", func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(now)
+			f.in.Rules = &rules.Rules{Waits: []rules.Wait{{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 0.5, IdleMemory: 0.25}}}
+			waitItem := f.item(ledger.KindUnit, 0, 44, "Export to CSV")
+			f.in.Waits = []ledger.Wait{{
+				ID: 16, Project: f.in.Project.ID, Item: waitItem, Kind: ledger.WaitLoad,
+				StartedAt: now.Add(-time.Hour), StartedBy: 3,
+			}}
+			f.in.InProgress = true
+
+			j := judgeFlow(f.in)
+			if jwHas(t, j, KindWaitLoadIdle, "wait/16") {
+				t.Errorf("Found = %+v, want no wait-load-idle without a sample", j.Found)
+			}
+			if slices.Contains(j.Frozen, candidateKey{Kind: KindWaitLoadIdle, Key: "wait/16"}) {
+				t.Errorf("Frozen = %+v, want no freeze without a sample", j.Frozen)
+			}
+		})
+	})
+
+	t.Run("read error freezes the wait key", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		f.in.Rules = &rules.Rules{Waits: []rules.Wait{{Kind: ledger.WaitLoad, Limit: 6 * time.Hour, IdleLoad: 0.5, IdleMemory: 0.25}}}
+		waitItem := f.item(ledger.KindUnit, 0, 44, "Export to CSV")
+		f.in.Waits = []ledger.Wait{{
+			ID: 17, Project: f.in.Project.ID, Item: waitItem, Kind: ledger.WaitLoad,
+			StartedAt: now.Add(-time.Hour), StartedBy: 3,
+		}}
+		f.in.InProgress = true
+		f.in.HostLoad = hostLoadReading{State: hostLoadFailed}
+
+		j := judgeFlow(f.in)
+		if jwHas(t, j, KindWaitLoadIdle, "wait/17") {
+			t.Errorf("Found = %+v, want no wait-load-idle after a read error", j.Found)
+		}
+		key := candidateKey{Kind: KindWaitLoadIdle, Key: "wait/17"}
+		if !slices.Contains(j.Frozen, key) {
+			t.Errorf("Frozen = %+v, want %+v", j.Frozen, key)
 		}
 	})
 }

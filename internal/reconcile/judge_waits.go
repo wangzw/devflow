@@ -2,10 +2,12 @@ package reconcile
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 )
@@ -39,6 +41,7 @@ func isWaitKind(kind Kind) bool {
 
 func judgeWaits(in judgeInput, x *judgeIndex) judgement {
 	var found []candidate
+	var frozen []candidateKey
 	for _, wait := range in.Waits {
 		if c, ok := waitConflictEndedCandidate(in, x, wait); ok {
 			found = append(found, c)
@@ -46,9 +49,11 @@ func judgeWaits(in judgeInput, x *judgeIndex) judgement {
 		if c, ok := waitLoadIdleCandidate(in, x, wait); ok {
 			found = append(found, c)
 		}
+		if waitLoadIdleFrozen(in, wait) {
+			frozen = append(frozen, waitCandidateKey(KindWaitLoadIdle, wait.ID))
+		}
 	}
 
-	var frozen []candidateKey
 	if in.Rules == nil {
 		frozen = append(frozen, candidateKey{Kind: KindWaitOverdue})
 	} else {
@@ -89,17 +94,59 @@ func waitConflictEndedCandidate(in judgeInput, x *judgeIndex, wait ledger.Wait) 
 }
 
 func waitLoadIdleCandidate(in judgeInput, x *judgeIndex, wait ledger.Wait) (candidate, bool) {
-	if wait.Kind != ledger.WaitLoad || in.InProgress {
+	if wait.Kind != ledger.WaitLoad {
 		return candidate{}, false
 	}
-	return candidate{
-		candidateKey: waitCandidateKey(KindWaitLoadIdle, wait.ID),
-		Project:      in.Project.ID,
-		Item:         wait.Item,
-		Tell:         waitTell(wait.Item),
-		Text:         waitLoadIdleText(x, wait),
-		Grace:        true,
-	}, true
+	if !in.InProgress {
+		return candidate{
+			candidateKey: waitCandidateKey(KindWaitLoadIdle, wait.ID),
+			Project:      in.Project.ID,
+			Item:         wait.Item,
+			Tell:         waitTell(wait.Item),
+			Text:         waitLoadIdleText(x, wait),
+			Grace:        true,
+		}, true
+	}
+	idleLoad, idleMemory, ok := waitLoadThresholds(in.Rules)
+	if !ok || in.HostLoad.State != hostLoadRead {
+		return candidate{}, false
+	}
+	sample := in.HostLoad.Sample
+	if sample.Load1 < idleLoad*float64(sample.CPUs) && sample.MemAvailableRatio >= idleMemory {
+		return candidate{
+			candidateKey: waitCandidateKey(KindWaitLoadIdle, wait.ID),
+			Project:      in.Project.ID,
+			Item:         wait.Item,
+			Tell:         waitTell(wait.Item),
+			Text:         waitLoadIdleSampleText(x, wait, sample),
+			Grace:        true,
+		}, true
+	}
+	return candidate{}, false
+}
+
+func waitLoadIdleFrozen(in judgeInput, wait ledger.Wait) bool {
+	if wait.Kind != ledger.WaitLoad || !in.InProgress || in.HostLoad.State != hostLoadFailed {
+		return false
+	}
+	_, _, ok := waitLoadThresholds(in.Rules)
+	return ok
+}
+
+func waitLoadThresholds(r *rules.Rules) (idleLoad, idleMemory float64, ok bool) {
+	if r == nil {
+		return 0, 0, false
+	}
+	for _, rule := range r.Waits {
+		if rule.Kind != ledger.WaitLoad {
+			continue
+		}
+		if rule.IdleLoad > 0 && rule.IdleMemory > 0 {
+			return rule.IdleLoad, rule.IdleMemory, true
+		}
+		return 0, 0, false
+	}
+	return 0, 0, false
 }
 
 func waitOverdueCandidate(in judgeInput, x *judgeIndex, wait ledger.Wait, limit time.Duration) (candidate, bool) {
@@ -212,6 +259,11 @@ func waitConflictTargetText(x *judgeIndex, id ledger.ItemID) string {
 func waitLoadIdleText(x *judgeIndex, wait ledger.Wait) string {
 	return fmt.Sprintf("%s: waiting for local load while no unit or work item is in progress",
 		waitTextLabel(wait, x))
+}
+
+func waitLoadIdleSampleText(x *judgeIndex, wait ledger.Wait, sample hostload.Sample) string {
+	return fmt.Sprintf("%s: waiting for local load while the machine is idle: 1-minute load %.2f on %d CPUs, %d%% of memory available",
+		waitTextLabel(wait, x), sample.Load1, sample.CPUs, int(math.Round(sample.MemAvailableRatio*100)))
 }
 
 func waitOverdueText(x *judgeIndex, wait ledger.Wait, elapsed, limit time.Duration) string {

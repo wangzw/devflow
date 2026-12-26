@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/hostload"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 )
@@ -747,7 +748,26 @@ func (s *service) gatherWaits(tx *gorm.DB, project external.ProjectID, in *judge
 		return err
 	}
 	in.InProgress = progress
+	if progress {
+		if _, _, ok := waitLoadThresholds(in.Rules); ok {
+			in.HostLoad = s.sampleHostLoad()
+		}
+	}
 	return nil
+}
+
+func (s *service) sampleHostLoad() hostLoadReading {
+	if s.hostLoad == nil {
+		return hostLoadReading{}
+	}
+	sample, err := s.hostLoad.Sample()
+	if err != nil {
+		if errors.Is(err, hostload.ErrUnsupported) {
+			return hostLoadReading{}
+		}
+		return hostLoadReading{State: hostLoadFailed}
+	}
+	return hostLoadReading{State: hostLoadRead, Sample: sample}
 }
 
 func (s *service) gatherPerItem(tx *gorm.DB, in *judgeInput) error {
