@@ -320,6 +320,7 @@ func TestFixedLimitsState(t *testing.T) {
 			PlanDeclaredItems: 9,
 		})
 		_ = limitsStateCreateItems(t, h, p, owner, uA.ID, 9)
+		finishUnitWorkItems(t, h, assignee, p, uA.ID, ledger.EventCompleted)
 		uA.To(ledger.EventDispatched)
 		showA := limitsStateShow(t, h, owner, p, uA.ID)
 		limitsStateCount(t, showA, 9)
@@ -330,6 +331,7 @@ func TestFixedLimitsState(t *testing.T) {
 			PlanDeclaredItems: 10,
 		})
 		_ = limitsStateCreateItems(t, h, p, owner, uB.ID, 10)
+		finishUnitWorkItems(t, h, assignee, p, uB.ID, ledger.EventCompleted)
 		uB.To(ledger.EventDispatched)
 		showB := limitsStateShow(t, h, owner, p, uB.ID)
 		limitsStateCount(t, showB, 10)
@@ -445,6 +447,7 @@ func TestFixedLimitsState(t *testing.T) {
 			Title: title,
 			Until: ledger.EventStarted,
 		})
+		finishUnitWorkItems(t, h, assignee, p, u.ID, ledger.EventCompleted)
 		firstCommit := repo.Commit(repo.Path(), map[string]string{"first.go": limitsStateCode(4000)})
 		if firstCommit == "" {
 			t.Fatalf("creating the 4000-line commit returned no commit")
@@ -543,6 +546,7 @@ func TestFixedLimitsState(t *testing.T) {
 			Title: "Submission without commits",
 			Until: ledger.EventStarted,
 		})
+		finishUnitWorkItems(t, h, assignee, p, v.ID, ledger.EventCompleted)
 		vOut := recordLedgerEvent(t, h, assignee, v.ID, map[string]any{
 			"event":   "submitted",
 			"note":    "no code changes to submit",

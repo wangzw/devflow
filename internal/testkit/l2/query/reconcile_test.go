@@ -66,12 +66,14 @@ func TestReconcileList(t *testing.T) {
 	})
 	unit41 := created.Items[1].ID
 	unit42 := created.Items[2].ID
-	createItems(t, architect, []map[string]any{
+	workItems := createItems(t, architect, []map[string]any{
 		{"kind": "work-item", "title": "Work item for approved unit 034", "parent": strconv.FormatInt(unit41, 10)},
 		{"kind": "work-item", "title": "Work item for returned unit 034", "parent": strconv.FormatInt(unit42, 10)},
 	})
 	recordEvents(t, architect, "dispatched", []int64{unit41}, map[string]any{"assignee": "engineer-034"})
 	recordEvents(t, architect, "dispatched", []int64{unit42}, map[string]any{"assignee": "engineer-034"})
+	recordEvents(t, engineer, "started", []int64{workItems.Items[0].ID}, nil)
+	recordEvents(t, engineer, "completed", []int64{workItems.Items[0].ID}, nil)
 
 	h.Elapse(time.Minute)
 	t1 := h.Clock().Now()

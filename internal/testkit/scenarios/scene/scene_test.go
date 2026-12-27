@@ -503,6 +503,7 @@ func TestSceneAcceptanceTwoUnitsLandedAndCompleted(t *testing.T) {
 	for i, u := range units {
 		u.To(ledger.EventDispatched)
 		u.To(ledger.EventStarted)
+		u.CompleteWorkItems()
 		u.To(ledger.EventSubmitted)
 		u.To(ledger.EventApproved)
 		u.To(ledger.EventBoarded)

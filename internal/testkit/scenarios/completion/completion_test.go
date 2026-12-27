@@ -347,6 +347,7 @@ func TestDowntimeAndRestartedTaskCompletionChecks(t *testing.T) {
 		Until:  ledger.EventDispatched,
 	})
 	unitStart(t, h, project, assignee, noCommitUnit)
+	noCommitUnit.CompleteWorkItems()
 	unitSubmit(t, h, project, assignee, noCommitUnit)
 	unitApprove(t, h, project, owner, noCommitUnit)
 	closeIssue(t, h, project, noCommitUnit.Issue)
@@ -358,6 +359,7 @@ func TestDowntimeAndRestartedTaskCompletionChecks(t *testing.T) {
 		Until:  ledger.EventDispatched,
 	})
 	unitStart(t, h, project, assignee, reopenedUnit)
+	reopenedUnit.CompleteWorkItems()
 	unitSubmit(t, h, project, assignee, reopenedUnit)
 	unitApprove(t, h, project, owner, reopenedUnit)
 	unitComplete(t, h, project, assignee, reopenedUnit)
@@ -372,6 +374,7 @@ func TestDowntimeAndRestartedTaskCompletionChecks(t *testing.T) {
 	})
 	createWorkItem(t, owner, project, restartedUnit.ID, "Restarted unit work item")
 	unitStart(t, h, project, assignee, restartedUnit)
+	restartedUnit.CompleteWorkItems()
 	unitSubmit(t, h, project, assignee, restartedUnit)
 	unitApprove(t, h, project, owner, restartedUnit)
 	unitComplete(t, h, project, assignee, restartedUnit)
@@ -391,6 +394,7 @@ func TestDowntimeAndRestartedTaskCompletionChecks(t *testing.T) {
 	}
 	record(t, assignee, leftoverUnit.ID, ledger.EventStarted, map[string]any{"branch": leftoverBranch})
 	setStatusLabel(t, h, project, leftoverUnit.Issue, "in-progress")
+	leftoverUnit.CompleteWorkItems()
 	unitSubmit(t, h, project, assignee, leftoverUnit)
 	unitApprove(t, h, project, owner, leftoverUnit)
 	unitComplete(t, h, project, assignee, leftoverUnit)

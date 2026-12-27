@@ -50,6 +50,7 @@ func TestFixedSharedHarness(t *testing.T) {
 			Title: "Withdrawn from boarding",
 			Until: ledger.EventBoarded,
 		})
+		finishUnitWorkItems(t, h, assignee, p, withdrawn.ID, ledger.EventCompleted)
 		withdrawn.To(ledger.EventWithdrawn)
 		withdrawn.To(ledger.EventLanded)
 		if item := itemByID(t, h, withdrawn.ID); item.Status != ledger.EventLanded {
@@ -62,6 +63,7 @@ func TestFixedSharedHarness(t *testing.T) {
 			Title: "Returned from boarding",
 			Until: ledger.EventBoarded,
 		})
+		finishUnitWorkItems(t, h, assignee, p, returned.ID, ledger.EventCompleted)
 		returned.To(ledger.EventReturned)
 		returned.To(ledger.EventLanded)
 		if item := itemByID(t, h, returned.ID); item.Status != ledger.EventLanded {
@@ -136,6 +138,7 @@ func TestFixedSharedHarness(t *testing.T) {
 		createWorkBranch(t, h, repo, branch2, "work-item-two.txt")
 		recordLedgerEvent(t, h, assignee, w1, map[string]any{"event": "started", "branch": branch1})
 		recordLedgerEvent(t, h, assignee, w2, map[string]any{"event": "started", "branch": branch2})
+		finishUnitWorkItems(t, h, assignee, p, u.ID, ledger.EventCompleted)
 		u.To(ledger.EventWithdrawn)
 		refreshProject(t, h, p)
 		advanceChunks(t, h, 5*time.Minute, 14*time.Minute)
@@ -169,11 +172,11 @@ func TestFixedSharedHarness(t *testing.T) {
 		refreshProject(t, h, p)
 		advanceChunks(t, h, 5*time.Minute, 14*time.Minute)
 		advanceChunks(t, h, 10*time.Minute, 14*time.Minute)
-		if got := itemByID(t, h, w1); got.Status != ledger.EventStarted {
-			t.Fatalf("first work item status = %s, want started", got.Status)
+		if got := itemByID(t, h, w1); got.Status != ledger.EventCompleted {
+			t.Fatalf("first work item status = %s, want completed", got.Status)
 		}
-		if got := itemByID(t, h, w2); got.Status != ledger.EventStarted {
-			t.Fatalf("second work item status = %s, want started", got.Status)
+		if got := itemByID(t, h, w2); got.Status != ledger.EventCompleted {
+			t.Fatalf("second work item status = %s, want completed", got.Status)
 		}
 		if got := listAnomalies(t, owner, p); len(got) != 0 {
 			t.Fatalf("anomalies after work item time limits and reopening = %+v, want none", got)
@@ -192,6 +195,7 @@ func TestFixedSharedHarness(t *testing.T) {
 			Title: "Rewrite history unit",
 			Until: ledger.EventStarted,
 		})
+		finishUnitWorkItems(t, h, assignee, p, u.ID, ledger.EventCompleted)
 		originalHead := u.Commit
 		repo.Push(repo.Path(), u.Branch)
 		u.To(ledger.EventSubmitted)
@@ -323,10 +327,12 @@ func TestFixedTimeJumpDuringGitQuery(t *testing.T) {
 	ownerMail := newMailbox(owner)
 	engMail := newMailbox(assignee)
 
-	_ = scene.NewUnit(t, h, projectA, owner, assignee, scene.Options{
+	landed := scene.NewUnit(t, h, projectA, owner, assignee, scene.Options{
 		Title: "Landed unit for commit queries",
-		Until: ledger.EventLanded,
+		Until: ledger.EventBoarded,
 	})
+	finishUnitWorkItems(t, h, assignee, projectA, landed.ID, ledger.EventCompleted)
+	landed.To(ledger.EventLanded)
 	dispatched := scene.NewUnit(t, h, projectA, owner, assignee, scene.Options{
 		Title: "Dispatched unit before sleep",
 		Until: ledger.EventDispatched,

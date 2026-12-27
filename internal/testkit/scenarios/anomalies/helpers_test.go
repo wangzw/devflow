@@ -295,6 +295,39 @@ func recordLedgerEvent(t *testing.T, h *testkit.Harness, s *testkit.FakeSession,
 	return out
 }
 
+type unitChildrenOutput struct {
+	Children []struct {
+		ID     int64  `json:"id"`
+		Kind   string `json:"kind"`
+		Status string `json:"status"`
+	} `json:"children"`
+}
+
+// finishUnitWorkItems records completed, or withdrawn when event is
+// ledger.EventWithdrawn, on every direct work item of unit that has not ended,
+// so fixtures whose unit is submitted or ended keep their work items finished.
+func finishUnitWorkItems(t *testing.T, h *testkit.Harness, s *testkit.FakeSession, project, unit string, event ledger.Event) {
+	t.Helper()
+	if event != ledger.EventCompleted && event != ledger.EventWithdrawn {
+		t.Fatalf("finishUnitWorkItems event = %s, want completed or withdrawn", event)
+	}
+	var out unitChildrenOutput
+	callRaw(t, s, "ledger.show", map[string]any{"project": project, "item": unit}, false, &out)
+	for _, child := range out.Children {
+		if child.Kind != string(ledger.KindWorkItem) {
+			continue
+		}
+		if child.Status == ledger.EventCompleted.Label() || child.Status == ledger.EventWithdrawn.Label() {
+			continue
+		}
+		fields := map[string]any{"event": string(event)}
+		if event == ledger.EventWithdrawn {
+			fields["note"] = "work item withdrawn with its unit"
+		}
+		recordLedgerEvent(t, h, s, strconv.FormatInt(child.ID, 10), fields)
+	}
+}
+
 var _ = scene.Received
 
 type mailbox struct {

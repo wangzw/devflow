@@ -146,7 +146,9 @@ func TestCheckWaitConflictEnded(t *testing.T) {
 }
 
 // TestCheckWaitConflictEndedWorkItemParent checks a conflict wait against a work
-// item whose unit ended raises wait-conflict-ended.
+// item whose unit ended raises wait-conflict-ended. The work item stays
+// unfinished so the conflict text names the parent unit, which also raises
+// unit-work-items-open.
 func TestCheckWaitConflictEndedWorkItemParent(t *testing.T) {
 	t.Parallel()
 
@@ -167,13 +169,22 @@ func TestCheckWaitConflictEndedWorkItemParent(t *testing.T) {
 		t.Fatalf("check: %v", err)
 	}
 	rows := loadCheckAnomalies(t, f.db)
-	if len(rows) != 1 {
-		t.Fatalf("anomalies = %d, want 1: %+v", len(rows), rows)
+	if len(rows) != 2 {
+		t.Fatalf("anomalies = %d, want 2: %+v", len(rows), rows)
 	}
+	row := waitCheckRowByKey(t, rows, KindWaitConflictEnded, "wait/10")
 	want := "Wait 10 (Unit example/app#45, Import from CSV): waiting because of a conflict with Work item example/app#60 (Work item), whose Unit example/app#41 (Landing work) has Landed"
-	row := rows[0]
-	if row.Kind != KindWaitConflictEnded || row.Key != "wait/10" || row.Text != want || row.RaisedAt == nil {
+	if row.Text != want || row.RaisedAt == nil {
 		t.Errorf("anomaly = %+v, want wait-conflict-ended raised with text %q", row, want)
+	}
+	open := waitCheckRowByKey(t, rows, KindUnitWorkItemsOpen, "item/16")
+	if open.ItemID == nil || *open.ItemID != 16 {
+		t.Errorf("open work items anomaly = %+v, want item 16", open)
+	}
+	for _, r := range rows {
+		if r.Kind != KindWaitConflictEnded && r.Kind != KindUnitWorkItemsOpen {
+			t.Errorf("unexpected anomaly = %+v", r)
+		}
 	}
 }
 

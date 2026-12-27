@@ -348,6 +348,35 @@ func jfModelFlowKeys(in judgeInput, x *judgeIndex) []candidateKey {
 	return out
 }
 
+func jfModelUnitOpenWorkItemsKeys(in judgeInput, x *judgeIndex) []candidateKey {
+	var out []candidateKey
+	for _, it := range in.Items {
+		if it.Kind != ledger.KindUnit {
+			continue
+		}
+		switch it.Status {
+		case ledger.EventSubmitted, ledger.EventApproved, ledger.EventBoarded,
+			ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn:
+		default:
+			continue
+		}
+		for _, child := range x.children(it.ID) {
+			if child.Kind != ledger.KindWorkItem {
+				continue
+			}
+			if child.Status == ledger.EventCompleted || child.Status == ledger.EventWithdrawn {
+				continue
+			}
+			out = append(out, candidateKey{
+				Kind: KindUnitWorkItemsOpen,
+				Key:  fmt.Sprintf("item/%d", it.ID),
+			})
+			break
+		}
+	}
+	return out
+}
+
 func jfModelOrderKeys(in judgeInput, x *judgeIndex) []candidateKey {
 	if in.Rules == nil {
 		return nil
@@ -486,6 +515,7 @@ func jfModelKeys(in judgeInput) []candidateKey {
 	x := newJudgeIndex(in)
 	out := jfModelTimingKeys(in, x)
 	out = append(out, jfModelFlowKeys(in, x)...)
+	out = append(out, jfModelUnitOpenWorkItemsKeys(in, x)...)
 	out = append(out, jfModelOrderKeys(in, x)...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
@@ -508,30 +538,40 @@ func jfCheckModelMatch(got judgement, want []candidateKey) error {
 	if len(got.Frozen) != 0 {
 		return fmt.Errorf("Frozen=%+v, want none", got.Frozen)
 	}
-	if !reflect.DeepEqual(jfCandidateKeys(got.Found), want) {
-		return fmt.Errorf("Found keys=%+v, want model %+v", jfCandidateKeys(got.Found), want)
+	keys := jfCandidateKeys(got.Found)
+	if len(keys) != len(want) {
+		return fmt.Errorf("Found keys=%+v, want model %+v", keys, want)
+	}
+	for i := range keys {
+		if keys[i] != want[i] {
+			return fmt.Errorf("Found keys=%+v, want model %+v", keys, want)
+		}
 	}
 	return nil
 }
 
 func jfCheckBase(in judgeInput, judge func(judgeInput) judgement) error {
 	want := jfModelKeys(in)
-	if len(want) != 0 {
-		return fmt.Errorf("model base has candidates: %+v", want)
-	}
 	got := judge(in)
-	if len(got.Found) != 0 || len(got.Frozen) != 0 {
-		return fmt.Errorf("base judgement has candidates: Found=%+v Frozen=%+v", got.Found, got.Frozen)
+	if err := jfCheckModelMatch(got, want); err != nil {
+		return fmt.Errorf("base judgement mismatch: %w", err)
 	}
 	return nil
 }
 
-func jfCheckSingle(got judgement, target candidateKey) error {
-	if len(got.Found) != 1 {
-		return fmt.Errorf("Found=%+v, want exactly [%+v]", got.Found, target)
+func jfCheckSingle(got judgement, target candidateKey, baseCount int) error {
+	if len(got.Found) != baseCount+1 {
+		return fmt.Errorf("Found=%+v, want %d base candidates plus [%+v]", got.Found, baseCount, target)
 	}
-	if got.Found[0].Kind != target.Kind || got.Found[0].Key != target.Key {
-		return fmt.Errorf("candidate=%s %q, want %s %q", got.Found[0].Kind, got.Found[0].Key, target.Kind, target.Key)
+	found := false
+	for _, c := range got.Found {
+		if c.Kind == target.Kind && c.Key == target.Key {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("Found=%+v, want candidate %s %q", got.Found, target.Kind, target.Key)
 	}
 	return nil
 }
@@ -1744,8 +1784,9 @@ func jfCheckCorrection(base judgeInput, kind Kind, companionKind Kind, rng *rand
 	if targetIdx < 0 {
 		return fmt.Errorf("target candidate %+v missing before correction: Found=%+v", targetInj.target, before.Found)
 	}
-	if len(before.Found) < 2 {
-		return fmt.Errorf("input before correction has only %d candidate, want another anomaly besides %+v", len(before.Found), targetInj.target)
+	baseCount := len(jfModelKeys(base))
+	if len(before.Found) < baseCount+2 {
+		return fmt.Errorf("input before correction has only %d candidate, want base %d plus another anomaly besides %+v", len(before.Found), baseCount, targetInj.target)
 	}
 	corrected := jfCloneInput(multi)
 	targetInj.fix(&corrected)
@@ -1798,10 +1839,11 @@ func TestJudgeFlowRandomCombinations(t *testing.T) {
 			if err := jfCheckModelMatch(got, jfModelKeys(single)); err != nil {
 				t.Fatalf("seed %d kind %s single model mismatch: %v\ninput=%+v", seed, kind, err, single)
 			}
-			if err := jfCheckSingle(got, inj.target); err != nil {
+			baseCount := len(jfModelKeys(base))
+			if err := jfCheckSingle(got, inj.target, baseCount); err != nil {
 				t.Fatalf("seed %d kind %s single violation: %v\ninput=%+v", seed, kind, err, single)
 			}
-			if err := jfCheckSingle(jfDropKind(kind)(single), inj.target); err == nil {
+			if err := jfCheckSingle(jfDropKind(kind)(single), inj.target, baseCount); err == nil {
 				t.Fatalf("seed %d kind %s: control dropping kind passed, want failure\ninput=%+v", seed, kind, single)
 			}
 			companion := kinds[(ki+1+injectRng.Intn(len(kinds)-1))%len(kinds)]

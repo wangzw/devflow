@@ -251,6 +251,7 @@ func TestRequirementsSharedHarness(t *testing.T) {
 			Title: "Landed with open issue",
 			Until: ledger.EventBoarded,
 		})
+		finishUnitWorkItems(t, h, assignee, p, u.ID, ledger.EventCompleted)
 		repo := h.Repo(p)
 		h.Settle()
 		repo.Land(u.Segment)
@@ -337,8 +338,10 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		repo := h.Repo(p)
 		landed := scene.NewUnit(t, h, p, owner, assignee, scene.Options{
 			Title: "Landed unit for force reset",
-			Until: ledger.EventLanded,
+			Until: ledger.EventBoarded,
 		})
+		finishUnitWorkItems(t, h, assignee, p, landed.ID, ledger.EventCompleted)
+		landed.To(ledger.EventLanded)
 		openIssue(t, h, p, 504, "Missing from ledger")
 		repo.ResetTarget(landed.Base)
 		refreshProject(t, h, p)
@@ -424,6 +427,7 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		withdrawn := scene.NewUnit(t, h, withdrawnProject, ownerA, assigneeA, scene.Options{
 			Title: "Unit that is withdrawn",
 		})
+		finishUnitWorkItems(t, h, assigneeA, withdrawnProject, withdrawn.ID, ledger.EventWithdrawn)
 		withdrawn.To(ledger.EventWithdrawn)
 		waiterSame := scene.NewUnit(t, h, withdrawnProject, ownerA, assigneeA, scene.Options{
 			Title: "Waiter on withdrawn unit",
@@ -468,11 +472,12 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		refreshProject(t, h, crossProject)
 		advanceChunks(t, h, 5*time.Minute, 14*time.Minute)
 		gotA := listAnomalies(t, ownerA, withdrawnProject)
-		if len(gotA) != 2 {
-			t.Fatalf("project A anomalies = %+v, want dependency-never-met for both waiters", gotA)
+		if len(gotA) != 3 {
+			t.Fatalf("project A anomalies = %+v, want dependency-never-met for both waiters and unit-work-items-open for the landed unit", gotA)
 		}
 		sameAnomaly := requireAnomaly(t, gotA, "dependency-never-met", waiterSame.ID, "")
 		workAnomaly := requireAnomaly(t, gotA, "dependency-never-met", waiterWork.ID, "")
+		parentOpen := requireAnomaly(t, gotA, "unit-work-items-open", parent.ID, "landed with 1 unfinished work item: "+workItem)
 		if sameAnomaly.ID == workAnomaly.ID {
 			t.Fatalf("both waiters share anomaly %d, want distinct anomalies", sameAnomaly.ID)
 		}
@@ -483,8 +488,11 @@ func TestRequirementsSharedHarness(t *testing.T) {
 			t.Fatalf("anomaly %d text %q does not name the incomplete work item", workAnomaly.ID, workAnomaly.Text)
 		}
 		requireRecipients(t, sameAnomaly.Recipients, "architect-016a")
+		requireRecipients(t, parentOpen.Recipients, "architect-016a", "engineer-016a")
 		requireRecipients(t, workAnomaly.Recipients, "architect-016c")
-		requireAnomalyNotice(t, mailA.anomalies(t, h), sameAnomaly.ID, []string{"architect-016a"})
+		notesA := mailA.anomalies(t, h)
+		requireAnomalyNotice(t, notesA, sameAnomaly.ID, []string{"architect-016a"})
+		requireAnomalyNotice(t, notesA, parentOpen.ID, []string{"architect-016a", "engineer-016a"})
 		requireAnomalyNotice(t, mailC.anomalies(t, h), workAnomaly.ID, []string{"architect-016c"})
 		gotB := listAnomalies(t, ownerB, crossProject)
 		if len(gotB) != 1 || gotB[0].Kind != "dependency-never-met" || gotB[0].Item != waiterCross.ID {
@@ -517,11 +525,12 @@ func TestRequirementsSharedHarness(t *testing.T) {
 			"title": "Unclosed issue for a day",
 			"issue": 910,
 		})
-		createLedgerItem(t, h, p, owner, map[string]any{
+		workItem := createLedgerItem(t, h, p, owner, map[string]any{
 			"kind":   "work-item",
 			"title":  "Work item for unclosed issue",
 			"parent": u,
 		})
+		recordLedgerEvent(t, h, owner, workItem, map[string]any{"event": "completed"})
 		recordLedgerEvent(t, h, owner, u, map[string]any{
 			"event": "dispatched", "assignee": "engineer-040",
 			"metrics": []map[string]any{

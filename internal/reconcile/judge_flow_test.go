@@ -377,7 +377,15 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 			Met:      false,
 			NeverMet: true,
 		}}
-		jfWantNone(t, judgeFlow(f2.in))
+		j := judgeFlow(f2.in)
+		if len(j.Frozen) != 0 {
+			t.Fatalf("Frozen = %+v, want none", j.Frozen)
+		}
+		for _, c := range j.Found {
+			if c.Kind == KindDependencyNeverMet {
+				t.Fatalf("Found = %+v, want no dependency-never-met for ended waiter", j.Found)
+			}
+		}
 	})
 }
 

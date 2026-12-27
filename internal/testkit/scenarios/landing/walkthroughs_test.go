@@ -34,6 +34,8 @@ func TestLandingCrashBetweenLandingAndNotify(t *testing.T) {
 		}},
 		Until: ledger.EventApproved,
 	})
+	u12.CompleteWorkItems()
+	u15.CompleteWorkItems()
 	if stepMetOf(t, h, u15.ID, ledger.StepBoard) {
 		t.Fatalf("unit %s board step is met before unit %s lands", u15.ID, u12.ID)
 	}
@@ -160,6 +162,7 @@ func TestLandingCrashBetweenTargetMoveAndLanding(t *testing.T) {
 		Parent: taskID,
 		Until:  ledger.EventBoarded,
 	})
+	u.CompleteWorkItems()
 	// Keep the task open so landing the unit does not append children-ended.
 	_ = scene.NewUnit(t, h, testProject, owner, assignee, scene.Options{
 		Title:  "Open sibling unit",

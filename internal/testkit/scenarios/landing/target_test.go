@@ -82,6 +82,7 @@ func TestLandingTargetRewriteOldCommitsCleaned(t *testing.T) {
 		Parent: taskID,
 		Until:  ledger.EventBoarded,
 	})
+	u.CompleteWorkItems()
 	u.To(ledger.EventLanded)
 	if item := itemOf(t, h, u.ID); item.Status != ledger.EventLanded {
 		t.Fatalf("unit status after landing = %s, want landed", item.Status)

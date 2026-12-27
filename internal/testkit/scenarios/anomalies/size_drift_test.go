@@ -329,6 +329,9 @@ func TestSizeDriftScenario(t *testing.T) {
 	uA := scene.NewUnit(t, h, p, ownerA, assigneeA, scene.Options{Title: titleA})
 	uB := scene.NewUnit(t, h, p, ownerB, assigneeB, scene.Options{Title: titleB})
 	uC := scene.NewUnit(t, h, p, ownerC, assigneeC, scene.Options{Title: titleC})
+	finishUnitWorkItems(t, h, assigneeA, p, uA.ID, ledger.EventCompleted)
+	finishUnitWorkItems(t, h, assigneeB, p, uB.ID, ledger.EventCompleted)
+	finishUnitWorkItems(t, h, assigneeC, p, uC.ID, ledger.EventCompleted)
 
 	planA := sizeDriftDispatch(t, h, ownerA, assigneeAName, uA.ID, 1, 200, 200, 10)
 	planB := sizeDriftDispatch(t, h, ownerB, assigneeBName, uB.ID, 1, 500, 1000, 5)

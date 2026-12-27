@@ -3034,13 +3034,15 @@ func rfWithinRule(t *testing.T, r *rules.Rules, after string, kind ledger.Kind, 
 	return r.Within[mustFindWithin(t, r, want)]
 }
 
-// rfEndedTargetWorkItem returns an unfinished work item under a withdrawn unit.
+// rfEndedTargetWorkItem returns a withdrawn work item under a withdrawn unit.
 // It can be the target of unmet dependencies without adding another timed item.
 func rfEndedTargetWorkItem(f *judgeFixture) ledger.ItemID {
 	unit := f.item(ledger.KindUnit, 0, 0, "Ended prerequisite unit")
 	rfMarkCreated(f, unit, "record the prerequisite")
 	f.record(unit, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "prerequisite no longer active"})
-	return f.item(ledger.KindWorkItem, unit, 0, "Prerequisite work item")
+	wi := f.item(ledger.KindWorkItem, unit, 0, "Prerequisite work item")
+	f.record(wi, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "prerequisite no longer active"})
+	return wi
 }
 
 func rfAddStartDep(f *judgeFixture, waiter, on ledger.ItemID, until ledger.Event, at time.Time) {

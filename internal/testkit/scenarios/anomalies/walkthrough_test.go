@@ -51,6 +51,7 @@ func TestReconcileWalkthrough(t *testing.T) {
 		Title: "Reconcile walkthrough unit",
 		Until: ledger.EventBoarded,
 	})
+	finishUnitWorkItems(t, h, assignee, projectA, u.ID, ledger.EventCompleted)
 	repo := h.Repo(projectA)
 	landKeepingWorkBranch(t, h, projectA, u)
 	if issue := issueFor(t, h, projectA, u.Issue); issue.State != "open" {

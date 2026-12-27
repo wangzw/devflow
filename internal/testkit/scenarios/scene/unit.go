@@ -187,6 +187,56 @@ func (u *Unit) recordWithDefaults(s *testkit.FakeSession, defaults, args map[str
 	u.record(s, merged)
 }
 
+// CompleteWorkItems records completed on every direct work item of the unit
+// that is still open, as the unit's assignee when one is set and otherwise as
+// its owner. Fixtures call it before a unit is submitted or ends so a healthy
+// unit does not leave open work items behind.
+func (u *Unit) CompleteWorkItems() {
+	u.t.Helper()
+	items := u.openWorkItems()
+	if len(items) == 0 {
+		return
+	}
+	s := u.assignee
+	if s == nil {
+		s = u.owner
+	}
+	for _, item := range items {
+		id := strconv.FormatInt(int64(item.ID), 10)
+		s.Do(u.t, "ledger.record", map[string]any{
+			"items": []string{id},
+			"event": string(ledger.EventCompleted),
+		}, nil)
+	}
+	u.h.Settle()
+}
+
+func (u *Unit) openWorkItems() []ledger.Item {
+	svc := testkit.Resolve[ledger.Service](u.h)
+	var items []ledger.Item
+	err := dbtx.Read(u.t.Context(), u.h.DB(), func(tx *gorm.DB) error {
+		var listErr error
+		items, listErr = svc.List(tx, ledger.Filter{
+			Project: u.projectID,
+			Parent:  u.itemID,
+			Kinds:   []ledger.Kind{ledger.KindWorkItem},
+		})
+		return listErr
+	})
+	if err != nil {
+		u.t.Fatalf("scene: listing work items of unit %s: %v", u.ID, err)
+		return nil
+	}
+	open := make([]ledger.Item, 0, len(items))
+	for _, item := range items {
+		if item.Status == ledger.EventCompleted || item.Status == ledger.EventWithdrawn {
+			continue
+		}
+		open = append(open, item)
+	}
+	return open
+}
+
 func (u *Unit) planMetrics() []map[string]any {
 	return []map[string]any{
 		{"name": "plan-declared-items", "value": u.planDeclaredItems},

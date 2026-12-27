@@ -44,6 +44,8 @@ func TestLandingWorkBranchInOtherClone(t *testing.T) {
 		Parent: taskID,
 		Until:  ledger.EventApproved,
 	})
+	u.CompleteWorkItems()
+	control.CompleteWorkItems()
 	if u.Branch == "" || control.Branch == "" {
 		t.Fatalf("work branches = %q and %q, want both set", u.Branch, control.Branch)
 	}
@@ -166,6 +168,7 @@ func TestLandingForcePushReturn(t *testing.T) {
 		Parent: taskID,
 		Until:  ledger.EventBoarded,
 	})
+	u.CompleteWorkItems()
 	base, tip := u.Base, u.Tip
 	u.To(ledger.EventLanded)
 	if item := itemOf(t, h, u.ID); item.Status != ledger.EventLanded {

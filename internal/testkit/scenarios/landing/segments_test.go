@@ -33,6 +33,8 @@ func TestLandingPreviousSegmentUnrecordedLands(t *testing.T) {
 		Parent: taskID,
 		Until:  ledger.EventApproved,
 	})
+	uA.CompleteWorkItems()
+	uB.CompleteWorkItems()
 	seg1Name := "train/main/prev-unrecorded"
 	seg2Name := "train/main/next-unrecorded"
 	seg1Tip, _ := buildSegmentBranch(t, h, testProject, repo.Path(), seg1Name, base, uA.Commit)

@@ -82,6 +82,7 @@ func landedAndWaitingUnits(t *testing.T, h *testkit.Harness, owner, assignee *te
 		Parent: taskID,
 		Until:  ledger.EventBoarded,
 	})
+	landed.CompleteWorkItems()
 	waiting = scene.NewUnit(t, h, project, owner, assignee, scene.Options{
 		Title:  "Waiting unit",
 		Parent: taskID,

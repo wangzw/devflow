@@ -194,6 +194,7 @@ func TestFixedLimitsPlanChanges(t *testing.T) {
 		}
 		requireNoAnomalyNotices(t, h, ownerMail)
 
+		finishUnitWorkItems(t, h, assignee, p, u.ID, ledger.EventCompleted)
 		u.To(ledger.EventStarted)
 		repo := h.Repo(p)
 		if commit := repo.Commit(repo.Path(), map[string]string{"feature.go": limitsPlanCode(3500)}); commit == "" {

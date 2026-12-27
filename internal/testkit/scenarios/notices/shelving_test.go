@@ -27,11 +27,13 @@ func shelvingHarness(t *testing.T, interval time.Duration, opts ...testkit.Optio
 
 func boardedUnit(t *testing.T, h *testkit.Harness, owner, assignee *testkit.FakeSession, parent, title string) *scene.Unit {
 	t.Helper()
-	return scene.NewUnit(t, h, project, owner, assignee, scene.Options{
+	u := scene.NewUnit(t, h, project, owner, assignee, scene.Options{
 		Title:  title,
 		Parent: parent,
 		Until:  ledger.EventBoarded,
 	})
+	u.CompleteWorkItems()
+	return u
 }
 
 func TestNotifyShelvingDelayedAndAnomaly(t *testing.T) {
