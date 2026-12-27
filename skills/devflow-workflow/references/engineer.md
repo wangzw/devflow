@@ -21,7 +21,7 @@
 
 每个 subagent 只为一个单元工作。每个 Workflow 运行只服务一个单元，其中的几个 subagent 可以同时实施这个单元的不同工作项。同一个单元的工作项放进一个 Workflow 并行，不为每个工作项各派一个常驻的 agent；同一件事只有一个后台任务负责，不重复派出。
 
-启动 Workflow 或派出 subagent 之后，照 [SKILL.md](../SKILL.md#agent-归属) 的“agent 归属”登记。主会话登记自己启动的 Workflow 运行和派出的 subagent；一个 subagent 派出更下一级 subagent 时，由它把 Claude Code 返回的编号和服务的条目随结果交回主会话，由主会话登记。主会话自己的请求不登记归属。
+启动 Workflow 或派出 subagent 之后，照 [SKILL.md](../SKILL.md#agent-归属) 的“agent 归属”登记。主会话登记自己启动的 Workflow 运行和直接派出的 subagent；下级 subagent 和 Workflow 内的 agent 随上级归属，不另登记。主会话自己的请求不登记归属。
 
 ## 决定由谁作
 
@@ -145,7 +145,7 @@ flowchart TB
 - 工作项的原文，设计文档的路径和章节标题，条目编号。计划没有写的决定不要添加；缺的信息去设计文档里找；内部的设计自己定，在报告里列出。
 - 按项目现有的测试入口列出要跑的定向验证和范围，写明不得自行扩大到完整项目测试套件或范围外的检查，运行时照 [SKILL.md 的“工作文件的位置”](../SKILL.md#工作文件的位置)把临时文件放在项目目录里；交回结果时附上实际运行的验证命令和结果。
 - 开工要以等待记录为起因时，写明等待记录的编号，让工作项的 `started` 在 `causes` 里写 `kind: wait` 和编号；服务随开工自动结束的等待记录不要自行调用 `ledger.end_wait`。
-- devflow 的工具只用 `ledger.record` 登记自己的工作项，不登记会话名，不调用 `notify.events`；派出更下一级的 subagent 时，把 Claude Code 返回的编号和服务的条目随结果交回主会话登记。
+- devflow 的工具只用 `ledger.record` 登记自己的工作项，不登记会话名，不调用 `notify.events`；派出更下一级的 subagent 时，下级随上级归属，不另登记，也不把编号交回主会话。
 - 工作项登记 `started` 时写明分支；登记 `completed` 时只写允许的字段，不能写 `commit` 或 `branch`，提交写在报告或 `note` 里。
 - 读代码和文档先用 grep 或工具自带的搜索定位，再用偏移和行数只读需要的行，不把大文件整篇读进上下文；只要其中一段的，写明文件路径和行号范围，不要求它读整个大文件。照 [SKILL.md 的“主会话和后台工作”](../SKILL.md#主会话和后台工作) 写的这一条。
 - [SKILL.md 的“主会话和后台工作”](../SKILL.md#主会话和后台工作)要求写明的边界：在哪里写文件和运行命令，项目根目录的工作树只读，要它在项目根目录运行的命令逐条写明，只停自己启动的进程和容器，不用浅抓取。实施中建了 stash 或 tag 的，登记工作项 `completed` 时在 `note` 里写明 stash 的提交哈希和说明、tag 的名字，以及里面是什么，交回时也写明。建 stash 时用 `-m` 写一句认得出的说明，建好之后用 `git stash list -1 --format='%H %gs'` 取哈希，并核对这一行的说明是自己写的：几个 worktree 共用一份 stash 列表，工作区没有改动时 `git stash push` 也不建新的，最新的一条不一定是自己的；`git stash list` 默认不显示 stash 自己的提交哈希。

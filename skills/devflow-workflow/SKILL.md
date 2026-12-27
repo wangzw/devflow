@@ -472,9 +472,11 @@ engineer 遇到要决定的事，先问条目的 `owner`。architect 能定的�
 
 ## agent 归属
 
-会话启动 Workflow 运行或派出 subagent 之后，随即调用 `ledger.link_agent`，把它服务的条目写进 `item`，`kind` 写 `workflow` 或 `agent`，`ref` 写 Claude Code 返回的编号。`workflow` 的编号以 `wf_` 开头，`agent` 的编号以 `a` 开头，其余只有字母、数字、`_` 和 `-`，最长 64 个字符。
+architect 和 engineer 的主会话都适用这一段。主会话启动 Workflow 运行或派出 subagent 之后，随即调用 `ledger.link_agent`，把它服务的条目写进 `item`，`kind` 写 `workflow` 或 `agent`，`ref` 写 Claude Code 返回的编号。`workflow` 的编号以 `wf_` 开头，`agent` 的编号以 `a` 开头，其余只有字母、数字、`_` 和 `-`，最长 64 个字符。
 
-Workflow 运行登记到它服务的单元；subagent 登记到它实施的工作项，或者它只为一个单元工作时登记到那个单元。每个 Workflow 运行和每个 subagent 各登记一条，包括 Workflow 中再派出的 subagent。主会话自己的请求不登记归属。skill 不用 worktree 隔离派出 subagent，见[主会话和后台工作](#主会话和后台工作)。Claude Code 给用 worktree 隔离派出的 subagent 建一个 `worktree-agent-<编号>` 分支；本机出现这类分支，是以前留下的，或者有会话违反规定用了隔离。处理这类遗留时，可以参考服务怎样认它：服务靠这条归属把分支算到单元上，单元没有结束时不当作异常，单元结束之后还在的，作为单元遗留的分支提出；没有登记归属的，作为没有对应条目的分支提出。
+Workflow 运行登记到它服务的单元；subagent 登记到它实施的工作项，或者它只为一个单元工作时登记到那个单元。每个 Workflow 运行登记一条，运行里的 agent 随这条归属，subagent 再派出的下级随上级归属，都不另登记；主会话只登记自己直接启动的运行和直接派出的 subagent。主会话自己的请求不登记归属。skill 不用 worktree 隔离派出 subagent，见[主会话和后台工作](#主会话和后台工作)。Claude Code 给用 worktree 隔离派出的 subagent 建一个 `worktree-agent-<编号>` 分支；本机出现这类分支，是以前留下的，或者有会话违反规定用了隔离。处理这类遗留时，可以参考服务怎样认它：服务靠这条归属把分支算到单元上，单元没有结束时不当作异常，单元结束之后还在的，作为单元遗留的分支提出；没有登记归属的，作为没有对应条目的分支提出。
+
+每个 subagent 只为一个单元或工作项工作，不派只为任务、在账上找不到单元或工作项可登记的 subagent。核对清理、对照验收这类工作按单元拆给 subagent，各自登记到所核对的单元，跨单元的汇合由主会话做。单元还没有建立就为它调查或起草计划的，单元建立之后随即用 `ledger.link_agent` 补登它的编号。
 
 登记错的用 `ledger.unlink_agent` 撤销，`link` 写归属编号，`reason` 写明原因；任何登记过名字的会话都可以撤销。编号和已撤销的记录从 `ledger.show` 写 `item` 时的 `agents[]` 看。撤销之后再用 `ledger.link_agent` 登记到正确的条目。
 
