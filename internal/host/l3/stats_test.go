@@ -149,7 +149,7 @@ func TestStatsCLIOutputsAndOrigins(t *testing.T) {
 		res := statsL3RunOK(t, f, "stats", "--project", statsL3Project, "--from", from, "--to", to, "--format", "csv", "--table", "sessions")
 		rows := statsL3ReadCSV(t, res.Stdout)
 		wantHeader := statsL3SessionsHeader()
-		if len(wantHeader) != 23 || len(rows) != len(statsL3Array(t, report["sessions"], "sessions"))+1 {
+		if len(wantHeader) != 24 || len(rows) != len(statsL3Array(t, report["sessions"], "sessions"))+1 {
 			t.Fatalf("sessions CSV has %d rows and header %v, want %d rows including header", len(rows), wantHeader, len(statsL3Array(t, report["sessions"], "sessions"))+1)
 		}
 		if !statsL3SameStrings(rows[0], wantHeader) {
@@ -174,7 +174,7 @@ func TestStatsCLIOutputsAndOrigins(t *testing.T) {
 			if got := rows[i+1]; !statsL3SameStrings(got, want) {
 				t.Errorf("sessions CSV row %d = %v, want %v", i, got, want)
 			}
-			for column := 1; column <= 20; column++ {
+			for column := 2; column <= 21; column++ {
 				group, class := statsL3TokenColumn(t, rows[0][column])
 				tokens := statsL3Object(t, session["tokens"], fmt.Sprintf("sessions[%d].tokens", i))
 				groupValue := statsL3Object(t, tokens[group], fmt.Sprintf("sessions[%d].tokens.%s", i, group))
@@ -861,7 +861,7 @@ func statsL3CheckSessionsTable(t testing.TB, section string, report map[string]a
 		t.Errorf("stats session table shows token classes instead of four totals:\n%s", section)
 	}
 	lines := strings.Split(strings.TrimSuffix(section, "\n"), "\n")
-	wantHeader := []string{"session", "tokens_total", "tokens_overhead", "tokens_attributed", "tokens_unattributed", "requests", "tools"}
+	wantHeader := []string{"session", "retired", "tokens_total", "tokens_overhead", "tokens_attributed", "tokens_unattributed", "requests", "tools"}
 	header := statsL3TableRow(t, lines[0], len(wantHeader), "session table header")
 	if !statsL3SameStrings(header, wantHeader) {
 		t.Fatalf("session table header = %v, want %v", header, wantHeader)
@@ -875,6 +875,7 @@ func statsL3CheckSessionsTable(t testing.TB, section string, report map[string]a
 		tokens := statsL3Object(t, session["tokens"], fmt.Sprintf("sessions[%d].tokens", i))
 		want := []string{
 			statsL3Cell(session["session"]),
+			statsL3Cell(session["retired"]),
 			statsL3Cell(statsL3Object(t, tokens["total"], fmt.Sprintf("sessions[%d].tokens.total", i))["total"]),
 			statsL3Cell(statsL3Object(t, tokens["overhead"], fmt.Sprintf("sessions[%d].tokens.overhead", i))["total"]),
 			statsL3Cell(statsL3Object(t, tokens["attributed"], fmt.Sprintf("sessions[%d].tokens.attributed", i))["total"]),
@@ -907,7 +908,7 @@ func statsL3ToolsCell(value any) string {
 }
 
 func statsL3SessionsHeader() []string {
-	header := []string{"session"}
+	header := []string{"session", "retired"}
 	for _, prefix := range []string{"tokens_total", "tokens_overhead", "tokens_attributed", "tokens_unattributed"} {
 		for _, suffix := range []string{"input", "output", "cache_read", "cache_creation", "total"} {
 			header = append(header, prefix+"_"+suffix)
@@ -929,7 +930,7 @@ func statsL3TokenColumn(t testing.TB, header string) (string, string) {
 
 func statsL3SessionCSVRow(t testing.TB, session map[string]any, path string) []string {
 	t.Helper()
-	row := []string{statsL3Cell(session["session"])}
+	row := []string{statsL3Cell(session["session"]), statsL3Cell(session["retired"])}
 	tokens := statsL3Object(t, session["tokens"], path+".tokens")
 	for _, groupName := range []string{"total", "overhead", "attributed", "unattributed"} {
 		group := statsL3Object(t, tokens[groupName], path+".tokens."+groupName)

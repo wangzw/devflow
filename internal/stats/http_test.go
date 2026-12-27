@@ -635,7 +635,7 @@ func TestHTTPReadFailures(t *testing.T) {
 		{"stats agent links", moduleStatsTarget, func(f *moduleFixture, err error) { f.ledger.report.errAgentLinks = err }},
 		{"stats link tokens", moduleStatsTarget, func(f *moduleFixture, err error) { f.telemetry.report.errLinkTokens = err }},
 		{"stats session usage", moduleStatsTarget, func(f *moduleFixture, err error) { f.telemetry.report.errUsage = err }},
-		{"stats session names", moduleStatsTarget, func(f *moduleFixture, err error) { f.session.report.errNames = err }},
+		{"stats session list", moduleStatsTarget, func(f *moduleFixture, err error) { f.session.report.errAll = err }},
 		{"origins find", moduleOriginsTarget, func(f *moduleFixture, err error) { f.external.findErr = err }},
 		{"origins events since", moduleOriginsTarget, func(f *moduleFixture, err error) { f.ledger.origins.eventsSinceErr = err }},
 		{"origins get many", moduleOriginsTarget, func(f *moduleFixture, err error) { f.ledger.origins.getManyErr = err }},

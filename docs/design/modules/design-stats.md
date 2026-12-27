@@ -44,7 +44,7 @@
 
 ### 统计
 
-`GET /api/v1/stats` 返回 `{project, from, to, units, summary, sessions}`。条目写成 `{id, kind, title, issue, status}`，会话写当前的名字，时间是 RFC 3339。
+`GET /api/v1/stats` 返回 `{project, from, to, units, summary, sessions}`。条目写成 `{id, kind, title, issue, status}`，会话写当前的名字，注销的会话也列出并带 `retired`，时间是 RFC 3339。
 
 `units[]` 是期间结束的单元，按结束的时刻排列，每一项：
 
@@ -62,11 +62,12 @@
 
 `summary` 是项目一层：`counts` 写落地、完成、撤回各几个；其余每个数值字段写 `{median, total}`，只算落地和完成的单元（REQ-stats-010）。
 
-`sessions[]` 是期间结束的单元现在的 owner 和 assignee，每一项（REQ-stats-009）：
+`sessions[]` 是两类会话的并集：期间结束的单元现在的 owner 和 assignee，以及默认项目是本项目、期间有用量的会话，注销的会话也包括在内。没有用量的会话只在作为 owner 或 assignee 时列出；默认项目为空的会话和属于别的项目的会话，也只作为 owner 或 assignee 时列出。每一项（REQ-stats-009）：
 
 | 字段 | 内容 |
 |---|---|
 | `session` | 会话 |
+| `retired` | 会话是否已注销，注销的为 `true`，否则为 `false`，始终写出 |
 | `tokens` | `{total, overhead, attributed, unattributed}`，每一项是一组 `{input, output, cache_read, cache_creation, total}`，四类和它们的合计；`total` 一组的每个数等于后三组相应的数之和（REQ-stats-009） |
 | `requests` | 模型请求的次数 |
 | `tools[]` | `{name, calls, failures}`，按工具名 |
@@ -95,7 +96,7 @@ func RenderOriginsTable(w io.Writer, r OriginsReport) error
 func RenderOriginsCSV(w io.Writer, r OriginsReport) error
 ```
 
-JSON 就是接口的应答原样输出。表格输出整份结果：统计依次是单元、项目和会话三张表，缺陷来源是一张单元的表；会话表的 token 只显示四组各自的合计，分类在 JSON 和 CSV 里。CSV 一次输出一张表：统计按 `table` 选单元、项目或会话，会话表的 token 每组五列，即输入、输出、读缓存、写缓存和合计，四组共二十列；缺陷来源只有单元一张，每个单元一行，几个单元或提交写在同一格里、用空格分开。表格和 CSV 都由这几个函数从同一份 `Report` 或 `OriginsReport` 生成，所以 CSV 的每张表与 JSON 里对应的部分内容相同（REQ-stats-011）。
+JSON 就是接口的应答原样输出。表格输出整份结果：统计依次是单元、项目和会话三张表，缺陷来源是一张单元的表；会话表的第一列是 `session`，第二列是 `retired`，token 只显示四组各自的合计，分类在 JSON 和 CSV 里。CSV 一次输出一张表：统计按 `table` 选单元、项目或会话，会话表的 `session` 后是 `retired`，token 每组五列，即输入、输出、读缓存、写缓存和合计，四组共二十列，加上前两列和最后的 `requests`、`tools`，共 24 列；缺陷来源只有单元一张，每个单元一行，几个单元或提交写在同一格里、用空格分开。表格和 CSV 都由这几个函数从同一份 `Report` 或 `OriginsReport` 生成，所以 CSV 的每张表与 JSON 里对应的部分内容相同（REQ-stats-011）。
 
 ## 依赖
 
@@ -104,7 +105,7 @@ JSON 就是接口的应答原样输出。表格输出整份结果：统计依次
 | [reconcile](design-reconcile.md) | `OriginConflicts`，冲突的异常是否说明过原因和说明时的依据；`OriginBasis`，由现在的引入于和追溯算出依据 | 只读事务 |
 | [ledger](design-ledger.md) | `List`（按结束的时刻）、`Events`、`Metrics`、`SizeOfMany`（一次取最近送审和落地两件事件的规模）、`Waits`、`BlockedSpans`、`PendingSpans`、`AgentLinks`、`GetMany`；`EventsSince`、`OriginsFrom`、`Origins`、`Traces` | 只读事务，不重新推导 |
 | [telemetry](design-telemetry.md) | `LinkTokens`，每条 agent 归属的 token；`SessionUsage`，会话按天的用量 | 只读事务 |
-| [session](design-session.md) | 会话编号换成名字 | — |
+| [session](design-session.md) | `All`，返回全部会话的编号、当前名字、默认项目和注销时刻 | — |
 | [external](design-external.md) | `Find`；`Get`，按项目编号读项目名，只读本地库；`Facts`，快照里 issue 的类型、标题和提出时间 | 只读快照，不访问 GitHub 和 git |
 
 依赖都指向下层，符合[架构不变量](../architecture.md#架构不变量)。
@@ -203,7 +204,7 @@ type OriginsReport struct {
 
 `summary` 的中位数和合计只算落地和完成的单元，撤回的单元在 `counts` 里计数：撤回的单元只做了一部分，放进中位数会把它拉低。一个字段在某个单元上为 `null` 时，这个单元不参加这个字段的中位数和合计；一个字段在全部单元上都为 `null` 的，中位数和合计也为 `null`。
 
-`sessions` 取入选单元现在的 owner 和 assignee，去掉重复的。用量由 `telemetry.SessionUsage` 按 `from` 到 `to` 的每一天相加，`total` 是调度开销、算到归属上的和没有归属的三项之和。会话的用量不分项目，一个会话同时为别的项目工作时，那部分也算在里面。
+`sessions` 列出两类会话的并集。必列的是入选单元现在的 owner 和 assignee，去掉重复的，没有用量的也列出。`session.All` 读出全部会话，包括已注销的；默认项目是本项目的会话（`session.Project`）加入候选，编号为零的跳过。必列会话和这些候选去重后，对它们调用一次 `telemetry.SessionUsage`，按 `from` 到 `to` 的每一天相加。非必列会话在期间有用量才列出：调度开销、算到归属上的、没有归属的三组 token 各自的输入、输出、读缓存和写缓存任一不为零，或模型请求次数不为零，或 `tools[]` 任一项的调用或失败次数不为零。用量本身仍不分项目，一个会话同时为别的项目工作时，那部分也算在里面；默认项目为空的会话和属于别的项目的会话不会因为有用量加入，是 owner 或 assignee 时照旧列出。会话名取 `session.All` 的结果，查不到时为空串。`retired` 在注销时刻不为空时写 `true`；注销只改会话记录的 `key`、`retired_at`、`retired_by` 和 `handed_over_to`，名字、默认项目、目录和登记时刻不变，所以已注销会话仍归原项目。`total` 是调度开销、算到归属上的和没有归属的三项之和。会话按名字排列，名字相同的按编号。
 
 ### 缺陷来源
 

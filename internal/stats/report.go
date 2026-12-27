@@ -81,7 +81,7 @@ func computeReport(tx *gorm.DB, deps readerDeps, project external.Project, rng d
 		}
 	}
 	report.Summary = reportSummary(report.Units)
-	sessions, err := reportSessions(tx, deps, sessionIDs, rng)
+	sessions, err := reportSessions(tx, deps, project.ID, sessionIDs, rng)
 	if err != nil {
 		return Report{}, err
 	}
@@ -629,12 +629,39 @@ func reportStat(values []float64) Stat {
 	return Stat{Median: &median, Total: &total}
 }
 
-func reportSessions(tx *gorm.DB, deps readerDeps, ids []session.SessionID, rng dateRange) ([]SessionRow, error) {
-	names, err := deps.session.Names(tx, ids)
+func reportSessions(tx *gorm.DB, deps readerDeps, projectID external.ProjectID, ids []session.SessionID, rng dateRange) ([]SessionRow, error) {
+	all, err := deps.session.All(tx)
 	if err != nil {
 		return nil, err
 	}
-	usageByID, err := deps.telemetry.SessionUsage(tx, ids, telemetry.Day(rng.From), telemetry.Day(rng.To))
+	byID := make(map[session.SessionID]session.Session, len(all))
+	for _, info := range all {
+		if _, ok := byID[info.ID]; !ok {
+			byID[info.ID] = info
+		}
+	}
+	required := make(map[session.SessionID]bool, len(ids))
+	candidates := make([]session.SessionID, 0, len(ids)+len(all))
+	seen := make(map[session.SessionID]struct{}, len(ids)+len(all))
+	for _, id := range ids {
+		required[id] = true
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		candidates = append(candidates, id)
+	}
+	for _, info := range all {
+		if info.ID == 0 || info.Project != projectID {
+			continue
+		}
+		if _, ok := seen[info.ID]; ok {
+			continue
+		}
+		seen[info.ID] = struct{}{}
+		candidates = append(candidates, info.ID)
+	}
+	usageByID, err := deps.telemetry.SessionUsage(tx, candidates, telemetry.Day(rng.From), telemetry.Day(rng.To))
 	if err != nil {
 		return nil, err
 	}
@@ -643,15 +670,23 @@ func reportSessions(tx *gorm.DB, deps readerDeps, ids []session.SessionID, rng d
 		name string
 		row  SessionRow
 	}
-	entries := make([]reportSessionEntry, 0, len(ids))
-	for _, id := range ids {
+	entries := make([]reportSessionEntry, 0, len(candidates))
+	for _, id := range candidates {
 		usage := usageByID[id]
-		name := names[id]
+		info, found := byID[id]
+		if !required[id] && !reportHasUsage(usage) {
+			continue
+		}
+		name := ""
+		if found {
+			name = info.Name
+		}
 		entries = append(entries, reportSessionEntry{
 			id:   id,
 			name: name,
 			row: SessionRow{
 				Session:  name,
+				Retired:  found && !info.RetiredAt.IsZero(),
 				Tokens:   reportSessionTokens(usage),
 				Requests: usage.Requests,
 				Tools:    reportTools(usage.Tools),
@@ -669,6 +704,23 @@ func reportSessions(tx *gorm.DB, deps readerDeps, ids []session.SessionID, rng d
 		out = append(out, entry.row)
 	}
 	return out, nil
+}
+
+func reportHasUsage(usage telemetry.Usage) bool {
+	if usage.Requests != 0 {
+		return true
+	}
+	for _, tokens := range [3]telemetry.Tokens{usage.Overhead, usage.Attributed, usage.Unattributed} {
+		if tokens.Input != 0 || tokens.Output != 0 || tokens.CacheRead != 0 || tokens.CacheCreation != 0 {
+			return true
+		}
+	}
+	for _, tool := range usage.Tools {
+		if tool.Calls != 0 || tool.Failures != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func reportSessionTokens(usage telemetry.Usage) SessionTokens {

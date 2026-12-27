@@ -371,6 +371,7 @@ func TestTypesReportJSONRoundTrip(t *testing.T) {
 		},
 		Sessions: []SessionRow{{
 			Session: "engineer-1",
+			Retired: true,
 			Tokens: SessionTokens{
 				Total: TokenGroup{
 					Input: 900000, Output: 60000, CacheRead: 4000000, CacheCreation: 300000, Total: 5260000,
@@ -642,8 +643,9 @@ func TestTypesReportJSONRoundTrip(t *testing.T) {
 		t.Fatalf("report.sessions length = %d, want 1", len(sessions))
 	}
 	session := typesObject(t, sessions[0], "sessions[0]")
-	typesAssertKeys(t, session, "sessions[0]", "session", "tokens", "requests", "tools")
+	typesAssertKeys(t, session, "sessions[0]", "session", "retired", "tokens", "requests", "tools")
 	typesRequireString(t, session, "session", "sessions[0]", "engineer-1")
+	typesRequireBool(t, session, "retired", "sessions[0]", true)
 	typesRequireNumber(t, session, "requests", "sessions[0]", "42")
 	sessionTokens := typesObject(t, session["tokens"], "sessions[0].tokens")
 	typesAssertKeys(t, sessionTokens, "sessions[0].tokens", "total", "overhead", "attributed", "unattributed")
@@ -1085,9 +1087,11 @@ func TestJSONEmptyLists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal empty session row: %v", err)
 	}
-	if arr := typesArray(t, typesDecodeMap(t, sessionData)["tools"], "empty session.tools"); len(arr) != 0 {
+	sessionObj := typesDecodeMap(t, sessionData)
+	if arr := typesArray(t, sessionObj["tools"], "empty session.tools"); len(arr) != 0 {
 		t.Errorf("empty session.tools length = %d, want 0", len(arr))
 	}
+	typesRequireBool(t, sessionObj, "retired", "empty session", false)
 
 	originData, err := json.Marshal(OriginRow{})
 	if err != nil {

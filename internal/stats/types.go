@@ -21,7 +21,8 @@ type Report struct {
 	Units []UnitRow `json:"units"`
 	// Summary holds project-level counts, medians and totals.
 	Summary Summary `json:"summary"`
-	// Sessions holds the sessions of the ended units.
+	// Sessions holds the current owners and assignees of the ended units and the
+	// project's sessions with usage in range.
 	Sessions []SessionRow `json:"sessions"`
 }
 
@@ -364,10 +365,12 @@ type Stat struct {
 	Total *float64 `json:"total"`
 }
 
-// SessionRow holds the usage of one session named by an ended unit.
+// SessionRow holds the usage of one session listed in a report.
 type SessionRow struct {
 	// Session is the session's current name.
 	Session string `json:"session"`
+	// Retired reports whether the session record has been retired.
+	Retired bool `json:"retired"`
 	// Tokens holds the session's token groups.
 	Tokens SessionTokens `json:"tokens"`
 	// Requests is the model request count.

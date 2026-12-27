@@ -307,22 +307,28 @@ func (f *reportFakeTelemetry) SessionUsage(tx *gorm.DB, sessions []session.Sessi
 
 type reportFakeSession struct {
 	session.Service
-	names     map[session.SessionID]string
-	errNames  error
-	nameCalls [][]session.SessionID
+	names    map[session.SessionID]string
+	sessions []session.Session
+	errAll   error
+	allCalls int
 }
 
-func (f *reportFakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
-	f.nameCalls = append(f.nameCalls, append([]session.SessionID(nil), ids...))
-	if f.errNames != nil {
-		return nil, f.errNames
+func (f *reportFakeSession) All(tx *gorm.DB) ([]session.Session, error) {
+	f.allCalls++
+	if f.errAll != nil {
+		return nil, f.errAll
 	}
-	out := make(map[session.SessionID]string, len(ids))
-	for _, id := range ids {
-		if name, ok := f.names[id]; ok {
-			out[id] = name
+	out := make([]session.Session, 0, len(f.names)+len(f.sessions))
+	for id, name := range f.names {
+		out = append(out, session.Session{ID: id, Name: name})
+	}
+	out = append(out, f.sessions...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
 		}
-	}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
 }
 
@@ -620,6 +626,9 @@ func TestReportWalkthrough(t *testing.T) {
 	}
 	if len(tel.usageCalls) != 1 || tel.usageCalls[0].from != telemetry.Day(rng.From) || tel.usageCalls[0].to != telemetry.Day(rng.To) {
 		t.Errorf("SessionUsage calls = %+v, want from %s to %s", tel.usageCalls, rng.From, rng.To)
+	}
+	if ses.allCalls != 1 {
+		t.Errorf("All calls = %d, want 1", ses.allCalls)
 	}
 }
 
@@ -1791,8 +1800,11 @@ func TestReportSessions(t *testing.T) {
 			Requests:     5,
 		},
 	}}
-	ses := &reportFakeSession{names: map[session.SessionID]string{
-		10: "zoe", 11: "alice", 12: "bob", 99: "ghost",
+	ses := &reportFakeSession{sessions: []session.Session{
+		{ID: 10, Name: "zoe"},
+		{ID: 11, Name: "alice"},
+		{ID: 12, Name: "bob"},
+		{ID: 99, Name: "ghost"},
 	}}
 	report, err := computeReport(nil, readerDeps{ledger: led, session: ses, telemetry: tel}, project, rng)
 	if err != nil {
@@ -1817,8 +1829,8 @@ func TestReportSessions(t *testing.T) {
 	if !slices.Equal(gotIDs, []session.SessionID{10, 11, 12}) {
 		t.Errorf("SessionUsage sessions = %v, want [10 11 12] without work item owner", gotIDs)
 	}
-	if len(ses.nameCalls) != 1 || !slices.Equal(ses.nameCalls[0], tel.usageCalls[0].sessions) {
-		t.Errorf("Names calls = %v, want sessions %v", ses.nameCalls, tel.usageCalls[0].sessions)
+	if ses.allCalls != 1 {
+		t.Errorf("All calls = %d, want 1", ses.allCalls)
 	}
 
 	alice, bob, zoe := report.Sessions[0], report.Sessions[1], report.Sessions[2]
@@ -1861,6 +1873,109 @@ func TestReportSessions(t *testing.T) {
 				t.Errorf("session %s group total = %d, want sum of four classes: %+v", row.Session, group.Total, group)
 			}
 		}
+	}
+}
+
+// TestReportSessionUsageSelection checks the required sessions, the project sessions with usage, retired flags, sorting and the SessionUsage input.
+func TestReportSessionUsageSelection(t *testing.T) {
+	loc := time.UTC
+	reportSetLocal(t, loc)
+	rng := reportDateRange(t, "2026-12-01", "2026-12-07", loc)
+	project := external.Project{ID: 1, Name: "example/app"}
+	endedAt := time.Date(2026, 12, 5, 10, 0, 0, 0, loc)
+	retiredAt := time.Date(2026, 12, 3, 12, 0, 0, 0, loc)
+	led := &reportFakeLedger{
+		units: []ledger.Item{reportUnitItem(15, ledger.EventLanded, endedAt, "Unit 15", 15, 11, 12)},
+	}
+	ses := &reportFakeSession{sessions: []session.Session{
+		{ID: 10, Name: "active-zero", Project: 1},
+		{ID: 11, Name: "arch-retired", Project: 1, RetiredAt: retiredAt},
+		{ID: 20, Name: "retired-token", Project: 1, RetiredAt: retiredAt},
+		{ID: 21, Name: "request-only", Project: 1},
+		{ID: 22, Name: "tool-only", Project: 1},
+		{ID: 23, Name: "retired-zero", Project: 1, RetiredAt: retiredAt},
+		{ID: 24, Name: "failure-only", Project: 1},
+		{ID: 25, Name: "dup", Project: 1},
+		{ID: 26, Name: "dup", Project: 1},
+		{ID: 30, Name: "other-project", Project: 2},
+		{ID: 31, Name: "no-project", Project: 0},
+	}}
+	tel := &reportFakeTelemetry{usage: map[session.SessionID]telemetry.Usage{
+		12: {Requests: 1},
+		20: {Unattributed: telemetry.Tokens{Input: 7, Output: 3}},
+		21: {Requests: 2},
+		22: {Tools: []telemetry.ToolUse{{Name: "Read", Calls: 2}}},
+		24: {Tools: []telemetry.ToolUse{{Name: "Bash", Failures: 1}}},
+		25: {Requests: 1},
+		26: {Requests: 2},
+		30: {Overhead: telemetry.Tokens{Input: 100}, Requests: 1},
+		31: {Overhead: telemetry.Tokens{Input: 100}, Requests: 1},
+	}}
+	report, err := computeReport(nil, readerDeps{ledger: led, session: ses, telemetry: tel}, project, rng)
+	if err != nil {
+		t.Fatalf("computeReport error = %v", err)
+	}
+	if len(tel.usageCalls) != 1 {
+		t.Fatalf("SessionUsage calls = %d, want 1", len(tel.usageCalls))
+	}
+	if tel.usageCalls[0].from != telemetry.Day(rng.From) || tel.usageCalls[0].to != telemetry.Day(rng.To) {
+		t.Errorf("SessionUsage range = %s..%s, want %s..%s", tel.usageCalls[0].from, tel.usageCalls[0].to, rng.From, rng.To)
+	}
+	gotIDs := append([]session.SessionID(nil), tel.usageCalls[0].sessions...)
+	sort.Slice(gotIDs, func(i, j int) bool { return gotIDs[i] < gotIDs[j] })
+	wantIDs := []session.SessionID{10, 11, 12, 20, 21, 22, 23, 24, 25, 26}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Errorf("SessionUsage sessions = %v, want %v with required and project sessions only", gotIDs, wantIDs)
+	}
+	if ses.allCalls != 1 {
+		t.Errorf("All calls = %d, want 1", ses.allCalls)
+	}
+	wantNames := []string{"", "arch-retired", "dup", "dup", "failure-only", "request-only", "retired-token", "tool-only"}
+	gotNames := make([]string, 0, len(report.Sessions))
+	for _, row := range report.Sessions {
+		gotNames = append(gotNames, row.Session)
+	}
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("session names = %v, want %v", gotNames, wantNames)
+	}
+	if len(report.Sessions) != len(wantNames) {
+		t.Fatalf("report.Sessions length = %d, want %d", len(report.Sessions), len(wantNames))
+	}
+
+	missing := report.Sessions[0]
+	if missing.Retired || missing.Requests != 1 || missing.Tokens != (SessionTokens{}) || missing.Tools == nil || len(missing.Tools) != 0 {
+		t.Errorf("missing session = %+v, want unnamed active session with request 1 and zero tokens", missing)
+	}
+	requiredRetired := report.Sessions[1]
+	if !requiredRetired.Retired || requiredRetired.Requests != 0 || requiredRetired.Tokens != (SessionTokens{}) ||
+		requiredRetired.Tools == nil || len(requiredRetired.Tools) != 0 {
+		t.Errorf("required retired session = %+v, want retired with zero usage", requiredRetired)
+	}
+	if dupFirst, dupSecond := report.Sessions[2], report.Sessions[3]; dupFirst.Retired || dupSecond.Retired ||
+		dupFirst.Requests != 1 || dupSecond.Requests != 2 {
+		t.Errorf("duplicate-name sessions = %+v / %+v, want active requests 1 and 2 in ID order", dupFirst, dupSecond)
+	}
+	failureOnly := report.Sessions[4]
+	if failureOnly.Retired || failureOnly.Requests != 0 || failureOnly.Tokens != (SessionTokens{}) ||
+		!reflect.DeepEqual(failureOnly.Tools, []ToolUse{{Name: "Bash", Calls: 0, Failures: 1}}) {
+		t.Errorf("failure-only session = %+v, want one failed Bash call", failureOnly)
+	}
+	requestOnly := report.Sessions[5]
+	if requestOnly.Retired || requestOnly.Requests != 2 || requestOnly.Tokens != (SessionTokens{}) ||
+		requestOnly.Tools == nil || len(requestOnly.Tools) != 0 {
+		t.Errorf("request-only session = %+v, want active with 2 requests and zero tokens", requestOnly)
+	}
+	retiredToken := report.Sessions[6]
+	wantGroup := TokenGroup{Input: 7, Output: 3, Total: 10}
+	if !retiredToken.Retired || retiredToken.Requests != 0 || retiredToken.Tokens.Total != wantGroup ||
+		retiredToken.Tokens.Unattributed != wantGroup || retiredToken.Tokens.Overhead != (TokenGroup{}) ||
+		retiredToken.Tokens.Attributed != (TokenGroup{}) || retiredToken.Tools == nil || len(retiredToken.Tools) != 0 {
+		t.Errorf("retired-token session = %+v, want retired with unattributed tokens %+v", retiredToken, wantGroup)
+	}
+	toolOnly := report.Sessions[7]
+	if toolOnly.Retired || toolOnly.Requests != 0 || toolOnly.Tokens != (SessionTokens{}) ||
+		!reflect.DeepEqual(toolOnly.Tools, []ToolUse{{Name: "Read", Calls: 2, Failures: 0}}) {
+		t.Errorf("tool-only session = %+v, want two Read calls", toolOnly)
 	}
 }
 
@@ -1922,7 +2037,7 @@ func TestReportReadErrors(t *testing.T) {
 		{name: "link tokens", setter: func(_ *reportFakeLedger, _ *reportFakeSession, tm *reportFakeTelemetry, err error) {
 			tm.errLinkTokens = err
 		}},
-		{name: "session names", setter: func(_ *reportFakeLedger, s *reportFakeSession, _ *reportFakeTelemetry, err error) { s.errNames = err }},
+		{name: "session list", setter: func(_ *reportFakeLedger, s *reportFakeSession, _ *reportFakeTelemetry, err error) { s.errAll = err }},
 		{name: "session usage", setter: func(_ *reportFakeLedger, _ *reportFakeSession, tm *reportFakeTelemetry, err error) { tm.errUsage = err }},
 	}
 	for _, tc := range cases {

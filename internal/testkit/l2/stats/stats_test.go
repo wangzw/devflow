@@ -595,6 +595,97 @@ func TestStatsReportData(t *testing.T) {
 	checkReportRendering(t, report)
 }
 
+// TestStatsRetiredSessions checks strictly decoded reports list retired project sessions with usage in range, mark them retired and still list current owners and assignees with zero usage.
+func TestStatsRetiredSessions(t *testing.T) {
+	const project = l2Project
+	const otherProject = "example/stats-l2-other"
+	h := newQuietHarness(t, localTime(2026, 12, 1, 9, 0))
+	h.Register(project)
+	h.Register(otherProject)
+	owner := h.Session(project, "owner-a")
+	assignee := h.Session(project, "assignee-a")
+	retired := h.Session(project, "retired-a")
+	h.Session(project, "idle-a")
+	other := h.Session(otherProject, "other-b")
+
+	h.AdvanceTo(localTime(2026, 12, 2, 10, 0))
+	at := h.Clock().Now()
+	exportLogRecords(t, retired,
+		apiRequestRecord(1, at, 100, 20, 30, 10, "", "", ""),
+		toolResultRecord(2, at, "Bash", true),
+		toolResultRecord(3, at, "Bash", false),
+		toolResultRecord(4, at, "Read", true),
+	)
+	exportLogRecords(t, other,
+		apiRequestRecord(1, at, 50, 5, 0, 0, "", "", ""),
+	)
+	flushTelemetryUntil(t, h, "retired session telemetry", 5)
+
+	if result := h.DB().Exec(`UPDATE sessions SET offline_since = ? WHERE name = ?`, h.Clock().Now().UTC(), "retired-a"); result.Error != nil || result.RowsAffected != 1 {
+		t.Fatalf("marking retired-a offline: %d rows, %v", result.RowsAffected, result.Error)
+	}
+	callTool(t, owner, "session.retire", map[string]any{"name": "retired-a"}, nil)
+	h.Settle()
+
+	h.AdvanceTo(localTime(2026, 12, 5, 10, 0))
+	unit := createUnit(t, owner, project, "Unit with other owner and assignee", 0, nil)
+	recordEvent(t, owner, unit, "dispatched", map[string]any{"assignee": "assignee-a"})
+	h.AdvanceTo(localTime(2026, 12, 5, 11, 0))
+	recordEvent(t, assignee, unit, "started", nil)
+	h.AdvanceTo(localTime(2026, 12, 5, 12, 0))
+	recordEvent(t, owner, unit, "completed", nil)
+	h.Settle()
+
+	report, _ := getReport(t, h, statsQuery(project, "2026-12-01", "2026-12-07"))
+	if len(report.Units) != 1 || int64(report.Units[0].Item.ID) != unit {
+		t.Fatalf("report units = %+v, want only unit %d", report.Units, unit)
+	}
+	wantNames := []string{"assignee-a", "owner-a", "retired-a"}
+	if len(report.Sessions) != len(wantNames) {
+		t.Fatalf("report sessions = %+v, want %v", report.Sessions, wantNames)
+	}
+	byName := make(map[string]statsapi.SessionRow, len(report.Sessions))
+	for i, name := range wantNames {
+		if report.Sessions[i].Session != name {
+			t.Errorf("session %d = %q, want %q", i, report.Sessions[i].Session, name)
+		}
+		byName[report.Sessions[i].Session] = report.Sessions[i]
+	}
+	for _, name := range []string{"owner-a", "assignee-a"} {
+		row := byName[name]
+		if row.Retired || row.Tokens != (statsapi.SessionTokens{}) || row.Requests != 0 || row.Tools == nil || len(row.Tools) != 0 {
+			t.Errorf("session %s = %+v, want active with zero usage", name, row)
+		}
+	}
+	retiredRow := byName["retired-a"]
+	wantOverhead := statsapi.TokenGroup{Input: 100, Output: 20, CacheRead: 30, CacheCreation: 10, Total: 160}
+	if !retiredRow.Retired || retiredRow.Requests != 1 ||
+		retiredRow.Tokens.Overhead != wantOverhead || retiredRow.Tokens.Total != wantOverhead ||
+		retiredRow.Tokens.Attributed != (statsapi.TokenGroup{}) || retiredRow.Tokens.Unattributed != (statsapi.TokenGroup{}) {
+		t.Errorf("retired session = %+v, want retired with overhead and total %+v and 1 request", retiredRow, wantOverhead)
+	}
+	wantTools := []statsapi.ToolUse{{Name: "Bash", Calls: 2, Failures: 1}, {Name: "Read", Calls: 1, Failures: 0}}
+	if len(retiredRow.Tools) != len(wantTools) || retiredRow.Tools[0] != wantTools[0] || retiredRow.Tools[1] != wantTools[1] {
+		t.Errorf("retired session tools = %+v, want %+v", retiredRow.Tools, wantTools)
+	}
+
+	later, _ := getReport(t, h, statsQuery(project, "2026-12-04", "2026-12-07"))
+	if len(later.Units) != 1 || int64(later.Units[0].Item.ID) != unit {
+		t.Fatalf("second report units = %+v, want only unit %d", later.Units, unit)
+	}
+	wantOtherNames := []string{"assignee-a", "owner-a"}
+	if len(later.Sessions) != len(wantOtherNames) {
+		t.Fatalf("second report sessions = %+v, want %v", later.Sessions, wantOtherNames)
+	}
+	for i, name := range wantOtherNames {
+		row := later.Sessions[i]
+		if row.Session != name || row.Retired || row.Tokens != (statsapi.SessionTokens{}) || row.Requests != 0 ||
+			row.Tools == nil || len(row.Tools) != 0 {
+			t.Errorf("second report session %d = %+v, want %s active with zero usage", i, row, name)
+		}
+	}
+}
+
 type phaseWant struct {
 	seconds float64
 	count   int
@@ -741,7 +832,7 @@ func checkReportRendering(t *testing.T, report statsapi.Report) {
 		t.Errorf("third table is not sessions:\n%s", sections[2])
 	}
 	sessionHeader := strings.Fields(strings.SplitN(sections[2], "\n", 2)[0])
-	wantSessionHeader := []string{"session", "tokens_total", "tokens_overhead", "tokens_attributed", "tokens_unattributed", "requests", "tools"}
+	wantSessionHeader := []string{"session", "retired", "tokens_total", "tokens_overhead", "tokens_attributed", "tokens_unattributed", "requests", "tools"}
 	if !sameStrings(sessionHeader, wantSessionHeader) {
 		t.Errorf("session table header = %v, want %v", sessionHeader, wantSessionHeader)
 	}
@@ -749,8 +840,9 @@ func checkReportRendering(t *testing.T, report statsapi.Report) {
 		t.Errorf("session table exposes token classes:\n%s", sections[2])
 	}
 	if !strings.Contains(sections[2], "engineer-1") || !strings.Contains(sections[2], "4380") ||
-		!strings.Contains(sections[2], "3950") || !strings.Contains(sections[2], "Bash:3:1 Read:1:0") {
-		t.Errorf("session table lacks engineer-1 totals or tools:\n%s", sections[2])
+		!strings.Contains(sections[2], "3950") || !strings.Contains(sections[2], "Bash:3:1 Read:1:0") ||
+		!strings.Contains(sections[2], "false") {
+		t.Errorf("session table lacks engineer-1 totals, retired value or tools:\n%s", sections[2])
 	}
 
 	unitsCSV := readCSV(t, report, "units")
@@ -866,13 +958,16 @@ func checkReportRendering(t *testing.T, report statsapi.Report) {
 	}
 
 	sessionsCSV := readCSV(t, report, "sessions")
-	wantSessionsHeader := []string{"session"}
+	wantSessionsHeader := []string{"session", "retired"}
 	for _, prefix := range []string{"tokens_total", "tokens_overhead", "tokens_attributed", "tokens_unattributed"} {
 		for _, suffix := range []string{"input", "output", "cache_read", "cache_creation", "total"} {
 			wantSessionsHeader = append(wantSessionsHeader, prefix+"_"+suffix)
 		}
 	}
 	wantSessionsHeader = append(wantSessionsHeader, "requests", "tools")
+	if len(wantSessionsHeader) != 24 {
+		t.Fatalf("sessions CSV header has %d columns, want 24", len(wantSessionsHeader))
+	}
 	if !sameStrings(sessionsCSV[0], wantSessionsHeader) {
 		t.Fatalf("sessions CSV header = %v, want %v", sessionsCSV[0], wantSessionsHeader)
 	}
@@ -881,7 +976,7 @@ func checkReportRendering(t *testing.T, report statsapi.Report) {
 	}
 	sessionCol := headerIndex(sessionsCSV[0])
 	wantEngineerRow := []string{
-		"engineer-1",
+		"engineer-1", "false",
 		"3340", "334", "545", "161", "4380",
 		"300", "30", "40", "10", "380",
 		"3000", "300", "500", "150", "3950",
@@ -894,14 +989,16 @@ func checkReportRendering(t *testing.T, report statsapi.Report) {
 	}
 	for _, name := range []string{"architect-1", "architect-2-final", "engineer-2"} {
 		row := findRowByColumn(t, sessionsCSV, sessionCol["session"], name)
-		for i := 1; i < len(row); i++ {
-			want := "0"
-			if i == len(row)-1 {
-				want = ""
+		if got := row[sessionCol["retired"]]; got != "false" {
+			t.Errorf("session %s CSV retired = %q, want false", name, got)
+		}
+		for i := 2; i < len(row)-1; i++ {
+			if row[i] != "0" {
+				t.Errorf("session %s CSV column %d = %q, want 0", name, i, row[i])
 			}
-			if row[i] != want {
-				t.Errorf("session %s CSV column %d = %q, want %q", name, i, row[i], want)
-			}
+		}
+		if got := row[sessionCol["tools"]]; got != "" {
+			t.Errorf("session %s CSV tools = %q, want empty", name, got)
 		}
 	}
 

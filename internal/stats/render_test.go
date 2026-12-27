@@ -223,6 +223,7 @@ func renderTestReport(t *testing.T) Report {
 		Sessions: []SessionRow{
 			{
 				Session: "alice",
+				Retired: true,
 				Tokens: SessionTokens{
 					Total: TokenGroup{
 						Input: 1100, Output: 220, CacheRead: 330, CacheCreation: 440, Total: 2090,
@@ -405,21 +406,21 @@ func renderTestSummaryRows() [][]string {
 
 func renderTestSessionsTableHeader() []string {
 	return []string{
-		"session", "tokens_total", "tokens_overhead", "tokens_attributed",
+		"session", "retired", "tokens_total", "tokens_overhead", "tokens_attributed",
 		"tokens_unattributed", "requests", "tools",
 	}
 }
 
 func renderTestSessionsTableRows() [][]string {
 	return [][]string{
-		{"alice", "2090", "190", "1200", "700", "7", "Bash:10:0 Zed:2:1"},
-		{"bob", "0", "0", "0", "0", "0", ""},
+		{"alice", "true", "2090", "190", "1200", "700", "7", "Bash:10:0 Zed:2:1"},
+		{"bob", "false", "0", "0", "0", "0", "0", ""},
 	}
 }
 
 func renderTestSessionsCSVHeader() []string {
 	return []string{
-		"session",
+		"session", "retired",
 		"tokens_total_input", "tokens_total_output", "tokens_total_cache_read",
 		"tokens_total_cache_creation", "tokens_total_total",
 		"tokens_overhead_input", "tokens_overhead_output", "tokens_overhead_cache_read",
@@ -435,7 +436,7 @@ func renderTestSessionsCSVHeader() []string {
 func renderTestSessionsCSVRows() [][]string {
 	return [][]string{
 		{
-			"alice",
+			"alice", "true",
 			"1100", "220", "330", "440", "2090",
 			"100", "20", "30", "40", "190",
 			"600", "100", "200", "300", "1200",
@@ -443,7 +444,7 @@ func renderTestSessionsCSVRows() [][]string {
 			"7", "Bash:10:0 Zed:2:1",
 		},
 		{
-			"bob",
+			"bob", "false",
 			"0", "0", "0", "0", "0",
 			"0", "0", "0", "0", "0",
 			"0", "0", "0", "0", "0",
@@ -842,7 +843,7 @@ func TestRenderCSVSummary(t *testing.T) {
 	renderTestAssertRows(t, "summary CSV", records[1:], renderTestSummaryRows())
 }
 
-// TestRenderCSVSessions checks the twenty token columns, group totals matching their classes, and tool lists.
+// TestRenderCSVSessions checks the retired column, the twenty token columns, group totals matching their classes, and tool lists.
 func TestRenderCSVSessions(t *testing.T) {
 	r := renderTestReport(t)
 	var buf bytes.Buffer
@@ -853,8 +854,8 @@ func TestRenderCSVSessions(t *testing.T) {
 	if !slices.Equal(records[0], renderTestSessionsCSVHeader()) {
 		t.Errorf("sessions CSV header = %#v, want %#v", records[0], renderTestSessionsCSVHeader())
 	}
-	if len(records[0]) != 23 {
-		t.Fatalf("sessions CSV header has %d columns, want 23 (20 token columns)", len(records[0]))
+	if len(records[0]) != 24 {
+		t.Fatalf("sessions CSV header has %d columns, want 24 (session, retired and 20 token columns)", len(records[0]))
 	}
 	renderTestAssertRows(t, "sessions CSV", records[1:], renderTestSessionsCSVRows())
 	for i, record := range records[1:] {
@@ -862,7 +863,7 @@ func TestRenderCSVSessions(t *testing.T) {
 			t.Fatalf("sessions row %d has %d cells, want %d", i, len(record), len(records[0]))
 		}
 		for group := 0; group < 4; group++ {
-			base := 1 + group*5
+			base := 2 + group*5
 			var values [5]int64
 			for j := 0; j < 5; j++ {
 				value, err := strconv.ParseInt(record[base+j], 10, 64)
@@ -876,10 +877,10 @@ func TestRenderCSVSessions(t *testing.T) {
 			}
 		}
 		for class := 0; class < 5; class++ {
-			total, _ := strconv.ParseInt(record[1+class], 10, 64)
-			overhead, _ := strconv.ParseInt(record[6+class], 10, 64)
-			attributed, _ := strconv.ParseInt(record[11+class], 10, 64)
-			unattributed, _ := strconv.ParseInt(record[16+class], 10, 64)
+			total, _ := strconv.ParseInt(record[2+class], 10, 64)
+			overhead, _ := strconv.ParseInt(record[7+class], 10, 64)
+			attributed, _ := strconv.ParseInt(record[12+class], 10, 64)
+			unattributed, _ := strconv.ParseInt(record[17+class], 10, 64)
 			if total != overhead+attributed+unattributed {
 				t.Errorf("session %d class %d total = %d, want %d", i, class, total, overhead+attributed+unattributed)
 			}

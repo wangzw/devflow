@@ -294,6 +294,7 @@ func addWaitSummary(add func(string, Stat), prefix string, s WaitSummary) {
 func sessionsTableColumns(r Report) tableData {
 	header := []string{
 		"session",
+		"retired",
 		"tokens_total",
 		"tokens_overhead",
 		"tokens_attributed",
@@ -305,6 +306,7 @@ func sessionsTableColumns(r Report) tableData {
 	for _, s := range r.Sessions {
 		rows = append(rows, []string{
 			s.Session,
+			renderBool(s.Retired),
 			renderInt64(s.Tokens.Total.Total),
 			renderInt64(s.Tokens.Overhead.Total),
 			renderInt64(s.Tokens.Attributed.Total),
@@ -317,7 +319,7 @@ func sessionsTableColumns(r Report) tableData {
 }
 
 func sessionsCSVColumns(r Report) tableData {
-	header := []string{"session"}
+	header := []string{"session", "retired"}
 	header = append(header, tokenGroupHeaders("tokens_total")...)
 	header = append(header, tokenGroupHeaders("tokens_overhead")...)
 	header = append(header, tokenGroupHeaders("tokens_attributed")...)
@@ -325,7 +327,7 @@ func sessionsCSVColumns(r Report) tableData {
 	header = append(header, "requests", "tools")
 	rows := make([][]string, 0, len(r.Sessions))
 	for _, s := range r.Sessions {
-		row := []string{s.Session}
+		row := []string{s.Session, renderBool(s.Retired)}
 		row = append(row, tokenGroupCells(s.Tokens.Total)...)
 		row = append(row, tokenGroupCells(s.Tokens.Overhead)...)
 		row = append(row, tokenGroupCells(s.Tokens.Attributed)...)

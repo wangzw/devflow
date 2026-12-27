@@ -304,11 +304,11 @@ type moduleFakeSession struct {
 	calls  []moduleCall
 }
 
-func (f *moduleFakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
+func (f *moduleFakeSession) All(tx *gorm.DB) ([]session.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, moduleCall{name: "Names", tx: tx})
-	return f.report.Names(tx, ids)
+	f.calls = append(f.calls, moduleCall{name: "All", tx: tx})
+	return f.report.All(tx)
 }
 
 func (f *moduleFakeSession) Displaced(context.Context) (<-chan struct{}, func()) {
