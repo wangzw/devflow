@@ -123,20 +123,64 @@ func requireDailySplitRows(t testing.TB, handle *gorm.DB, want []dailySplitRow) 
 }
 
 func linkTokenRowsFor(linkID ledger.LinkID, sid session.SessionID, day string, requests int64, tokens Tokens) []linkTokenRow {
-	return []linkTokenRow{
-		{LinkID: linkID, SessionID: sid, Day: day, Type: "input", Tokens: tokens.Input, Requests: requests},
-		{LinkID: linkID, SessionID: sid, Day: day, Type: "output", Tokens: tokens.Output, Requests: requests},
-		{LinkID: linkID, SessionID: sid, Day: day, Type: "cache_read", Tokens: tokens.CacheRead, Requests: requests},
-		{LinkID: linkID, SessionID: sid, Day: day, Type: "cache_creation", Tokens: tokens.CacheCreation, Requests: requests},
+	rows := make([]linkTokenRow, 0, 4)
+	if requests != 0 || tokens.Input != 0 {
+		rows = append(rows, linkTokenRow{LinkID: linkID, SessionID: sid, Day: day, Type: tokenTypeInput, Tokens: tokens.Input, Requests: requests})
 	}
+	if tokens.Output != 0 {
+		rows = append(rows, linkTokenRow{LinkID: linkID, SessionID: sid, Day: day, Type: tokenTypeOutput, Tokens: tokens.Output})
+	}
+	if tokens.CacheRead != 0 {
+		rows = append(rows, linkTokenRow{LinkID: linkID, SessionID: sid, Day: day, Type: tokenTypeCacheRead, Tokens: tokens.CacheRead})
+	}
+	if tokens.CacheCreation != 0 {
+		rows = append(rows, linkTokenRow{LinkID: linkID, SessionID: sid, Day: day, Type: tokenTypeCacheCreation, Tokens: tokens.CacheCreation})
+	}
+	return rows
 }
 
 func dailySplitRowsFor(sid session.SessionID, day, attributed string, requests int64, tokens Tokens) []dailySplitRow {
-	return []dailySplitRow{
-		{SessionID: sid, Day: day, Attributed: attributed, Type: "input", Tokens: tokens.Input, Requests: requests},
-		{SessionID: sid, Day: day, Attributed: attributed, Type: "output", Tokens: tokens.Output, Requests: requests},
-		{SessionID: sid, Day: day, Attributed: attributed, Type: "cache_read", Tokens: tokens.CacheRead, Requests: requests},
-		{SessionID: sid, Day: day, Attributed: attributed, Type: "cache_creation", Tokens: tokens.CacheCreation, Requests: requests},
+	rows := make([]dailySplitRow, 0, 4)
+	if requests != 0 || tokens.Input != 0 {
+		rows = append(rows, dailySplitRow{SessionID: sid, Day: day, Attributed: attributed, Type: tokenTypeInput, Tokens: tokens.Input, Requests: requests})
+	}
+	if tokens.Output != 0 {
+		rows = append(rows, dailySplitRow{SessionID: sid, Day: day, Attributed: attributed, Type: tokenTypeOutput, Tokens: tokens.Output})
+	}
+	if tokens.CacheRead != 0 {
+		rows = append(rows, dailySplitRow{SessionID: sid, Day: day, Attributed: attributed, Type: tokenTypeCacheRead, Tokens: tokens.CacheRead})
+	}
+	if tokens.CacheCreation != 0 {
+		rows = append(rows, dailySplitRow{SessionID: sid, Day: day, Attributed: attributed, Type: tokenTypeCacheCreation, Tokens: tokens.CacheCreation})
+	}
+	return rows
+}
+
+func requireLinkTokenRequestSum(t testing.TB, handle *gorm.DB, linkID ledger.LinkID, sid session.SessionID, day string, want int64) {
+	t.Helper()
+	var got int64
+	if err := handle.Raw(
+		`SELECT COALESCE(SUM(requests), 0) FROM telemetry_link_tokens WHERE link_id = ? AND session_id = ? AND day = ?`,
+		int64(linkID), int64(sid), day,
+	).Scan(&got).Error; err != nil {
+		t.Fatalf("sum link token requests: %v", err)
+	}
+	if got != want {
+		t.Fatalf("telemetry_link_tokens requests for link %d session %d day %s = %d, want %d", linkID, sid, day, got, want)
+	}
+}
+
+func requireDailySplitRequestSum(t testing.TB, handle *gorm.DB, sid session.SessionID, day, attributed string, want int64) {
+	t.Helper()
+	var got int64
+	if err := handle.Raw(
+		`SELECT COALESCE(SUM(requests), 0) FROM telemetry_daily_split WHERE session_id = ? AND day = ? AND attributed = ?`,
+		int64(sid), day, attributed,
+	).Scan(&got).Error; err != nil {
+		t.Fatalf("sum daily split requests: %v", err)
+	}
+	if got != want {
+		t.Fatalf("telemetry_daily_split requests for session %d day %s attributed %q = %d, want %d", sid, day, attributed, got, want)
 	}
 }
 
@@ -373,7 +417,7 @@ func TestStoreAttributionResolutionMatrix(t *testing.T) {
 	})
 }
 
-// TestStoreAttributionTokenRowsAndRequestCounts checks four token rows and request counts for linked, zero-token, overhead and unattributed requests.
+// TestStoreAttributionTokenRowsAndRequestCounts checks token rows and that request counts are stored only in input rows for linked, zero-token, overhead and unattributed requests.
 func TestStoreAttributionTokenRowsAndRequestCounts(t *testing.T) {
 	t.Parallel()
 	handle := openTelemetryTestDB(t)
@@ -446,6 +490,40 @@ func TestStoreAttributionTokenRowsAndRequestCounts(t *testing.T) {
 	wantSplitRows = append(wantSplitRows, dailySplitRowsFor(1, day, unattributed, 1, unattributedTokens)...)
 	wantSplitRows = append(wantSplitRows, dailySplitRowsFor(2, day, overhead, 1, Tokens{})...)
 	requireDailySplitRows(t, handle, wantSplitRows)
+
+	requireLinkTokenRequestSum(t, handle, 7, 1, day, 3)
+	requireLinkTokenRequestSum(t, handle, 8, 1, day, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, link, 4)
+	requireDailySplitRequestSum(t, handle, 1, day, overhead, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, unattributed, 1)
+	requireDailySplitRequestSum(t, handle, 2, day, overhead, 1)
+
+	if rows := readLinkTokenRows(t, handle); len(rows) != 5 {
+		t.Fatalf("link token rows = %+v, want 4 rows for link 7 and one input row for link 8", rows)
+	}
+	for _, row := range readLinkTokenRows(t, handle) {
+		if row.Type != tokenTypeInput && (row.Requests != 0 || row.Tokens == 0) {
+			t.Fatalf("non-input link token row = %+v, want nonzero tokens and zero requests", row)
+		}
+	}
+	link8Rows := make([]linkTokenRow, 0, 1)
+	for _, row := range readLinkTokenRows(t, handle) {
+		if row.LinkID == 8 {
+			link8Rows = append(link8Rows, row)
+		}
+	}
+	if len(link8Rows) != 1 || link8Rows[0].Type != tokenTypeInput || link8Rows[0].Tokens != 0 || link8Rows[0].Requests != 1 {
+		t.Fatalf("link 8 rows = %+v, want only input row with tokens 0 and requests 1", link8Rows)
+	}
+	session2Rows := make([]dailySplitRow, 0, 1)
+	for _, row := range readDailySplitRows(t, handle) {
+		if row.SessionID == 2 {
+			session2Rows = append(session2Rows, row)
+		}
+	}
+	if len(session2Rows) != 1 || session2Rows[0].Type != tokenTypeInput || session2Rows[0].Tokens != 0 || session2Rows[0].Requests != 1 {
+		t.Fatalf("session 2 split rows = %+v, want only input row with tokens 0 and requests 1", session2Rows)
+	}
 
 	daily := readDaily(t, handle)
 	if len(daily) != 2 || daily[0].APIRequests != 6 || daily[1].APIRequests != 1 {
@@ -697,11 +775,15 @@ func TestAttributionAggregateApplyDelta(t *testing.T) {
 	apply(attribution{}, link7, firstTokens)
 	requireLinkTokenRows(t, handle, linkTokenRowsFor(7, 1, day, 1, firstTokens))
 	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, link, 1, firstTokens))
+	requireLinkTokenRequestSum(t, handle, 7, 1, day, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, link, 1)
 
 	apply(attribution{}, link7, secondTokens)
 	combined := Tokens{Input: 15, Output: 20, CacheRead: 30, CacheCreation: 0}
 	requireLinkTokenRows(t, handle, linkTokenRowsFor(7, 1, day, 2, combined))
 	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, link, 2, combined))
+	requireLinkTokenRequestSum(t, handle, 7, 1, day, 2)
+	requireDailySplitRequestSum(t, handle, 1, day, link, 2)
 
 	apply(link7, link8, secondTokens)
 	wantLinkRows := append(
@@ -710,6 +792,9 @@ func TestAttributionAggregateApplyDelta(t *testing.T) {
 	)
 	requireLinkTokenRows(t, handle, wantLinkRows)
 	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, link, 2, combined))
+	requireLinkTokenRequestSum(t, handle, 7, 1, day, 1)
+	requireLinkTokenRequestSum(t, handle, 8, 1, day, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, link, 2)
 
 	apply(link8, overheadAttr, secondTokens)
 	requireLinkTokenRows(t, handle, linkTokenRowsFor(7, 1, day, 1, firstTokens))
@@ -718,6 +803,14 @@ func TestAttributionAggregateApplyDelta(t *testing.T) {
 		dailySplitRowsFor(1, day, overhead, 1, secondTokens)...,
 	)
 	requireDailySplitRows(t, handle, wantSplitRows)
+	requireLinkTokenRequestSum(t, handle, 8, 1, day, 0)
+	for _, row := range readLinkTokenRows(t, handle) {
+		if row.LinkID == 8 {
+			t.Fatalf("link 8 row remains after reattribution: %+v", row)
+		}
+	}
+	requireDailySplitRequestSum(t, handle, 1, day, link, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, overhead, 1)
 
 	apply(overheadAttr, unattributedAttr, secondTokens)
 	requireLinkTokenRows(t, handle, linkTokenRowsFor(7, 1, day, 1, firstTokens))
@@ -725,10 +818,22 @@ func TestAttributionAggregateApplyDelta(t *testing.T) {
 		dailySplitRowsFor(1, day, link, 1, firstTokens),
 		dailySplitRowsFor(1, day, unattributed, 1, secondTokens)...,
 	))
+	requireLinkTokenRequestSum(t, handle, 7, 1, day, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, link, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, overhead, 0)
+	requireDailySplitRequestSum(t, handle, 1, day, unattributed, 1)
 
 	apply(unattributedAttr, attribution{}, secondTokens)
 	requireLinkTokenRows(t, handle, linkTokenRowsFor(7, 1, day, 1, firstTokens))
 	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, link, 1, firstTokens))
+	requireLinkTokenRequestSum(t, handle, 7, 1, day, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, link, 1)
+	requireDailySplitRequestSum(t, handle, 1, day, unattributed, 0)
+	for _, row := range readDailySplitRows(t, handle) {
+		if row.Attributed == unattributed {
+			t.Fatalf("unattributed split row remains after reattribution: %+v", row)
+		}
+	}
 }
 
 // TestStoreAttributionRollsBackOnEveryWriteFailure checks that a failed write leaves no partial events, agents or aggregates.

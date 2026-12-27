@@ -76,16 +76,24 @@ func seedBulkRequests(t testing.TB, handle *gorm.DB, sid session.SessionID, coun
 		}
 		day := localDay(at)
 		for _, token := range tokenTypeValues(tokens) {
+			tokenTotal := token.value * int64(count)
+			if token.name != tokenTypeInput && tokenTotal == 0 {
+				continue
+			}
+			var requestTotal int64
+			if token.name == tokenTypeInput {
+				requestTotal = int64(count)
+			}
 			if splitErr := tx.Exec(
 				`INSERT INTO telemetry_daily_split (session_id, day, attributed, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?)`,
-				int64(sid), day, attributed, token.name, token.value*int64(count), int64(count),
+				int64(sid), day, attributed, token.name, tokenTotal, requestTotal,
 			).Error; splitErr != nil {
 				return fmt.Errorf("inserting bulk split: %w", splitErr)
 			}
 			if attributed == link && linkID != 0 {
 				if linkErr := tx.Exec(
 					`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?)`,
-					int64(linkID), int64(sid), day, token.name, token.value*int64(count), int64(count),
+					int64(linkID), int64(sid), day, token.name, tokenTotal, requestTotal,
 				).Error; linkErr != nil {
 					return fmt.Errorf("inserting bulk link tokens: %w", linkErr)
 				}
@@ -323,6 +331,8 @@ func TestRecomputeLinkUnlinkAndRelink(t *testing.T) {
 	}
 	requireLedgerSeq(t, env.db, 1)
 	requireLinkTokenRows(t, env.db, linkTokenRowsFor(7, 1, day, 1, tokens))
+	requireLinkTokenRequestSum(t, env.db, 7, 1, day, 1)
+	requireDailySplitRequestSum(t, env.db, 1, day, link, 1)
 
 	env.clk.Advance(batchGap)
 	env.waitForTimer(batchGap)
@@ -332,6 +342,10 @@ func TestRecomputeLinkUnlinkAndRelink(t *testing.T) {
 	requireLedgerSeq(t, env.db, 2)
 	requireLinkTokenRows(t, env.db, nil)
 	requireDailySplitRows(t, env.db, dailySplitRowsFor(1, day, unattributed, 1, tokens))
+	requireLinkTokenRequestSum(t, env.db, 7, 1, day, 0)
+	requireLinkTokenRequestSum(t, env.db, 8, 1, day, 0)
+	requireDailySplitRequestSum(t, env.db, 1, day, link, 0)
+	requireDailySplitRequestSum(t, env.db, 1, day, unattributed, 1)
 
 	env.clk.Advance(batchGap)
 	env.waitForTimer(batchGap)
@@ -341,6 +355,10 @@ func TestRecomputeLinkUnlinkAndRelink(t *testing.T) {
 	requireLedgerSeq(t, env.db, 3)
 	requireLinkTokenRows(t, env.db, linkTokenRowsFor(8, 1, day, 1, tokens))
 	requireDailySplitRows(t, env.db, dailySplitRowsFor(1, day, link, 1, tokens))
+	requireLinkTokenRequestSum(t, env.db, 7, 1, day, 0)
+	requireLinkTokenRequestSum(t, env.db, 8, 1, day, 1)
+	requireDailySplitRequestSum(t, env.db, 1, day, link, 1)
+	requireDailySplitRequestSum(t, env.db, 1, day, unattributed, 0)
 	env.stop()
 }
 
@@ -520,11 +538,24 @@ func TestRecomputeIgnoresDeletedRequestsAcrossRetention(t *testing.T) {
 		append(dailySplitRowsFor(1, recentDay, unattributed, 1, recentTokens),
 			dailySplitRowsFor(2, oldDay, unattributed, 1, Tokens{Input: 999})...)...,
 	))
+	requireLinkTokenRequestSum(t, env.db, 7, 1, oldDay, 1)
+	requireLinkTokenRequestSum(t, env.db, 7, 1, recentDay, 0)
+	requireLinkTokenRequestSum(t, env.db, 11, 2, oldDay, 0)
+	requireDailySplitRequestSum(t, env.db, 1, oldDay, link, 1)
+	requireDailySplitRequestSum(t, env.db, 1, oldDay, unattributed, 0)
+	requireDailySplitRequestSum(t, env.db, 1, recentDay, link, 0)
+	requireDailySplitRequestSum(t, env.db, 1, recentDay, unattributed, 1)
+	requireDailySplitRequestSum(t, env.db, 2, oldDay, unattributed, 1)
 
 	env.clk.Advance(batchGap)
 	env.waitForTimer(batchGap)
 	requireLedgerSeq(t, env.db, 2)
 	requireLinkTokenRows(t, env.db, linkTokenRowsFor(7, 1, oldDay, 1, oldTokens))
+	requireLinkTokenRequestSum(t, env.db, 7, 1, oldDay, 1)
+	requireLinkTokenRequestSum(t, env.db, 11, 2, oldDay, 0)
+	requireDailySplitRequestSum(t, env.db, 1, oldDay, link, 1)
+	requireDailySplitRequestSum(t, env.db, 1, recentDay, unattributed, 1)
+	requireDailySplitRequestSum(t, env.db, 2, oldDay, unattributed, 1)
 
 	var linkTokens map[ledger.LinkID]Tokens
 	var usage map[session.SessionID]Usage

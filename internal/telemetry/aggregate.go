@@ -31,14 +31,18 @@ func tokenTypeValues(tokens Tokens) []tokenTypeValue {
 }
 
 // applyAttributionDelta moves one request with tokens from the old attribution
-// to the new attribution in telemetry_link_tokens and telemetry_daily_split. It
-// deletes a row when both its token and request counts reach zero.
+// to the new attribution in telemetry_link_tokens and telemetry_daily_split.
+// Requests are counted only in the input row, other type rows carry tokens only,
+// and a row is deleted when both its tokens and requests reach zero.
 func applyAttributionDelta(tx *gorm.DB, sessionID session.SessionID, day string, old, new attribution, tokens Tokens) error {
 	for _, delta := range attributionDeltas(old, new) {
 		attr := delta.attribution
 		for _, token := range tokenTypeValues(tokens) {
 			tokenDelta := delta.sign * token.value
-			requestDelta := delta.sign
+			var requestDelta int64
+			if token.name == tokenTypeInput {
+				requestDelta = delta.sign
+			}
 			if err := adjustDailySplitRow(tx, sessionID, day, attr.attributed, token.name, tokenDelta, requestDelta); err != nil {
 				return err
 			}
