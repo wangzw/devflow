@@ -20,6 +20,7 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 - 规定任务、单元和工作项怎样划分：每个单元能单独落地，分不开的改动放进同一个单元，只需要一个单元的工作不建任务；单元的工作项数和预计代码行数有上限，完成标准覆盖整个领域的 issue 是任务，先拆成单元再派发（REQ-workflow-001、REQ-workflow-002、REQ-workflow-003、REQ-architect-054、REQ-architect-055、REQ-architect-056、REQ-architect-058）。
 - 规定 architect 和 engineer 各自的步骤，以及登记、改 issue、发消息的次序。
 - 规定会话启动、恢复、清空和压缩上下文之后怎样核对现状。
+- 规定主会话只做短回合的协调，把阅读、调查、长推理、起草和评审留在后台的 Workflow 或 subagent，并在单元或一大块工作做完之后请用户或看护会话清空或压缩上下文，不自己执行（REQ-workflow-104）。
 - 规定会话什么时候查询通知，以及空闲时按服务报告的[唤醒](../../glossary.md)状态定多长的查询周期。
 - 规定会话怎样向服务上报自己的 peers（[REF-peers](../../references.md)）地址、加入服务的[专用话题](../../glossary.md)，以及收到服务的唤醒消息之后做什么。
 - 规定会话什么时候打开通知订阅 `notify.event`，收到推送的事件、截断标记和订阅结束时做什么。
@@ -602,6 +603,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | worktree 建在 `.workflow/worktrees/` 下，名字以 issue 号开头，不用隔离；建它的会话删除，失败和放弃也删，不留给用户，不带 `--force`，被拒绝时查明原因（REQ-workflow-095） | “主会话和后台工作”“工作文件的位置”，以及 `references/engineer.md` 的“删除 worktree” | 分离检出的临时 worktree 超过宽限时间，提出 `ref-unrecorded`；结束的单元的 worktree 提出 `ref-left-behind`；建在 `.claude/` 下的看不出 |
 | 项目规范明确排除在门禁之外的测试套件不得写成送审前检查或上车前提，也不得在合并段、工作分支或目标分支上触发远端补跑；计划或决策与项目规范冲突时以项目规范为准，不自行裁定，拿不准时问用户（REQ-workflow-102） | “合并列车”，以及 `references/architect.md` 的“写计划”和 `references/engineer.md` 的“工作项”“送审” | 看不出；运行记录里出现项目规范排除的套件的远端运行 |
 | 读代码和文档先用 grep 或工具自带的搜索定位，再用偏移和行数只读需要的行，不把大文件整篇读进上下文；把阅读交给 subagent 的给出文件路径和行号范围，不要求它读整个大文件（REQ-workflow-103） | “主会话和后台工作”，以及 `references/architect.md` 的“拆解的步骤”“计划和派发”“怎样评审”和 `references/engineer.md` 的“给 subagent 的提示词” | 看不出；会话记录里出现整篇读取大文件的调用，或者 subagent 提示词没有写范围 |
+| 会话把阅读、调查、长推理、起草和评审留在后台的 Workflow 或 subagent，主会话只做短回合的协调；一个单元或一大块工作做完之后、手头没有后台任务和待处理的事时，请用户或看护会话清空或压缩上下文，不自己执行，清空或压缩之后照“会话启动和恢复”重做（REQ-workflow-104） | “主会话和后台工作”和 `references/architect.md`、`references/engineer.md` 的对应段落 | 看不出，统计里主会话开销偏大，或者会话没有按单元或批次请清空 |
 
 architect 的要求，章节名指 `references/architect.md`：
 
@@ -657,6 +659,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 登记 load 等待记录时收到 `wait-load-started`，对照通知里登记时服务量到的负载和原因里的数当场决定要不要改派：本机确实忙的不用处理；理由不是本机资源不够或者没有写量到的数的，告诉 engineer 这不算 load，结束等待并开工；engineer 接不动、项目有别的 engineer 的，照“换 engineer”把没开工的单元改派给更空的 engineer。收到放宽后的 `wait-load-idle` 异常时，账外的程序仍占着本机、需要继续等的，用 `reconcile.dismiss` 说明原因，写明这次量到的数；本机确实空闲、可以开工或交出工作项的，用 `ledger.end_wait` 结束等待，告诉 engineer 开工或交出工作项（REQ-architect-071） | “收到通知”“收到异常” | 不算 load 的等待留着，单元停在等负载；接不动的单元没人改派；本机空闲还留着等负载的记录 |
 | 派发之后才补登工作项的，同时告诉 engineer 这些工作项要补登 `started` 和 `completed`；收到 `unit-work-items-open` 时让 assignee 补登未结束的工作项的 `started`、`completed`，或者撤回不再做的，不需要处理的用 `reconcile.dismiss` 说明原因，任务收尾时发现的下属单元工作项仍未结束的照同样办法（REQ-reconcile-089） | “计划和派发”“收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到工作项补登完成、撤回或说明原因 |
 | 调查、评审和起草计划时先搜索定位、再只读需要的行，不把大文件整篇读进上下文；交给后台 subagent 的调查、起草计划和评审提示词写明文件路径和行号范围，不要求它读整个大文件（REQ-workflow-103） | “拆解的步骤”“计划和派发”“怎样评审” | 看不出；会话记录里出现整篇读取大文件的调用，或者 subagent 提示词没有写范围 |
+| 主会话只做短回合的协调，把阅读、调查、长推理、起草和评审交给后台的 Workflow 或 subagent；一个单元的评审做完、一次收尾或一批计划做完，手头没有待处理的事、上下文已经不小的时候，请用户或看护会话清空或压缩本会话的上下文，不自己执行（REQ-workflow-104） | “职责和限制” | 看不出，统计里主会话开销偏大，或者会话没有按单元或批次请清空 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
 
@@ -669,6 +672,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 每个单元用自己的 worktree 和工作分支，worktree 建在 `.workflow/worktrees/` 下（REQ-engineer-006） | “开工” | 没有对应条目的分支，或登记的分支不在的异常 |
 | 派发之后没有马上开工、也没有登记等待记录的写明等了什么（REQ-engineer-045） | “开工” | 看不出为什么晚开工 |
 | 主会话只做调度，具体的工作交给 Workflow 和 subagent；每个 subagent 和每个 Workflow 运行只为一个单元工作（REQ-engineer-046、REQ-engineer-047、REQ-engineer-048） | “主会话的分工” | 看不出；统计里这个会话的调度开销偏大 |
+| 主会话只做短回合的调度，把阅读、调查、长推理和实施交给后台的 Workflow 或 subagent；一个单元落地并清理完或者一批单元交完之后，手头没有后台任务和待处理的事、上下文已经不小的时候，请用户或看护会话清空或压缩本会话的上下文，不自己执行（REQ-workflow-104） | “主会话的分工” | 看不出，统计里主会话开销偏大，或者会话没有按单元或批次请清空 |
 | 工作项同时实施，登记开工和完成（REQ-engineer-007、REQ-engineer-008、REQ-engineer-009） | “工作项” | 工作项停在“Created”或“In progress” |
 | 按计划和项目既有测试入口运行定向验证，不自行扩大范围；计划要求没有写明原因和最小范围的完整或广泛检查时先请 owner 修订，写明两者的补充检查按计划运行；subagent 提示词写明验证项、范围和不得扩大，结果附实际命令和结果；机械修正后只重跑受影响验证和检查（REQ-engineer-056） | “工作项”“给 subagent 的提示词”“送审” | 评审时发现；运行记录显示有范围外的完整或重复检查 |
 | 计划或 architect 的决策与项目 `CLAUDE.md` 冲突时先指出冲突并告诉条目的 owner，按项目规范做，拿不准时通过 owner 问用户；项目规范明确排除在门禁之外的测试套件不在合并段、工作分支或目标分支上触发远端补跑，包括为了对照；送审前自查没有额外触发这类套件（REQ-workflow-102） | “工作项”“送审” | 评审时发现；运行记录里出现这个套件的远端运行 |
