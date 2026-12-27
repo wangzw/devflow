@@ -325,8 +325,8 @@ func TestRedesignNowPage(t *testing.T) {
 	if top.Title != "(3) devflow Dashboard" {
 		t.Errorf("redesign now: title = %q, want %q", top.Title, "(3) devflow Dashboard")
 	}
-	if top.BadgeText != "4" {
-		t.Errorf("redesign now: Now badge = %q, want 4 attention items", top.BadgeText)
+	if top.BadgeText != "7" {
+		t.Errorf("redesign now: Now badge = %q, want 7 attention items", top.BadgeText)
 	}
 	if got, want := strings.Join(top.AttentionLabels, "|"),
 		"3 decisions need you|1 unit returned|1 unit queued|2 anomalies unassigned"; got != want {
