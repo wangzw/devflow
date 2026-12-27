@@ -3567,10 +3567,37 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		ctx, _ := openRedesignAuditBytesPage(t, func() []byte {
 			return current.Load().([]byte)
 		}, "/?view=audit")
-		show := func(active bool, summary any) {
+		convergenceRendered := func(condition string) string {
+			return fmt.Sprintf(`(() => {
+				const section = document.querySelector('#anomalies .anomaly-section[data-section="convergence"]');
+				if (!section) return false;
+				const toolbar = Boolean(section.querySelector('.toolbar'));
+				const table = Boolean(section.querySelector('table.grid-table'));
+				const empty = section.querySelector('.empty');
+				const emptyText = empty ? empty.textContent : '';
+				const values = Array.from(section.querySelectorAll('.kpis.kpis-compact .kpi-value')).map((node) => node.textContent);
+				return %s;
+			})()`, condition)
+		}
+		signalRowRendered := `(() => {
+			const rows = document.querySelectorAll('#anomalies .anomaly-section[data-section="signals"] ul.reasons li');
+			return rows.length === 1 && rows[0].querySelector('.reason-text')?.title === 'still visible' &&
+				rows[0].querySelector('.count')?.textContent === '2×';
+		})()`
+		malformedByKindRendered := convergenceRendered(`toolbar && !table && emptyText === 'No anomalies in this window.' && values.join(',') === '2,1,0,0'`)
+		zeroWindowRendered := convergenceRendered(`toolbar && !table && emptyText === 'No anomalies in this window.' && values.join(',') === '0,0,0,0'`)
+		topReasonsRendered := convergenceRendered(`table && values.join(',') === '2,0,0,0' && (() => {
+			const rows = section.querySelectorAll('table.grid-table tbody tr');
+			const bar = rows[0] ? rows[0].querySelector('td.bar-cell .bar') : null;
+			return rows.length === 1 && rows[0].getAttribute('data-render-key') === 'convergence:overdue' &&
+				Boolean(bar) && bar.style.getPropertyValue('--fill') === '100.0%';
+		})()`)
+		noHistoryRendered := convergenceRendered(`!toolbar && !table && emptyText === 'No anomaly history.'`)
+		show := func(active bool, summary any, rendered string) {
 			t.Helper()
 			current.Store(redesignAuditPayloadBytes(t, redesignAuditConvergenceCaseFixture(active, summary)))
 			redesignAuditRefreshNow(t, ctx)
+			waitAppCondition(t, ctx, rendered)
 		}
 		selectWindow := func(key string) {
 			t.Helper()
@@ -3610,7 +3637,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 				map[string]any{"reason": "still visible", "dismissed": 2, "kinds": []any{"overdue"}},
 			},
 			"active_details": []any{},
-		})
+		}, signalRowRendered)
 		if convergence = redesignAuditReadConvergence(t, ctx); !convergence.Found ||
 			convergence.Toolbar || convergence.Table || convergence.Empty != "No anomaly history." {
 			t.Errorf("missing windows convergence = %+v", convergence)
@@ -3638,7 +3665,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			},
 			"improvement_signals": []any{},
 			"active_details":      []any{},
-		})
+		}, malformedByKindRendered)
 		malformedPanel := redesignAuditReadAnomalyPanel(t, ctx)
 		if malformedPanel.Empty != "No active anomalies." ||
 			!slices.Equal(malformedPanel.ChildOrder, []string{
@@ -3665,7 +3692,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			},
 			"improvement_signals": []any{},
 			"active_details":      []any{},
-		})
+		}, zeroWindowRendered)
 		convergence = redesignAuditReadConvergence(t, ctx)
 		if !convergence.Toolbar || convergence.Table || convergence.Empty != "No anomalies in this window." {
 			t.Errorf("only active empty window convergence = %+v", convergence)
@@ -3693,7 +3720,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			},
 			"improvement_signals": []any{},
 			"active_details":      []any{},
-		})
+		}, topReasonsRendered)
 		if convergence = redesignAuditReadConvergence(t, ctx); !convergence.Table ||
 			len(convergence.Rows) != 1 || convergence.Rows[0].Raised != "2" ||
 			convergence.Rows[0].Fill != "100.0%" {
@@ -3722,7 +3749,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			},
 			"improvement_signals": []any{},
 			"active_details":      []any{},
-		})
+		}, zeroWindowRendered)
 		if panel := redesignAuditReadAnomalyPanel(t, ctx); panel.Empty != "No active anomalies." {
 			t.Errorf("history-only active empty = %+v", panel)
 		}
@@ -3748,7 +3775,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 		}
 		selectWindow("1")
 
-		show(false, nil)
+		show(false, nil, noHistoryRendered)
 		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and no summary", false)
 
 		zeroWindow := func() map[string]any {
@@ -3764,7 +3791,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			},
 			"improvement_signals": []any{},
 			"active_details":      []any{},
-		})
+		}, zeroWindowRendered)
 		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and zero windows", true)
 		selectWindow("30")
 		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and zero windows, 30 days", true)
@@ -3772,7 +3799,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 
 		show(false, map[string]any{
 			"active": 0, "windows": "broken", "improvement_signals": []any{}, "active_details": []any{},
-		})
+		}, noHistoryRendered)
 		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and malformed windows", false)
 
 		show(false, map[string]any{
@@ -3780,7 +3807,7 @@ func TestRedesignAuditConvergence(t *testing.T) {
 			"windows":             map[string]any{"30d": zeroWindow()},
 			"improvement_signals": []any{},
 			"active_details":      []any{},
-		})
+		}, zeroWindowRendered)
 		redesignAuditAssertQuietPanel(t, ctx, "no anomalies and a missing 1-day window", true)
 		assertRedesignClean(t, ctx)
 	})
