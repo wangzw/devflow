@@ -502,6 +502,7 @@ export const ZH = {
   "unrecorded commit on target branch": "目标分支上有未登记的提交",
   "dependency can never be met": "依赖无法满足",
   "unit start blocked by all work items": "单元开工受全部工作项阻塞",
+  "unit submitted with unfinished work items": "单元送审后仍有未结束的工作项",
   "low parallel throughput": "并行度偏低",
   "units waiting on idle prerequisite": "多个单元在等没开工的前置单元",
   "units waiting on task closeout": "单元在等任务收尾",

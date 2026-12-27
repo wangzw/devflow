@@ -18,6 +18,7 @@ export const ANOMALY_KIND_NAMES = Object.freeze({
   "target-commit-unrecorded": "unrecorded commit on target branch",
   "dependency-never-met": "dependency can never be met",
   "unit-start-dependency-gap": "unit start blocked by all work items",
+  "unit-work-items-open": "unit submitted with unfinished work items",
   "parallelism-imbalance": "low parallel throughput",
   "shared-idle-prerequisite": "units waiting on idle prerequisite",
   "task-closeout-gate": "units waiting on task closeout",
