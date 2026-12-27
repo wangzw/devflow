@@ -560,7 +560,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 两个会话都有 peers 工具时经 peers 发消息，收件地址从来信的发送者或 `list_agents` 的结果原样完整复制；有一方没有的用 Claude Code 自带的会话消息（REQ-workflow-087） | “会话之间发消息” | 用了自带的会话消息、两边权限模式又不同的，消息被接收方扣下等批准，对方的条目超过时限；地址拼错或过期的，发送报找不到对方 |
 | 建立条目先开 issue，登记完成之前先关 issue、做完清理（REQ-workflow-012、REQ-workflow-013） | “动作的次序” | issue 没有登记的异常；任务完成时立即核对 |
 | 按对应表改单元和任务的 issue（REQ-workflow-015、REQ-workflow-016） | “事件与 issue 状态” | issue 状态对不上的异常 |
-| 不在 issue 上设依赖；提问和答复的内容不登记（REQ-workflow-018、REQ-workflow-019） | “事件与 issue 状态”“等待记录” | 看不出 |
+| issue 之间的依赖在 GitHub 上标 blocked by，涉及工作项的只记在账上；提问和答复的内容不登记（REQ-workflow-018、REQ-workflow-019） | “事件与 issue 状态”“等待记录” | 看不出 |
 | 提出要等答复的问题时登记等待记录，收到答复之后结束（REQ-workflow-052） | “等待记录” | 漏登记的看不出；登记了没有结束的，开得太久的异常 |
 | 因负载、冲突或外部条件暂不开工时登记等待记录，其中 load 只指本机资源不够，`reason` 写当时量到的数；开工的起因写这次开工结束的等待记录，答复引起开工的等答复记录也可以写（REQ-workflow-053、REQ-workflow-054） | “等待记录”“动作的次序” | 漏登记的看不出，派发之后的时限照样提出；等负载时本机空闲（没有进行中的单元或工作项，或者服务量到的负载低于规则文件的两个阈值）、等的冲突条目已结束的异常；登记 load 等待时 owner 收到 `wait-load-started` |
 | 等用户的事用待定事项，不登记等待记录（REQ-workflow-055） | “待定事项和决策”“等待记录” | 用户在 Dashboard 的 Now 视图 Needs you 面板里看不到这件事 |

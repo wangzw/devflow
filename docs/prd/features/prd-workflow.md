@@ -158,9 +158,9 @@ architect 和 engineer 是各自独立的会话，靠[账](../../glossary.md)、
 
 ### REQ-workflow-018
 
-会话不得在 GitHub 上为条目之间的依赖设置 issue 依赖。
+条目之间的依赖必须记在账上。依赖方和被依赖方都是 issue（任务或单元）且彼此可见的，登记依赖时必须在 GitHub 上给依赖方的 issue 标 blocked by 被依赖方的 issue，去掉或改依赖时一并撤掉或改；涉及工作项的依赖（工作项没有 issue），或者两个 issue 彼此看不到的，只记在账上；跨仓库的照 develop-convention 的可见规则。
 
-- **验收**：登记有依赖的单元之后，它们的 issue 之间没有依赖关系。
+- **验收**：登记有依赖的单元之后，依赖方和被依赖方都是 issue 且彼此可见的，依赖方的 issue 上有指向被依赖方 issue 的 blocked by 标记；去掉或改依赖之后，GitHub 上的标记一并撤掉或改；涉及工作项的依赖和彼此看不到的 issue 只记在账上，GitHub 上不设标记。
 - **状态**：已实现
 - **端到端测试**：未实现
 
