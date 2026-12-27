@@ -108,6 +108,21 @@ func querySessionUsage(t testing.TB, handle *gorm.DB, sessions []session.Session
 	return got
 }
 
+func querySessionTokensByDay(t testing.TB, handle *gorm.DB, sessions []session.SessionID, from, to Day) map[Day]AttributionTokens {
+	t.Helper()
+	svc := newService()
+	var got map[Day]AttributionTokens
+	err := dbtx.Read(context.Background(), handle, func(tx *gorm.DB) error {
+		var queryErr error
+		got, queryErr = svc.SessionTokensByDay(tx, sessions, from, to)
+		return queryErr
+	})
+	if err != nil {
+		t.Fatalf("SessionTokensByDay: %v", err)
+	}
+	return got
+}
+
 // TestReadsEmptyInputsAndInvertedRanges checks that empty input and inverted ranges return empty maps without querying.
 func TestReadsEmptyInputsAndInvertedRanges(t *testing.T) {
 	t.Parallel()
@@ -148,6 +163,14 @@ func TestReadsEmptyInputsAndInvertedRanges(t *testing.T) {
 		checkEmpty("SessionUsage(empty)", usage, err)
 		usage, err = svc.SessionUsage(tx, []session.SessionID{1}, "2026-12-18", "2026-12-17")
 		checkEmpty("SessionUsage(inverted)", usage, err)
+
+		var tokensByDay map[Day]AttributionTokens
+		tokensByDay, err = svc.SessionTokensByDay(tx, nil, "", "")
+		checkEmpty("SessionTokensByDay(nil)", tokensByDay, err)
+		tokensByDay, err = svc.SessionTokensByDay(tx, []session.SessionID{}, "", "")
+		checkEmpty("SessionTokensByDay(empty)", tokensByDay, err)
+		tokensByDay, err = svc.SessionTokensByDay(tx, []session.SessionID{1}, "2026-12-18", "2026-12-17")
+		checkEmpty("SessionTokensByDay(inverted)", tokensByDay, err)
 		return nil
 	})
 	if err != nil {
@@ -535,6 +558,106 @@ func TestReadsSessionUsageDateRanges(t *testing.T) {
 	}
 }
 
+// TestReadsSessionTokensByDay checks per-day attribution totals merged across sessions, unknown categories and day bounds.
+func TestReadsSessionTokensByDay(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	var rows []dailySplitRow
+	rows = append(rows, dailySplitRowsFor(1, "2026-12-16", overhead, 10, Tokens{Input: 1, Output: 2, CacheRead: 3, CacheCreation: 4})...)
+	rows = append(rows, dailySplitRowsFor(1, "2026-12-17", link, 10, Tokens{Input: 10, Output: 20, CacheRead: 30, CacheCreation: 40})...)
+	rows = append(rows, dailySplitRowsFor(1, "2026-12-17", unattributed, 10, Tokens{Input: 100, Output: 200, CacheRead: 300, CacheCreation: 400})...)
+	rows = append(rows, dailySplitRowsFor(2, "2026-12-16", unattributed, 10, Tokens{Input: 5, Output: 6, CacheRead: 7, CacheCreation: 8})...)
+	rows = append(rows, dailySplitRowsFor(2, "2026-12-17", overhead, 10, Tokens{Input: 50, Output: 60, CacheRead: 70, CacheCreation: 80})...)
+	rows = append(rows, dailySplitRowsFor(2, "2026-12-18", link, 10, Tokens{Input: 500, Output: 600, CacheRead: 700, CacheCreation: 800})...)
+	rows = append(rows, dailySplitRowsFor(3, "2026-12-17", overhead, 10, Tokens{Input: 7777})...)
+	rows = append(rows, dailySplitRowsFor(1, "2026-12-19", "unknown", 10, Tokens{Input: 9999, Output: 9999, CacheRead: 9999, CacheCreation: 9999})...)
+	seedDailySplitRows(t, handle, rows)
+
+	full := map[Day]AttributionTokens{
+		"2026-12-16": {
+			Overhead:     Tokens{Input: 1, Output: 2, CacheRead: 3, CacheCreation: 4},
+			Unattributed: Tokens{Input: 5, Output: 6, CacheRead: 7, CacheCreation: 8},
+		},
+		"2026-12-17": {
+			Overhead:     Tokens{Input: 50, Output: 60, CacheRead: 70, CacheCreation: 80},
+			Attributed:   Tokens{Input: 10, Output: 20, CacheRead: 30, CacheCreation: 40},
+			Unattributed: Tokens{Input: 100, Output: 200, CacheRead: 300, CacheCreation: 400},
+		},
+		"2026-12-18": {
+			Attributed: Tokens{Input: 500, Output: 600, CacheRead: 700, CacheCreation: 800},
+		},
+	}
+
+	cases := []struct {
+		name     string
+		sessions []session.SessionID
+		from     Day
+		to       Day
+		want     map[Day]AttributionTokens
+	}{
+		{
+			name:     "inclusive both ends with duplicate session",
+			sessions: []session.SessionID{1, 2, 1},
+			from:     "2026-12-16",
+			to:       "2026-12-18",
+			want:     full,
+		},
+		{
+			name:     "unbounded lower",
+			sessions: []session.SessionID{1, 2},
+			from:     "",
+			to:       "2026-12-17",
+			want: map[Day]AttributionTokens{
+				"2026-12-16": full["2026-12-16"],
+				"2026-12-17": full["2026-12-17"],
+			},
+		},
+		{
+			name:     "unbounded upper",
+			sessions: []session.SessionID{1, 2},
+			from:     "2026-12-17",
+			to:       "",
+			want: map[Day]AttributionTokens{
+				"2026-12-17": full["2026-12-17"],
+				"2026-12-18": full["2026-12-18"],
+			},
+		},
+		{
+			name:     "no bounds omits unknown category and missing days",
+			sessions: []session.SessionID{1, 2},
+			from:     "",
+			to:       "",
+			want:     full,
+		},
+		{
+			name:     "single requested session",
+			sessions: []session.SessionID{2},
+			from:     "",
+			to:       "",
+			want: map[Day]AttributionTokens{
+				"2026-12-16": {Unattributed: Tokens{Input: 5, Output: 6, CacheRead: 7, CacheCreation: 8}},
+				"2026-12-17": {Overhead: Tokens{Input: 50, Output: 60, CacheRead: 70, CacheCreation: 80}},
+				"2026-12-18": {Attributed: Tokens{Input: 500, Output: 600, CacheRead: 700, CacheCreation: 800}},
+			},
+		},
+		{
+			name:     "inverted range",
+			sessions: []session.SessionID{1, 2},
+			from:     "2026-12-18",
+			to:       "2026-12-16",
+			want:     map[Day]AttributionTokens{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := querySessionTokensByDay(t, handle, tc.sessions, tc.from, tc.to)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("SessionTokensByDay(%v, %q, %q) = %+v, want %+v", tc.sessions, tc.from, tc.to, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestReadsRawTelemetryDeleted checks that the three reads are unchanged after raw telemetry tables are emptied.
 func TestReadsRawTelemetryDeleted(t *testing.T) {
 	t.Parallel()
@@ -647,6 +770,16 @@ func TestReadsQueryFailure(t *testing.T) {
 	if err == nil || gotUsage != nil {
 		t.Fatalf("SessionUsage failure = (%v, %v), want nil result and error", gotUsage, err)
 	}
+
+	var gotTokensByDay map[Day]AttributionTokens
+	err = dbtx.Read(context.Background(), empty, func(tx *gorm.DB) error {
+		var queryErr error
+		gotTokensByDay, queryErr = svc.SessionTokensByDay(tx, []session.SessionID{1}, "2026-12-17", "2026-12-17")
+		return queryErr
+	})
+	if err == nil || gotTokensByDay != nil {
+		t.Fatalf("SessionTokensByDay failure = (%v, %v), want nil result and error", gotTokensByDay, err)
+	}
 }
 
 // TestReadsCallerTransaction checks that reads see uncommitted rows in the caller transaction and never commit it.
@@ -661,6 +794,7 @@ func TestReadsCallerTransaction(t *testing.T) {
 	var gotLinks map[ledger.LinkID]Tokens
 	var gotByDay map[Day]Tokens
 	var gotUsage map[session.SessionID]Usage
+	var gotTokensByDay map[Day]AttributionTokens
 	err := dbtx.Write(context.Background(), handle, func(tx *gorm.DB) error {
 		if err := tx.Exec(
 			`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -700,6 +834,10 @@ func TestReadsCallerTransaction(t *testing.T) {
 		if queryErr != nil {
 			return queryErr
 		}
+		gotTokensByDay, queryErr = svc.SessionTokensByDay(tx, []session.SessionID{1}, day, day)
+		if queryErr != nil {
+			return queryErr
+		}
 		return sentinel
 	})
 	if !errors.Is(err, sentinel) {
@@ -720,6 +858,10 @@ func TestReadsCallerTransaction(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotUsage, wantUsage) {
 		t.Fatalf("SessionUsage in transaction = %+v, want %+v", gotUsage, wantUsage)
+	}
+	wantTokensByDay := map[Day]AttributionTokens{day: {Attributed: Tokens{Input: 22}}}
+	if !reflect.DeepEqual(gotTokensByDay, wantTokensByDay) {
+		t.Fatalf("SessionTokensByDay in transaction = %+v, want %+v", gotTokensByDay, wantTokensByDay)
 	}
 	for _, table := range []string{"telemetry_link_tokens", "telemetry_daily_split", "telemetry_daily", "telemetry_daily_tools"} {
 		if count := rowCount(t, handle, table); count != 0 {

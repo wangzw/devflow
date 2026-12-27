@@ -29,6 +29,13 @@ type splitSumRow struct {
 	Tokens     int64             `gorm:"column:tokens"`
 }
 
+type splitDaySumRow struct {
+	Day        string `gorm:"column:day"`
+	Attributed string `gorm:"column:attributed"`
+	Type       string `gorm:"column:type"`
+	Tokens     int64  `gorm:"column:tokens"`
+}
+
 type sessionRequestSumRow struct {
 	SessionID session.SessionID `gorm:"column:session_id"`
 	Requests  int64             `gorm:"column:requests"`
@@ -201,6 +208,50 @@ func (service) SessionUsage(tx *gorm.DB, sessions []session.SessionID, from, to 
 			return usage.Tools[i].Name < usage.Tools[j].Name
 		})
 		result[id] = usage
+	}
+	return result, nil
+}
+
+// SessionTokensByDay returns the token totals per local day and attribution
+// class for the given sessions combined, over the inclusive day range from
+// through to. Empty bounds are unbounded, an inverted range or empty input
+// returns an empty map, and days without split rows are absent.
+func (service) SessionTokensByDay(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[Day]AttributionTokens, error) {
+	result := make(map[Day]AttributionTokens)
+	if len(sessions) == 0 || invertedDayRange(from, to) {
+		return result, nil
+	}
+	rawIDs := make([]int64, 0, len(sessions))
+	seen := make(map[session.SessionID]struct{}, len(sessions))
+	for _, id := range sessions {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		rawIDs = append(rawIDs, int64(id))
+	}
+	query := tx.Table("telemetry_daily_split").
+		Select(`day, attributed, "type", SUM(tokens) AS tokens`).
+		Where("session_id IN ?", rawIDs)
+	query = applyDayRange(query, from, to)
+	rows := make([]splitDaySumRow, 0)
+	if err := query.Group(`day, attributed, "type"`).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("telemetry: loading session tokens by day: %w", err)
+	}
+	for _, row := range rows {
+		day := Day(row.Day)
+		tokens := result[day]
+		switch row.Attributed {
+		case overhead:
+			addToken(&tokens.Overhead, row.Type, row.Tokens)
+		case link:
+			addToken(&tokens.Attributed, row.Type, row.Tokens)
+		case unattributed:
+			addToken(&tokens.Unattributed, row.Type, row.Tokens)
+		default:
+			continue
+		}
+		result[day] = tokens
 	}
 	return result, nil
 }

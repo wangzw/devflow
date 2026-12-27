@@ -55,6 +55,11 @@ type Service interface {
 	// are unbounded, an inverted range or empty input returns an empty map, and
 	// sessions without data have the zero value and a non-nil empty Tools slice.
 	SessionUsage(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[session.SessionID]Usage, error)
+	// SessionTokensByDay returns the token totals per local day and attribution
+	// class for the given sessions combined, over the inclusive day range from
+	// through to. Empty bounds are unbounded, an inverted range or empty input
+	// returns an empty map, and days without split rows are absent.
+	SessionTokensByDay(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[Day]AttributionTokens, error)
 }
 
 // Tokens holds token counts for the four token classes.
@@ -82,6 +87,14 @@ type Usage struct {
 	Unattributed Tokens
 	Requests     int
 	Tools        []ToolUse
+}
+
+// AttributionTokens holds token totals for the overhead, attributed and
+// unattributed attribution classes.
+type AttributionTokens struct {
+	Overhead     Tokens
+	Attributed   Tokens
+	Unattributed Tokens
 }
 
 // DaySummary is one session's daily summary for replay.
