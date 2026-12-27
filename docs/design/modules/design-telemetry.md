@@ -112,6 +112,11 @@ type Usage struct {
     Tools                              []ToolUse // {Name, Calls, Failures}
 }
 
+// 按归属类别分开的 token：调度开销、算到归属上的、没有归属的
+type AttributionTokens struct {
+    Overhead, Attributed, Unattributed Tokens
+}
+
 type Service interface {
     // 每个会话最近一次收到、并已写入的遥测的接收时刻，取自长期保留的 telemetry_sessions；没有的不在结果里
     LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error)
@@ -133,10 +138,12 @@ type Service interface {
     LinkTokensByDay(tx *gorm.DB, links []ledger.LinkID, from, to Day) (map[Day]Tokens, error)
     // 会话在这几天的调度开销、算到归属上的、没有归属的 token，请求次数和按工具名的调用
     SessionUsage(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[session.SessionID]Usage, error)
+    // 传入的会话合计后按本机日期和归属类别给出 token；空输入、倒置范围返回空表，没有记录的日子不在结果里
+    SessionTokensByDay(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[Day]AttributionTokens, error)
 }
 ```
 
-接收时刻是请求到达服务的时刻，取自服务的时钟，先暂存、后归属的遥测也用它到达的时刻。`dashboard` 用 `LastReceived` 判断会话登记之后有没有收到遥测，用 `LinkTokensByDay` 得出统计里的 Token usage，用 `RawSinceTx`、`Buckets`、`Daily`、`Details` 和 `Drops` 回放；`stats` 用 `LinkTokens` 和 `SessionUsage` 统计。原始遥测和汇总的表只由本模块读写。
+接收时刻是请求到达服务的时刻，取自服务的时钟，先暂存、后归属的遥测也用它到达的时刻。`dashboard` 用 `LastReceived` 判断会话登记之后有没有收到遥测，用 `LinkTokensByDay` 得出统计里 Token usage 按 agent 归属的部分，用 `SessionTokensByDay` 得出项目会话的主会话和没有归属的 subagent 的 token，用 `RawSinceTx`、`Buckets`、`Daily`、`Details` 和 `Drops` 回放；`stats` 用 `LinkTokens` 和 `SessionUsage` 统计。原始遥测和汇总的表只由本模块读写。
 
 `RawSince` 和 `RawSinceTx` 取“现在减保留期”和清理水位 `cleaned_until` 中较晚的一个：`RawSinceTx` 在调用方的只读事务里读水位，读失败返回错误；`RawSince` 自己开只读事务读取，读失败时退回“现在减保留期”，只作为独立辅助。保留期改长之后，“现在减保留期”变早，而那段时间的原始遥测已经删掉，水位使它不被当成还在：例如保留期从 90 天改成 180 天并重启，100 天之前的日子仍只有每日汇总。`Buckets` 与 `Details` 只读原始遥测，所以 `from` 早于这个时刻的部分没有结果，调用方改用 `Daily`。`Details` 只查 `api_request`、`api_error` 和 `tool_result` 三种事件，也就是模型请求和工具调用，其他事件和指标的数据点都不返回。`Record` 是一条事件的名字、时刻和[保存的内容](#保存的内容)里的属性，不含任何不保存的内容（REQ-replay-018）。
 
@@ -323,7 +330,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 - `telemetry_daily.prompt_length` 由 `user_prompt.prompt_length` 相加得到，`telemetry_daily.compaction_pre_tokens` 和 `telemetry_daily.compaction_post_tokens` 由 `compaction.pre_tokens`、`compaction.post_tokens` 相加得到，`telemetry_daily.subagent_duration_ms` 由 `subagent_completed.duration_ms` 相加得到。写入时用 `attrInt` 或 `attrFloat`，数值字符串以前按 0 计。`Daily` 只返回请求数、错误数、工具调用和失败数、压缩次数、subagent 个数和 token，不返回这几列，所以回放和统计目前不显示它们。
 - `telemetry_daily_tools.duration_ms` 按工具名累加 `tool_result.duration_ms`，也受原来只认数字的影响。`SessionUsage` 只读 `telemetry_daily_tools.calls` 和 `failures`，stats 报告目前不显示工具耗时。
-- `telemetry_link_tokens.tokens` 和 `telemetry_daily_split.tokens` 来自 `api_request` 的四类 token，由 `requestTokens` 读取，只接受 JSON 数字；字符串形式的 token 属性按 0 计，不参与写入或归属重算。`LinkTokens`、`LinkTokensByDay` 和 `SessionUsage` 读这两张表，供 stats 报告的 Token usage、Dashboard 的统计和会话用量使用；它们只按 `type` 汇总 `SUM(tokens)`，不读这两列的 `requests`，`SessionUsage.Requests` 仍取 `telemetry_daily.api_requests`。`requests` 只记在 `"type" = 'input'` 的行，其他类型恒为 0，整组 `SUM(requests)` 就是请求数，按请求条数增加，不受数值解析影响。
+- `telemetry_link_tokens.tokens` 和 `telemetry_daily_split.tokens` 来自 `api_request` 的四类 token，由 `requestTokens` 读取，只接受 JSON 数字；字符串形式的 token 属性按 0 计，不参与写入或归属重算。`LinkTokens`、`LinkTokensByDay`、`SessionUsage` 和 `SessionTokensByDay` 读这两张表，供 stats 报告的 Token usage、Dashboard 的统计和会话用量使用；它们只按 `type` 汇总 `SUM(tokens)`，不读这两列的 `requests`，`SessionUsage.Requests` 仍取 `telemetry_daily.api_requests`。`requests` 只记在 `"type" = 'input'` 的行，其他类型恒为 0，整组 `SUM(requests)` 就是请求数，按请求条数增加，不受数值解析影响。
 - 回放的 `Buckets` 和 `BucketsWithRawSince` 读原始 `api_request` 计算每段的 token，返回在回放接口的 `sessions[].buckets[].tokens`；段的 token 同样由 `requestTokens` 读取，只接受 JSON 数字，字符串形式的四类 token 属性按 0 计（回放测试验证字符串 token 属性不计入每段 token 的预期）。`Details` 原样返回保存的属性，由回放页读取。回放页的 `attrNumber` 本来就接受数字和数值字符串，耗时、token、`status_code` 和 `attempt` 的显示不受影响；`requestResult` 的布尔限制见上。
 - 其余数值属性只保存在原始事件里，不进入按日汇总，例如 `assistant_response.response_length`、`tool_result.tool_input_size_bytes` 和 `tool_result_size_bytes`、`api_request` 的 `duration_ms`、`ttft_ms`、`cache_creation_5m_tokens`、`cache_creation_1h_tokens`，以及 `api_error`、`api_refusal`、`api_retries_exhausted`、`subagent_completed`、`mcp_server_connection`、`hook_execution_start`、`hook_execution_complete` 里的数值。布尔属性里，只有 `tool_result.success` 进入汇总；`compaction.success` 和其他开关（如 `is_plugin`、`has_hooks`、`has_mcp`、`is_async`、`is_built_in`、`model_swapped`）只保存原始事件，目前没有解析规则。原始事件里，`tool_result.success` 和 `compaction.success` 是字符串，其余开关是 JSON 布尔值。
 
@@ -345,7 +352,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 4. 事件没有 `agent_id` 的是主会话自己的请求，记作调度开销（REQ-telemetry-023）。
 5. 其余记作没有归属的 token（REQ-telemetry-024）。
 
-一次请求只落在一处，所以几级嵌套的 agent 都登记了，也不会重复计数。找到归属的，四类 token 加进 `telemetry_link_tokens` 这条归属、这个会话、这一天的行；调度开销和没有归属的加进 `telemetry_daily_split`；算到归属上的也在 `telemetry_daily_split` 里按会话和天记一份，`SessionUsage` 直接读它。`requests` 只加在每组 `"type" = 'input'` 的行，每组加 1 次：算到归属上的在 `telemetry_link_tokens` 的该归属组和 `telemetry_daily_split` 的 `attributed = 'link'` 组各加一次，调度开销和没有归属的只在 `telemetry_daily_split` 的对应组加一次。事件的 `attributed` 和 `link_id` 记下这次的结果。单元的合计由 `stats` 把单元和它的工作项上的归属相加，本模块不认识单元，所以单元重新开始之后新登记的归属照样加到同一个单元上（REQ-telemetry-028）。
+一次请求只落在一处，所以几级嵌套的 agent 都登记了，也不会重复计数。找到归属的，四类 token 加进 `telemetry_link_tokens` 这条归属、这个会话、这一天的行；调度开销和没有归属的加进 `telemetry_daily_split`；算到归属上的也在 `telemetry_daily_split` 里按会话和天记一份，`SessionUsage` 直接读它，`SessionTokensByDay` 按天读这张表的调度开销、算到归属上的和没有归属的三类合计。`requests` 只加在每组 `"type" = 'input'` 的行，每组加 1 次：算到归属上的在 `telemetry_link_tokens` 的该归属组和 `telemetry_daily_split` 的 `attributed = 'link'` 组各加一次，调度开销和没有归属的只在 `telemetry_daily_split` 的对应组加一次。事件的 `attributed` 和 `link_id` 记下这次的结果。单元的合计由 `stats` 把单元和它的工作项上的归属相加，本模块不认识单元，所以单元重新开始之后新登记的归属照样加到同一个单元上（REQ-telemetry-028）。
 
 上级关系来自同一个进程里先到的事件。一个 agent 的请求比它的上级关系先到的，这次请求按当时知道的找，之后上级关系到了也不重算。
 
