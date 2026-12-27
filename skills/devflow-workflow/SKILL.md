@@ -304,7 +304,7 @@ issue 的状态、标签和关闭原因由 develop-convention 规定，Agent 在
 
 表里说的是单元的 issue，以及关闭、撤回和重新开始时的任务 issue。任务的 issue 在中间阶段也由 architect 维护：任务建立或重新开始之后，第一次派发单元时改为 In progress；收尾时改为 Needs acceptance，对照完成标准验收，通过之后关闭。
 
-条目之间的依赖只记在账上，不在 GitHub 上设 issue 依赖。
+条目之间的依赖记在账上；依赖方和被依赖方都是 issue（任务或单元）、彼此看得见的，还要在 GitHub 上给依赖方的 issue 标 blocked by 被依赖方的 issue（照 develop-convention）；涉及工作项的依赖（工作项没有 issue），或者两个 issue 彼此看不到的，只记在账上。
 
 工作项没有 issue，它的事件不改 issue。下车之后要返工的，状态随 `started` 改为 In progress。
 
