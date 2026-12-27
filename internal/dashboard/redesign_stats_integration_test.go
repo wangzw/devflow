@@ -223,7 +223,9 @@ func statsFixtureJSON(t *testing.T, variant string) []byte {
 			"returned": map[string]any{"count": 0, "trend": returnedRows},
 			"ci":       map[string]any{"median_seconds": 0, "count": 0, "trend": []any{}},
 			"tokens": map[string]any{
-				"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": tokenRows,
+				"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0,
+				"attribution": map[string]any{"attributed": 0, "main_sessions": 0, "unlinked_subagents": 0},
+				"trend":       tokenRows,
 			},
 			"reported_content": map[string]any{"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
 			"outcomes": map[string]any{
@@ -290,6 +292,10 @@ func statsFixtureJSON(t *testing.T, variant string) []byte {
 				},
 			}
 		}
+		tokenSum := tokens[0] + tokens[1] + tokens[2] + tokens[3]
+		attributed := tokens[0]
+		unlinked := tokenSum / 8
+		mainSessions := tokenSum - attributed - unlinked
 		return map[string]any{
 			"project": project,
 			"outcomes": map[string]any{
@@ -309,12 +315,15 @@ func statsFixtureJSON(t *testing.T, variant string) []byte {
 				"trend":          ciTrend,
 			},
 			"tokens": map[string]any{
-				"sum":            tokens[0] + tokens[1] + tokens[2] + tokens[3],
+				"sum":            tokenSum,
 				"input":          tokens[0],
 				"output":         tokens[1],
 				"cache_read":     tokens[2],
 				"cache_creation": tokens[3],
-				"trend":          tokenTrend(tokens, lastInput, web),
+				"attribution": map[string]any{
+					"attributed": attributed, "main_sessions": mainSessions, "unlinked_subagents": unlinked,
+				},
+				"trend": tokenTrend(tokens, lastInput, web),
 			},
 			"reported_content": map[string]any{
 				"required": reported[0], "missing": reported[1],
@@ -493,6 +502,9 @@ type statsPageState struct {
 	KPITokensValue string   `json:"kpiTokensValue"`
 	KPITokensNote  string   `json:"kpiTokensNote"`
 	KPICINote      string   `json:"kpiCINote"`
+	TokenLabels    []string `json:"tokenLabels"`
+	TokenValues    []string `json:"tokenValues"`
+	TokenShares    []string `json:"tokenShares"`
 	Window         string   `json:"window"`
 	MethodOpen     bool     `json:"methodOpen"`
 	MethodSummary  string   `json:"methodSummary"`
@@ -511,6 +523,7 @@ func statsReadPageState(t *testing.T, ctx context.Context) statsPageState {
 		const card = (id) => document.querySelector('.kpi[data-card="' + id + '"]');
 		const text = (node, selector) => node && node.querySelector(selector) ? node.querySelector(selector).textContent : "";
 		const unitsChart = document.querySelector('[data-chart-key$=":outcomes:units_landed"]');
+		const attribution = Array.from(document.querySelectorAll(".stats-tokens .token-attribution > .kpi"));
 		return {
 			lang: document.documentElement.lang,
 			statusState: document.getElementById("status")?.dataset.state || "",
@@ -527,6 +540,9 @@ func statsReadPageState(t *testing.T, ctx context.Context) statsPageState {
 			kpiTokensValue: card("tokens") ? card("tokens").querySelector(".kpi-value")?.textContent || "" : "",
 			kpiTokensNote: card("tokens") ? card("tokens").querySelector(".kpi-note")?.textContent || "" : "",
 			kpiCINote: card("ci-duration") ? card("ci-duration").querySelector(".kpi-note")?.textContent || "" : "",
+			tokenLabels: attribution.map((item) => (item.querySelector(".kpi-label")?.textContent || "").trim()),
+			tokenValues: attribution.map((item) => (item.querySelector(".kpi-value")?.textContent || "").trim()),
+			tokenShares: attribution.map((item) => (item.querySelector(".kpi-note")?.textContent || "").trim()),
 			window: text(panel, ".stats-window"),
 			methodOpen: Boolean(panel && panel.querySelector("details.method")?.open),
 			methodSummary: text(panel, "details.method summary"),
@@ -704,6 +720,12 @@ func TestRedesignStatsIntegration(t *testing.T) {
 			t.Errorf("initial KPI values = units %q/%q tokens %q/%q ci %q",
 				state.KPIUnitsValue, state.KPIUnitsNote, state.KPITokensValue, state.KPITokensNote, state.KPICINote)
 		}
+		if strings.Join(state.TokenLabels, "|") != "Attributed|Main sessions|Unlinked subagents" ||
+			strings.Join(state.TokenValues, "|") != "60.0K|45.0K|15.0K" ||
+			strings.Join(state.TokenShares, "|") != "50.0%|37.5%|12.5%" {
+			t.Errorf("initial token attribution = labels %v values %v shares %v",
+				state.TokenLabels, state.TokenValues, state.TokenShares)
+		}
 		if state.UnitsCaption != "Units landed · Date range: 2026-11-21 to 2026-12-20" ||
 			state.UnitsCurrent != "3 per day · 12-20" {
 			t.Errorf("initial outcome chart = %q/%q", state.UnitsCaption, state.UnitsCurrent)
@@ -737,6 +759,12 @@ func TestRedesignStatsIntegration(t *testing.T) {
 			strings.Join(selected.ReportedValues, "|") != "12|2|1|0" {
 			t.Errorf("web Stats after selection = %+v", selected)
 		}
+		if strings.Join(selected.TokenLabels, "|") != "Attributed|Main sessions|Unlinked subagents" ||
+			strings.Join(selected.TokenValues, "|") != "3,000|1,375|625" ||
+			strings.Join(selected.TokenShares, "|") != "60.0%|27.5%|12.5%" {
+			t.Errorf("web token attribution = labels %v values %v shares %v",
+				selected.TokenLabels, selected.TokenValues, selected.TokenShares)
+		}
 		wantWebKeys := statsProjectChartKeys("example/web")
 		if len(selected.ChartKeys) != len(wantWebKeys) {
 			t.Errorf("web chart keys = %v, want %v", selected.ChartKeys, wantWebKeys)
@@ -769,6 +797,12 @@ func TestRedesignStatsIntegration(t *testing.T) {
 			zh.UnitsCurrent != "8 个/天 · 12-20" ||
 			zh.ReportedTitle != "自报内容" || zh.MethodSummary != "这些数字怎么算" {
 			t.Errorf("Chinese Stats labels = %+v", zh)
+		}
+		if strings.Join(zh.TokenLabels, "|") != "按 agent 归属|主会话|没有归属的 subagent" ||
+			strings.Join(zh.TokenValues, "|") != "3,000|1,375|625" ||
+			strings.Join(zh.TokenShares, "|") != "60.0%|27.5%|12.5%" {
+			t.Errorf("Chinese token attribution = labels %v values %v shares %v",
+				zh.TokenLabels, zh.TokenValues, zh.TokenShares)
 		}
 		if got := log.sentByPageCount(); got != beforeLanguage {
 			t.Errorf("language switch made %d requests, want 0", got-beforeLanguage)
@@ -1800,7 +1834,12 @@ func statsStressFixtureJSON(t *testing.T, projects []string, unitCount int) []by
 				"output":         tokenOutput,
 				"cache_read":     tokenCacheRead,
 				"cache_creation": tokenCacheCreation,
-				"trend":          tokensTrend,
+				"attribution": map[string]any{
+					"attributed":         tokenSum / 2,
+					"main_sessions":      tokenSum / 4,
+					"unlinked_subagents": tokenSum - tokenSum/2 - tokenSum/4,
+				},
+				"trend": tokensTrend,
 			},
 			"reported_content": map[string]any{
 				"required":   245300 + pIndex,

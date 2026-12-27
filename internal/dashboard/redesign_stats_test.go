@@ -131,6 +131,7 @@ func TestRedesignStats(t *testing.T) {
       output: 200,
       cache_read: 100,
       cache_creation: 0,
+      attribution: { attributed: 800, main_sessions: 300, unlinked_subagents: 200 },
       trend: trendDates.map((date, index) => ({
         date,
         sum: index === trendDates.length - 1 ? 1300 : 0,
@@ -321,6 +322,10 @@ func TestRedesignStats(t *testing.T) {
     const paragraphs = reopened.root.querySelectorAll(".stats-method-text");
     eq(paragraphs.length, 5, "method has five paragraphs");
     check(paragraphs[0] && paragraphs[0].textContent.includes("last 30 local calendar days"), "method first paragraph");
+    check(
+      paragraphs[2] && paragraphs[2].textContent === "Token usage counts linked agent requests attributed to the project, plus main-session and unlinked subagent tokens of the project's sessions, grouped by local calendar day.",
+      "method token usage paragraph uses the three-part wording",
+    );
     check(paragraphs[4] && paragraphs[4].textContent.includes("Reported content is the current snapshot"), "method last paragraph");
     check(reopened.signature !== single.signature, "method state affects signature");
   }
@@ -1654,6 +1659,7 @@ func TestRedesignStats(t *testing.T) {
       output: 20000,
       cache_read: 30000,
       cache_creation: 10000,
+      attribution: { attributed: 60000, main_sessions: 45000, unlinked_subagents: 15000 },
       trend: fullTokenTrend,
     },
     reported_content: { required: 0, missing: 0, mismatched: 0, corrected: 0 },
@@ -1701,10 +1707,38 @@ func TestRedesignStats(t *testing.T) {
     tooltip: row.getAttribute("data-tooltip") || "",
     value: row.getAttribute("data-value") || "",
   }));
+  const attributionItems = (root) => Array.from(root.querySelectorAll(".stats-tokens dl.token-attribution > .kpi")).map((item) => {
+    const value = item.querySelector(".kpi-value");
+    return {
+      label: item.querySelector(".kpi-label") ? item.querySelector(".kpi-label").textContent : "",
+      value: value ? value.textContent : "",
+      title: value ? value.getAttribute("title") : null,
+      note: item.querySelector(".kpi-note") ? item.querySelector(".kpi-note").textContent : "",
+    };
+  });
 
   const fullRoot = buildStats();
   const tokenCharts = Array.from(fullRoot.querySelectorAll(".stats-tokens .stat-chart"));
   eq(tokenCharts.map((chart) => chart.getAttribute("data-chart-key")), ["chart:example/app:tokens", "chart:example/app:token-classes"], "token chart keys and order");
+  const attributionRow = fullRoot.querySelector(".stats-tokens dl.kpis.kpis-compact.token-attribution");
+  check(attributionRow !== null, "token attribution row exists");
+  check(
+    attributionRow && attributionRow.nextElementSibling && attributionRow.nextElementSibling.classList.contains("token-charts"),
+    "token attribution row sits above the token charts",
+  );
+  check(
+    attributionRow && !attributionRow.classList.contains("stat-chart") && attributionRow.querySelectorAll(".meter-row").length === 0,
+    "token attribution row is not a chart or meter row",
+  );
+  eq(
+    attributionItems(fullRoot),
+    [
+      { label: "Attributed", value: "60.0K", title: "60,000 tokens", note: "50.0%" },
+      { label: "Main sessions", value: "45.0K", title: "45,000 tokens", note: "37.5%" },
+      { label: "Unlinked subagents", value: "15.0K", title: "15,000 tokens", note: "12.5%" },
+    ],
+    "token attribution labels, compact values, exact titles and shares in fixed order",
+  );
   const daily = keyFor(fullRoot, "chart:example/app:tokens");
   check(daily !== null, "token daily chart exists");
   if (daily) {
@@ -1801,6 +1835,7 @@ func TestRedesignStats(t *testing.T) {
       output: 0,
       cache_read: 0,
       cache_creation: 0,
+      attribution: { attributed: 0, main_sessions: 0, unlinked_subagents: 0 },
       trend: zeroTokenTrend,
     },
   });
@@ -1835,6 +1870,15 @@ func TestRedesignStats(t *testing.T) {
     ],
     "zero token classes rows",
   );
+  eq(
+    attributionItems(zeroRoot),
+    [
+      { label: "Attributed", value: "0", title: "0 tokens", note: "—" },
+      { label: "Main sessions", value: "0", title: "0 tokens", note: "—" },
+      { label: "Unlinked subagents", value: "0", title: "0 tokens", note: "—" },
+    ],
+    "zero token attribution writes — for every share",
+  );
 
   const emptyTrendRoot = buildStats({ tokens: { sum: 0, input: 0, output: 0, cache_read: 0, cache_creation: 0, trend: [] } });
   const emptyTrendDaily = keyFor(emptyTrendRoot, "chart:example/app:tokens");
@@ -1858,12 +1902,38 @@ func TestRedesignStats(t *testing.T) {
   eq(headers(missingClasses.querySelector("details.trend-details")), ["Class", "Tokens", "Share"], "missing tokens classes headers");
   eq(missingDaily.querySelectorAll("[data-point]").length, 0, "missing tokens daily no points");
   eq(missingClasses.querySelectorAll(".meter-row").length, 0, "missing tokens classes no bars");
+  eq(missingTokensRoot.querySelector(".token-attribution"), null, "missing tokens has no attribution row");
+  eq(missingTokensRoot.querySelector(".token-attribution-unavailable"), null, "missing tokens has no attribution unavailable note");
 
   const missingTrendRoot = buildStats({
     tokens: { sum: 100, input: 10, output: 20, cache_read: 30, cache_creation: 40 },
   });
   eq(keyFor(missingTrendRoot, "chart:example/app:tokens").querySelector(".chart-current").textContent, "Unavailable", "missing token trend daily unavailable");
   eq(keyFor(missingTrendRoot, "chart:example/app:token-classes").querySelector(".chart-current").textContent, "100 tokens", "class fields still render without trend");
+  eq(
+    missingTrendRoot.querySelector(".token-attribution-unavailable") ? missingTrendRoot.querySelector(".token-attribution-unavailable").textContent : null,
+    "Unavailable",
+    "missing attribution writes Unavailable",
+  );
+  eq(missingTrendRoot.querySelector(".token-attribution"), null, "missing attribution has no compact row");
+
+  const partialAttributionRoot = buildStats({
+    tokens: {
+      sum: 120000,
+      input: 60000,
+      output: 20000,
+      cache_read: 30000,
+      cache_creation: 10000,
+      attribution: { attributed: 60000, main_sessions: 45000 },
+      trend: fullTokenTrend,
+    },
+  });
+  eq(
+    partialAttributionRoot.querySelector(".token-attribution-unavailable") ? partialAttributionRoot.querySelector(".token-attribution-unavailable").textContent : null,
+    "Unavailable",
+    "partial attribution writes Unavailable",
+  );
+  eq(partialAttributionRoot.querySelector(".token-attribution"), null, "partial attribution has no compact row");
 
   const missingFieldRoot = buildStats({
     tokens: { sum: 100, input: 10, output: 20, cache_read: 30, trend: [{ date: "2026-12-20", sum: 100, input: 10, output: 20, cache_read: 30 }] },
@@ -1896,6 +1966,7 @@ func TestRedesignStats(t *testing.T) {
       output: 310000000,
       cache_read: 150000000,
       cache_creation: 50000000,
+      attribution: { attributed: 900000000, main_sessions: 500000000, unlinked_subagents: 110000000 },
       trend: [{ date: "2026-12-20", sum: 1510000000, input: 1000000000, output: 310000000, cache_read: 150000000, cache_creation: 50000000 }],
     },
   }, "zh");
@@ -1903,6 +1974,15 @@ func TestRedesignStats(t *testing.T) {
     bigZhRoot.querySelector('.kpi[data-card="tokens"] .kpi-value').textContent,
     "15.1 亿",
     "zh token KPI value is the compact value",
+  );
+  eq(
+    attributionItems(bigZhRoot),
+    [
+      { label: "按 agent 归属", value: "9.0 亿", title: "900,000,000 个 token", note: "59.6%" },
+      { label: "主会话", value: "5.0 亿", title: "500,000,000 个 token", note: "33.1%" },
+      { label: "没有归属的 subagent", value: "1.1 亿", title: "110,000,000 个 token", note: "7.3%" },
+    ],
+    "zh token attribution labels, values, exact titles and shares",
   );
   eq(
     bigZhRoot.querySelector('.kpi[data-card="tokens"] .kpi-note').textContent,
@@ -1952,6 +2032,7 @@ func TestRedesignStats(t *testing.T) {
       ci: { median_seconds: 60 * k, count: k, trend: [{ date: last, median_seconds: 60 * k, count: k }] },
       tokens: {
         sum: 1000 * k, input: 600 * k, output: 200 * k, cache_read: 150 * k, cache_creation: 50 * k,
+        attribution: { attributed: 600 * k, main_sessions: 300 * k, unlinked_subagents: 100 * k },
         trend: dates.map((date) => ({
           date, sum: at(date, 1000 * k), input: at(date, 600 * k), output: at(date, 200 * k),
           cache_read: at(date, 150 * k), cache_creation: at(date, 50 * k),
@@ -2007,6 +2088,8 @@ func TestRedesignStats(t *testing.T) {
   eq(kpi(root, "units-finished"), "1", "units finished from windows 1d");
   eq(kpi(root, "returns"), "2", "returns from windows 1d");
   eq(textOf(root, ".stats-method-text"), "All statistics use today, the current local calendar day, from 00:00 through the end of the day.", "one day method text");
+  eq(Array.from(root.querySelectorAll(".token-attribution .kpi-value")).map((node) => node.textContent), ["600", "300", "100"], "token attribution follows windows 1d");
+  eq(Array.from(root.querySelectorAll(".token-attribution .kpi-note")).map((node) => node.textContent), ["60.0%", "30.0%", "10.0%"], "token attribution shares follow windows 1d");
   eq(pressed(root), ["stats-window:1"], "one day button pressed");
   eq(root.querySelectorAll(".segmented").length, 1, "one window control on the page");
 `)
@@ -2018,12 +2101,25 @@ func TestRedesignStats(t *testing.T) {
   const first = build(store);
   const button = first.root.querySelector('.segmented [data-key="stats-window:7"]');
   check(button !== null, "seven day button exists");
-  if (button) button.click();
+  const originalFetch = window.fetch;
+  let fetchCalls = 0;
+  window.fetch = function (...args) {
+    fetchCalls += 1;
+    return originalFetch.apply(this, args);
+  };
+  try {
+    if (button) button.click();
+  } finally {
+    window.fetch = originalFetch;
+  }
+  eq(fetchCalls, 0, "changing the window does not fetch");
   const { root, signature } = build(store);
   check(signature !== first.signature, "view signature follows the window");
   eq(pressed(root), ["stats-window:7"], "seven day button pressed");
   eq(textOf(root, ".stats-window"), "Window: 2026-12-14 to 2026-12-20 (last 7 local calendar days)", "seven day window text");
   eq(kpi(root, "units-finished"), "4", "units finished from windows 7d");
+  eq(Array.from(root.querySelectorAll(".token-attribution .kpi-value")).map((node) => node.textContent), ["2,400", "1,200", "400"], "token attribution follows windows 7d");
+  eq(Array.from(root.querySelectorAll(".token-attribution .kpi-note")).map((node) => node.textContent), ["60.0%", "30.0%", "10.0%"], "token attribution shares follow windows 7d");
   eq(textOf(root, 'tr[data-render-key="stats-compare:example/web"] .compare-value'), "8", "compare row of the other project from windows 7d");
   eq(textOf(root, ".stats-projects .panel-aside .muted"), "select a project to see its details", "compare note");
   check(root.querySelector(".spark") !== null, "seven days keep the trend lines");
@@ -2184,6 +2280,10 @@ func TestRedesignStats(t *testing.T) {
   eq(textOf(zhRoot, ".stats-head .method summary"), "这些数字怎么算", "zh method summary");
   eq(zhRoot.querySelectorAll(".stats-method-text").length, 5, "zh method paragraphs");
   check(textOf(zhRoot, ".stats-method-text").includes("本机最近 30 个日历日"), "zh method prose");
+  check(
+    (Array.from(zhRoot.querySelectorAll(".stats-method-text"))[2]?.textContent || "").startsWith("Token 用量由三部分组成：按 agent 归属算到项目条目的 agent 请求"),
+    "zh token usage method prose uses the three-part wording",
+  );
   eq(
     Array.from(zhRoot.querySelectorAll(".stats-cycle-time .phase-group-title")).map((node) => node.firstChild.textContent),
     ["单元", "任务", "未知"],

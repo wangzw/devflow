@@ -13,7 +13,7 @@ const DEFAULT_WINDOW_DAYS = 1;
 const METHOD_KEYS = [
   "Phase durations and returns count ended items in that window" +
     ". Units count Landed and Completed; work items and tasks count Completed only. Withdrawn and unfinished items are excluded.",
-  "Token usage counts tokens attributed to sessions recorded in the ledger, grouped by local calendar day.",
+  "Token usage counts linked agent requests attributed to the project, plus main-session and unlinked subagent tokens of the project's sessions, grouped by local calendar day.",
   "CI duration is the merge train check time: each merge segment counts once, from the earliest start to the latest end of its first check attempt, grouped by the local calendar day it ended.",
   "Reported content is the current snapshot and has no history.",
 ];
@@ -32,6 +32,11 @@ const TOKEN_CLASSES = [
   { field: "output", property: "output", labelKey: "Output" },
   { field: "cache_read", property: "cacheRead", labelKey: "Cache read" },
   { field: "cache_creation", property: "cacheCreation", labelKey: "Cache creation" },
+];
+const TOKEN_ATTRIBUTIONS = [
+  { field: "attributed", labelKey: "Attributed" },
+  { field: "mainSessions", labelKey: "Main sessions" },
+  { field: "unlinkedSubagents", labelKey: "Unlinked subagents" },
 ];
 
 const OUTCOME_CHARTS = [
@@ -535,6 +540,10 @@ function normalizeCI(entry, range) {
 function normalizeTokens(entry) {
   const tokens = isObject(entry && entry.tokens) ? entry.tokens : null;
   const sum = numericField(tokens, "sum");
+  const attribution = isObject(tokens && tokens.attribution) ? tokens.attribution : null;
+  const attributed = numericField(attribution, "attributed");
+  const mainSessions = numericField(attribution, "main_sessions");
+  const unlinkedSubagents = numericField(attribution, "unlinked_subagents");
   return {
     present: tokens !== null,
     trendAvailable: Array.isArray(tokens && tokens.trend),
@@ -544,6 +553,10 @@ function normalizeTokens(entry) {
     output: numericField(tokens, "output"),
     cacheRead: numericField(tokens, "cache_read"),
     cacheCreation: numericField(tokens, "cache_creation"),
+    attribution:
+      attributed !== null && mainSessions !== null && unlinkedSubagents !== null
+        ? { attributed, mainSessions, unlinkedSubagents }
+        : null,
     trend: normalizeTrendRows(tokens && tokens.trend, [
       "sum",
       "input",
@@ -1821,12 +1834,48 @@ function buildTokenClassesChart(project, data, rangeText) {
   });
 }
 
+// The attribution row sits above the token charts and follows the selected
+// window's tokens; a missing attribution object is not read as zero.
+function buildTokenAttribution(tokens) {
+  if (!tokens.present) {
+    return null;
+  }
+  if (tokens.attribution === null) {
+    return h("p", { class: "muted token-attribution-unavailable" }, t("Unavailable"));
+  }
+  const attribution = tokens.attribution;
+  const total = TOKEN_ATTRIBUTIONS.reduce((sum, config) => sum + attribution[config.field], 0);
+  return h(
+    "dl",
+    { class: "kpis kpis-compact token-attribution" },
+    TOKEN_ATTRIBUTIONS.map((config) => {
+      const value = attribution[config.field];
+      return h(
+        "div",
+        { class: "kpi" },
+        h("dt", { class: "kpi-label" }, t(config.labelKey)),
+        h(
+          "dd",
+          { class: "kpi-value", title: t("{n} tokens", { n: formatExactCount(value) }) },
+          compact(value),
+        ),
+        h("dd", { class: "kpi-note muted" }, total > 0 ? formatShare(value, total) : "—"),
+      );
+    }),
+  );
+}
+
 function buildTokensGroup(data, project, rangeText, daily) {
   return h(
     "div",
-    { class: "token-charts" },
-    daily ? buildTokenDailyChart(project, data, rangeText) : null,
-    buildTokenClassesChart(project, data, rangeText),
+    { class: "token-usage" },
+    buildTokenAttribution(data.tokens),
+    h(
+      "div",
+      { class: "token-charts" },
+      daily ? buildTokenDailyChart(project, data, rangeText) : null,
+      buildTokenClassesChart(project, data, rangeText),
+    ),
   );
 }
 
