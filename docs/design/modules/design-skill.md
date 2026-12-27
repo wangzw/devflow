@@ -30,6 +30,7 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 - 用 `rules.yaml` 向服务给出各步的时限、前一件事、条件和 issue 状态。
 - 提供启动脚本，使会话带上标识，并在启动之后自己开始工作。
 - 规定一个项目使用这套流程之前的准备。
+- 规定会话读代码和文档先搜索定位、再只读需要的行，不把大文件整篇读进上下文，把阅读交给 subagent 时给出文件路径和行号范围（REQ-workflow-103）。
 
 ### 非职责
 
@@ -600,6 +601,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 写进账的文字用与用户交流的语言，字段名、事件名、状态名、异常的种类、工具名、错误码、提交、分支、issue 号、路径、命令、代码里的标识符和用户的原话照原样（REQ-workflow-086） | “动作的次序” | 看不出；用户在 Dashboard 上读到另一种语言 |
 | worktree 建在 `.workflow/worktrees/` 下，名字以 issue 号开头，不用隔离；建它的会话删除，失败和放弃也删，不留给用户，不带 `--force`，被拒绝时查明原因（REQ-workflow-095） | “主会话和后台工作”“工作文件的位置”，以及 `references/engineer.md` 的“删除 worktree” | 分离检出的临时 worktree 超过宽限时间，提出 `ref-unrecorded`；结束的单元的 worktree 提出 `ref-left-behind`；建在 `.claude/` 下的看不出 |
 | 项目规范明确排除在门禁之外的测试套件不得写成送审前检查或上车前提，也不得在合并段、工作分支或目标分支上触发远端补跑；计划或决策与项目规范冲突时以项目规范为准，不自行裁定，拿不准时问用户（REQ-workflow-102） | “合并列车”，以及 `references/architect.md` 的“写计划”和 `references/engineer.md` 的“工作项”“送审” | 看不出；运行记录里出现项目规范排除的套件的远端运行 |
+| 读代码和文档先用 grep 或工具自带的搜索定位，再用偏移和行数只读需要的行，不把大文件整篇读进上下文；把阅读交给 subagent 的给出文件路径和行号范围，不要求它读整个大文件（REQ-workflow-103） | “主会话和后台工作”，以及 `references/architect.md` 的“拆解的步骤”“计划和派发”“怎样评审”和 `references/engineer.md` 的“给 subagent 的提示词” | 看不出；会话记录里出现整篇读取大文件的调用，或者 subagent 提示词没有写范围 |
 
 architect 的要求，章节名指 `references/architect.md`：
 
@@ -654,6 +656,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 为 Bug issue 建立的修复单元，在写计划、派发和评审中的同一类事上先于功能单元，派发时写明优先（REQ-architect-070） | “流程”“计划和派发” | 账上修复单元的派发或结论晚于同时在等的功能单元 |
 | 登记 load 等待记录时收到 `wait-load-started`，对照通知里登记时服务量到的负载和原因里的数当场决定要不要改派：本机确实忙的不用处理；理由不是本机资源不够或者没有写量到的数的，告诉 engineer 这不算 load，结束等待并开工；engineer 接不动、项目有别的 engineer 的，照“换 engineer”把没开工的单元改派给更空的 engineer。收到放宽后的 `wait-load-idle` 异常时，账外的程序仍占着本机、需要继续等的，用 `reconcile.dismiss` 说明原因，写明这次量到的数；本机确实空闲、可以开工或交出工作项的，用 `ledger.end_wait` 结束等待，告诉 engineer 开工或交出工作项（REQ-architect-071） | “收到通知”“收到异常” | 不算 load 的等待留着，单元停在等负载；接不动的单元没人改派；本机空闲还留着等负载的记录 |
 | 派发之后才补登工作项的，同时告诉 engineer 这些工作项要补登 `started` 和 `completed`；收到 `unit-work-items-open` 时让 assignee 补登未结束的工作项的 `started`、`completed`，或者撤回不再做的，不需要处理的用 `reconcile.dismiss` 说明原因，任务收尾时发现的下属单元工作项仍未结束的照同样办法（REQ-reconcile-089） | “计划和派发”“收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到工作项补登完成、撤回或说明原因 |
+| 调查、评审和起草计划时先搜索定位、再只读需要的行，不把大文件整篇读进上下文；交给后台 subagent 的调查、起草计划和评审提示词写明文件路径和行号范围，不要求它读整个大文件（REQ-workflow-103） | “拆解的步骤”“计划和派发”“怎样评审” | 看不出；会话记录里出现整篇读取大文件的调用，或者 subagent 提示词没有写范围 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
 
@@ -706,6 +709,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 核对落地或部署带来了什么时，看前后目标分支末端之间的全部提交（REQ-engineer-067） | “落地” | 看不出 |
 | 每次送审、每次上车以及单元结束、收到派发、收到等负载的等待异常时重新量本机负载，能开工的全部开工，不再成立的 load 等待当场结束，仍不能开工的结束等待并写明真实原因；项目有不止一个 engineer 时自己接不动的未开工单元不登记 load，告诉 owner 改派，只有一个 engineer 的照常开工（REQ-engineer-072） | “并发和容量” | 等负载的等待超过时限；本机资源够却登记 load 的，owner 收到 `wait-load-started`；只有一个 engineer 却排队的单元停在未开工 |
 | 送审之前用 `ledger.show` 核对单元下的全部工作项都登记了 `started` 和 `completed`，已撤下的不算，派发之后才登记的同样补登，知道实际发生时间的写 `occurred_at`，没登记完的先补登再送审；收到 `unit-work-items-open` 时对照账上自己的单元，未做完的撤回或补登 `started`、`completed`，实际时间写 `occurred_at`，确实不再做的由同条目的 owner 撤回（REQ-reconcile-089） | “送审”“收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到工作项补登完成、撤回或说明原因 |
+| 实施时读代码和文档先搜索定位、再只读需要的行，不把大文件整篇读进上下文；给 subagent 的提示词写明文件路径和行号范围，不要求它读整个大文件（REQ-workflow-103） | “给 subagent 的提示词” | 看不出；会话记录里出现整篇读取大文件的调用，或者 subagent 提示词没有写范围 |
 
 ### 项目的准备
 

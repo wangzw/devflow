@@ -678,6 +678,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 安装和更新 skill | 验收 | REQ-workflow-038、REQ-telemetry-021 |
 | 计划的验证范围与本地测试边界（skill 正文的计划、工作项、subagent 提示词和送审条款） | 验收 | REQ-architect-065、REQ-engineer-056 |
 | 项目规范明确排除在门禁之外的测试套件：不写成送审前检查或上车前提，也不在合并段、工作分支或目标分支上触发远端补跑；计划或决策与项目规范冲突时按项目规范做或提给用户（skill 正文的“合并列车”条款，`references/architect.md` 和 `references/engineer.md` 的条款，验收清单） | 验收 | REQ-workflow-102 |
+| 读代码和文档先搜索定位、只读需要的行，不把大文件整篇读进上下文，把文件路径和行号范围交给 subagent（skill 正文和两份角色文件的条款） | 验收 | REQ-workflow-103 |
 | 上车前只做基础检查和没有通过时的处理（skill 正文的“合并列车”和“上车”条款） | 验收 | REQ-workflow-082、REQ-engineer-061、REQ-engineer-062 |
 | 规模估计、规模偏差止损与探针单元（skill 正文的计划、派发、评审、工作项和送审条款） | 验收 | REQ-workflow-080、REQ-architect-066、REQ-engineer-060 |
 | devflow-workflow 补上的流程规则（skill 正文的后台工作边界、账上文字的语言、评审 subagent 的副本、验证结果的核对、上游问题的报告、修复缺陷的单元优先、送审证据的位置、汇总行、派发的核验、落地范围的核对、worktree 的位置和删除） | 验收 | REQ-workflow-083、REQ-workflow-084、REQ-workflow-085、REQ-workflow-086、REQ-workflow-095、REQ-architect-067、REQ-architect-068、REQ-architect-069、REQ-architect-070、REQ-architect-071、REQ-engineer-063、REQ-engineer-064、REQ-engineer-065、REQ-engineer-066、REQ-engineer-067、REQ-engineer-072 |
