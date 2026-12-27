@@ -560,7 +560,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 遥测的汇总与保留 | L1 | REQ-telemetry-013、REQ-telemetry-014、REQ-telemetry-015、REQ-telemetry-016 |
 | 遥测不挡住记账 | L1 | REQ-telemetry-017 |
 | 遥测事件序号校验与丢弃（`internal/telemetry/otlp_test.go` 的 `TestEventSequenceValidity`、`TestEventSequenceDoubleOverflow`，`internal/telemetry/receive_test.go` 的 `TestReceiveInvalidSequenceDrop`，`internal/telemetry/writer_test.go` 的 `TestWriterPersistsInvalidSequenceDrops`） | L1 | REQ-telemetry-029 |
-| token 的归属 | L1 | REQ-telemetry-022、REQ-telemetry-023、REQ-telemetry-024、REQ-telemetry-025、REQ-telemetry-026、REQ-telemetry-027、REQ-telemetry-028 |
+| token 的归属（`internal/telemetry/tables_test.go` 的 `TestMigrationUpgradeFrom0006NormalizesRequestCounts`，`internal/testkit/l2/telemetry/attribution_test.go` 的 `TestTelemetryAttributionNestedLinks`、`TestTelemetryAttributionAncestorAgentLink`、`TestTelemetryAttributionUnitRelaunchAddsLinks`、`TestTelemetryAttributionRegisterRevokeAndRestart`、`TestTelemetryAttributionAcrossRetention`） | L1、L2 | REQ-telemetry-022、REQ-telemetry-023、REQ-telemetry-024、REQ-telemetry-025、REQ-telemetry-026、REQ-telemetry-027、REQ-telemetry-028 |
 | agent 归属的登记与撤销 | L1 | REQ-ledger-081、REQ-ledger-082、REQ-ledger-083、REQ-ledger-084、REQ-ledger-085、REQ-ledger-086 |
 | 引入于的登记 | L1 | REQ-ledger-088、REQ-ledger-089、REQ-ledger-090、REQ-ledger-091、REQ-ledger-097 |
 | 代码追溯 | L1 | REQ-ledger-092、REQ-ledger-093、REQ-ledger-094、REQ-ledger-095、REQ-ledger-096 |

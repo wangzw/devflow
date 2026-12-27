@@ -69,7 +69,7 @@
 | `session` | 会话 |
 | `retired` | 会话是否已注销，注销的为 `true`，否则为 `false`，始终写出 |
 | `tokens` | `{total, overhead, attributed, unattributed}`，每一项是一组 `{input, output, cache_read, cache_creation, total}`，四类和它们的合计；`total` 一组的每个数等于后三组相应的数之和（REQ-stats-009） |
-| `requests` | 模型请求的次数 |
+| `requests` | 模型请求的次数，取自 `telemetry_daily.api_requests`，与归属表 `telemetry_link_tokens`、`telemetry_daily_split` 里的 `requests` 列无关 |
 | `tools[]` | `{name, calls, failures}`，按工具名 |
 
 ### 缺陷来源
@@ -204,7 +204,7 @@ type OriginsReport struct {
 
 `summary` 的中位数和合计只算落地和完成的单元，撤回的单元在 `counts` 里计数：撤回的单元只做了一部分，放进中位数会把它拉低。一个字段在某个单元上为 `null` 时，这个单元不参加这个字段的中位数和合计；一个字段在全部单元上都为 `null` 的，中位数和合计也为 `null`。
 
-`sessions` 列出两类会话的并集。必列的是入选单元现在的 owner 和 assignee，去掉重复的，没有用量的也列出。`session.All` 读出全部会话，包括已注销的；默认项目是本项目的会话（`session.Project`）加入候选，编号为零的跳过。必列会话和这些候选去重后，对它们调用一次 `telemetry.SessionUsage`，按 `from` 到 `to` 的每一天相加。非必列会话在期间有用量才列出：调度开销、算到归属上的、没有归属的三组 token 各自的输入、输出、读缓存和写缓存任一不为零，或模型请求次数不为零，或 `tools[]` 任一项的调用或失败次数不为零。用量本身仍不分项目，一个会话同时为别的项目工作时，那部分也算在里面；默认项目为空的会话和属于别的项目的会话不会因为有用量加入，是 owner 或 assignee 时照旧列出。会话名取 `session.All` 的结果，查不到时为空串。`retired` 在注销时刻不为空时写 `true`；注销只改会话记录的 `key`、`retired_at`、`retired_by` 和 `handed_over_to`，名字、默认项目、目录和登记时刻不变，所以已注销会话仍归原项目。`total` 是调度开销、算到归属上的和没有归属的三项之和。会话按名字排列，名字相同的按编号。
+`sessions` 列出两类会话的并集。必列的是入选单元现在的 owner 和 assignee，去掉重复的，没有用量的也列出。`session.All` 读出全部会话，包括已注销的；默认项目是本项目的会话（`session.Project`）加入候选，编号为零的跳过。必列会话和这些候选去重后，对它们调用一次 `telemetry.SessionUsage`，按 `from` 到 `to` 的每一天相加。非必列会话在期间有用量才列出：调度开销、算到归属上的、没有归属的三组 token 各自的输入、输出、读缓存和写缓存任一不为零，或模型请求次数不为零，或 `tools[]` 任一项的调用或失败次数不为零。用量本身仍不分项目，一个会话同时为别的项目工作时，那部分也算在里面；默认项目为空的会话和属于别的项目的会话不会因为有用量加入，是 owner 或 assignee 时照旧列出。会话名取 `session.All` 的结果，查不到时为空串。`retired` 在注销时刻不为空时写 `true`；注销只改会话记录的 `key`、`retired_at`、`retired_by` 和 `handed_over_to`，名字、默认项目、目录和登记时刻不变，所以已注销会话仍归原项目。`total` 是调度开销、算到归属上的和没有归属的三项之和。会话的请求次数取自 `telemetry_daily.api_requests`，由 `SessionUsage.Requests` 给出，不按归属表里的 `requests` 相加。会话按名字排列，名字相同的按编号。
 
 ### 缺陷来源
 

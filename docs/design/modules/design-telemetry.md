@@ -191,8 +191,8 @@ sequenceDiagram
 | `telemetry_daily_tokens` | 一个会话一天里一个模型一类 token 的合计 | `session_id`、`day`、`model`、`type`、`tokens` |
 | `telemetry_daily_tools` | 一个会话一天里一个工具的调用 | `session_id`、`day`、`tool_name`、`calls`、`failures`、`duration_ms` |
 | `telemetry_sessions` | 一个会话最近一次收到遥测的时刻 | `session_id`、`last_received_at` |
-| `telemetry_link_tokens` | 一条 agent 归属在一个会话一天里的一类 token | `link_id`、`session_id`、`day`、`type`、`tokens`、`requests` |
-| `telemetry_daily_split` | 一个会话一天里调度开销、算到归属上的、没有归属的一类 token | `session_id`、`day`、`attributed`、`type`、`tokens`、`requests` |
+| `telemetry_link_tokens` | 一条 agent 归属在一个会话一天里的一类 token；请求次数只记在 `"type" = 'input'` 的行 | `link_id`、`session_id`、`day`、`type`、`tokens`、`requests` |
+| `telemetry_daily_split` | 一个会话一天里调度开销、算到归属上的、没有归属的一类 token；请求次数只记在 `"type" = 'input'` 的行 | `session_id`、`day`、`attributed`、`type`、`tokens`、`requests` |
 | `telemetry_drops` | 一天里一种原因丢弃的条数 | `day`、`reason`、`records` |
 | `telemetry_state` | 清理的进度，读到的账的变化的位置 | `last_cleanup_at`、`last_retention`、`cleaned_until`、`ledger_seq` |
 
@@ -203,7 +203,7 @@ sequenceDiagram
 - token 的合计取自指标 `claude_code.token.usage`，不从请求事件相加，因为 Claude Code 说明 token 的合计以这个指标为准（[REF-claude-code-monitoring](../../references.md)）。启动脚本要求按增量报告这个指标，所以每个数据点直接加进合计。
 - `telemetry_events` 的 `agent_id` 和 `workflow_run_id` 从 `attrs` 抄出，供按编号查找；`attributed` 和 `link_id` 只写在 `api_request` 上，`attributed` 取 `overhead`、`link` 或 `unattributed`，是 `link` 时 `link_id` 是 agent 归属的编号。按 `(session_id, at)`、`(agent_id)`、`(workflow_run_id)` 和 `(name, id)` 建索引；归属重新计算再按 `(name, agent_id, id)`、`(name, workflow_run_id, id)`、`(run_id, agent_id, name, id)` 和 `(name, attributed, link_id, id)` 建索引，让四个过滤分支分别按索引查找。
 - `telemetry_agents` 由带 `agent_id` 的事件写入，记下它的上级和所在的 Workflow 运行，供顺着上级查找归属。按 `(agent_id)`、`(workflow_run_id)` 和 `(run_id, parent_agent_id)` 建索引。
-- `telemetry_link_tokens` 和 `telemetry_daily_split` 的 token 由 `api_request` 的四类 token 相加，与取自指标的 `telemetry_daily_tokens` 来源不同，两者可能对不上（[ADR-tokens-by-agent-link](../../adr/adr-tokens-by-agent-link.md)）。
+- `telemetry_link_tokens` 和 `telemetry_daily_split` 的 token 由 `api_request` 的四类 token 相加，与取自指标的 `telemetry_daily_tokens` 来源不同，两者可能对不上（[ADR-tokens-by-agent-link](../../adr/adr-tokens-by-agent-link.md)）。`telemetry_link_tokens` 按 `(link_id, session_id, day)` 分组，`telemetry_daily_split` 按 `(session_id, day, attributed)` 分组；每组的 `requests` 只记在 `"type" = 'input'` 的行，其他类型的行恒为 0，整组 `SUM(requests)` 就是这组的请求次数。`tokens` 和 `requests` 都为 0 的行删除。
 - `telemetry_runs`、`telemetry_events`、`telemetry_points` 和 `telemetry_agents` 按保留期删除；`telemetry_daily`、`telemetry_daily_tokens`、`telemetry_daily_tools`、`telemetry_sessions`、`telemetry_link_tokens`、`telemetry_daily_split` 和 `telemetry_drops` 长期保留，所以过了保留期，`LastReceived`、`LinkTokens` 和 `SessionUsage` 仍有结果（REQ-telemetry-025）。
 
 ### 保存的内容
@@ -297,7 +297,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 1. 重查暂存，见[认出会话](#认出会话)第 4 步。
 2. 开一个只读事务，从 `ledger_seq` 之后读出 `agent-linked` 和 `agent-unlinked`，更新内存里的归属表，见 [token 的归属](#token-的归属)。
 3. 从队列取出最多 200 条、256 KiB。
-4. 开一个写事务：给这一批里写者缓存中没有的标识建 `telemetry_runs` 的行；逐条插入原始遥测，与已有的重复时不插入；带 `agent_id` 的事件写进 `telemetry_agents`；只为真正插入的记录更新汇总，`api_request` 另外按归属加进 `telemetry_link_tokens` 或 `telemetry_daily_split`；更新 run 和 `telemetry_sessions` 的最近收到时刻；把这一轮的丢弃计数加进 `telemetry_drops`。
+4. 开一个写事务：给这一批里写者缓存中没有的标识建 `telemetry_runs` 的行；逐条插入原始遥测，与已有的重复时不插入；带 `agent_id` 的事件写进 `telemetry_agents`；只为真正插入的记录更新汇总，`api_request` 另外按归属加进 `telemetry_link_tokens` 或 `telemetry_daily_split`；更新 run 和 `telemetry_sessions` 的最近收到时刻；把这一轮的丢弃计数加进 `telemetry_drops`。这个写事务里，四类 token 分别加到各自类型的行上，`requests` 只在 `"type" = 'input'` 的行加 1，其他类型的行恒为 0；算到归属上的请求在 `telemetry_link_tokens` 的该归属组和 `telemetry_daily_split` 的 `attributed = 'link'` 组各加一次，调度开销和没有归属的只在 `telemetry_daily_split` 的对应组加一次。加减之后 `tokens` 和 `requests` 都为 0 的行删除；没有 token 的请求只在 input 行留下 `tokens = 0`、`requests = 1`。
 5. 事务超过 50 毫秒的，下一轮的批量减半，不少于 20 条；连续三轮不超过的，逐步恢复到 200 条。
 6. 至少等 100 毫秒再开下一个事务，让记账的写事务先取得写锁。
 
@@ -323,13 +323,15 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 - `telemetry_daily.prompt_length` 由 `user_prompt.prompt_length` 相加得到，`telemetry_daily.compaction_pre_tokens` 和 `telemetry_daily.compaction_post_tokens` 由 `compaction.pre_tokens`、`compaction.post_tokens` 相加得到，`telemetry_daily.subagent_duration_ms` 由 `subagent_completed.duration_ms` 相加得到。写入时用 `attrInt` 或 `attrFloat`，数值字符串以前按 0 计。`Daily` 只返回请求数、错误数、工具调用和失败数、压缩次数、subagent 个数和 token，不返回这几列，所以回放和统计目前不显示它们。
 - `telemetry_daily_tools.duration_ms` 按工具名累加 `tool_result.duration_ms`，也受原来只认数字的影响。`SessionUsage` 只读 `telemetry_daily_tools.calls` 和 `failures`，stats 报告目前不显示工具耗时。
-- `telemetry_link_tokens.tokens` 和 `telemetry_daily_split.tokens` 来自 `api_request` 的四类 token，由 `requestTokens` 读取，只接受 JSON 数字；字符串形式的 token 属性按 0 计，不参与写入或归属重算。`LinkTokens`、`LinkTokensByDay` 和 `SessionUsage` 读这两张表，供 stats 报告的 Token usage、Dashboard 的统计和会话用量使用。`requests` 列按请求条数增加，不受数值解析影响。
+- `telemetry_link_tokens.tokens` 和 `telemetry_daily_split.tokens` 来自 `api_request` 的四类 token，由 `requestTokens` 读取，只接受 JSON 数字；字符串形式的 token 属性按 0 计，不参与写入或归属重算。`LinkTokens`、`LinkTokensByDay` 和 `SessionUsage` 读这两张表，供 stats 报告的 Token usage、Dashboard 的统计和会话用量使用；它们只按 `type` 汇总 `SUM(tokens)`，不读这两列的 `requests`，`SessionUsage.Requests` 仍取 `telemetry_daily.api_requests`。`requests` 只记在 `"type" = 'input'` 的行，其他类型恒为 0，整组 `SUM(requests)` 就是请求数，按请求条数增加，不受数值解析影响。
 - 回放的 `Buckets` 和 `BucketsWithRawSince` 读原始 `api_request` 计算每段的 token，返回在回放接口的 `sessions[].buckets[].tokens`；段的 token 同样由 `requestTokens` 读取，只接受 JSON 数字，字符串形式的四类 token 属性按 0 计（回放测试验证字符串 token 属性不计入每段 token 的预期）。`Details` 原样返回保存的属性，由回放页读取。回放页的 `attrNumber` 本来就接受数字和数值字符串，耗时、token、`status_code` 和 `attempt` 的显示不受影响；`requestResult` 的布尔限制见上。
 - 其余数值属性只保存在原始事件里，不进入按日汇总，例如 `assistant_response.response_length`、`tool_result.tool_input_size_bytes` 和 `tool_result_size_bytes`、`api_request` 的 `duration_ms`、`ttft_ms`、`cache_creation_5m_tokens`、`cache_creation_1h_tokens`，以及 `api_error`、`api_refusal`、`api_retries_exhausted`、`subagent_completed`、`mcp_server_connection`、`hook_execution_start`、`hook_execution_complete` 里的数值。布尔属性里，只有 `tool_result.success` 进入汇总；`compaction.success` 和其他开关（如 `is_plugin`、`has_hooks`、`has_mcp`、`is_async`、`is_built_in`、`model_swapped`）只保存原始事件，目前没有解析规则。原始事件里，`tool_result.success` 和 `compaction.success` 是字符串，其余开关是 JSON 布尔值。
 
 原始事件里，`compaction`、`mcp_server_connection`、`tool_result` 和 `user_prompt` 的上述数值属性是纯十进制整数字符串，`api_request` 的四类 token 和 `subagent_completed.duration_ms` 是 JSON 数字；没有看到带小数、科学记数法或非法的数值字符串。`telemetry_daily_tokens` 的 token 来自指标数据点的值，不是属性，不受这个问题影响。
 
 历史汇总只在写入时累加，清理不回改。修改前写入的 `telemetry_daily`、`telemetry_daily_tools`、`telemetry_link_tokens` 和 `telemetry_daily_split` 仍是旧值，数值字符串当时按 0 计入。升级时，单向迁移 `0005_recompute_numeric_summaries.sql` 按 `0004_backfill_tool_failures.sql` 的带守卫方式，从仍保留的原始事件重算四类核心汇总：`telemetry_daily.prompt_length` 取 `user_prompt.prompt_length`，`telemetry_daily.compaction_pre_tokens` 和 `compaction_post_tokens` 取 `compaction.pre_tokens`、`post_tokens`，`telemetry_daily.subagent_duration_ms` 取 `subagent_completed.duration_ms`，`telemetry_daily_tools.duration_ms` 按工具名取 `tool_result.duration_ms`。事件按会话和 `telemetry_daily` 行的 `first_at` 到 `last_at` 区间归到原来的日期，不按当前时区重新分天；区间重叠、相接或时间无法解析的会话整体跳过，无法唯一归到一行的也跳过。迁移里的数值字符串解析与 Go 一致：接受上面语法（包括最多 19 位有效数字）的有限十进制数值字符串，下划线、十六进制浮点、首尾空白、空字符串、布尔值、非有限值、超过 19 位有效数字和其他非法文本按缺失处理并计为 0；JSON 数字由 SQLite 解析，只有 Go 编码产生的规范 JSON 数字保证与 Go 一致，超出 double 精度的 JSON 数字字面量见上文。`attrInt` 的列先按上面的规则取整，超出 int64 范围的值也计为 0，迁移按事件编号顺序累加并在 int64 边界饱和，避免 SQLite 整数求和溢出导致迁移中止。写入时 Go 在每个 `StoreBatch` 内按事件顺序饱和累加这一批的增量，再把批增量饱和加到已存的汇总行上；原始事件不保存批次边界，所以迁移无法还原 Go 的分批。为保证重算结果和 Go 一致，只要某个指标的一天满足下面任一条件，迁移就跳过该指标这一天并保留已存值：按事件编号顺序累加时有任何一步饱和；或者这一天该指标的所有正数之和超过 int64 上界；或者所有负数之和低于 int64 下界。把正数或负数分别归入同一批就可能让批内增量饱和，从而和按事件编号顺序累加的结果不同；反过来，如果这个指标这一天按事件编号顺序累加不饱和，正数之和不超过上界且负数之和不低于下界，那么任意批次划分的批内累加和跨批相加都不会越界，结果等于各事件取整值之和，和 Go 一致。只有对应的映射条数守卫通过才替换：`prompt_length` 要求映射到的 `user_prompt` 条数等于 `prompts`，压缩前后 token 要求 `compaction` 条数等于 `compactions`，`subagent_duration_ms` 要求条数等于 `subagents`，工具耗时要求映射到的 `tool_result` 总数等于 `tool_calls`，且每工具调用数与 `telemetry_daily_tools.calls` 双向一致（已存工具行里 `calls = 0` 的行在“已存工具行都能在原始事件里找到”的反向检查中被忽略；如果原始事件里没有该工具，更新语句也不会改它的耗时）；某一项不匹配时只保留该项原值，其他守卫通过的列照常重算。写入时先在每一个 `StoreBatch` 内按事件顺序累加这一批的增量，再把批增量一次加到已存的汇总行上，跨批逐批相加；迁移里的 `subagent_duration_ms` 和工具耗时等浮点列用 SQLite 的 `SUM` 累加，它使用补偿求和。这个求和顺序差异在浮点耗时列上可以改变末位：例如单批写入的 `0.1`、`0.2`、`0.3` 得到 `0.6000000000000001`，迁移的补偿求和得到 `0.6`，所以原本正确的浮点耗时行也可能发生末位变化，不能保证逐位不变。整数列在未被跳过的指标上，重算结果与 Go 逐批写入的结果一致；被跳过的指标保留已存值，不会把本来正确的行改成事件编号顺序累加的结果；非目标列和 token 表仍保持原值。原始事件默认保留 90 天（`telemetry.retention`），已过保留期、被清理或只剩部分的日期无法恢复，保留原来的汇总，不补造数据。`telemetry_link_tokens` 和 `telemetry_daily_split` 的 token 历史不在这次重算范围内，仍保持旧值；历史行里的字符串 token 当时按 0 写入，`requestTokens` 现在也把字符串 token 按 0 计，所以升级后做归属重算不会从这些旧行里扣出负数，但这些旧行仍缺少原本没有计入的字符串 token；本地原始事件里 `api_request` 的四类 token 是 JSON 数字，没有观察到字符串形式。迁移不改变 schema 和原始事件，新增迁移文件会改变 schema 指纹，升级前按 host 的迁移流程保存迁移安全快照。
+
+`telemetry_link_tokens` 和 `telemetry_daily_split` 的 `requests` 列在修改前每类 token 行各记了完整请求数。按 `"type" = 'input'` 只记一次的新约定，升级时由单向迁移 `0007_normalize_request_counts.sql` 修正历史行：它按组取 `MAX(requests)`，把它移到 `"type" = 'input'` 的行，其他类型的行置 0；组内有正数但没有 input 行的，补一行 `tokens = 0` 的 input 行；最后删掉 `tokens = 0 AND requests = 0` 的行。取 `MAX(requests)` 不取 `SUM(requests) / 4`，因为迁移前的组可能只有部分类型的行，此时 `SUM / 4` 会截断，而每一行存的是完整请求数，`MAX` 仍能取到。不从原始事件重算，因为过了保留期的原始事件已经删除，而旧行每一行都存了完整请求数，足以还原。迁移是单向数据迁移，不改表结构、列、主键和索引，也不动原始事件；开始和结束都删掉临时表，可以重复执行。新增迁移文件会改变 schema 指纹，升级前按 host 的迁移流程保存迁移安全快照。
 
 ### token 的归属
 
@@ -343,7 +345,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 4. 事件没有 `agent_id` 的是主会话自己的请求，记作调度开销（REQ-telemetry-023）。
 5. 其余记作没有归属的 token（REQ-telemetry-024）。
 
-一次请求只落在一处，所以几级嵌套的 agent 都登记了，也不会重复计数。找到归属的，四类 token 加进 `telemetry_link_tokens` 这条归属、这个会话、这一天的行；调度开销和没有归属的加进 `telemetry_daily_split`；算到归属上的也在 `telemetry_daily_split` 里按会话和天记一份，`SessionUsage` 直接读它。事件的 `attributed` 和 `link_id` 记下这次的结果。单元的合计由 `stats` 把单元和它的工作项上的归属相加，本模块不认识单元，所以单元重新开始之后新登记的归属照样加到同一个单元上（REQ-telemetry-028）。
+一次请求只落在一处，所以几级嵌套的 agent 都登记了，也不会重复计数。找到归属的，四类 token 加进 `telemetry_link_tokens` 这条归属、这个会话、这一天的行；调度开销和没有归属的加进 `telemetry_daily_split`；算到归属上的也在 `telemetry_daily_split` 里按会话和天记一份，`SessionUsage` 直接读它。`requests` 只加在每组 `"type" = 'input'` 的行，每组加 1 次：算到归属上的在 `telemetry_link_tokens` 的该归属组和 `telemetry_daily_split` 的 `attributed = 'link'` 组各加一次，调度开销和没有归属的只在 `telemetry_daily_split` 的对应组加一次。事件的 `attributed` 和 `link_id` 记下这次的结果。单元的合计由 `stats` 把单元和它的工作项上的归属相加，本模块不认识单元，所以单元重新开始之后新登记的归属照样加到同一个单元上（REQ-telemetry-028）。
 
 上级关系来自同一个进程里先到的事件。一个 agent 的请求比它的上级关系先到的，这次请求按当时知道的找，之后上级关系到了也不重算。
 
@@ -351,10 +353,10 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 1. 更新归属表。
 2. 找出 `agent_id` 或 `workflow_run_id` 等于这个编号的 `api_request`，以及 `telemetry_agents` 里以这个 agent 为各级上级的 agent 发出的 `api_request`。
-3. 对每一条按上面的次序重新找归属。与 `attributed`、`link_id` 不同的，从原来的合计减去、加进新的合计，再改写这两列。每个写事务最多改 1000 条，两个写事务之间与写入一样至少等 100 毫秒。
+3. 对每一条按上面的次序重新找归属。与 `attributed`、`link_id` 不同的，从原来的合计减去、加进新的合计，请求数按同样的方式只减加 input 行，再改写这两列。每个写事务最多改 1000 条，两个写事务之间与写入一样至少等 100 毫秒。
 4. 全部改完，在最后一个写事务里把 `ledger_seq` 前移到这条变化。
 
-重新计算只看原始遥测还在的请求，过了保留期的保持原来的结果。所以一条撤销了的归属，在 `telemetry_link_tokens` 里可能还留着过了保留期的那部分，`LinkTokens` 和 `LinkTokensByDay` 照样给出；使用方把单元上的全部归属、包括撤销了的相加，单元的合计才与会话按天记下的算到归属上的 token 一致（REQ-telemetry-027）。重新计算到一半服务停止的，下次启动从 `ledger_seq` 重新处理这条变化；已经改过的请求再找一次得到同样的结果，不会重复加减。
+重新计算只看原始遥测还在的请求，过了保留期的保持原来的结果。所以一条撤销了的归属，在 `telemetry_link_tokens` 里可能还留着过了保留期的那部分，`LinkTokens` 和 `LinkTokensByDay` 照样给出；使用方把单元上的全部归属、包括撤销了的相加，单元的合计才与会话按天记下的算到归属上的 token 一致（REQ-telemetry-027）。重新计算到一半服务停止的，下次启动从 `ledger_seq` 重新处理这条变化；已经改过的请求再找一次得到同样的结果，不会重复加减。重新计算和写入一样按组只加减 input 行的 `requests`，`tokens` 和 `requests` 都归零的行删除。
 
 例如 engineer-1 的会话编号是 2：
 
@@ -408,5 +410,5 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 数值属性解析和历史汇总重算 | 已实现 | `internal/telemetry/store.go`、`internal/telemetry/attribution.go`、`internal/telemetry/replay.go`、`internal/telemetry/migrations/sqlite/0005_recompute_numeric_summaries.sql` |
 | 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
 | `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
-| token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql`、`internal/telemetry/migrations/sqlite/0003_recompute_indexes.sql`、`internal/telemetry/migrations/sqlite/0006_recompute_affected_indexes.sql` |
+| token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql`、`internal/telemetry/migrations/sqlite/0003_recompute_indexes.sql`、`internal/telemetry/migrations/sqlite/0006_recompute_affected_indexes.sql`、`internal/telemetry/migrations/sqlite/0007_normalize_request_counts.sql` |
 | 回放和统计的读取 | 已实现 | `internal/telemetry/replay.go`、`internal/telemetry/watermark.go`、`internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/telemetry/module.go`、`internal/telemetry/reads.go`、`internal/telemetry/sessions.go` |
