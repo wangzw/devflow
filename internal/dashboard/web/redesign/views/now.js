@@ -4145,7 +4145,10 @@ export const nowView = {
       return null;
     }
     const critical = attention.some((item) => item.tone === "critical");
-    const count = attention.length;
+    const count = attention.reduce((sum, item) => {
+      const value = item.count;
+      return sum + (Number.isInteger(value) && value > 0 ? value : 1);
+    }, 0);
     return {
       text: num(count),
       label: t("{n} attention items", { n: num(count) }),

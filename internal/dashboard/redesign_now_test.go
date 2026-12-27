@@ -704,8 +704,14 @@ func TestRedesignNowBanner(t *testing.T) {
 
   const nowBadge = document.querySelector('[data-view="now"] .badge');
   check(Boolean(nowBadge), "Now badge exists");
-  eq(nowBadge.textContent, "11", "badge count");
+  eq(nowBadge.textContent, "13", "badge count");
   eq(nowMod.nowView.badge({ attention: [] }), null, "badge without attention");
+  const summed = nowMod.nowView.badge({ attention: [{ count: 3, tone: "critical" }] });
+  eq(summed.text, "3", "badge sums attention counts");
+  eq(summed.label, "3 attention items", "badge label uses summed count");
+  eq(summed.tone, "critical", "badge critical tone");
+  eq(nowMod.nowView.badge({ attention: [{ tone: "warn" }] }).text, "1",
+    "badge counts an attention item without count as 1");
 
   const beforeSearch = h.location.search;
   const beforeHistory = h.history.calls.length;
