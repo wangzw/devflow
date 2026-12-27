@@ -59,6 +59,10 @@ const (
 	// unit with no work item started in its current lifecycle, whose active work
 	// items are all blocked from starting.
 	KindUnitStartDependencyGap Kind = "unit-start-dependency-gap"
+	// KindUnitWorkItemsOpen is a submitted, approved, boarded, landed, completed
+	// or withdrawn unit with a direct work item that is neither completed nor
+	// withdrawn.
+	KindUnitWorkItemsOpen Kind = "unit-work-items-open"
 	// KindParallelismImbalance is a project with at least the configured number
 	// of ready units idle for the configured age while at most the configured
 	// number of units are in flight.
