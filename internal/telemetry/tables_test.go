@@ -848,7 +848,7 @@ func TestMigrationUpgradeFrom0001(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -986,7 +986,7 @@ func TestMigrationUpgradeFrom0002(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -1198,7 +1198,7 @@ func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -1890,14 +1890,14 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	if err := old.Exec(
 		`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)`,
 		501, 1, "2026-12-01", "input", 777, 9,
-		502, 1, "2026-12-01", "output", 888, 8,
+		502, 1, "2026-12-01", "output", 888, 0,
 	).Error; err != nil {
 		t.Fatalf("seed link token sentinels: %v", err)
 	}
 	if err := old.Exec(
 		`INSERT INTO telemetry_daily_split (session_id, day, attributed, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)`,
 		1, "2026-12-01", link, "input", 777, 9,
-		1, "2026-12-01", overhead, "cache_read", 999, 7,
+		1, "2026-12-01", overhead, "cache_read", 999, 0,
 	).Error; err != nil {
 		t.Fatalf("seed daily split sentinels: %v", err)
 	}
@@ -1942,7 +1942,7 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -2630,19 +2630,19 @@ func TestMigrationUpgradeFrom0004StringRequestTokensStayNonNegative(t *testing.T
 
 	assertNoNegative := func(step string) {
 		t.Helper()
+		var linkRequests int64
 		for _, row := range readLinkTokenRows(t, handle) {
 			if row.Tokens < 0 || row.Requests < 0 {
 				t.Fatalf("%s: negative link token row %+v", step, row)
 			}
+			linkRequests += row.Requests
 		}
 		var splitRequests int64
 		for _, row := range readDailySplitRows(t, handle) {
 			if row.Tokens < 0 || row.Requests < 0 {
 				t.Fatalf("%s: negative daily split row %+v", step, row)
 			}
-			if row.Type == tokenTypeInput {
-				splitRequests += row.Requests
-			}
+			splitRequests += row.Requests
 		}
 		var apiRequests int64
 		if err := handle.Raw(
@@ -2652,6 +2652,9 @@ func TestMigrationUpgradeFrom0004StringRequestTokensStayNonNegative(t *testing.T
 		}
 		if splitRequests != apiRequests || splitRequests != 2 {
 			t.Fatalf("%s: split request total = %d, want daily api_requests %d and 2", step, splitRequests, apiRequests)
+		}
+		if linkRequests != 0 && linkRequests != apiRequests {
+			t.Fatalf("%s: link request total = %d, want 0 or daily api_requests %d", step, linkRequests, apiRequests)
 		}
 	}
 
@@ -2707,7 +2710,7 @@ func TestMigrationUpgradeFrom0005AddsRecomputeAffectedIndexes(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -2726,5 +2729,156 @@ func TestMigrationUpgradeFrom0005AddsRecomputeAffectedIndexes(t *testing.T) {
 	if len(events) != 1 || events[0].AgentID != "a1" || events[0].WorkflowRunID != "wf1" ||
 		events[0].Attributed != link || events[0].LinkID != 7 {
 		t.Errorf("upgraded events = %+v, want preserved attributed api_request", events)
+	}
+}
+
+// TestMigrationUpgradeFrom0006NormalizesRequestCounts checks upgrading a 0006
+// database moves each group's request count to its input token row, zeroes
+// other types, inserts a zero-token input row when a group with positive
+// requests has none, deletes zero-token zero-request rows and keeps token
+// counts unchanged. Rerunning the migration leaves rows unchanged and drops
+// its temporary tables.
+func TestMigrationUpgradeFrom0006NormalizesRequestCounts(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openTelemetryMigrationsAt(t, path, telemetryMigrationsThrough(t, "0006_recompute_affected_indexes.sql"))
+
+	day := "2026-12-26"
+	linkTokenInsert := `INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?)`
+	for _, row := range []struct {
+		linkID    int64
+		tokenType string
+		tokens    int64
+		requests  int64
+	}{
+		// All four types present with the same request count and nonzero tokens.
+		{10, tokenTypeInput, 10, 4},
+		{10, tokenTypeOutput, 5, 4},
+		{10, tokenTypeCacheRead, 3, 4},
+		{10, tokenTypeCacheCreation, 2, 4},
+		// All four types present with the same request count and zero-token
+		// non-input types left behind by the old row deletion rule.
+		{11, tokenTypeInput, 10, 4},
+		{11, tokenTypeOutput, 0, 4},
+		{11, tokenTypeCacheRead, 0, 4},
+		{11, tokenTypeCacheCreation, 0, 4},
+		// Only an output row with a positive request count.
+		{12, tokenTypeOutput, 7, 3},
+		// Only a cache_read row with zero requests.
+		{13, tokenTypeCacheRead, 5, 0},
+		// Four zero-token rows carrying a positive request count.
+		{14, tokenTypeInput, 0, 2},
+		{14, tokenTypeOutput, 0, 2},
+		{14, tokenTypeCacheRead, 0, 2},
+		{14, tokenTypeCacheCreation, 0, 2},
+		// Dirty group whose rows disagree; the maximum wins.
+		{15, tokenTypeInput, 1, 2},
+		{15, tokenTypeOutput, 2, 5},
+		{15, tokenTypeCacheRead, 3, 1},
+		{15, tokenTypeCacheCreation, 4, 3},
+		// All-zero rows are deleted.
+		{16, tokenTypeInput, 0, 0},
+		{16, tokenTypeOutput, 0, 0},
+		// Input-only row with zero requests keeps its nonzero tokens.
+		{17, tokenTypeInput, 8, 0},
+	} {
+		if err := old.Exec(linkTokenInsert, row.linkID, 1, day, row.tokenType, row.tokens, row.requests).Error; err != nil {
+			t.Fatalf("seed link token %d/%s: %v", row.linkID, row.tokenType, err)
+		}
+	}
+
+	dailySplitInsert := `INSERT INTO telemetry_daily_split (session_id, day, attributed, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?)`
+	for _, row := range []struct {
+		sid        int64
+		attributed string
+		tokenType  string
+		tokens     int64
+		requests   int64
+	}{
+		{1, link, tokenTypeInput, 10, 4},
+		{1, link, tokenTypeOutput, 5, 4},
+		{1, link, tokenTypeCacheRead, 3, 4},
+		{1, link, tokenTypeCacheCreation, 2, 4},
+		{1, overhead, tokenTypeInput, 10, 4},
+		{1, overhead, tokenTypeOutput, 0, 4},
+		{1, overhead, tokenTypeCacheRead, 0, 4},
+		{1, overhead, tokenTypeCacheCreation, 0, 4},
+		{2, unattributed, tokenTypeOutput, 7, 3},
+		{3, unattributed, tokenTypeCacheRead, 5, 0},
+		{4, unattributed, tokenTypeInput, 0, 2},
+		{4, unattributed, tokenTypeOutput, 0, 2},
+		{4, unattributed, tokenTypeCacheRead, 0, 2},
+		{4, unattributed, tokenTypeCacheCreation, 0, 2},
+		{5, link, tokenTypeInput, 1, 2},
+		{5, link, tokenTypeOutput, 2, 5},
+		{5, link, tokenTypeCacheRead, 3, 1},
+		{5, link, tokenTypeCacheCreation, 4, 3},
+		{6, overhead, tokenTypeInput, 0, 0},
+		{6, overhead, tokenTypeOutput, 0, 0},
+		{7, overhead, tokenTypeInput, 8, 0},
+	} {
+		if err := old.Exec(dailySplitInsert, row.sid, day, row.attributed, row.tokenType, row.tokens, row.requests).Error; err != nil {
+			t.Fatalf("seed daily split %d/%s/%s: %v", row.sid, row.attributed, row.tokenType, err)
+		}
+	}
+	closeOld()
+
+	handle, _ := openTelemetryMigrationsAt(t, path, loadMigrationFiles(t))
+	var applied []string
+	if err := handle.Raw(
+		`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, telemetryMigrationsModuleName,
+	).Scan(&applied).Error; err != nil {
+		t.Fatalf("read applied migrations: %v", err)
+	}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
+	if !slices.Equal(applied, wantApplied) {
+		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
+	}
+	var migrationCount int64
+	if err := handle.Raw(
+		`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
+		telemetryMigrationsModuleName, "0007_normalize_request_counts.sql",
+	).Scan(&migrationCount).Error; err != nil {
+		t.Fatalf("count 0007 migration records: %v", err)
+	}
+	if migrationCount != 1 {
+		t.Fatalf("0007 migration records = %d, want 1", migrationCount)
+	}
+
+	wantLinkTokens := append(
+		linkTokenRowsFor(10, 1, day, 4, Tokens{Input: 10, Output: 5, CacheRead: 3, CacheCreation: 2}),
+		linkTokenRowsFor(11, 1, day, 4, Tokens{Input: 10})...,
+	)
+	wantLinkTokens = append(wantLinkTokens, linkTokenRowsFor(12, 1, day, 3, Tokens{Output: 7})...)
+	wantLinkTokens = append(wantLinkTokens, linkTokenRowsFor(13, 1, day, 0, Tokens{CacheRead: 5})...)
+	wantLinkTokens = append(wantLinkTokens, linkTokenRowsFor(14, 1, day, 2, Tokens{})...)
+	wantLinkTokens = append(wantLinkTokens, linkTokenRowsFor(15, 1, day, 5, Tokens{Input: 1, Output: 2, CacheRead: 3, CacheCreation: 4})...)
+	wantLinkTokens = append(wantLinkTokens, linkTokenRowsFor(17, 1, day, 0, Tokens{Input: 8})...)
+	requireLinkTokenRows(t, handle, wantLinkTokens)
+
+	wantDailySplit := append(
+		dailySplitRowsFor(1, day, link, 4, Tokens{Input: 10, Output: 5, CacheRead: 3, CacheCreation: 2}),
+		dailySplitRowsFor(1, day, overhead, 4, Tokens{Input: 10})...,
+	)
+	wantDailySplit = append(wantDailySplit, dailySplitRowsFor(2, day, unattributed, 3, Tokens{Output: 7})...)
+	wantDailySplit = append(wantDailySplit, dailySplitRowsFor(3, day, unattributed, 0, Tokens{CacheRead: 5})...)
+	wantDailySplit = append(wantDailySplit, dailySplitRowsFor(4, day, unattributed, 2, Tokens{})...)
+	wantDailySplit = append(wantDailySplit, dailySplitRowsFor(5, day, link, 5, Tokens{Input: 1, Output: 2, CacheRead: 3, CacheCreation: 4})...)
+	wantDailySplit = append(wantDailySplit, dailySplitRowsFor(7, day, overhead, 0, Tokens{Input: 8})...)
+	requireDailySplitRows(t, handle, wantDailySplit)
+
+	if err := handle.Exec(loadMigrationFiles(t)["0007_normalize_request_counts.sql"]).Error; err != nil {
+		t.Fatalf("rerun request count migration: %v", err)
+	}
+	requireLinkTokenRows(t, handle, wantLinkTokens)
+	requireDailySplitRows(t, handle, wantDailySplit)
+	var tempTables int64
+	if err := handle.Raw(
+		`SELECT COUNT(*) FROM sqlite_temp_master WHERE type = 'table' AND name LIKE '_telemetry_%'`,
+	).Scan(&tempTables).Error; err != nil {
+		t.Fatalf("count temporary tables: %v", err)
+	}
+	if tempTables != 0 {
+		t.Errorf("temporary request count tables = %d, want 0", tempTables)
 	}
 }
