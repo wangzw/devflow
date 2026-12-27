@@ -85,6 +85,14 @@ func statsTokenSums(trend wireSlice[tokenTrendPoint]) map[string]int64 {
 	return sums
 }
 
+func statsTokenDay(attributed, mainSessions, unlinkedSubagents telemetry.Tokens) projectTokenDay {
+	return projectTokenDay{
+		Attributed:        attributed,
+		MainSessions:      mainSessions,
+		UnlinkedSubagents: unlinkedSubagents,
+	}
+}
+
 func statsReturnedCounts(trend wireSlice[returnedTrendPoint]) map[string]int {
 	counts := make(map[string]int)
 	for _, point := range trend {
@@ -153,6 +161,10 @@ func TestStatsTokenUsageFromAgentLinks(t *testing.T) {
 		f.tel.linkTokensCalls[0].from != "2026-11-18" || f.tel.linkTokensCalls[0].to != today {
 		t.Errorf("LinkTokensByDay calls = %+v, want links [10] from 2026-11-18 to %s", f.tel.linkTokensCalls, today)
 	}
+	if len(f.tel.splitTokensCalls) != 1 || len(f.tel.splitTokensCalls[0].sessions) != 0 ||
+		f.tel.splitTokensCalls[0].from != "2026-11-18" || f.tel.splitTokensCalls[0].to != today {
+		t.Errorf("SessionTokensByDay calls = %+v, want empty sessions from 2026-11-18 to %s", f.tel.splitTokensCalls, today)
+	}
 
 	qualityBefore := len(f.rec.qualityCalls)
 	f.tel.linkTokens = append(f.tel.linkTokens, dataLinkTokenRow{
@@ -167,6 +179,9 @@ func TestStatsTokenUsageFromAgentLinks(t *testing.T) {
 	}
 	if len(f.tel.linkTokensCalls) != 2 {
 		t.Errorf("LinkTokensByDay calls = %d, want 2 fresh reads", len(f.tel.linkTokensCalls))
+	}
+	if len(f.tel.splitTokensCalls) != 2 {
+		t.Errorf("SessionTokensByDay calls = %d, want 2 fresh reads", len(f.tel.splitTokensCalls))
 	}
 }
 
@@ -242,6 +257,14 @@ func TestStatsTokenAttributionSelection(t *testing.T) {
 	if !found {
 		t.Errorf("LinkTokensByDay calls = %+v, want app links [20 21 22 23]", f.tel.linkTokensCalls)
 	}
+	if len(f.tel.splitTokensCalls) != 2 {
+		t.Fatalf("SessionTokensByDay calls = %d, want 2", len(f.tel.splitTokensCalls))
+	}
+	for _, call := range f.tel.splitTokensCalls {
+		if len(call.sessions) != 0 || call.from != "2026-11-18" || call.to != nowDay {
+			t.Errorf("SessionTokensByDay call = %+v, want empty sessions from 2026-11-18 to %s", call, nowDay)
+		}
+	}
 }
 
 // TestStatsTokenUsageLocalDayRange checks that the telemetry day range follows
@@ -271,6 +294,10 @@ func TestStatsTokenUsageLocalDayRange(t *testing.T) {
 	if len(f.tel.linkTokensCalls) != 1 ||
 		f.tel.linkTokensCalls[0].from != "2026-11-17" || f.tel.linkTokensCalls[0].to != "2026-12-16" {
 		t.Errorf("LinkTokensByDay calls = %+v, want range 2026-11-17..2026-12-16", f.tel.linkTokensCalls)
+	}
+	if len(f.tel.splitTokensCalls) != 1 || len(f.tel.splitTokensCalls[0].sessions) != 0 ||
+		f.tel.splitTokensCalls[0].from != "2026-11-17" || f.tel.splitTokensCalls[0].to != "2026-12-16" {
+		t.Errorf("SessionTokensByDay calls = %+v, want empty sessions and range 2026-11-17..2026-12-16", f.tel.splitTokensCalls)
 	}
 	points := make(map[string]tokenTrendPoint, len(resp.Stats[0].Tokens.Trend))
 	for _, point := range resp.Stats[0].Tokens.Trend {
@@ -325,6 +352,9 @@ func TestStatsEmpty(t *testing.T) {
 	if got.Tokens.Sum != 0 || got.Tokens.Input != 0 || got.Tokens.Output != 0 ||
 		got.Tokens.CacheRead != 0 || got.Tokens.CacheCreation != 0 {
 		t.Errorf("tokens = %+v, want zero totals", got.Tokens)
+	}
+	if got.Tokens.Attribution != (tokenAttributionStats{}) {
+		t.Errorf("tokens attribution = %+v, want zero totals", got.Tokens.Attribution)
 	}
 	statsAssertDailyDates(t, statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date }),
 		"2026-11-18", "2026-12-17", 30)
@@ -578,9 +608,16 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		statsCheck(900, dec15),
 		statsCheck(300, dec14),
 	}
-	tokenDays := map[telemetry.Day]telemetry.Tokens{
-		"2026-12-15": {Input: 20, Output: 10, CacheRead: 15, CacheCreation: 5},
-		"2026-12-16": {Input: 150, Output: 80, CacheRead: 70, CacheCreation: 50},
+	tokenDays := map[telemetry.Day]projectTokenDay{
+		"2026-12-15": statsTokenDay(
+			telemetry.Tokens{Input: 20, Output: 10, CacheRead: 15, CacheCreation: 5},
+			telemetry.Tokens{}, telemetry.Tokens{},
+		),
+		"2026-12-16": statsTokenDay(
+			telemetry.Tokens{Input: 100},
+			telemetry.Tokens{Input: 50, Output: 60, CacheRead: 40},
+			telemetry.Tokens{Output: 20, CacheRead: 30, CacheCreation: 50},
+		),
 	}
 
 	got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, loc, statsFullDays)
@@ -660,6 +697,14 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		got.Tokens.CacheRead != 85 || got.Tokens.CacheCreation != 55 {
 		t.Errorf("token totals = %+v, want sum 400 with categories 170/90/85/55", got.Tokens)
 	}
+	wantAttribution := tokenAttributionStats{Attributed: 150, MainSessions: 150, UnlinkedSubagents: 100}
+	if got.Tokens.Attribution != wantAttribution {
+		t.Errorf("token attribution = %+v, want %+v", got.Tokens.Attribution, wantAttribution)
+	}
+	if attributedTotal := got.Tokens.Attribution.Attributed + got.Tokens.Attribution.MainSessions +
+		got.Tokens.Attribution.UnlinkedSubagents; attributedTotal != got.Tokens.Sum {
+		t.Errorf("token attribution sum = %d, want token sum %d", attributedTotal, got.Tokens.Sum)
+	}
 	statsAssertDailyDates(t, statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date }),
 		"2026-11-18", "2026-12-17", 30)
 	if gotSums, want := statsTokenSums(got.Tokens.Trend), map[string]int64{"2026-12-15": 50, "2026-12-16": 350}; !reflect.DeepEqual(gotSums, want) {
@@ -717,24 +762,34 @@ func TestStatsWindowDays(t *testing.T) {
 		statsCheck(120, threeDaysAgo),
 		statsCheck(180, twentyDaysAgo),
 	}
-	tokenDays := map[telemetry.Day]telemetry.Tokens{
-		"2026-12-17": {Input: 1},
-		"2026-12-14": {Input: 10},
-		"2026-11-27": {Input: 100},
+	tokenDays := map[telemetry.Day]projectTokenDay{
+		"2026-12-17": statsTokenDay(telemetry.Tokens{Input: 1}, telemetry.Tokens{}, telemetry.Tokens{}),
+		"2026-12-14": statsTokenDay(telemetry.Tokens{}, telemetry.Tokens{Input: 10}, telemetry.Tokens{}),
+		"2026-11-27": statsTokenDay(telemetry.Tokens{}, telemetry.Tokens{}, telemetry.Tokens{Input: 100}),
 	}
 	quality := reconcile.Quality{Required: 4, Missing: 1}
 
 	cases := []struct {
-		days       int
-		wantFirst  string
-		wantLanded int
-		wantCI     int
-		wantTokens int64
-		wantPhases int
+		days            int
+		wantFirst       string
+		wantLanded      int
+		wantCI          int
+		wantTokens      int64
+		wantAttribution tokenAttributionStats
+		wantPhases      int
 	}{
-		{days: 1, wantFirst: "2026-12-17", wantLanded: 1, wantCI: 1, wantTokens: 1, wantPhases: 1},
-		{days: 7, wantFirst: "2026-12-11", wantLanded: 2, wantCI: 2, wantTokens: 11, wantPhases: 2},
-		{days: 30, wantFirst: "2026-11-18", wantLanded: 3, wantCI: 3, wantTokens: 111, wantPhases: 3},
+		{
+			days: 1, wantFirst: "2026-12-17", wantLanded: 1, wantCI: 1, wantTokens: 1,
+			wantAttribution: tokenAttributionStats{Attributed: 1}, wantPhases: 1,
+		},
+		{
+			days: 7, wantFirst: "2026-12-11", wantLanded: 2, wantCI: 2, wantTokens: 11,
+			wantAttribution: tokenAttributionStats{Attributed: 1, MainSessions: 10}, wantPhases: 2,
+		},
+		{
+			days: 30, wantFirst: "2026-11-18", wantLanded: 3, wantCI: 3, wantTokens: 111,
+			wantAttribution: tokenAttributionStats{Attributed: 1, MainSessions: 10, UnlinkedSubagents: 100}, wantPhases: 3,
+		},
 	}
 	for _, tc := range cases {
 		got := buildStats("example/app", checks, tokenDays, items, quality, now, loc, tc.days)
@@ -755,6 +810,9 @@ func TestStatsWindowDays(t *testing.T) {
 		}
 		if got.Tokens.Sum != tc.wantTokens {
 			t.Errorf("days %d: tokens sum = %d, want %d", tc.days, got.Tokens.Sum, tc.wantTokens)
+		}
+		if got.Tokens.Attribution != tc.wantAttribution {
+			t.Errorf("days %d: tokens attribution = %+v, want %+v", tc.days, got.Tokens.Attribution, tc.wantAttribution)
 		}
 		if len(got.Phases) != 1 || got.Phases[0].Count != tc.wantPhases {
 			t.Errorf("days %d: phases = %+v, want one phase with count %d", tc.days, got.Phases, tc.wantPhases)
@@ -803,11 +861,11 @@ func TestStatsWindowBoundary(t *testing.T) {
 		statsCheck(400, now),
 		statsCheck(888, now.Add(time.Second)),
 	}
-	tokenDays := map[telemetry.Day]telemetry.Tokens{
-		"2026-11-18": {Input: 30, Output: 20},
-		"2026-11-17": {Input: 999},
-		"2026-12-17": {CacheRead: 25},
-		"2026-12-18": {Input: 888},
+	tokenDays := map[telemetry.Day]projectTokenDay{
+		"2026-11-18": statsTokenDay(telemetry.Tokens{Input: 30, Output: 20}, telemetry.Tokens{}, telemetry.Tokens{}),
+		"2026-11-17": statsTokenDay(telemetry.Tokens{Input: 999}, telemetry.Tokens{}, telemetry.Tokens{}),
+		"2026-12-17": statsTokenDay(telemetry.Tokens{CacheRead: 25}, telemetry.Tokens{}, telemetry.Tokens{}),
+		"2026-12-18": statsTokenDay(telemetry.Tokens{Input: 888}, telemetry.Tokens{}, telemetry.Tokens{}),
 	}
 
 	got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, loc, statsFullDays)
@@ -1283,8 +1341,8 @@ func TestStatsTimezones(t *testing.T) {
 			{"west", time.FixedZone("UTC-5", -5*60*60), "2026-12-16"},
 		}
 		for _, tc := range cases {
-			tokenDays := map[telemetry.Day]telemetry.Tokens{
-				telemetry.Day(tc.date): {Input: 40, Output: 30},
+			tokenDays := map[telemetry.Day]projectTokenDay{
+				telemetry.Day(tc.date): statsTokenDay(telemetry.Tokens{Input: 40, Output: 30}, telemetry.Tokens{}, telemetry.Tokens{}),
 			}
 			got := buildStats("example/app", checks, tokenDays, items, reconcile.Quality{}, now, tc.loc, statsFullDays)
 			if sums := statsTokenSums(got.Tokens.Trend); !reflect.DeepEqual(sums, map[string]int64{tc.date: 70}) {
@@ -1347,8 +1405,8 @@ func TestStatsTimezones(t *testing.T) {
 		if other := tc.records[1].In(loc).Format("2006-01-02"); other != day {
 			t.Fatalf("%s test records fall on different days %q and %q", tc.name, day, other)
 		}
-		tokenDays := map[telemetry.Day]telemetry.Tokens{
-			telemetry.Day(day): {Input: 10, Output: 20},
+		tokenDays := map[telemetry.Day]projectTokenDay{
+			telemetry.Day(day): statsTokenDay(telemetry.Tokens{Input: 10, Output: 20}, telemetry.Tokens{}, telemetry.Tokens{}),
 		}
 		items := []statsItemData{{
 			Item: ledger.Item{ID: 1, Kind: ledger.KindUnit, Status: ledger.EventLanded, Ended: true, EndedAt: tc.records[0]},
@@ -1460,8 +1518,8 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 				t.Fatalf("test record lands on %s, want switch day %s", got, tc.switchDay)
 			}
 
-			tokenDays := map[telemetry.Day]telemetry.Tokens{
-				telemetry.Day(tc.switchDay): {Input: 123},
+			tokenDays := map[telemetry.Day]projectTokenDay{
+				telemetry.Day(tc.switchDay): statsTokenDay(telemetry.Tokens{Input: 123}, telemetry.Tokens{}, telemetry.Tokens{}),
 			}
 			items := []statsItemData{{
 				Item:   ledger.Item{ID: 1, Kind: ledger.KindUnit, Status: ledger.EventLanded, Ended: true, EndedAt: at},

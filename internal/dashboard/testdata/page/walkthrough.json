@@ -535,6 +535,11 @@
         "output": 20000,
         "cache_read": 30000,
         "cache_creation": 10000,
+        "attribution": {
+          "attributed": 70000,
+          "main_sessions": 30000,
+          "unlinked_subagents": 20000
+        },
         "trend": [
           { "date": "2026-11-18", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
           { "date": "2026-11-19", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
@@ -648,6 +653,11 @@
             "output": 2000,
             "cache_read": 1500,
             "cache_creation": 500,
+            "attribution": {
+              "attributed": 4000,
+              "main_sessions": 3000,
+              "unlinked_subagents": 1000
+            },
             "trend": [
               { "date": "2026-12-17", "sum": 8000, "input": 4000, "output": 2000, "cache_read": 1500, "cache_creation": 500 }
             ]
@@ -693,6 +703,11 @@
             "output": 0,
             "cache_read": 0,
             "cache_creation": 0,
+            "attribution": {
+              "attributed": 0,
+              "main_sessions": 0,
+              "unlinked_subagents": 0
+            },
             "trend": [
               { "date": "2026-12-11", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },
               { "date": "2026-12-12", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0 },

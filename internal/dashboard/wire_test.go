@@ -293,6 +293,11 @@ func TestWireFilledResponse(t *testing.T) {
 				Output:        20000,
 				CacheRead:     30000,
 				CacheCreation: 10000,
+				Attribution: tokenAttributionStats{
+					Attributed:        60000,
+					MainSessions:      40000,
+					UnlinkedSubagents: 20000,
+				},
 				Trend: wireSlice[tokenTrendPoint]{
 					{Date: "2026-12-16", Sum: 5000, Input: 2500, Output: 800, CacheRead: 1200, CacheCreation: 500},
 				},
@@ -318,6 +323,11 @@ func TestWireFilledResponse(t *testing.T) {
 					CI:       ciStats{MedianSeconds: wirePtr(int64(90)), Count: 1, Trend: wireSlice[ciTrendPoint]{{Date: "2026-12-17", MedianSeconds: 90, Count: 1}}},
 					Tokens: tokenStats{
 						Sum: 70, Input: 40, Output: 30,
+						Attribution: tokenAttributionStats{
+							Attributed:        40,
+							MainSessions:      20,
+							UnlinkedSubagents: 10,
+						},
 						Trend: wireSlice[tokenTrendPoint]{{Date: "2026-12-17", Sum: 70, Input: 40, Output: 30}},
 					},
 					ReportedContent: reportedContentStats{Required: 2, Corrected: 1},
@@ -498,6 +508,7 @@ func TestWireFilledResponse(t *testing.T) {
     "returned": {"count": 3, "trend": [{"date": "2026-12-16", "count": 1}]},
     "ci": {"median_seconds": 600, "count": 20, "trend": [{"date": "2026-12-15", "median_seconds": 600, "count": 3}]},
     "tokens": {"sum": 120000, "input": 60000, "output": 20000, "cache_read": 30000, "cache_creation": 10000,
+               "attribution": {"attributed": 60000, "main_sessions": 40000, "unlinked_subagents": 20000},
                "trend": [{"date": "2026-12-16", "sum": 5000, "input": 2500, "output": 800, "cache_read": 1200, "cache_creation": 500}]},
     "reported_content": {"required": 40, "missing": 3, "mismatched": 1, "corrected": 5},
     "outcomes": {"units_landed": 3, "units_completed": 1, "work_items_completed": 6, "tasks_completed": 2,
@@ -508,6 +519,7 @@ func TestWireFilledResponse(t *testing.T) {
         "returned": {"count": 1, "trend": [{"date": "2026-12-17", "count": 1}]},
         "ci": {"median_seconds": 90, "count": 1, "trend": [{"date": "2026-12-17", "median_seconds": 90, "count": 1}]},
         "tokens": {"sum": 70, "input": 40, "output": 30, "cache_read": 0, "cache_creation": 0,
+                   "attribution": {"attributed": 40, "main_sessions": 20, "unlinked_subagents": 10},
                    "trend": [{"date": "2026-12-17", "sum": 70, "input": 40, "output": 30, "cache_read": 0, "cache_creation": 0}]},
         "reported_content": {"required": 2, "missing": 0, "mismatched": 0, "corrected": 1},
         "outcomes": {"units_landed": 1, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0,
@@ -517,7 +529,8 @@ func TestWireFilledResponse(t *testing.T) {
         "phases": [],
         "returned": {"count": 2, "trend": [{"date": "2026-12-16", "count": 2}]},
         "ci": {"median_seconds": null, "count": 0, "trend": []},
-        "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
+        "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0,
+                   "attribution": {"attributed": 0, "main_sessions": 0, "unlinked_subagents": 0}, "trend": []},
         "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
         "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []}
       }
@@ -810,19 +823,22 @@ func TestWireZeroValues(t *testing.T) {
   "project": "", "phases": [],
   "returned": {"count": 0, "trend": []},
   "ci": {"median_seconds": null, "count": 0, "trend": []},
-  "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
+  "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0,
+             "attribution": {"attributed": 0, "main_sessions": 0, "unlinked_subagents": 0}, "trend": []},
   "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
   "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []},
   "windows": {"1d": {
     "phases": [], "returned": {"count": 0, "trend": []},
     "ci": {"median_seconds": null, "count": 0, "trend": []},
-    "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
+    "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0,
+               "attribution": {"attributed": 0, "main_sessions": 0, "unlinked_subagents": 0}, "trend": []},
     "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
     "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []}
   }, "7d": {
     "phases": [], "returned": {"count": 0, "trend": []},
     "ci": {"median_seconds": null, "count": 0, "trend": []},
-    "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
+    "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0,
+               "attribution": {"attributed": 0, "main_sessions": 0, "unlinked_subagents": 0}, "trend": []},
     "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
     "outcomes": {"units_landed": 0, "units_completed": 0, "work_items_completed": 0, "tasks_completed": 0, "trend": []}
   }}
@@ -869,7 +885,7 @@ func TestWireZeroValues(t *testing.T) {
 		{
 			name:  "tokenStats",
 			value: tokenStats{},
-			want:  `{"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []}`,
+			want:  `{"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "attribution": {"attributed": 0, "main_sessions": 0, "unlinked_subagents": 0}, "trend": []}`,
 		},
 		{
 			name:  "tokenTrendPoint",
@@ -1019,6 +1035,10 @@ func TestWireOutcomeFieldOrder(t *testing.T) {
 		`"windows":{"1d":`
 	if got := string(encoded); !strings.Contains(got, wantTail) {
 		t.Errorf("project stats JSON = %s, want it to contain %s", got, wantTail)
+	}
+	if got := string(encoded); !strings.Contains(got,
+		`"cache_creation":0,"attribution":{"attributed":0,"main_sessions":0,"unlinked_subagents":0},"trend":[]`) {
+		t.Errorf("project stats JSON = %s, want attribution between cache_creation and trend", got)
 	}
 	if got := string(encoded); strings.Index(got, `"windows"`) < strings.Index(got, `"outcomes"`) ||
 		!strings.HasSuffix(got, `"trend":[]}}}}`) {

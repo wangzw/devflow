@@ -46,7 +46,22 @@ type statsItemData struct {
 	Metrics []ledger.Metric
 }
 
-func buildStats(project string, checks []train.CheckDuration, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, quality reconcile.Quality, now time.Time, loc *time.Location, days int) projectStats {
+type projectTokenDay struct {
+	Attributed        telemetry.Tokens
+	MainSessions      telemetry.Tokens
+	UnlinkedSubagents telemetry.Tokens
+}
+
+func statsAddTokens(a, b telemetry.Tokens) telemetry.Tokens {
+	return telemetry.Tokens{
+		Input:         a.Input + b.Input,
+		Output:        a.Output + b.Output,
+		CacheRead:     a.CacheRead + b.CacheRead,
+		CacheCreation: a.CacheCreation + b.CacheCreation,
+	}
+}
+
+func buildStats(project string, checks []train.CheckDuration, tokenDays map[telemetry.Day]projectTokenDay, items []statsItemData, quality reconcile.Quality, now time.Time, loc *time.Location, days int) projectStats {
 	periodStart, periodEnd := statsPeriod(now, loc, days)
 	dates := statsTrendDates(periodStart, now, loc)
 
@@ -214,7 +229,7 @@ func buildStats(project string, checks []train.CheckDuration, tokenDays map[tele
 	return result
 }
 
-func buildProjectStats(project string, checks []train.CheckDuration, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, qualities map[int]reconcile.Quality, now time.Time, loc *time.Location) projectStats {
+func buildProjectStats(project string, checks []train.CheckDuration, tokenDays map[telemetry.Day]projectTokenDay, items []statsItemData, qualities map[int]reconcile.Quality, now time.Time, loc *time.Location) projectStats {
 	result := buildStats(project, checks, tokenDays, items, qualities[statsFullDays], now, loc, statsFullDays)
 	day := buildStats(project, checks, tokenDays, items, qualities[statsDayDays], now, loc, statsDayDays)
 	week := buildStats(project, checks, tokenDays, items, qualities[statsWeekDays], now, loc, statsWeekDays)
@@ -238,7 +253,7 @@ func statsWindowDates(days int, now time.Time, loc *time.Location) []string {
 	return statsTrendDates(start, now, loc)
 }
 
-func statsRefreshTokens(stats *projectStats, tokenDays map[telemetry.Day]telemetry.Tokens, now time.Time, loc *time.Location) {
+func statsRefreshTokens(stats *projectStats, tokenDays map[telemetry.Day]projectTokenDay, now time.Time, loc *time.Location) {
 	stats.Tokens = statsTokenUsage(tokenDays, statsWindowDates(statsFullDays, now, loc))
 	stats.Windows.Day.Tokens = statsTokenUsage(tokenDays, statsWindowDates(statsDayDays, now, loc))
 	stats.Windows.Week.Tokens = statsTokenUsage(tokenDays, statsWindowDates(statsWeekDays, now, loc))
@@ -282,12 +297,16 @@ func statsItemPhases(source statsItemData) (map[string]float64, map[string]int) 
 	return sums, counts
 }
 
-func statsTokenUsage(tokenDays map[telemetry.Day]telemetry.Tokens, dates []string) tokenStats {
+func statsTokenUsage(tokenDays map[telemetry.Day]projectTokenDay, dates []string) tokenStats {
 	result := tokenStats{
 		Trend: make(wireSlice[tokenTrendPoint], 0, len(dates)),
 	}
 	for _, date := range dates {
-		tokens := tokenDays[telemetry.Day(date)]
+		day := tokenDays[telemetry.Day(date)]
+		tokens := statsAddTokens(statsAddTokens(day.Attributed, day.MainSessions), day.UnlinkedSubagents)
+		attributed := day.Attributed.Input + day.Attributed.Output + day.Attributed.CacheRead + day.Attributed.CacheCreation
+		mainSessions := day.MainSessions.Input + day.MainSessions.Output + day.MainSessions.CacheRead + day.MainSessions.CacheCreation
+		unlinkedSubagents := day.UnlinkedSubagents.Input + day.UnlinkedSubagents.Output + day.UnlinkedSubagents.CacheRead + day.UnlinkedSubagents.CacheCreation
 		sum := tokens.Input + tokens.Output + tokens.CacheRead + tokens.CacheCreation
 		result.Trend = append(result.Trend, tokenTrendPoint{
 			Date:          date,
@@ -302,6 +321,9 @@ func statsTokenUsage(tokenDays map[telemetry.Day]telemetry.Tokens, dates []strin
 		result.Output += tokens.Output
 		result.CacheRead += tokens.CacheRead
 		result.CacheCreation += tokens.CacheCreation
+		result.Attribution.Attributed += attributed
+		result.Attribution.MainSessions += mainSessions
+		result.Attribution.UnlinkedSubagents += unlinkedSubagents
 	}
 	return result
 }

@@ -261,7 +261,14 @@ type tokenStats struct {
 	Output        int64                      `json:"output"`
 	CacheRead     int64                      `json:"cache_read"`
 	CacheCreation int64                      `json:"cache_creation"`
+	Attribution   tokenAttributionStats      `json:"attribution"`
 	Trend         wireSlice[tokenTrendPoint] `json:"trend"`
+}
+
+type tokenAttributionStats struct {
+	Attributed        int64 `json:"attributed"`
+	MainSessions      int64 `json:"main_sessions"`
+	UnlinkedSubagents int64 `json:"unlinked_subagents"`
 }
 
 type tokenTrendPoint struct {

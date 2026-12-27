@@ -156,7 +156,11 @@ func TestContractStatsWindowsRoundTrip(t *testing.T) {
 			Windows: statsWindows{
 				Day: statsWindow{
 					Returned: returnedStats{Count: 2, Trend: wireSlice[returnedTrendPoint]{{Date: "2026-12-17", Count: 2}}},
-					Tokens:   tokenStats{Sum: 5, Input: 5, Trend: wireSlice[tokenTrendPoint]{{Date: "2026-12-17", Sum: 5, Input: 5}}},
+					Tokens: tokenStats{
+						Sum: 5, Input: 5,
+						Attribution: tokenAttributionStats{Attributed: 3, MainSessions: 1, UnlinkedSubagents: 1},
+						Trend:       wireSlice[tokenTrendPoint]{{Date: "2026-12-17", Sum: 5, Input: 5}},
+					},
 				},
 				Week: statsWindow{
 					Returned: returnedStats{Count: 3, Trend: wireSlice[returnedTrendPoint]{{Date: "2026-12-16", Count: 3}}},
@@ -173,7 +177,8 @@ func TestContractStatsWindowsRoundTrip(t *testing.T) {
 		t.Fatalf("strict decode of windows response: %v", err)
 	}
 	if !reflect.DeepEqual(decoded.Stats[0].Windows.Day.Returned, resp.Stats[0].Windows.Day.Returned) ||
-		decoded.Stats[0].Windows.Week.Returned.Count != 3 || decoded.Stats[0].Windows.Day.Tokens.Sum != 5 {
+		decoded.Stats[0].Windows.Week.Returned.Count != 3 || decoded.Stats[0].Windows.Day.Tokens.Sum != 5 ||
+		decoded.Stats[0].Windows.Day.Tokens.Attribution != resp.Stats[0].Windows.Day.Tokens.Attribution {
 		t.Errorf("decoded windows = %+v, want the encoded windows", decoded.Stats[0].Windows)
 	}
 	roundTrip, err := json.Marshal(decoded)
@@ -402,6 +407,9 @@ func TestContractLegacyStatsWithoutOutcomes(t *testing.T) {
 	if stat.Project != "example/app" || stat.Returned.Count != 1 ||
 		len(stat.Returned.Trend) != 1 || stat.ReportedContent.Required != 1 {
 		t.Errorf("legacy stats fields = %+v, want preserved values", stat)
+	}
+	if stat.Tokens.Attribution != (tokenAttributionStats{}) {
+		t.Errorf("legacy tokens attribution = %+v, want zeros", stat.Tokens.Attribution)
 	}
 	if stat.Outcomes.UnitsLanded != 0 || stat.Outcomes.UnitsCompleted != 0 ||
 		stat.Outcomes.WorkItemsCompleted != 0 || stat.Outcomes.TasksCompleted != 0 ||

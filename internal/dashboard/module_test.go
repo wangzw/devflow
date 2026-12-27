@@ -861,6 +861,7 @@ func TestModuleLowerErrors(t *testing.T) {
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
 		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
 		{"telemetry.LinkTokensByDay", func(f *dataFixture, err error) { f.tel.errLinkTokens = err }},
+		{"telemetry.SessionTokensByDay", func(f *dataFixture, err error) { f.tel.errSessionTokens = err }},
 		{"notify.ReadStates", func(f *dataFixture, err error) { f.notif.errReadStates = err }},
 		{"notify.Shelved", func(f *dataFixture, err error) { f.notif.errShelved = err }},
 	}

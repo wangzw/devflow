@@ -214,12 +214,19 @@ type dataTokenTrendPoint struct {
 	CacheCreation int64  `json:"cache_creation"`
 }
 
+type dataTokenAttribution struct {
+	Attributed        int64 `json:"attributed"`
+	MainSessions      int64 `json:"main_sessions"`
+	UnlinkedSubagents int64 `json:"unlinked_subagents"`
+}
+
 type dataTokenStats struct {
 	Sum           int64                 `json:"sum"`
 	Input         int64                 `json:"input"`
 	Output        int64                 `json:"output"`
 	CacheRead     int64                 `json:"cache_read"`
 	CacheCreation int64                 `json:"cache_creation"`
+	Attribution   dataTokenAttribution  `json:"attribution"`
 	Trend         []dataTokenTrendPoint `json:"trend"`
 }
 
@@ -486,6 +493,35 @@ func dataSeedLinkTokens(t *testing.T, h *testkit.Harness, linkID int64, day stri
 			linkID, i+1, day, row.kind, row.count, row.requests,
 		).Error; err != nil {
 			t.Fatalf("inserting telemetry_link_tokens %s: %v", row.kind, err)
+		}
+	}
+}
+
+func dataSeedSplitTokens(t *testing.T, h *testkit.Harness, sessionName, day, attributed string, tokens [4]int64) {
+	t.Helper()
+	var row struct {
+		ID int64
+	}
+	if err := h.DB().Raw(`SELECT id FROM sessions WHERE name = ?`, sessionName).Scan(&row).Error; err != nil {
+		t.Fatalf("querying session %q: %v", sessionName, err)
+	}
+	if row.ID == 0 {
+		t.Fatalf("session %q not found", sessionName)
+	}
+	for i, r := range []struct {
+		kind  string
+		count int64
+	}{
+		{"input", tokens[0]},
+		{"output", tokens[1]},
+		{"cache_read", tokens[2]},
+		{"cache_creation", tokens[3]},
+	} {
+		if err := h.DB().Exec(
+			`INSERT INTO telemetry_daily_split (session_id, day, attributed, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?)`,
+			row.ID, day, attributed, r.kind, r.count, i+1,
+		).Error; err != nil {
+			t.Fatalf("inserting telemetry_daily_split %s: %v", r.kind, err)
 		}
 	}
 }
@@ -1591,6 +1627,7 @@ func TestDataStats(t *testing.T) {
 
 	architect := h.Session(dataApp, "architect-stats")
 	engineer := h.Session(dataApp, "engineer-stats")
+	_ = h.Session("", "no-project-stats")
 	start := h.Clock().Now()
 
 	oldUnit := dataCreateItem(t, architect, map[string]any{"kind": "unit", "title": "old stats unit"})
@@ -1717,6 +1754,12 @@ func TestDataStats(t *testing.T) {
 	dataSeedLinkTokens(t, h, linkA, dataLocalDay(metricAtA), [4]int64{400000, 200000, 250000, 150000})
 	dataSeedLinkTokens(t, h, linkB, dataLocalDay(metricAtB), [4]int64{200000, 100000, 80000, 20000})
 	dataSeedLinkTokens(t, h, revoked, dataLocalDay(metricAtB), [4]int64{50000, 0, 0, 0})
+	dataSeedSplitTokens(t, h, "architect-stats", dataLocalDay(metricAtA), "overhead", [4]int64{100000, 50000, 30000, 20000})
+	dataSeedSplitTokens(t, h, "architect-stats", dataLocalDay(metricAtA), "link", [4]int64{400000, 200000, 250000, 150000})
+	dataSeedSplitTokens(t, h, "engineer-stats", dataLocalDay(metricAtA), "unattributed", [4]int64{40000, 10000, 5000, 5000})
+	dataSeedSplitTokens(t, h, "engineer-stats", dataLocalDay(metricAtB), "overhead", [4]int64{20000, 30000, 0, 10000})
+	dataSeedSplitTokens(t, h, "architect-stats", dataLocalDay(oldMetricAt), "overhead", [4]int64{900000, 0, 0, 0})
+	dataSeedSplitTokens(t, h, "no-project-stats", dataLocalDay(metricAtA), "overhead", [4]int64{777777, 0, 0, 0})
 
 	resp := dataGetDashboard(t, h.URL(), dataApp)
 	dataRequireTime(t, "stats now", resp.Now, finalNow)
@@ -1786,10 +1829,17 @@ func TestDataStats(t *testing.T) {
 		t.Fatalf("ci stats = %+v, want no records: target branch CI is not counted and train is disabled", stats.CI)
 	}
 
-	if stats.Tokens.Sum != 1450000 || stats.Tokens.Input != 650000 || stats.Tokens.Output != 300000 ||
-		stats.Tokens.CacheRead != 330000 || stats.Tokens.CacheCreation != 170000 {
-		t.Fatalf("token stats = %+v, want attributed sum 1450000 with categories 650000/300000/330000/170000 ignoring ledger tokens",
+	if stats.Tokens.Sum != 1770000 || stats.Tokens.Input != 810000 || stats.Tokens.Output != 390000 ||
+		stats.Tokens.CacheRead != 365000 || stats.Tokens.CacheCreation != 205000 {
+		t.Fatalf("token stats = %+v, want whole sum 1770000 with categories 810000/390000/365000/205000 ignoring ledger tokens and link split rows",
 			stats.Tokens)
+	}
+	wantAttribution := dataTokenAttribution{Attributed: 1450000, MainSessions: 260000, UnlinkedSubagents: 60000}
+	if stats.Tokens.Attribution != wantAttribution {
+		t.Fatalf("token attribution = %+v, want %+v", stats.Tokens.Attribution, wantAttribution)
+	}
+	if stats.Tokens.Attribution.Attributed+stats.Tokens.Attribution.MainSessions+stats.Tokens.Attribution.UnlinkedSubagents != stats.Tokens.Sum {
+		t.Fatalf("token attribution sum does not equal token sum %d: %+v", stats.Tokens.Sum, stats.Tokens.Attribution)
 	}
 	if len(stats.Tokens.Trend) != len(windowDates) {
 		t.Fatalf("token trend has %d dates, want %d", len(stats.Tokens.Trend), len(windowDates))
@@ -1805,15 +1855,15 @@ func TestDataStats(t *testing.T) {
 		tokensByDate[point.Date] = point
 	}
 	pointA := tokensByDate[dataLocalDay(metricAtA)]
-	if pointA.Sum != 1000000 || pointA.Input != 400000 || pointA.Output != 200000 ||
-		pointA.CacheRead != 250000 || pointA.CacheCreation != 150000 {
-		t.Fatalf("token trend on %s = %+v, want 1000000 with categories 400000/200000/250000/150000",
+	if pointA.Sum != 1260000 || pointA.Input != 540000 || pointA.Output != 260000 ||
+		pointA.CacheRead != 285000 || pointA.CacheCreation != 175000 {
+		t.Fatalf("token trend on %s = %+v, want 1260000 with overhead and unlinked tokens and categories 540000/260000/285000/175000",
 			dataLocalDay(metricAtA), pointA)
 	}
 	pointB := tokensByDate[dataLocalDay(metricAtB)]
-	if pointB.Sum != 450000 || pointB.Input != 250000 || pointB.Output != 100000 ||
-		pointB.CacheRead != 80000 || pointB.CacheCreation != 20000 {
-		t.Fatalf("token trend on %s = %+v, want 450000 including revoked link with categories 250000/100000/80000/20000",
+	if pointB.Sum != 510000 || pointB.Input != 270000 || pointB.Output != 130000 ||
+		pointB.CacheRead != 80000 || pointB.CacheCreation != 30000 {
+		t.Fatalf("token trend on %s = %+v, want 510000 including revoked link and overhead with categories 270000/130000/80000/30000",
 			dataLocalDay(metricAtB), pointB)
 	}
 	if tokensByDate[dataLocalDay(oldMetricAt)].Sum != 0 {
@@ -1864,7 +1914,8 @@ func TestDataStats(t *testing.T) {
 		t.Fatalf("1d windows trends = %d/%d/%d points, want one date %v",
 			len(day.Returned.Trend), len(day.Tokens.Trend), len(day.Outcomes.Trend), dates)
 	}
-	if day.Returned.Count != 0 || day.Tokens.Sum != 0 || day.Outcomes.UnitsCompleted != 0 || len(day.Phases) != 0 {
+	if day.Returned.Count != 0 || day.Tokens.Sum != 0 || day.Tokens.Attribution != (dataTokenAttribution{}) ||
+		day.Outcomes.UnitsCompleted != 0 || len(day.Phases) != 0 {
 		t.Fatalf("1d window = %+v, want nothing: the recent records are one and two days old", day)
 	}
 	weekDates := dataWindowDatesOf(finalNow, 7)
@@ -1877,9 +1928,10 @@ func TestDataStats(t *testing.T) {
 			t.Fatalf("7d returned trend[%d] date = %q, want %q", i, point.Date, weekDates[i])
 		}
 	}
-	if week.Returned.Count != 2 || week.Tokens.Sum != 1450000 || week.Outcomes.UnitsCompleted != 2 ||
-		len(week.Phases) == 0 || week.Phases[0].Count != 2 {
-		t.Fatalf("7d window = %+v, want the same two recent units and 1450000 tokens as the 30 day window", week)
+	if week.Returned.Count != 2 || week.Tokens.Sum != 1770000 || week.Tokens.Attribution != wantAttribution ||
+		week.Outcomes.UnitsCompleted != 2 || len(week.Phases) == 0 || week.Phases[0].Count != 2 {
+		t.Fatalf("7d window = %+v, want the same two recent units, 1770000 tokens and attribution %+v as the 30 day window",
+			week, wantAttribution)
 	}
 }
 

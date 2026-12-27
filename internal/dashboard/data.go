@@ -1252,7 +1252,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	if err != nil {
 		return nil, err
 	}
-	tokenDaysByProject := make(map[string]map[telemetry.Day]telemetry.Tokens, len(d.scope))
+	tokenDaysByProject := make(map[string]map[telemetry.Day]projectTokenDay, len(d.scope))
 	for _, p := range d.scope {
 		days, tokenErr := d.readProjectTokenDays(p.ID)
 		if tokenErr != nil {
@@ -1373,7 +1373,7 @@ func (d *dataRead) readStatsItems(project external.ProjectID, start, end time.Ti
 	return sources, nil
 }
 
-func (d *dataRead) readProjectTokenDays(project external.ProjectID) (map[telemetry.Day]telemetry.Tokens, error) {
+func (d *dataRead) readProjectTokenDays(project external.ProjectID) (map[telemetry.Day]projectTokenDay, error) {
 	links, err := d.r.ledger.AgentLinks(d.tx, ledger.LinkFilter{Project: project})
 	if err != nil {
 		return nil, err
@@ -1388,7 +1388,33 @@ func (d *dataRead) readProjectTokenDays(project external.ProjectID) (map[telemet
 		from = telemetry.Day(dates[0])
 		to = telemetry.Day(dates[len(dates)-1])
 	}
-	return d.r.telemetry.LinkTokensByDay(d.tx, linkIDs, from, to)
+	attributed, err := d.r.telemetry.LinkTokensByDay(d.tx, linkIDs, from, to)
+	if err != nil {
+		return nil, err
+	}
+	sessionIDs := make([]session.SessionID, 0)
+	for _, s := range d.allSessions {
+		if s.Project == project {
+			sessionIDs = append(sessionIDs, s.ID)
+		}
+	}
+	sessionTokens, err := d.r.telemetry.SessionTokensByDay(d.tx, sessionIDs, from, to)
+	if err != nil {
+		return nil, err
+	}
+	days := make(map[telemetry.Day]projectTokenDay, len(attributed)+len(sessionTokens))
+	for day, tokens := range attributed {
+		entry := days[day]
+		entry.Attributed = tokens
+		days[day] = entry
+	}
+	for day, tokens := range sessionTokens {
+		entry := days[day]
+		entry.MainSessions = tokens.Overhead
+		entry.UnlinkedSubagents = tokens.Unattributed
+		days[day] = entry
+	}
+	return days, nil
 }
 
 // readCheckDurations reads the merge segment check durations of every project in

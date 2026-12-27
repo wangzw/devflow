@@ -293,6 +293,19 @@ type dataLinkTokensCall struct {
 	to    telemetry.Day
 }
 
+type dataSplitTokenRow struct {
+	session    session.SessionID
+	day        telemetry.Day
+	attributed string
+	tokens     telemetry.Tokens
+}
+
+type dataSplitTokensCall struct {
+	sessions []session.SessionID
+	from     telemetry.Day
+	to       telemetry.Day
+}
+
 type dataFakeTelemetry struct {
 	telemetry.Service
 	log               *dataCallLog
@@ -302,6 +315,9 @@ type dataFakeTelemetry struct {
 	linkTokens        []dataLinkTokenRow
 	errLinkTokens     error
 	linkTokensCalls   []dataLinkTokensCall
+	splitTokens       []dataSplitTokenRow
+	errSessionTokens  error
+	splitTokensCalls  []dataSplitTokensCall
 }
 
 func (f *dataFakeTelemetry) LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error) {
@@ -357,6 +373,50 @@ func (f *dataFakeTelemetry) LinkTokensByDay(tx *gorm.DB, links []ledger.LinkID, 
 			continue
 		}
 		out[row.day] = dataAddTokens(out[row.day], row.tokens)
+	}
+	return out, nil
+}
+
+func (f *dataFakeTelemetry) SessionTokensByDay(tx *gorm.DB, sessions []session.SessionID, from, to telemetry.Day) (map[telemetry.Day]telemetry.AttributionTokens, error) {
+	f.log.add("telemetry.SessionTokensByDay", tx)
+	f.splitTokensCalls = append(f.splitTokensCalls, dataSplitTokensCall{
+		sessions: append([]session.SessionID(nil), sessions...),
+		from:     from,
+		to:       to,
+	})
+	if f.errSessionTokens != nil {
+		return nil, f.errSessionTokens
+	}
+	out := make(map[telemetry.Day]telemetry.AttributionTokens)
+	if len(sessions) == 0 || (from != "" && to != "" && from > to) {
+		return out, nil
+	}
+	wanted := make(map[session.SessionID]bool, len(sessions))
+	for _, id := range sessions {
+		wanted[id] = true
+	}
+	for _, row := range f.splitTokens {
+		if !wanted[row.session] {
+			continue
+		}
+		if from != "" && row.day < from {
+			continue
+		}
+		if to != "" && row.day > to {
+			continue
+		}
+		entry := out[row.day]
+		switch row.attributed {
+		case "overhead":
+			entry.Overhead = dataAddTokens(entry.Overhead, row.tokens)
+		case "link":
+			entry.Attributed = dataAddTokens(entry.Attributed, row.tokens)
+		case "unattributed":
+			entry.Unattributed = dataAddTokens(entry.Unattributed, row.tokens)
+		default:
+			continue
+		}
+		out[row.day] = entry
 	}
 	return out, nil
 }
@@ -4542,6 +4602,9 @@ func TestDataStats(t *testing.T) {
 		!reflect.DeepEqual(f.tel.linkTokensCalls[0].links, []ledger.LinkID{10, 11}) {
 		t.Errorf("LinkTokensByDay calls = %+v, want links [10 11]", f.tel.linkTokensCalls)
 	}
+	if len(f.tel.splitTokensCalls) != 1 || len(f.tel.splitTokensCalls[0].sessions) != 0 {
+		t.Errorf("SessionTokensByDay calls = %+v, want one call with no sessions", f.tel.splitTokensCalls)
+	}
 	if stats.CI.MedianSeconds == nil || *stats.CI.MedianSeconds != 600 || stats.CI.Count != 1 {
 		t.Errorf("stats ci = %+v", stats.CI)
 	}
@@ -4931,28 +4994,220 @@ func TestDataStatsCacheHitRefreshesWindowTokens(t *testing.T) {
 	f.led.agentLinks = []ledger.AgentLink{{
 		ID: 10, Project: app.ID, Item: 1, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: dataNow.Add(-time.Hour),
 	}}
+	f.sess.sessions = []session.Session{{
+		ID: 1, Name: "architect", Project: app.ID, RegisteredAt: dataNow.Add(-30 * 24 * time.Hour),
+	}}
 	f.tel.linkTokens = []dataLinkTokenRow{{link: 10, day: "2026-12-17", tokens: telemetry.Tokens{Input: 500}}}
+	f.tel.splitTokens = []dataSplitTokenRow{{session: 1, day: "2026-12-17", attributed: "overhead", tokens: telemetry.Tokens{Input: 100}}}
 
 	first := f.readOK(t, "")
-	if len(first.Stats) != 1 || first.Stats[0].Tokens.Sum != 500 ||
-		first.Stats[0].Windows.Day.Tokens.Sum != 500 || first.Stats[0].Windows.Week.Tokens.Sum != 500 {
-		t.Fatalf("first stats = %+v, want 500 tokens in every window", first.Stats)
+	if len(first.Stats) != 1 || first.Stats[0].Tokens.Sum != 600 ||
+		first.Stats[0].Windows.Day.Tokens.Sum != 600 || first.Stats[0].Windows.Week.Tokens.Sum != 600 {
+		t.Fatalf("first stats = %+v, want 600 tokens in every window", first.Stats)
+	}
+	if want := (tokenAttributionStats{Attributed: 500, MainSessions: 100}); first.Stats[0].Tokens.Attribution != want ||
+		first.Stats[0].Windows.Day.Tokens.Attribution != want || first.Stats[0].Windows.Week.Tokens.Attribution != want {
+		t.Errorf("first attribution = %+v/%+v/%+v, want %+v in every window",
+			first.Stats[0].Tokens.Attribution, first.Stats[0].Windows.Day.Tokens.Attribution,
+			first.Stats[0].Windows.Week.Tokens.Attribution, want)
 	}
 	qualityCalls := len(f.rec.qualityCalls)
 
 	f.tel.linkTokens = []dataLinkTokenRow{{link: 10, day: "2026-12-17", tokens: telemetry.Tokens{Input: 900}}}
+	f.tel.splitTokens = []dataSplitTokenRow{{session: 1, day: "2026-12-17", attributed: "overhead", tokens: telemetry.Tokens{Input: 400}}}
 	second := f.readOK(t, "")
 	if len(f.rec.qualityCalls) != qualityCalls {
 		t.Fatalf("cached read called ContentQuality %d->%d times", qualityCalls, len(f.rec.qualityCalls))
 	}
 	stats := second.Stats[0]
-	if stats.Tokens.Sum != 900 || stats.Windows.Day.Tokens.Sum != 900 || stats.Windows.Week.Tokens.Sum != 900 {
-		t.Errorf("cached stats tokens = %d, %d, %d, want 900 in every window",
+	if stats.Tokens.Sum != 1300 || stats.Windows.Day.Tokens.Sum != 1300 || stats.Windows.Week.Tokens.Sum != 1300 {
+		t.Errorf("cached stats tokens = %d, %d, %d, want 1300 in every window",
 			stats.Tokens.Sum, stats.Windows.Day.Tokens.Sum, stats.Windows.Week.Tokens.Sum)
+	}
+	if want := (tokenAttributionStats{Attributed: 900, MainSessions: 400}); stats.Tokens.Attribution != want ||
+		stats.Windows.Day.Tokens.Attribution != want || stats.Windows.Week.Tokens.Attribution != want {
+		t.Errorf("cached attribution = %+v/%+v/%+v, want %+v in every window",
+			stats.Tokens.Attribution, stats.Windows.Day.Tokens.Attribution, stats.Windows.Week.Tokens.Attribution, want)
 	}
 	if len(stats.Tokens.Trend) != 30 || len(stats.Windows.Day.Tokens.Trend) != 1 || len(stats.Windows.Week.Tokens.Trend) != 7 {
 		t.Errorf("cached token trends = %d, %d, %d points, want 30, 1, 7",
 			len(stats.Tokens.Trend), len(stats.Windows.Day.Tokens.Trend), len(stats.Windows.Week.Tokens.Trend))
+	}
+}
+
+// TestStatsWholeTokenUsage checks that Token usage sums linked attribution,
+// main-session overhead and unlinked subagent tokens of the project's sessions,
+// including ended sessions, while sessions without a default project are
+// excluded and link split rows are not counted twice.
+func TestStatsWholeTokenUsage(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{other, app})
+	f.reader.loc = time.UTC
+	f.now = dataNow
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect-app", Project: app.ID, RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer-app", Project: app.ID, RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 3, Name: "ended-app", Project: app.ID, RegisteredAt: dataNow.Add(-30 * 24 * time.Hour), RetiredAt: dataNow.Add(-5 * 24 * time.Hour)},
+		{ID: 4, Name: "architect-other", Project: other.ID, RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 5, Name: "no-project", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.agentLinks = []ledger.AgentLink{
+		{ID: 20, Project: app.ID, Item: 1, Kind: ledger.LinkWorkflow, Ref: "wf_app", At: dataNow.Add(-2 * time.Hour)},
+		{ID: 30, Project: other.ID, Item: 2, Kind: ledger.LinkWorkflow, Ref: "wf_other", At: dataNow.Add(-2 * time.Hour)},
+	}
+	f.tel.linkTokens = []dataLinkTokenRow{
+		{link: 20, day: "2026-12-17", tokens: telemetry.Tokens{Input: 1000}},
+		{link: 30, day: "2026-12-17", tokens: telemetry.Tokens{Input: 5000}},
+	}
+	f.tel.splitTokens = []dataSplitTokenRow{
+		{session: 1, day: "2026-12-17", attributed: "overhead", tokens: telemetry.Tokens{Input: 300, Output: 100}},
+		{session: 2, day: "2026-12-17", attributed: "overhead", tokens: telemetry.Tokens{CacheRead: 200}},
+		{session: 2, day: "2026-12-17", attributed: "unattributed", tokens: telemetry.Tokens{Output: 50}},
+		{session: 1, day: "2026-12-17", attributed: "link", tokens: telemetry.Tokens{Input: 7777}},
+		{session: 3, day: "2026-12-14", attributed: "overhead", tokens: telemetry.Tokens{Input: 400}},
+		{session: 1, day: "2026-12-14", attributed: "unattributed", tokens: telemetry.Tokens{CacheCreation: 80}},
+		{session: 2, day: "2026-12-08", attributed: "overhead", tokens: telemetry.Tokens{Input: 40}},
+		{session: 1, day: "2026-11-17", attributed: "overhead", tokens: telemetry.Tokens{Input: 9999}},
+		{session: 4, day: "2026-12-17", attributed: "overhead", tokens: telemetry.Tokens{Output: 400}},
+		{session: 4, day: "2026-12-17", attributed: "unattributed", tokens: telemetry.Tokens{Input: 100}},
+		{session: 5, day: "2026-12-17", attributed: "overhead", tokens: telemetry.Tokens{Input: 12345}},
+		{session: 5, day: "2026-12-17", attributed: "unattributed", tokens: telemetry.Tokens{Output: 54321}},
+	}
+
+	checkTrend := func(t *testing.T, label string, tokens tokenStats, want map[string]tokenTrendPoint) {
+		t.Helper()
+		if len(tokens.Trend) != 30 {
+			t.Fatalf("%s token trend points = %d, want 30", label, len(tokens.Trend))
+		}
+		var total int64
+		for _, point := range tokens.Trend {
+			total += point.Sum
+			if point.Date == "2026-11-17" {
+				t.Errorf("%s token trend includes date before local window: %+v", label, point)
+			}
+			if wantPoint, ok := want[point.Date]; ok {
+				if point != wantPoint {
+					t.Errorf("%s token trend point %s = %+v, want %+v", label, point.Date, point, wantPoint)
+				}
+			} else if point.Sum != 0 || point.Input != 0 || point.Output != 0 ||
+				point.CacheRead != 0 || point.CacheCreation != 0 {
+				t.Errorf("%s token trend point %s = %+v, want zeros", label, point.Date, point)
+			}
+			if point.Sum != point.Input+point.Output+point.CacheRead+point.CacheCreation {
+				t.Errorf("%s token trend point %s sum %d != categories", label, point.Date, point.Sum)
+			}
+		}
+		if total != tokens.Sum {
+			t.Errorf("%s token trend total = %d, want %d", label, total, tokens.Sum)
+		}
+	}
+	wantAppTrend := map[string]tokenTrendPoint{
+		"2026-12-17": {Date: "2026-12-17", Sum: 1650, Input: 1300, Output: 150, CacheRead: 200},
+		"2026-12-14": {Date: "2026-12-14", Sum: 480, Input: 400, CacheCreation: 80},
+		"2026-12-08": {Date: "2026-12-08", Sum: 40, Input: 40},
+	}
+	checkApp := func(t *testing.T, label string, stats projectStats) {
+		t.Helper()
+		if stats.Tokens.Sum != 2170 || stats.Tokens.Input != 1740 || stats.Tokens.Output != 150 ||
+			stats.Tokens.CacheRead != 200 || stats.Tokens.CacheCreation != 80 {
+			t.Errorf("%s tokens = %+v, want sum 2170 with categories 1740/150/200/80", label, stats.Tokens)
+		}
+		wantAttribution := tokenAttributionStats{Attributed: 1000, MainSessions: 1040, UnlinkedSubagents: 130}
+		if stats.Tokens.Attribution != wantAttribution {
+			t.Errorf("%s attribution = %+v, want %+v", label, stats.Tokens.Attribution, wantAttribution)
+		}
+		if got := stats.Tokens.Attribution.Attributed + stats.Tokens.Attribution.MainSessions +
+			stats.Tokens.Attribution.UnlinkedSubagents; got != stats.Tokens.Sum {
+			t.Errorf("%s attribution sum = %d, want token sum %d", label, got, stats.Tokens.Sum)
+		}
+		checkTrend(t, label, stats.Tokens, wantAppTrend)
+
+		windowCases := []struct {
+			name            string
+			tokens          tokenStats
+			wantSum         int64
+			wantAttribution tokenAttributionStats
+			wantDates       int
+		}{
+			{"1d", stats.Windows.Day.Tokens, 1650, tokenAttributionStats{Attributed: 1000, MainSessions: 600, UnlinkedSubagents: 50}, 1},
+			{"7d", stats.Windows.Week.Tokens, 2130, tokenAttributionStats{Attributed: 1000, MainSessions: 1000, UnlinkedSubagents: 130}, 7},
+		}
+		for _, tc := range windowCases {
+			if tc.tokens.Sum != tc.wantSum || tc.tokens.Attribution != tc.wantAttribution {
+				t.Errorf("%s %s tokens = %+v, want sum %d attribution %+v", label, tc.name, tc.tokens, tc.wantSum, tc.wantAttribution)
+			}
+			if len(tc.tokens.Trend) != tc.wantDates {
+				t.Errorf("%s %s token trend points = %d, want %d", label, tc.name, len(tc.tokens.Trend), tc.wantDates)
+			}
+			var trendSum int64
+			for _, point := range tc.tokens.Trend {
+				trendSum += point.Sum
+			}
+			if trendSum != tc.wantSum {
+				t.Errorf("%s %s token trend total = %d, want %d", label, tc.name, trendSum, tc.wantSum)
+			}
+		}
+	}
+	checkOther := func(t *testing.T, stats projectStats) {
+		t.Helper()
+		if stats.Tokens.Sum != 5500 || stats.Tokens.Input != 5100 || stats.Tokens.Output != 400 ||
+			stats.Tokens.CacheRead != 0 || stats.Tokens.CacheCreation != 0 {
+			t.Errorf("other tokens = %+v, want sum 5500 with categories 5100/400/0/0", stats.Tokens)
+		}
+		wantAttribution := tokenAttributionStats{Attributed: 5000, MainSessions: 400, UnlinkedSubagents: 100}
+		if stats.Tokens.Attribution != wantAttribution {
+			t.Errorf("other attribution = %+v, want %+v", stats.Tokens.Attribution, wantAttribution)
+		}
+		checkTrend(t, "other", stats.Tokens, map[string]tokenTrendPoint{
+			"2026-12-17": {Date: "2026-12-17", Sum: 5500, Input: 5100, Output: 400},
+		})
+		for _, window := range []struct {
+			name   string
+			tokens tokenStats
+			dates  int
+		}{
+			{"1d", stats.Windows.Day.Tokens, 1},
+			{"7d", stats.Windows.Week.Tokens, 7},
+		} {
+			if window.tokens.Sum != 5500 || window.tokens.Attribution != wantAttribution || len(window.tokens.Trend) != window.dates {
+				t.Errorf("other %s tokens = %+v, want sum 5500 attribution %+v with %d dates",
+					window.name, window.tokens, wantAttribution, window.dates)
+			}
+		}
+	}
+
+	single := f.readOK(t, app.Name)
+	if len(single.Stats) != 1 || single.Stats[0].Project != app.Name {
+		t.Fatalf("single-project stats = %+v, want only %s", single.Stats, app.Name)
+	}
+	checkApp(t, "single", single.Stats[0])
+	if len(f.tel.splitTokensCalls) != 1 ||
+		!reflect.DeepEqual(f.tel.splitTokensCalls[0].sessions, []session.SessionID{1, 2, 3}) ||
+		f.tel.splitTokensCalls[0].from != "2026-11-18" || f.tel.splitTokensCalls[0].to != "2026-12-17" {
+		t.Errorf("SessionTokensByDay calls after single read = %+v, want sessions [1 2 3] from 2026-11-18 to 2026-12-17",
+			f.tel.splitTokensCalls)
+	}
+
+	all := f.readOK(t, "")
+	if len(all.Stats) != 2 || all.Stats[0].Project != app.Name || all.Stats[1].Project != other.Name {
+		t.Fatalf("all-project stats = %+v, want %s then %s", all.Stats, app.Name, other.Name)
+	}
+	checkApp(t, "all", all.Stats[0])
+	checkOther(t, all.Stats[1])
+	if len(f.tel.splitTokensCalls) != 3 {
+		t.Fatalf("SessionTokensByDay calls = %+v, want one more call per project", f.tel.splitTokensCalls)
+	}
+	allCalls := f.tel.splitTokensCalls[1:]
+	if !reflect.DeepEqual(allCalls[0].sessions, []session.SessionID{1, 2, 3}) ||
+		allCalls[0].from != "2026-11-18" || allCalls[0].to != "2026-12-17" {
+		t.Errorf("all-project app SessionTokensByDay call = %+v, want sessions [1 2 3] from 2026-11-18 to 2026-12-17", allCalls[0])
+	}
+	if !reflect.DeepEqual(allCalls[1].sessions, []session.SessionID{4}) ||
+		allCalls[1].from != "2026-11-18" || allCalls[1].to != "2026-12-17" {
+		t.Errorf("all-project other SessionTokensByDay call = %+v, want sessions [4] from 2026-11-18 to 2026-12-17", allCalls[1])
 	}
 }
 
@@ -5297,6 +5552,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
 		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
 		{"telemetry.LinkTokensByDay", func(f *dataFixture, err error) { f.tel.errLinkTokens = err }},
+		{"telemetry.SessionTokensByDay", func(f *dataFixture, err error) { f.tel.errSessionTokens = err }},
 		{"notify.ReadStates", func(f *dataFixture, err error) { f.notif.errReadStates = err }},
 		{"notify.Shelved", func(f *dataFixture, err error) { f.notif.errShelved = err }},
 	}
