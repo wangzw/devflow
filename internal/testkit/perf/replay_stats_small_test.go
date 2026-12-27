@@ -1507,6 +1507,32 @@ func validateReplayStatsDailyTables(t *testing.T, db *gorm.DB, res *replayStatsS
 
 func validateReplayStatsSplitTables(t *testing.T, db *gorm.DB, res *replayStatsSeedResult, raw *replayStatsSmallRawExpectation) {
 	t.Helper()
+	type tokenRowAmount struct {
+		tokens   int64
+		requests int64
+	}
+	type expectedTokenRow struct {
+		name     string
+		tokens   int64
+		requests int64
+	}
+	expectedRows := func(requests int64, tokens replayStatsSmallTokenCounts) []expectedTokenRow {
+		rows := []expectedTokenRow{{"input", tokens.Input, requests}}
+		for _, tokenType := range []struct {
+			name  string
+			value int64
+		}{
+			{"output", tokens.Output},
+			{"cache_read", tokens.CacheRead},
+			{"cache_creation", tokens.CacheCreation},
+		} {
+			if tokenType.value != 0 {
+				rows = append(rows, expectedTokenRow{tokenType.name, tokenType.value, 0})
+			}
+		}
+		return rows
+	}
+
 	type splitKey struct {
 		SessionID  int64
 		Day        string
@@ -1526,43 +1552,23 @@ func validateReplayStatsSplitTables(t *testing.T, db *gorm.DB, res *replayStatsS
 		FROM telemetry_daily_split ORDER BY session_id, day, attributed, "type"`).Scan(&rows).Error; err != nil {
 		t.Fatalf("loading telemetry_daily_split: %v", err)
 	}
-	want := make(map[splitKey]struct {
-		tokens   int64
-		requests int64
-	})
+	want := make(map[splitKey]tokenRowAmount)
 	for _, sessionID := range res.SessionIDs {
 		for _, day := range res.Days {
 			for attributed, split := range raw.days[sessionID][day.Day].Split {
 				if split.Requests == 0 {
 					continue
 				}
-				for _, tokenType := range []struct {
-					name  string
-					value int64
-				}{
-					{"input", split.Tokens.Input},
-					{"output", split.Tokens.Output},
-					{"cache_read", split.Tokens.CacheRead},
-					{"cache_creation", split.Tokens.CacheCreation},
-				} {
-					want[splitKey{sessionID, day.Day, attributed, tokenType.name}] = struct {
-						tokens   int64
-						requests int64
-					}{tokenType.value, split.Requests}
+				for _, row := range expectedRows(split.Requests, split.Tokens) {
+					want[splitKey{sessionID, day.Day, attributed, row.name}] = tokenRowAmount{row.tokens, row.requests}
 				}
 			}
 		}
 	}
-	got := make(map[splitKey]struct {
-		tokens   int64
-		requests int64
-	}, len(rows))
+	got := make(map[splitKey]tokenRowAmount, len(rows))
 	for _, row := range rows {
 		key := splitKey{row.SessionID, row.Day, row.Attributed, row.Type}
-		got[key] = struct {
-			tokens   int64
-			requests int64
-		}{row.Tokens, row.Requests}
+		got[key] = tokenRowAmount{row.Tokens, row.Requests}
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("telemetry_daily_split = %+v, want %+v", got, want)
@@ -1587,43 +1593,23 @@ func validateReplayStatsSplitTables(t *testing.T, db *gorm.DB, res *replayStatsS
 		FROM telemetry_link_tokens ORDER BY link_id, session_id, day, "type"`).Scan(&linkRows).Error; err != nil {
 		t.Fatalf("loading telemetry_link_tokens: %v", err)
 	}
-	wantLinks := make(map[linkKey]struct {
-		tokens   int64
-		requests int64
-	})
+	wantLinks := make(map[linkKey]tokenRowAmount)
 	for _, sessionID := range res.SessionIDs {
 		for _, day := range res.Days {
 			for linkID, link := range raw.days[sessionID][day.Day].Links {
 				if link.Requests == 0 {
 					continue
 				}
-				for _, tokenType := range []struct {
-					name  string
-					value int64
-				}{
-					{"input", link.Tokens.Input},
-					{"output", link.Tokens.Output},
-					{"cache_read", link.Tokens.CacheRead},
-					{"cache_creation", link.Tokens.CacheCreation},
-				} {
-					wantLinks[linkKey{linkID, sessionID, day.Day, tokenType.name}] = struct {
-						tokens   int64
-						requests int64
-					}{tokenType.value, link.Requests}
+				for _, row := range expectedRows(link.Requests, link.Tokens) {
+					wantLinks[linkKey{linkID, sessionID, day.Day, row.name}] = tokenRowAmount{row.tokens, row.requests}
 				}
 			}
 		}
 	}
-	gotLinks := make(map[linkKey]struct {
-		tokens   int64
-		requests int64
-	}, len(linkRows))
+	gotLinks := make(map[linkKey]tokenRowAmount, len(linkRows))
 	for _, row := range linkRows {
 		key := linkKey{row.LinkID, row.SessionID, row.Day, row.Type}
-		gotLinks[key] = struct {
-			tokens   int64
-			requests int64
-		}{row.Tokens, row.Requests}
+		gotLinks[key] = tokenRowAmount{row.Tokens, row.Requests}
 	}
 	if !reflect.DeepEqual(gotLinks, wantLinks) {
 		t.Errorf("telemetry_link_tokens = %+v, want %+v", gotLinks, wantLinks)

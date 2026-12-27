@@ -560,18 +560,19 @@ func seedDashboardTokenAttribution(t *testing.T, book *Book) {
 	}
 	for _, link := range seeded {
 		for _, tokenType := range []struct {
-			name  string
-			value int64
+			name     string
+			value    int64
+			requests int64
 		}{
-			{"input", 4 * link.value},
-			{"output", 2 * link.value},
-			{"cache_read", 3 * link.value},
-			{"cache_creation", link.value},
+			{"input", 4 * link.value, 3},
+			{"output", 2 * link.value, 0},
+			{"cache_read", 3 * link.value, 0},
+			{"cache_creation", link.value, 0},
 		} {
 			if err := tx.Exec(
 				`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests)
 				 VALUES (?, ?, ?, ?, ?, ?)`,
-				link.linkID, sessionID, link.day, tokenType.name, tokenType.value, 3,
+				link.linkID, sessionID, link.day, tokenType.name, tokenType.value, tokenType.requests,
 			).Error; err != nil {
 				t.Fatalf("perf: inserting dashboard link tokens: %v", err)
 			}

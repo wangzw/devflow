@@ -1449,24 +1449,34 @@ func seedInsertDailyRows(tx *gorm.DB, day replayStatsSeedDay, sessions []seedSes
 }
 
 func seedInsertTokenRows(tx *gorm.DB, table, attributed string, sessionID int64, day string, totals seedTokenTotals, linkID int64) error {
+	type tokenRow struct {
+		name     string
+		value    int64
+		requests int64
+	}
+	rows := make([]tokenRow, 0, 4)
+	if totals.Requests > 0 || totals.Input != 0 {
+		rows = append(rows, tokenRow{"input", totals.Input, totals.Requests})
+	}
 	for _, tokenType := range []struct {
 		name  string
 		value int64
 	}{
-		{"input", totals.Input},
 		{"output", totals.Output},
 		{"cache_read", totals.CacheRead},
 		{"cache_creation", totals.CacheCreation},
 	} {
-		if tokenType.value == 0 && totals.Requests == 0 {
-			continue
+		if tokenType.value != 0 {
+			rows = append(rows, tokenRow{tokenType.name, tokenType.value, 0})
 		}
+	}
+	for _, row := range rows {
 		switch table {
 		case "telemetry_daily_split":
 			if err := tx.Exec(
 				`INSERT INTO telemetry_daily_split (session_id, day, attributed, "type", tokens, requests)
 				 VALUES (?, ?, ?, ?, ?, ?)`,
-				sessionID, day, attributed, tokenType.name, tokenType.value, totals.Requests,
+				sessionID, day, attributed, row.name, row.value, row.requests,
 			).Error; err != nil {
 				return fmt.Errorf("inserting telemetry daily split %s session %d: %w", day, sessionID, err)
 			}
@@ -1474,7 +1484,7 @@ func seedInsertTokenRows(tx *gorm.DB, table, attributed string, sessionID int64,
 			if err := tx.Exec(
 				`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests)
 				 VALUES (?, ?, ?, ?, ?, ?)`,
-				linkID, sessionID, day, tokenType.name, tokenType.value, totals.Requests,
+				linkID, sessionID, day, row.name, row.value, row.requests,
 			).Error; err != nil {
 				return fmt.Errorf("inserting telemetry link tokens %s session %d: %w", day, sessionID, err)
 			}

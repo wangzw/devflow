@@ -472,17 +472,18 @@ func dataLinkAgent(t *testing.T, s *testkit.FakeSession, item int64, kind, ref s
 func dataSeedLinkTokens(t *testing.T, h *testkit.Harness, linkID int64, day string, tokens [4]int64) {
 	t.Helper()
 	for i, row := range []struct {
-		kind  string
-		count int64
+		kind     string
+		count    int64
+		requests int64
 	}{
-		{"input", tokens[0]},
-		{"output", tokens[1]},
-		{"cache_read", tokens[2]},
-		{"cache_creation", tokens[3]},
+		{"input", tokens[0], 1},
+		{"output", tokens[1], 0},
+		{"cache_read", tokens[2], 0},
+		{"cache_creation", tokens[3], 0},
 	} {
 		if err := h.DB().Exec(
 			`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?)`,
-			linkID, i+1, day, row.kind, row.count, 1,
+			linkID, i+1, day, row.kind, row.count, row.requests,
 		).Error; err != nil {
 			t.Fatalf("inserting telemetry_link_tokens %s: %v", row.kind, err)
 		}

@@ -415,6 +415,34 @@ func TestReadsSessionUsage(t *testing.T) {
 	if missing, ok := got[3]; !ok || missing.Tools == nil || len(missing.Tools) != 0 {
 		t.Fatalf("session 3 usage = %+v (present=%v), want zero usage with non-nil empty tools", missing, ok)
 	}
+
+	day := Day("2026-12-17")
+	groupInputs := map[string]int64{}
+	groupTotals := map[string]int64{}
+	for _, row := range readDailySplitRows(t, handle) {
+		if row.SessionID != 1 || row.Day != string(day) {
+			continue
+		}
+		groupTotals[row.Attributed] += row.Requests
+		if row.Type == tokenTypeInput {
+			groupInputs[row.Attributed] = row.Requests
+			continue
+		}
+		if row.Requests != 0 {
+			t.Fatalf("non-input split row carries requests: %+v", row)
+		}
+	}
+	for _, attributed := range []string{overhead, link, unattributed} {
+		if groupInputs[attributed] != 10 || groupTotals[attributed] != 10 {
+			t.Fatalf("session 1 %s split requests on %s = input %d total %d, want 10 and 10",
+				attributed, day, groupInputs[attributed], groupTotals[attributed])
+		}
+	}
+	dayUsage := querySessionUsage(t, handle, []session.SessionID{1}, day, day)
+	if dayUsage[1].Requests != 2 {
+		t.Fatalf("session 1 requests on %s = %d, want 2 from telemetry_daily.api_requests, not the split requests",
+			day, dayUsage[1].Requests)
+	}
 }
 
 // TestReadsSessionUsageDateRanges checks inclusive day bounds, open bounds, inverted and empty ranges.

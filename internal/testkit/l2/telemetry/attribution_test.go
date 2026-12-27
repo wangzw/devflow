@@ -39,6 +39,30 @@ func scaleTokens(tokens telemetrysvc.Tokens, factor int64) telemetrysvc.Tokens {
 	}
 }
 
+func telemetryLinkTokenRequestSum(t testing.TB, h *testkit.Harness, linkID ledger.LinkID, sessionID int64, day telemetrysvc.Day) int64 {
+	t.Helper()
+	var sum int64
+	if err := h.DB().Raw(
+		`SELECT COALESCE(SUM(requests), 0) FROM telemetry_link_tokens WHERE link_id = ? AND session_id = ? AND day = ?`,
+		int64(linkID), sessionID, string(day),
+	).Scan(&sum).Error; err != nil {
+		t.Fatalf("sum link token requests for link %d session %d day %s: %v", linkID, sessionID, day, err)
+	}
+	return sum
+}
+
+func telemetryDailySplitRequestSum(t testing.TB, h *testkit.Harness, sessionID int64, day telemetrysvc.Day, attributed string) int64 {
+	t.Helper()
+	var sum int64
+	if err := h.DB().Raw(
+		`SELECT COALESCE(SUM(requests), 0) FROM telemetry_daily_split WHERE session_id = ? AND day = ? AND attributed = ?`,
+		sessionID, string(day), attributed,
+	).Scan(&sum).Error; err != nil {
+		t.Fatalf("sum daily split requests for session %d day %s attributed %q: %v", sessionID, day, attributed, err)
+	}
+	return sum
+}
+
 // TestTelemetryAttributionNestedLinks checks that a workflow run, its agent
 // and a linked child agent attribute to the nearest registered link without
 // double counting, while the main session and an unregistered agent stay apart.
@@ -125,6 +149,21 @@ func TestTelemetryAttributionNestedLinks(t *testing.T) {
 	}
 	if unitTotal := addTokens(links[workflowLink], links[childLink]); unitTotal != usage.Attributed {
 		t.Errorf("unit total = %+v, want session attributed %+v", unitTotal, usage.Attributed)
+	}
+	if got := telemetryLinkTokenRequestSum(t, h, workflowLink, int64(sid), day); got != 2 {
+		t.Errorf("workflow link request sum = %d, want 2", got)
+	}
+	if got := telemetryLinkTokenRequestSum(t, h, childLink, int64(sid), day); got != 1 {
+		t.Errorf("child link request sum = %d, want 1", got)
+	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "link"); got != 3 {
+		t.Errorf("split link request sum = %d, want 3", got)
+	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "overhead"); got != 1 {
+		t.Errorf("split overhead request sum = %d, want 1", got)
+	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "unattributed"); got != 1 {
+		t.Errorf("split unattributed request sum = %d, want 1", got)
 	}
 }
 
@@ -247,6 +286,12 @@ func TestTelemetryAttributionRegisterRevokeAndRestart(t *testing.T) {
 	if usage.Unattributed != expected || usage.Attributed != (telemetrysvc.Tokens{}) || usage.Requests != total {
 		t.Fatalf("usage before registration = %+v, want unattributed %+v and %d requests", usage, expected, total)
 	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "unattributed"); got != total {
+		t.Fatalf("split unattributed request sum before registration = %d, want %d", got, total)
+	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "link"); got != 0 {
+		t.Fatalf("split link request sum before registration = %d, want 0", got)
+	}
 
 	linkID := ledgerLinkAgent(t, engineer, item, "agent", "a_history")
 	h.Clock().Advance(5 * time.Second)
@@ -274,6 +319,15 @@ func TestTelemetryAttributionRegisterRevokeAndRestart(t *testing.T) {
 	if usage.Attributed != expected || usage.Unattributed != (telemetrysvc.Tokens{}) || usage.Requests != total {
 		t.Errorf("usage after restart = %+v, want attributed %+v and %d requests", usage, expected, total)
 	}
+	if got := telemetryLinkTokenRequestSum(t, h, linkID, int64(sid), day); got != total {
+		t.Errorf("link token request sum after restart = %d, want %d", got, total)
+	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "link"); got != total {
+		t.Errorf("split link request sum after restart = %d, want %d", got, total)
+	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "unattributed"); got != 0 {
+		t.Errorf("split unattributed request sum after restart = %d, want 0", got)
+	}
 
 	ledgerUnlinkAgent(t, engineer, linkID, "registered by mistake")
 	advanceUntil(t, h, 5*time.Second, "attribution recompute after revocation", func() bool {
@@ -292,6 +346,15 @@ func TestTelemetryAttributionRegisterRevokeAndRestart(t *testing.T) {
 	usage = querySessionUsage(t, h, []session.SessionID{session.SessionID(sid)}, day, day)[session.SessionID(sid)]
 	if usage.Attributed != (telemetrysvc.Tokens{}) || usage.Unattributed != expected || usage.Requests != total {
 		t.Errorf("usage after revocation = %+v, want unattributed %+v and %d requests", usage, expected, total)
+	}
+	if got := telemetryLinkTokenRequestSum(t, h, linkID, int64(sid), day); got != 0 {
+		t.Errorf("link token request sum after revocation = %d, want 0", got)
+	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "link"); got != 0 {
+		t.Errorf("split link request sum after revocation = %d, want 0", got)
+	}
+	if got := telemetryDailySplitRequestSum(t, h, int64(sid), day, "unattributed"); got != total {
+		t.Errorf("split unattributed request sum after revocation = %d, want %d", got, total)
 	}
 }
 
