@@ -352,6 +352,8 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 4. 事件没有 `agent_id` 的是主会话自己的请求，记作调度开销（REQ-telemetry-023）。
 5. 其余记作没有归属的 token（REQ-telemetry-024）。
 
+匹配按编号精确相等：`agent` 归属的 `ref` 等于事件的 `agent_id` 或顺着找到的某一级上级的编号，`workflow` 归属的 `ref` 等于事件的 `workflow_run_id` 或找过的各级 agent 记下的所在 Workflow 运行。主会话登记一个 Workflow 运行或一个 subagent 的上级之后，内层 agent 靠事件带的 `workflow.run_id` 和 `parent_agent_id` 归到同一条归属，不要求逐条登记（REQ-workflow-105）。
+
 一次请求只落在一处，所以几级嵌套的 agent 都登记了，也不会重复计数。找到归属的，四类 token 加进 `telemetry_link_tokens` 这条归属、这个会话、这一天的行；调度开销和没有归属的加进 `telemetry_daily_split`；算到归属上的也在 `telemetry_daily_split` 里按会话和天记一份，`SessionUsage` 直接读它，`SessionTokensByDay` 按天读这张表的调度开销、算到归属上的和没有归属的三类合计。`requests` 只加在每组 `"type" = 'input'` 的行，每组加 1 次：算到归属上的在 `telemetry_link_tokens` 的该归属组和 `telemetry_daily_split` 的 `attributed = 'link'` 组各加一次，调度开销和没有归属的只在 `telemetry_daily_split` 的对应组加一次。事件的 `attributed` 和 `link_id` 记下这次的结果。单元的合计由 `stats` 把单元和它的工作项上的归属相加，本模块不认识单元，所以单元重新开始之后新登记的归属照样加到同一个单元上（REQ-telemetry-028）。
 
 上级关系来自同一个进程里先到的事件。一个 agent 的请求比它的上级关系先到的，这次请求按当时知道的找，之后上级关系到了也不重算。

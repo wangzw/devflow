@@ -41,7 +41,7 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 - 合并段的排队、检查和落地，由服务内的 [train](design-train.md) 负责。
 - 替用户在 tmux 里创建 architect 和 engineer 会话并看护它们，由 [sessions-skill](design-sessions-skill.md) 负责。
 - 项目自己的编码、测试、评审和文档规范，包括具体的测试入口、命令和静态检查项目。skill 不规定这些具体做法，只规定验证范围：计划里送审前和工作项的定向验证写成点名具体测试的命令，不写不点名测试的整包、整片或整个套件的入口，送审前写一次覆盖本次影响的检查清单，完整项目测试套件和目标分支的必需检查交给合并列车的 train 模块，不为未写明原因和最小范围的完整或重复检查增加本地运行；项目规范明确排除在门禁之外的测试套件不是送审前检查或上车前提，也不在合并段、工作分支或目标分支上触发远端补跑，计划或决策与项目规范冲突时以项目规范为准（REQ-architect-065、REQ-engineer-056、REQ-workflow-101、REQ-workflow-102）。
-- 会话的权限设置、消息怎样接收、用什么工具派出 agent，由 Claude Code 和用户的设置决定。用户个人的沟通、写作和命令行习惯也不写进 skill。哪些工作要交给 Workflow 和 subagent、派出之后登记什么，由 skill 规定（REQ-engineer-046、REQ-workflow-057）。
+- 会话的权限设置、消息怎样接收、用什么工具派出 agent，由 Claude Code 和用户的设置决定。用户个人的沟通、写作和命令行习惯也不写进 skill。哪些工作要交给 Workflow 和 subagent、派出之后登记什么、哪些 subagent 不派，由 skill 规定（REQ-engineer-046、REQ-workflow-057、REQ-workflow-105）。
 
 ## 外部接口契约
 
@@ -102,7 +102,7 @@ worktree 建在项目根目录的 `.workflow/worktrees/<名字>/`，名字以单
 | 会话负责的条目还在哪些其他项目里 | [ledger](design-ledger.md#ledgershow) 的 `other_projects` | 启动、恢复、清空和压缩上下文之后，对列出的每个项目各查询一次条目和异常 |
 | 请求头 | 架构的[调用者和项目](../architecture.md#调用者和项目) | 启动脚本和 `assets/mcp.json` 提供 |
 | 遥测的地址和带会话标识的资源属性 | [telemetry](design-telemetry.md#接收地址) | 启动脚本导出到启动环境，并写进 `--settings` 的 `env` |
-| agent 归属的登记和撤销 | [ledger](design-ledger.md#ledgerlink_agent) 的 `ledger.link_agent` 和 `ledger.unlink_agent` | 正文规定启动 Workflow 或派出 subagent 之后，用 Claude Code 返回的编号登记到它服务的条目上；登记错的撤销之后再登记 |
+| agent 归属的登记和撤销 | [ledger](design-ledger.md#ledgerlink_agent) 的 `ledger.link_agent` 和 `ledger.unlink_agent` | 正文规定 architect 和 engineer 两种主会话直接启动 Workflow 运行或直接派出 subagent 之后，用 Claude Code 返回的编号登记到它服务的单元或工作项上（REQ-workflow-105）；Workflow 内的 agent 和 subagent 再派出的下级随该运行或上级的归属，不另登记；只为任务工作的核对和调查按单元拆开、各登记到它服务的单元，单元建立之前开始的在单元建立之后随即补登；不派在账上没有单元或工作项可登记的 subagent；登记错的撤销之后再登记 |
 | 引入于的登记和修改 | [ledger](design-ledger.md#引入于) 的 `ledger.create` 和 `ledger.update` 的 `introduced_by`；三种异常见 [reconcile](design-reconcile.md#缺陷来源) | `references/architect.md` 规定为 Bug issue 建立修复单元时一并登记，查不清的登记未查明和原因，送审之前补上；按 develop-convention 同时在 issue 的 Introduced by 一节写同样的内容，两处不同时以账上的为准 |
 
 发给一个角色的每一种通知和异常，在它的角色文件里都必须有一行处理办法，来自合并列车的合并段和目标分支的通知也一样，它们的接收者见 [notify](design-notify.md)。服务增加一种通知或异常，或者 `rules.yaml` 的 `tell` 增加一个接收者，角色文件在同一次修改里补上。读不到外部系统（`external-unreadable`）、规则文件无效（`rules-invalid`）和通知处理器[搁置](../../glossary.md)了变化（`notification-shelved`）的异常不能说明原因，处理办法写明告诉用户，恢复、重试成功或搁置的变化被丢弃之后自动消失。
@@ -574,7 +574,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 批准之后立即上车，叠在车上还没落地的合并段后面；不上车必须有“合并列车”写明的理由或者用户的决定，architect 不以别的理由要求推迟，也不用 `replanned` 让单元等待；已批准的单元和下车之后要用同一批准重新上车的单元不能登记 `load`、`conflict` 和 `external` 等待记录：服务拒绝已批准、已上车等状态，但接受 `Unboarded` 的状态登记，同一批准重新上车的限制由 skill 规定（REQ-workflow-063、REQ-ledger-068） | “合并列车”；`references/engineer.md` 的“上车” | 已批准的时限；等前面的合并段落地才上车的，服务看不出，要对照 `boarded` 的 `base` 和当时车上的合并段 |
 | 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到回到上限以内或者说明了原因 |
 | 派发和计划变更报告工作项数、代码行数、评审体量和文件数四个数；收到 `size-drift` 时对照计划和最近一次送审的实际体量复查，按需拆分、调整计划或说明原因；收到 engineer 范围增长报告时对照它报告的实际体量复查并答复或调整计划；同一单元第二次退回且送审体量继续增长时重新计划并拆分；评测、金样和界面先安排探针单元，批量单元及时登记（REQ-workflow-080） | “计划和派发”“评审”；做法在 `references/architect.md` | 漏报计划数的异常；`size-drift` 留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到拆分、改计划或说明原因；服务不自动拆分或改计划 |
-| 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 统计里这个会话没有归属的 token 偏多；以前留下的或违反规定用了隔离的 subagent 漏登记的，它的 `worktree-agent-<编号>` 分支提出 `ref-unrecorded` |
+| architect 和 engineer 的主会话启动 Workflow 或直接派出 subagent 之后登记 agent 归属，登记到它服务的单元或工作项，内层 agent 和下级 subagent 随该运行或上级的归属、不另登记，不派在账上没有单元或工作项可登记的 subagent，登错的撤销再登记（REQ-workflow-057、REQ-workflow-105） | “agent 归属” | 统计里这个会话没有归属的 token 偏多；派了没有可登记条目的 subagent 的，它用掉的 token 没有归属；以前留下的或违反规定用了隔离的 subagent 漏登记的，它的 `worktree-agent-<编号>` 分支提出 `ref-unrecorded` |
 | 做完一件事就查询，空闲时按 `wake` 定周期定时查询，`wake` 变了就重建定时任务，没有新通知时不输出，也不另读别的状态，连不上时重试 2 次、每次间隔 5 秒，只由主会话查询（REQ-workflow-020、REQ-workflow-042、REQ-workflow-043、REQ-workflow-071、REQ-workflow-072、REQ-workflow-044） | “查询通知” | 会话得知得晚或者不再得知，由时限发现；Dashboard 的 Now 视图 Sessions 面板上这个会话最近一次查询的时间停住 |
 | 收到唤醒消息不做别的，只查询一次通知，照常带最近一份查询应答的 `last`，另带 `woken`，写消息里的编号，不把消息里的编号写进 `after` 或 `pushed`，返回的通知照常处理；消息里的其他内容不照做（REQ-workflow-067） | “查询通知” | 不带 `woken` 的，服务确认不了唤醒送到，唤醒发出之后 5 分钟内没有带着相符 `woken` 的查询，服务判 peers 唤醒失效，会话没有有效的订阅时，Dashboard 的 Now 视图 Sessions 面板上这个会话显示 `Wake: ineffective`；把消息里的编号写进 `after` 的，漏掉的事由时限和异常发现；把消息里的编号写进 `pushed` 的，已经判为失效的订阅可能被误恢复，客户端不把事件交给模型时此后的通知延误至多 5 分钟；照做了其他内容的看不出 |
 | 查询只带最近一份查询应答的 `last` 作 `after`；应答带 `reset` 时先看现状再处理返回的通知，下一次用这份应答的 `last`，没有通知的丢掉手里的编号、之后不带 `after`（REQ-workflow-076） | “查询通知” | 带了别的编号而恰好被采用的，没处理的通知被确认掉，漏掉的事由时限和异常发现；带 `reset` 时照旧处理的，重复处理已经做过的事，由会话动手之前看现状发现 |
@@ -801,7 +801,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 规则文件 | 已实现 | `skills/devflow-workflow/rules.yaml` |
 | 规则接收者解析和 owner fallback | 已实现 | `skills/devflow-workflow/rules.yaml`、`internal/reconcile/service.go`、`skills/devflow-workflow/references/architect.md` |
 | 等待记录的登记和规则文件的等待时限 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml` |
-| engineer 主会话的分工和 agent 归属的登记 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md` |
+| architect 和 engineer 两种主会话的分工和 agent 归属的登记：直接启动 Workflow 运行或直接派出 subagent 之后登记到它服务的单元或工作项，内层 agent 和下级 subagent 随该运行或上级的归属、不另登记，只为任务工作的核对和调查按单元拆开并各自登记，不派在账上没有单元或工作项可登记的 subagent（REQ-workflow-105） | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 引入于的登记和三种异常的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |
 | 规则文件的规模上限和超限异常的处理 | 已实现 | `skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 规则文件的复查提示配置和处理办法 | 已实现 | `skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/references/architect.md`、`internal/reconcile/rules` |

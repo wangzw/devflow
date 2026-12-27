@@ -857,6 +857,14 @@ architect 派发单元和登记计划变更时，必须按同一口径报告四�
 - **状态**：已实现
 - **端到端测试**：未实现
 
+### REQ-workflow-105
+
+architect 和 engineer 两种角色的主会话直接启动 Workflow 运行或直接派出 subagent 之后，必须把 Claude Code 给出的编号登记到它服务的单元或工作项；Workflow 内的 agent 和 subagent 再派出的下级随该运行或上级的归属，不另登记。每个 subagent 只服务一个单元或工作项，只为任务工作的核对和调查按单元拆开、各登记到它服务的单元，单元建立之前开始的在单元建立之后随即补登；不得派出在账上没有单元或工作项可登记的 subagent。
+
+- **验收**：architect-a 为单元 15 启动 Workflow 运行，engineer-1 为单元 16 启动 Workflow 运行实施，各自随即把这个运行登记到它服务的单元；architect-a 直接派出核对单元 15 清理结果的 subagent，登记到单元 15，评审工作项 41 的 subagent 登记到工作项 41。运行里的 agent 和 subagent 再派出的下级不另登记，统计里的请求随所属运行或上级归到单元 15。architect-a 验收任务时按单元各派一个 subagent，分别登记到所核对的单元，主会话汇合结论。engineer-1 在单元建立之前就为它派出调查 subagent，单元建立之后随即把这个 subagent 补登到该单元。账上没有单元或工作项可以登记的 subagent 不派出。
+- **状态**：已实现
+- **端到端测试**：未实现
+
 ## 外部接口需求
 
 - GitHub：会话开 issue、改标签、写评论、关闭和重开 issue。

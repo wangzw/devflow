@@ -683,6 +683,7 @@ Audit 视图在压测数据下走 16 秒页面计时器，长任务合计不超�
 | 上车前只做基础检查和没有通过时的处理（skill 正文的“合并列车”和“上车”条款） | 验收 | REQ-workflow-082、REQ-engineer-061、REQ-engineer-062 |
 | 规模估计、规模偏差止损与探针单元（skill 正文的计划、派发、评审、工作项和送审条款） | 验收 | REQ-workflow-080、REQ-architect-066、REQ-engineer-060 |
 | devflow-workflow 补上的流程规则（skill 正文的后台工作边界、账上文字的语言、评审 subagent 的副本、验证结果的核对、上游问题的报告、修复缺陷的单元优先、送审证据的位置、汇总行、派发的核验、落地范围的核对、worktree 的位置和删除） | 验收 | REQ-workflow-083、REQ-workflow-084、REQ-workflow-085、REQ-workflow-086、REQ-workflow-095、REQ-architect-067、REQ-architect-068、REQ-architect-069、REQ-architect-070、REQ-architect-071、REQ-engineer-063、REQ-engineer-064、REQ-engineer-065、REQ-engineer-066、REQ-engineer-067、REQ-engineer-072 |
+| agent 归属：architect 和 engineer 的主会话直接启动 Workflow 运行或直接派出 subagent 之后登记到它服务的单元或工作项，内层 agent 和下级 subagent 随该运行或上级的归属、不另登记，只为任务工作的核对和调查按单元拆开并各登记到它服务的单元，单元建立之前开始的在单元建立之后随即补登，不派在账上没有单元或工作项可登记的 subagent（skill 正文的“agent 归属”，`references/architect.md` 和 `references/engineer.md` 的条款）；这条规则由 skill 条文和验收核对覆盖 | 验收 | REQ-workflow-105 |
 | 会话和 subagent 的临时文件留在检出的 `.workflow/tmp/` 下，脚本测试，`make check-skill`、`make check-docs` 和 `make check-repo` 运行的检查不往项目目录以外写（`tools/check-skill-tmpdir-test.sh`、`tools/check-tools-tmpdir-test.sh`） | 脚本测试 | REQ-workflow-081 |
 | 会话创建时的询问：单独创建时问位置，会话的名字和 architect 与 engineer 各自的启动命令都问用户，预授权全部同意而不问用户（验收清单“替用户创建一对会话并看护”一节） | 验收 | REQ-supervision-003、REQ-supervision-006、REQ-supervision-008、REQ-supervision-012 |
 | 补充提示词只写用户定下的事，沙箱不妨碍 engineer 照 devflow-workflow 工作（验收清单“替用户创建一对会话并看护”一节） | 验收 | REQ-supervision-011、REQ-supervision-015 |
