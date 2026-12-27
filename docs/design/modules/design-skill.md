@@ -651,6 +651,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 发现上游项目的问题，查清所属项目和它已登记的 issue 之后带证据告诉那个项目的 architect，要等上游的单元登记跨项目依赖或在计划里写明前提（REQ-architect-069） | “上游项目的问题” | 看不出 |
 | 为 Bug issue 建立的修复单元，在写计划、派发和评审中的同一类事上先于功能单元，派发时写明优先（REQ-architect-070） | “流程”“计划和派发” | 账上修复单元的派发或结论晚于同时在等的功能单元 |
 | 登记 load 等待记录时收到 `wait-load-started`，对照通知里登记时服务量到的负载和原因里的数当场决定要不要改派：本机确实忙的不用处理；理由不是本机资源不够或者没有写量到的数的，告诉 engineer 这不算 load，结束等待并开工；engineer 接不动、项目有别的 engineer 的，照“换 engineer”把没开工的单元改派给更空的 engineer。收到放宽后的 `wait-load-idle` 异常时，账外的程序仍占着本机、需要继续等的，用 `reconcile.dismiss` 说明原因，写明这次量到的数；本机确实空闲、可以开工或交出工作项的，用 `ledger.end_wait` 结束等待，告诉 engineer 开工或交出工作项（REQ-architect-071） | “收到通知”“收到异常” | 不算 load 的等待留着，单元停在等负载；接不动的单元没人改派；本机空闲还留着等负载的记录 |
+| 派发之后才补登工作项的，同时告诉 engineer 这些工作项要补登 `started` 和 `completed`；收到 `unit-work-items-open` 时让 assignee 补登未结束的工作项的 `started`、`completed`，或者撤回不再做的，不需要处理的用 `reconcile.dismiss` 说明原因，任务收尾时发现的下属单元工作项仍未结束的照同样办法（REQ-reconcile-089） | “计划和派发”“收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到工作项补登完成、撤回或说明原因 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
 
@@ -701,6 +702,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 发现上游项目的问题，带证据告诉条目的 owner（REQ-engineer-066） | “决定由谁作” | 看不出 |
 | 核对落地或部署带来了什么时，看前后目标分支末端之间的全部提交（REQ-engineer-067） | “落地” | 看不出 |
 | 每次送审、每次上车以及单元结束、收到派发、收到等负载的等待异常时重新量本机负载，能开工的全部开工，不再成立的 load 等待当场结束，仍不能开工的结束等待并写明真实原因；项目有不止一个 engineer 时自己接不动的未开工单元不登记 load，告诉 owner 改派，只有一个 engineer 的照常开工（REQ-engineer-072） | “并发和容量” | 等负载的等待超过时限；本机资源够却登记 load 的，owner 收到 `wait-load-started`；只有一个 engineer 却排队的单元停在未开工 |
+| 送审之前用 `ledger.show` 核对单元下的全部工作项都登记了 `started` 和 `completed`，已撤下的不算，派发之后才登记的同样补登，知道实际发生时间的写 `occurred_at`，没登记完的先补登再送审；收到 `unit-work-items-open` 时对照账上自己的单元，未做完的撤回或补登 `started`、`completed`，实际时间写 `occurred_at`，确实不再做的由同条目的 owner 撤回（REQ-reconcile-089） | “送审”“收到异常” | 异常留在清单和 Dashboard 的 Audit 视图 Agent anomalies 面板上，直到工作项补登完成、撤回或说明原因 |
 
 ### 项目的准备
 

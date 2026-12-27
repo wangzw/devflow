@@ -682,7 +682,7 @@ check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table
   issue-unrecorded issue-closed-early issue-left-open issue-reopened \
   issue-state-mismatch ref-unrecorded ref-left-behind target-commit-unrecorded \
   commits-after-submit landed-commit-missing dependency-never-met \
-  unit-start-dependency-gap \
+  unit-start-dependency-gap unit-work-items-open \
   wait-conflict-ended wait-load-idle wait-overdue overdue \
   previous-mismatch commit-mismatch condition-unmet content-incorrect \
   approval-content-changed \
@@ -695,7 +695,7 @@ check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table"
   branch-missing landed-commit-missing \
   wait-conflict-ended wait-load-idle wait-overdue overdue \
   previous-mismatch commit-mismatch condition-unmet content-incorrect \
-  approval-content-changed
+  approval-content-changed unit-work-items-open
 
 check_worktree_row_in_section "$skill_md" "${text_data[section_locations]}"
 check_section_literals "$skill_md" "${text_data[section_exit]}" ledger.resolve session.handover session.retire

@@ -458,6 +458,7 @@ flowchart TB
 | 15 | `task-closeout-gate` | 任务的直接下级单元全部已结束、至少一个已落地或完成满 `min-age`，至少 `min-waiters` 个未结束单元只等它 `completed` 才解除阻塞（REQ-reconcile-077）；详见[复查提示](#复查提示) | 本项目所有条目的 owner |
 | 16 | `long-dependency-chain` | 项目里未结束的单元通过未满足的单元级限制开工依赖连成的链，最长链长度严格大于 `max-units`（REQ-reconcile-084）；详见[复查提示](#复查提示) | 超限链上单元的当前 owner |
 | 17 | `size-drift` | 未结束单元当前生命周期的最近一件带计划数的计划锚点（`dispatched` 或 `replanned`）之后最近一次送审的 `ready` 改动规模，在计划有相应指标的维度上达到最低值且严格大于 `ratio * plan`（REQ-reconcile-085）；详见[复查提示](#复查提示) | 单元当前 owner |
+| 18 | `unit-work-items-open` | 单元的当前状态是已送审、已批准、已上车、已落地、已完成或已撤回，并且它有直属工作项，工作项自身状态不是已完成也不是已撤回（REQ-reconcile-089） | owner、assignee |
 
 容易判断错的地方：
 
@@ -487,6 +488,7 @@ flowchart TB
 | `target-commit-unrecorded` | 提交 | 不再提出 | `remote` |
 | `dependency-never-met` | 等待方和依赖 | 等待方或被等的一方最近的事件，被等的是工作项时还有它所属单元最近的事件 | — |
 | `unit-start-dependency-gap` | 单元 | 单元或活动工作项最近的事件 | 账 |
+| `unit-work-items-open` | 单元 | 单元或未结束工作项最近的事件 | 账 |
 | `parallelism-imbalance` | 项目（键 `project`） | 计入的等待开工单元和它们的最近事件，在途单元和它们的最近事件 | — |
 | `shared-idle-prerequisite` | 前置条目（键 `prerequisite/<目标条目编号>`） | 目标条目及其直接下级和工作项的最近事件，等待单元的最近事件，等待单元相关未满足依赖的 `On`、`Until`、`Blocks` | — |
 | `task-closeout-gate` | 任务（键 `task/<任务条目编号>`） | 任务及其全部直接下级单元的最近事件，等待单元的最近事件，相关依赖的 `On`、`Until`、`Blocks` | — |
@@ -511,6 +513,8 @@ flowchart TB
 `unit-start-dependency-gap` 也只看账（REQ-reconcile-072）：单元没有结束，当前状态是已派发或已退回，或者已登记 `Started` 且当前单元生命周期内还没有直接子工作项登记过 `Started`；单元自身没有限制开工的未满足依赖；至少有一个活动工作项，也就是属于当前单元生命周期、未撤回、未结束的直接子工作项；每个活动工作项都处于未开工的已建立或已重新开始状态，并且至少有一条限制开工的未满足依赖。`NeverMet` 的依赖也算未满足，不因同时存在 `dependency-never-met` 而压制这一种。异常只发给单元的 owner，没有宽限时间，在下一次核对时就提出，规则文件无效或缺失时也照常判断；一个单元最多一条，候选标识是 `item/<单元编号>`。它只看账上的依赖，计划里写的先后顺序不算：实际 #351 的单元 22 没有未满足的开工依赖，工作项 53～57 被挡住，工作项 58（WI6）在计划里排在 WI5 后面但账上没有依赖，所以不提出。要让 WI6 算作被挡住，owner 须在 #351 收尾后按 `REQ-architect-050` 补登它等 WI5 的开工依赖，本任务不改 #351 的账；因为 #351 已有工作项开工，补登后这条异常仍不提出。
 
 部分工作项可开工或已开工、没有活动工作项、活动工作项全部撤回或完成、单元自身已有未满足的开工依赖，都不提出；只有限制上车的依赖或开工依赖已经满足时照常检查。单元登记 `Started` 但当前生命周期内还没有工作项开工，仍能命中；有工作项登记过开工之后条件消失，异常资格不扩大到 `Started` 后已有工作项开工或完成的依赖等待。`Replanned` 不改变单元状态，条件仍成立时依据更新；`Returned` 的单元同样可以命中。说明文字只写事实，例如单元没有未满足的开工依赖、全部几个活动工作项（编号）有未满足的开工依赖，不写会话名。依据包含单元最近的事件、活动工作项最近的事件，以及每个活动工作项每条未满足开工依赖的依赖项（含 `until`）和目标最近的事件；只改依赖的 `reason` 文字不改变依据。说明原因后依据变化且条件仍成立时重新提出，条件消失后异常消失；规则文件无效或缺失时照常判断。
+
+`unit-work-items-open` 也只看账（REQ-reconcile-089）：单元的当前状态是 `Submitted`、`Approved`、`Boarded`、`Landed`、`Completed` 或 `Withdrawn` 之一，并且它有直属的 `WorkItem` 子项，其自身状态不是 `Completed` 也不是 `Withdrawn`。判断工作项是否未结束只看它自己的状态，不用 `x.ended`，因为它对已结束单元下的工作项也返回真；已撤下的工作项不算，所属单元还停在 `Created`、`Dispatched`、`Started`、`Returned` 或 `Unboarded` 时也不提出，已完成和已撤回的单元同样核对。异常只发给单元的 owner 和 assignee，没有宽限时间，在下一次核对时就提出，规则文件无效或缺失时也照常判断；一个单元最多一条，候选标识是 `item/<单元编号>`。说明文字写明单元的描述（`x.describe`）、状态、未结束工作项的数量和每个的编号与标题，例如 `Unit 919 (speed#722 ...): submitted with 1 unfinished work item: 920 监听器重开的等待断言改为确定性`，不写会话名。依据写 `u:<单元最近事件编号>` 和每个未结束工作项的 `w:<工作项编号>:<最近事件编号>`，单元或某个未结束工作项又有新事件时依据变化，条件仍成立时重新提出；工作项都已完成或已撤回后异常消失。
 
 `external-unreadable` 由 `external.Outages` 里还没有恢复的时段得出，发给本项目所有条目的 owner，写明读不到什么、从什么时候起（REQ-operations-018）。`rules-invalid` 给每个项目各一条，发给本项目所有条目的 owner，写明文件里哪一处不对。
 
@@ -839,6 +843,7 @@ flowchart TB
 | 规则文件的格式、校验和重新读取 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/rulesfile.go` |
 | 外部系统与账不一致的核对 | 已实现 | `internal/reconcile/judge_external.go`、`internal/reconcile/judge_issues.go`、`internal/reconcile/judge_refs.go`、`internal/reconcile/judge_commits.go` |
 | 时限、次序和条件的核对 | 已实现 | `internal/reconcile/judge_flow.go`、`internal/reconcile/judge_timing.go`、`internal/reconcile/judge_order.go`、`internal/reconcile/gather.go` |
+| 单元送审或结束时未结束工作项的核对 | 已实现 | `internal/reconcile/judge_unit_open_work_items.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/types.go` |
 | 批准内容的核对 | 已实现 | `internal/reconcile/judge_change.go`、`internal/reconcile/gather.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/judge_order.go`、`internal/reconcile/list.go` |
 | 自报内容的核对和质量 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/judge_content.go`、`internal/reconcile/quality.go`、`internal/reconcile/content_position.go`、`internal/reconcile/list.go`、`internal/reconcile/service.go`、`internal/reconcile/content_fingerprint.go` |
 | 读不到外部系统时的冻结和恢复 | 已实现 | `internal/reconcile/judge_shared.go`、`internal/reconcile/freeze.go` |
