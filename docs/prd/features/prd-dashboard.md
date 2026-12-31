@@ -19,10 +19,11 @@
 - 刷新按视图/面板的规范化数据、当前语言和实际显示文字计算签名，签名不变时不为不变化的节点构建、克隆或分配节点；变化时先离线构建，全部成功后按稳定键局部更新并复用未变子树，保持焦点、滚动、展开状态、分页展开页码、筛选、Plan 选择、选中文本、打开的 details/表格和原生提示；任一区块渲染失败时线上内容、状态、焦点和滚动全部不动并显示 stale。
 - 页头吸顶，读取状态和失败提示在任意滚动位置可见；页面保留 `Skip to content` 跳过链接、Replay 第五标签（唯一回放入口）、键盘可达和清晰焦点、可区分可访问名称、不每秒重写 `aria-live` 的读取状态、颜色不单独表达。
 - 页面只加载随页面提供的共享/视图文件、语言资源和 `favicon.ico`，不引用外部资源、不执行外部或内联脚本；页面文件加载不完整时显示提示并按至少 60 秒节流自动重新加载；数据读取失败保留已显示内容并写 `Cannot reach the service`（10 秒没有应答时写 `The service did not answer in 10 seconds`）和时间；项目未登记或无项目时给出对应提示。
+- 宽屏的页面宽度上限：窗口宽于页面宽度上限时，四个视图的内容和页头显示的内容限在同一个最大宽度之内并居中，两侧只露页面底色，页头自己的底色和底边仍横贯窗口；窗口不宽于上限时布局不变，原有的窄屏断点不变；上限宽到任何视图在这个宽度都不需要横向滚动条；回放页面用同一个上限，见[回放](prd-replay.md)。
 - 不增加移动端专项要求：不新增移动端断点、触控尺寸、列布局或移动端验收项，保留现有桌面布局和 360/400/820/1100/1440 宽度自然响应式且无横向溢出。
 - 演示专用件不进入产品：不使用 `server.py`、`web/sample.js`、`web/stress.js`、`?data=sample`、`?data=stress`、`/prototype-config.json`、原型状态栏的主题/数据源开关、`#proto-bar`、`devflow.prototype.*` 存储键或演示 `smoke.mjs` 的硬编码 Playwright 路径。
 
-上面各范围条目的交叉引用为：首页四视图与页头对应 REQ-dashboard-056；Now 视图对应 REQ-dashboard-057 和 REQ-dashboard-060；Work 视图对应 REQ-dashboard-058 和 REQ-dashboard-060；Audit 视图对应 REQ-dashboard-015 和 REQ-dashboard-012；Stats 视图对应 REQ-dashboard-041；项目范围与 issue 文案对应 REQ-dashboard-002、REQ-dashboard-003 和 REQ-dashboard-060；界面语言切换对应 REQ-dashboard-059；主题切换对应 REQ-dashboard-065；数据量大时的显示规则对应 REQ-dashboard-060；按视图和面板增量刷新对应 REQ-dashboard-044；`sessions[]` 新增的后端字段，即会话的[未读](../../glossary.md)和[未交出](../../glossary.md)字段，以及 `anomaly_summary.windows` 的 `1d` 键，对应 REQ-dashboard-039、REQ-dashboard-042、REQ-dashboard-061 和 REQ-dashboard-062。
+上面各范围条目的交叉引用为：首页四视图与页头对应 REQ-dashboard-056；Now 视图对应 REQ-dashboard-057 和 REQ-dashboard-060；Work 视图对应 REQ-dashboard-058 和 REQ-dashboard-060；Audit 视图对应 REQ-dashboard-015 和 REQ-dashboard-012；Stats 视图对应 REQ-dashboard-041；项目范围与 issue 文案对应 REQ-dashboard-002、REQ-dashboard-003 和 REQ-dashboard-060；界面语言切换对应 REQ-dashboard-059；主题切换对应 REQ-dashboard-065；数据量大时的显示规则对应 REQ-dashboard-060；按视图和面板增量刷新对应 REQ-dashboard-044；`sessions[]` 新增的后端字段，即会话的[未读](../../glossary.md)和[未交出](../../glossary.md)字段，以及 `anomaly_summary.windows` 的 `1d` 键，对应 REQ-dashboard-039、REQ-dashboard-042、REQ-dashboard-061 和 REQ-dashboard-062；宽屏的页面宽度上限对应 REQ-dashboard-066。
 
 ### 范围之外
 
@@ -542,5 +543,13 @@ Now 的 Sessions 面板必须把[离线](../../glossary.md)的会话与运行中
 Dashboard 的两个页面（主页面和回放页面）的页头必须有主题切换，位于语言切换之后，三档：跟随系统、浅色、深色。缺省跟随系统：按操作系统的配色设置显示浅色或深色，页面打开期间系统设置改变时随之改变。选择浅色或深色后，当前页面立即改用该主题，不重新加载、不发请求、不改地址；选择保存在 `localStorage` 键 `devflow.dashboard.theme`，两个页面共用，重新加载、在两个页面间往返以及经后退、前进恢复页面后仍按它显示；选回跟随系统时删除保存的选择，页面恢复跟随系统。带着保存的选择打开页面时，必须从第一次绘制起就是该主题，不先显示另一种主题，且不得为此放宽内容安全策略或加入内联脚本、内联样式。读写本地存储失败或保存的值不是 `light`、`dark` 时不报错，按跟随系统显示。开关必须能用键盘到达和操作，组和三个按钮有可区分的可访问名称并按界面语言显示，当前选择用 `aria-pressed` 表示。
 
 - **验收**：系统设为深色、没有保存的选择时打开主页面，页面是深色，跟随系统按钮按下；页面打开期间把系统改为浅色，页面随之变浅。点深色，页面立即变深，地址和页面的加载时刻不变，没有新请求，`devflow.dashboard.theme` 为 `dark`；重新加载后从第一次绘制起就是深色，深色按钮按下；打开回放页面同样从第一次绘制起是深色。在回放页面点浅色，再打开主页面是浅色。页面经后退恢复时按保存的选择显示。点跟随系统，`devflow.dashboard.theme` 被删除，页面按系统设置显示。保存的值是 `blue`、或者读取本地存储抛错时，页面按系统设置显示，没有控制台错误。带着保存的选择打开两个页面都没有内容安全策略违规，响应的内容安全策略仍是 `default-src 'self'; frame-ancestors 'none'`。用 Tab 能依次到达三个按钮，Enter 和 Space 都能切换；组名是 `Theme`，按钮名是 `Follow system`、`Light`、`Dark`，切到中文后是“主题”“跟随系统”“浅色”“深色”。
+- **状态**：已实现
+- **端到端测试**：未实现
+
+### REQ-dashboard-066
+
+窗口宽于页面宽度上限时，主页面四个视图的内容和页头显示的内容必须限在同一个最大宽度之内并水平居中，内容两侧只露页面底色，页头自己的底色和底边仍从窗口左边横贯到右边；窗口不宽于上限时，布局必须与没有上限时相同，原有的窄屏断点不变；上限必须宽到四个视图在这个宽度都不需要横向滚动条，Work Board 出现 Other 列时的全部列也算在内；回放页面用同一个上限（REQ-replay-039）。
+
+- **验收**：窗口比上限宽时，品牌链接的左边和页头工具组的右边分别与主内容的左右边对齐，到窗口两边的距离相等，页头的底色和底边仍占满窗口宽度；窗口恰好等于上限时，页头内容和主内容与窗口两边各相距 24px，与改动之前相同，页面和带 Other 列的 Work Board 都没有横向滚动条；窗口 900px 及以下时页头和主内容的边距与改动之前相同。
 - **状态**：已实现
 - **端到端测试**：未实现

@@ -125,7 +125,7 @@ body.rp > .rp-bar {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  padding: 8px 24px;
+  padding: 8px var(--page-band-padding);
   background: var(--page);
   border-bottom: 1px solid var(--line);
   font-size: 13px;
@@ -181,7 +181,9 @@ body.rp main {
   grid-template-columns: minmax(0, 1fr) 420px;
   gap: 14px;
   min-height: 0;
-  margin: 0;
+  width: 100%;
+  max-width: var(--page-max-width);
+  margin: 0 auto;
   padding: 12px 24px 16px;
 }
 

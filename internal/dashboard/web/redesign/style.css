@@ -267,7 +267,7 @@ main {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  max-width: 1720px;
+  max-width: var(--page-max-width);
   margin: 0 auto;
   padding: 16px 24px 72px;
 }
