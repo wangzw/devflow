@@ -247,6 +247,76 @@ func TestReplayPlayerWidths(t *testing.T) {
 	narrow.assertClean(t)
 }
 
+// transportBoxScript reads the playback bar: the width left for its children,
+// the column gap, the bar's height and the vertical extent and width of every
+// child.
+const transportBoxScript = `(() => {
+  const bar = document.getElementById("transport");
+  const style = getComputedStyle(bar);
+  return {
+    content: bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+    gap: parseFloat(style.columnGap),
+    height: bar.getBoundingClientRect().height,
+    children: Array.from(bar.children).map((node) => {
+      const box = node.getBoundingClientRect();
+      return {top: box.top, bottom: box.bottom, width: box.width};
+    }),
+  };
+})()`
+
+// TestReplayPlayerTransportOneRow checks that at 1600 pixels, where the
+// content is 1552 pixels wide, every control of the playback bar, the zoom
+// group included, sits on one row in English and in Chinese, with at least
+// 16 pixels to spare.
+func TestReplayPlayerTransportOneRow(t *testing.T) {
+	t.Parallel()
+	en := openPlayer(t, replaySampleDoc())
+	playerViewport(t, en, 1600, 900)
+	zh := openReplayPage(t, "/replay/?project="+url.QueryEscape(replaySampleProject), withReplayLocale("zh"))
+	playerViewport(t, zh, 1600, 900)
+	replayAnswerOne(t, zh, replaySampleDoc())
+	for _, page := range []struct {
+		name string
+		p    *replayPage
+	}{{"English", en}, {"Chinese", zh}} {
+		bar := replayEval[struct {
+			Content  float64 `json:"content"`
+			Gap      float64 `json:"gap"`
+			Height   float64 `json:"height"`
+			Children []struct {
+				Top    float64 `json:"top"`
+				Bottom float64 `json:"bottom"`
+				Width  float64 `json:"width"`
+			} `json:"children"`
+		}](t, page.p.ctx, transportBoxScript)
+		if len(bar.Children) != 6 {
+			t.Fatalf("%s: playback bar has %d controls, want 6", page.name, len(bar.Children))
+		}
+		used := bar.Gap * float64(len(bar.Children)-1)
+		for _, child := range bar.Children {
+			used += child.Width
+		}
+		margin := bar.Content - used
+		t.Logf("%s at 1600px: content %.1fpx, controls and gaps %.1fpx, margin %.1fpx, bar height %.1fpx", page.name, bar.Content, used, margin, bar.Height)
+		wrapped := false
+		for i, lower := range bar.Children {
+			for j, upper := range bar.Children {
+				if !wrapped && lower.Top >= upper.Bottom {
+					wrapped = true
+					t.Errorf("%s: control %d of 6 wrapped to a second row, below control %d (the last is the zoom group; margin %.1fpx)", page.name, i+1, j+1, margin)
+				}
+			}
+		}
+		if bar.Height > 60 {
+			t.Errorf("%s: playback bar is %.0fpx high, want one row of at most 60px", page.name, bar.Height)
+		}
+		if margin < 16 {
+			t.Errorf("%s: controls leave %.1fpx of the %.0fpx content width, want at least 16px", page.name, margin, bar.Content)
+		}
+		page.p.assertClean(t)
+	}
+}
+
 // replayParseHook counts, in window.__parses, how often Date.parse reads each
 // timestamp, the parser every time of the response goes through.
 const replayParseHook = `(() => {

@@ -21,7 +21,7 @@
 }
 
 .rp-clock {
-  font-size: 21px;
+  font-size: 16px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -30,7 +30,7 @@
 .rp-counts {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
+  gap: 4px 8px;
 }
 
 .rp-count {
@@ -60,6 +60,10 @@
   background: var(--stage-ready);
 }
 
+.rp-transport {
+  column-gap: 8px;
+}
+
 .rp-unit-tools {
   display: inline-flex;
   align-items: center;
@@ -68,7 +72,7 @@
 }
 
 .rp-unit-filter {
-  width: 230px;
+  width: 192px;
 }
 
 .rp-zoom {
