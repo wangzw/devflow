@@ -264,10 +264,24 @@ const transportBoxScript = `(() => {
   };
 })()`
 
+// filterPlaceholderScript sets the unit filter's value to its placeholder for
+// a moment and reads how wide the text is against the box, once the fonts are
+// loaded.
+const filterPlaceholderScript = `(async () => {
+  await document.fonts.ready;
+  const filter = document.getElementById("rp-unit-filter");
+  const value = filter.value;
+  filter.value = filter.placeholder;
+  const sizes = {scroll: filter.scrollWidth, client: filter.clientWidth};
+  filter.value = value;
+  return sizes;
+})()`
+
 // TestReplayPlayerTransportOneRow checks that at 1600 pixels, where the
 // content is 1552 pixels wide, every control of the playback bar, the zoom
 // group included, sits on one row in English and in Chinese, with at least
-// 16 pixels to spare.
+// 16 pixels to spare, and that the unit filter still shows its whole
+// placeholder.
 func TestReplayPlayerTransportOneRow(t *testing.T) {
 	t.Parallel()
 	en := openPlayer(t, replaySampleDoc())
@@ -312,6 +326,13 @@ func TestReplayPlayerTransportOneRow(t *testing.T) {
 		}
 		if margin < 16 {
 			t.Errorf("%s: controls leave %.1fpx of the %.0fpx content width, want at least 16px", page.name, margin, bar.Content)
+		}
+		filter := replayEval[struct {
+			Scroll float64 `json:"scroll"`
+			Client float64 `json:"client"`
+		}](t, page.p.ctx, filterPlaceholderScript)
+		if filter.Scroll > filter.Client {
+			t.Errorf("%s: unit filter placeholder is cut off: scrollWidth %.0fpx is wider than clientWidth %.0fpx", page.name, filter.Scroll, filter.Client)
 		}
 		page.p.assertClean(t)
 	}
