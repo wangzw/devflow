@@ -587,6 +587,89 @@ func TestReplayTimelineZoom(t *testing.T) {
 	regionClean(t, ctx)
 }
 
+// TestReplayTimelineMarkersInside checks that at zoom 1 the timeline has no
+// horizontal overflow and that decision marks, unit markers, ticks and work
+// dots lie inside the scroll container, also where they sit at the very start
+// and end of the time range.
+func TestReplayTimelineMarkersInside(t *testing.T) {
+	t.Parallel()
+	doc := replaySampleDoc()
+	from, to := replayISO(float64(replaySampleMs(10, 0, 0))), replayISO(float64(replaySampleMs(18, 0, 0)))
+	// The marks rows draw their entries in the half-open range, so the last
+	// one is the millisecond before the end.
+	last := replayISO(float64(replaySampleMs(18, 0, 0) - 1))
+	itemByID := map[int]any{}
+	for _, entry := range doc["items"].([]any) {
+		item := entry.(map[string]any)
+		itemByID[item["id"].(int)] = item
+	}
+	events := doc["events"].([]any)
+	nextID := 900
+	for _, when := range []string{from, to} {
+		markAt := when
+		if when == to {
+			markAt = last
+		}
+		for _, step := range []struct {
+			item  int
+			event string
+		}{{12, "landed"}, {13, "boarded"}, {41, "completed"}} {
+			nextID++
+			events = append(events, map[string]any{
+				"id": nextID, "at": when, "occurred_at": nil, "display_at": when, "by": "engineer-1", "item": itemByID[step.item], "event": step.event,
+				"commit": "", "note": "", "reason": "", "causes": []any{}, "corrected_at": nil, "backfilled": false,
+			})
+		}
+		nextID++
+		doc["decisions"] = append(doc["decisions"].([]any), map[string]any{"id": nextID, "source": "session", "question": "Q?", "options": []any{}, "choice": "A", "reason": "", "undo": "", "by": "architect-a", "at": markAt, "item": nil, "corrections": []any{}})
+		doc["anomalies"] = append(doc["anomalies"].([]any), map[string]any{"id": nextID, "kind": "overdue", "item": nil, "text": "late", "recipients": []any{"architect-a"}, "raised_at": markAt, "dismissed_at": nil, "dismiss_reason": "", "dismiss_decision": nil, "cleared_at": nil})
+	}
+	doc["events"] = events
+	ctx := openReplayRegion(t, doc, replaySampleProject)
+	regionRun[bool](t, ctx, nil, `return r.mount();`)
+	type classState struct {
+		Count int `json:"count"`
+		Start int `json:"start"`
+		End   int `json:"end"`
+		// Outside is the largest distance by which a mark's box crosses the
+		// scroll container on either side.
+		Outside float64 `json:"outside"`
+	}
+	state := regionRun[struct {
+		Overflow float64               `json:"overflow"`
+		Classes  map[string]classState `json:"classes"`
+	}](t, ctx, nil, `
+		r.view.setZoom(1);
+		const scroller = document.querySelector("#timeline .rp-scroll");
+		const box = scroller.getBoundingClientRect();
+		const classes = {};
+		for (const name of ["rp-diamond", "rp-marker", "rp-tick", "rp-work"]) {
+			const entry = { count: 0, start: 0, end: 0, outside: 0 };
+			for (const node of scroller.querySelectorAll("." + name)) {
+				const rect = node.getBoundingClientRect();
+				const x = parseFloat(node.style.getPropertyValue("--x"));
+				entry.count += 1;
+				if (x === 0) entry.start += 1;
+				if (x === 100) entry.end += 1;
+				entry.outside = Math.max(entry.outside, box.left - rect.left, rect.right - box.right);
+			}
+			classes[name] = entry;
+		}
+		return { overflow: scroller.scrollWidth - scroller.clientWidth, classes };`)
+	for name, got := range state.Classes {
+		if got.Start == 0 || got.End == 0 {
+			t.Errorf(".%s marks at the range start and end = %d and %d, want at least one of each", name, got.Start, got.End)
+		}
+		if got.Outside > 0.5 {
+			t.Errorf(".%s crosses the scroll container by %.2fpx at zoom 1", name, got.Outside)
+		}
+	}
+	if state.Overflow > 0 {
+		t.Errorf("the timeline overflows horizontally by %.0fpx at zoom 1, want no scroll bar", state.Overflow)
+	}
+	regionClean(t, ctx)
+}
+
 // TestReplayTimelineUnitFilter checks the unit filter by number or title and
 // the filter for units in a phase at the playhead, which follows the
 // playhead.

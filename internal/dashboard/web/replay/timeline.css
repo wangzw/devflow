@@ -576,10 +576,20 @@
   background-image: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.22) 0 2px, transparent 2px 6px);
 }
 
+/* --reach is how far a mark extends to either side of its centre. The centre
+   stays that far inside the track, so the mark never leaves the scroll
+   container. */
+.rp-tick,
+.rp-work,
+.rp-marker,
+.rp-diamond {
+  left: clamp(var(--reach), calc(var(--x) * 1%), calc(100% - var(--reach)));
+}
+
 .rp-tick {
+  --reach: 1px;
   position: absolute;
   top: 3px;
-  left: calc(var(--x) * 1%);
   width: 2px;
   height: 21px;
   margin-left: -1px;
@@ -610,9 +620,9 @@
 }
 
 .rp-work {
+  --reach: 2px;
   position: absolute;
   bottom: 1px;
-  left: calc(var(--x) * 1%);
   width: 4px;
   height: 4px;
   margin-left: -2px;
@@ -622,9 +632,9 @@
 
 .rp-marker,
 .rp-diamond {
+  --reach: 7.8px;
   position: absolute;
   top: 8px;
-  left: calc(var(--x) * 1%);
   width: 11px;
   height: 11px;
   margin-left: -5.5px;
@@ -644,6 +654,7 @@
 }
 
 .rp-diamond {
+  --reach: 6.4px;
   top: 9px;
   width: 9px;
   height: 9px;
