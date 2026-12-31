@@ -2,6 +2,7 @@
 // and the wiring between the bars, the timeline and the log.
 
 import { applyDocumentLanguage, locale, setLocale, t, tn } from "/shared/i18n.js";
+import { mountThemeSwitch } from "/shared/theme.js";
 import { absTime, dur, h, icon, localDate, num } from "/shared/ui.js";
 import { createLog } from "./log.js";
 import { buildReplay, fetchTelemetry, loadReplay } from "./model.js";
@@ -764,3 +765,4 @@ readAddress();
 controls = createControls({ range: $("range"), transport: $("transport") }, { actions });
 render();
 load();
+mountThemeSwitch($("theme"));

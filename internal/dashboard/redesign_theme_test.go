@@ -366,3 +366,43 @@ func TestRedesignThemeRestore(t *testing.T) {
 		t.Errorf("pressed theme button after restore = %q, want dark", got)
 	}
 }
+
+// TestRedesignThemeAcrossPages verifies that the main page and the replay page
+// share one saved choice: a theme picked on either page is on the other at its
+// first paint and shown as pressed in its switch.
+func TestRedesignThemeAcrossPages(t *testing.T) {
+	base := serveRedesignTestPage(t, nil)
+	ctx := openRedesignTestPage(t, base, "/",
+		redesignAddInitScript(redesignThemeAtBodySource),
+		redesignEmulateColorScheme("light"),
+	)
+	waitRedesignThemeMounted(t, ctx)
+	clickRedesignTheme(t, ctx, "dark")
+	waitRedesignDark(t, ctx, true)
+
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/replay/")); err != nil {
+		t.Fatalf("opening the replay page: %v", err)
+	}
+	waitRedesignThemeMounted(t, ctx)
+	if got := evalValue[string](t, ctx, `String(window.__themeAtBody)`); got != "dark" {
+		t.Errorf("data-theme when the replay body appeared = %q, want dark", got)
+	}
+	waitRedesignDark(t, ctx, true)
+	if got := evalValue[string](t, ctx, redesignThemePressedExpr); got != "dark" {
+		t.Errorf("pressed theme button on the replay page = %q, want dark", got)
+	}
+
+	clickRedesignTheme(t, ctx, "light")
+	waitRedesignDark(t, ctx, false)
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
+		t.Fatalf("opening the main page: %v", err)
+	}
+	waitRedesignThemeMounted(t, ctx)
+	if got := evalValue[string](t, ctx, `String(window.__themeAtBody)`); got != "light" {
+		t.Errorf("data-theme when the main body appeared = %q, want light", got)
+	}
+	waitRedesignDark(t, ctx, false)
+	if got := evalValue[string](t, ctx, redesignThemePressedExpr); got != "light" {
+		t.Errorf("pressed theme button on the main page = %q, want light", got)
+	}
+}
