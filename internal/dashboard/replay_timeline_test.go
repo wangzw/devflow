@@ -589,8 +589,8 @@ func TestReplayTimelineZoom(t *testing.T) {
 
 // TestReplayTimelineMarkersInside checks that at zoom 1 the timeline has no
 // horizontal overflow and that decision marks, unit markers, ticks and work
-// dots lie inside the scroll container, also where they sit at the very start
-// and end of the time range.
+// dots lie inside their track, also where they sit at the very start and end of
+// the time range.
 func TestReplayTimelineMarkersInside(t *testing.T) {
 	t.Parallel()
 	doc := replaySampleDoc()
@@ -631,9 +631,10 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 		Count int `json:"count"`
 		Start int `json:"start"`
 		End   int `json:"end"`
-		// Outside is the largest distance by which a mark's box crosses the
-		// scroll container on either side.
-		Outside float64 `json:"outside"`
+		// Left and Right are the largest distances by which a mark's box
+		// crosses its track on that side.
+		Left  float64 `json:"left"`
+		Right float64 `json:"right"`
 	}
 	state := regionRun[struct {
 		Overflow float64               `json:"overflow"`
@@ -641,17 +642,18 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 	}](t, ctx, nil, `
 		r.view.setZoom(1);
 		const scroller = document.querySelector("#timeline .rp-scroll");
-		const box = scroller.getBoundingClientRect();
 		const classes = {};
 		for (const name of ["rp-diamond", "rp-marker", "rp-tick", "rp-work"]) {
-			const entry = { count: 0, start: 0, end: 0, outside: 0 };
+			const entry = { count: 0, start: 0, end: 0, left: 0, right: 0 };
 			for (const node of scroller.querySelectorAll("." + name)) {
 				const rect = node.getBoundingClientRect();
+				const track = node.closest(".rp-track").getBoundingClientRect();
 				const x = parseFloat(node.style.getPropertyValue("--x"));
 				entry.count += 1;
 				if (x === 0) entry.start += 1;
 				if (x === 100) entry.end += 1;
-				entry.outside = Math.max(entry.outside, box.left - rect.left, rect.right - box.right);
+				entry.left = Math.max(entry.left, track.left - rect.left);
+				entry.right = Math.max(entry.right, rect.right - track.right);
 			}
 			classes[name] = entry;
 		}
@@ -660,8 +662,8 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 		if got.Start == 0 || got.End == 0 {
 			t.Errorf(".%s marks at the range start and end = %d and %d, want at least one of each", name, got.Start, got.End)
 		}
-		if got.Outside > 0.5 {
-			t.Errorf(".%s crosses the scroll container by %.2fpx at zoom 1", name, got.Outside)
+		if got.Left > 0.5 || got.Right > 0.5 {
+			t.Errorf(".%s crosses its track by %.2fpx on the left and %.2fpx on the right at zoom 1", name, got.Left, got.Right)
 		}
 	}
 	if state.Overflow > 0 {
