@@ -87,9 +87,15 @@ func TestPageWidthCap(t *testing.T) {
     const bar = document.getElementById(id);
     near(bar.getBoundingClientRect(), "left", 0, id + " bar left");
     near(bar.getBoundingClientRect(), "right", 2400, id + " bar right");
-    near(bar.firstElementChild ? bar.firstElementChild.getBoundingClientRect() : null, "left", 424, id + " first control");
+    const boxes = Array.from(bar.children, (child) => child.getBoundingClientRect());
+    near(boxes.length ? { left: Math.min(...boxes.map((b) => b.left)) } : null, "left", 424, id + " controls, leftmost");
+    const rightmost = boxes.length ? Math.max(...boxes.map((b) => b.right)) : null;
+    if (id === "transport") {
+      near(rightmost === null ? null : { right: rightmost }, "right", 1976, id + " controls, rightmost");
+    } else if (rightmost === null || rightmost > 1976 + 1) {
+      fails.push(id + " controls, rightmost: right is " + rightmost + ", want at most 1976");
+    }
   }
-  near(rect(".rp-unit-tools", document.getElementById("transport")), "right", 1976, "transport unit tools");
   near(rect(".rp-timeline"), "left", 424, "timeline");
   near(rect(".rp-side"), "right", 1976, "side panel");
   return fails;
