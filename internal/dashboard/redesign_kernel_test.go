@@ -31,7 +31,7 @@ func openRedesignKernelTestPage(t *testing.T, actions ...chromedp.Action[chromed
 		"",
 		1,
 	)
-	if strings.Contains(index, "boot.js") {
+	if strings.Contains(index, "/redesign/boot.js") {
 		t.Fatal("failed to strip boot.js from the redesign shell for the kernel test")
 	}
 	files := http.FileServerFS(WebFS())

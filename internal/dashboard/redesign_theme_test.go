@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
+
+	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
 // redesignPageIsDarkExpr reports whether the computed background of body is
@@ -172,5 +175,194 @@ func TestRedesignThemeStoredFallback(t *testing.T) {
 			}
 			assertRedesignClean(t, ctx)
 		})
+	}
+}
+
+const redesignThemePressedExpr = `Array.from(document.querySelectorAll("#theme button"))
+	.filter((button) => button.getAttribute("aria-pressed") === "true")
+	.map((button) => button.dataset.themeChoice)
+	.join(",")`
+
+const redesignThemeStoredExpr = `String(window.localStorage.getItem("devflow.dashboard.theme"))`
+
+// waitRedesignThemeMounted waits until the switch has set its pressed state.
+func waitRedesignThemeMounted(t *testing.T, ctx context.Context) {
+	t.Helper()
+	waitAppCondition(t, ctx, `document.querySelector('#theme [aria-pressed="true"]') !== null`)
+}
+
+func clickRedesignTheme(t *testing.T, ctx context.Context, choice string) {
+	t.Helper()
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const button = document.querySelector('#theme button[data-theme-choice=%q]');
+		if (!button) return false;
+		button.focus();
+		button.click();
+		return true;
+	})()`, choice)) {
+		t.Fatalf("no %s theme button", choice)
+	}
+}
+
+func focusRedesignKey(t *testing.T, ctx context.Context, key string) {
+	t.Helper()
+	if !evalValue[bool](t, ctx, fmt.Sprintf(`(() => {
+		const node = document.querySelector('[data-focus-key=%q]');
+		if (!node) return false;
+		node.focus();
+		return document.activeElement === node;
+	})()`, key)) {
+		t.Fatalf("failed to focus %s", key)
+	}
+}
+
+func pressRedesignKey(t *testing.T, ctx context.Context, key string) {
+	t.Helper()
+	if _, err := chromedp.Run(ctx, chromedp.KeyEvent(key)); err != nil {
+		t.Fatalf("pressing %q: %v", key, err)
+	}
+}
+
+func activeRedesignFocusKey(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	return evalValue[string](t, ctx, `document.activeElement?.getAttribute("data-focus-key") || ""`)
+}
+
+// TestRedesignThemeSwitch verifies that choosing a theme applies at once
+// without reloading or requesting anything, is saved, and survives a reload.
+func TestRedesignThemeSwitch(t *testing.T) {
+	base := serveRedesignTestPage(t, nil)
+	ctx := browser.New(t, browser.WithManualTimers())
+	requests := newRedesignShellRequests()
+	if err := chromedp.Listen(ctx, requests.handle); err != nil {
+		t.Fatalf("listening for page requests: %v", err)
+	}
+	if err := chromedp.Do(ctx, redesignEmulateColorScheme("light"), chromedp.Navigate(base+"/")); err != nil {
+		t.Fatalf("failed to open redesign page: %v", err)
+	}
+	waitRedesignThemeMounted(t, ctx)
+	if got := evalValue[string](t, ctx, redesignThemePressedExpr); got != "system" {
+		t.Fatalf("pressed theme button without a saved choice = %q, want system", got)
+	}
+	requests.waitIdle(t, 10*time.Second)
+	sentBefore := len(requests.snapshot())
+	originBefore := evalValue[float64](t, ctx, `performance.timeOrigin`)
+
+	clickRedesignTheme(t, ctx, "dark")
+	waitRedesignDark(t, ctx, true)
+	if got := evalValue[string](t, ctx, redesignThemePressedExpr); got != "dark" {
+		t.Errorf("pressed theme buttons after choosing dark = %q, want dark", got)
+	}
+	if got := evalValue[string](t, ctx, redesignThemeStoredExpr); got != "dark" {
+		t.Errorf("stored theme = %q, want dark", got)
+	}
+	settleAppFrames(t, ctx)
+	if origin := evalValue[float64](t, ctx, `performance.timeOrigin`); origin != originBefore {
+		t.Errorf("choosing a theme reloaded the page: timeOrigin %v, want %v", origin, originBefore)
+	}
+	var sent []redesignShellRequest
+	for _, request := range requests.snapshot()[sentBefore:] {
+		if request.sentByPage() {
+			sent = append(sent, request)
+		}
+	}
+	if len(sent) != 0 {
+		t.Errorf("choosing a theme made %d new requests %+v, want 0", len(sent), sent)
+	}
+
+	if _, err := chromedp.Run(ctx, chromedp.Reload()); err != nil {
+		t.Fatalf("reloading the page: %v", err)
+	}
+	waitRedesignThemeMounted(t, ctx)
+	waitRedesignDark(t, ctx, true)
+	if got := evalValue[string](t, ctx, redesignThemePressedExpr); got != "dark" {
+		t.Errorf("pressed theme button after reload = %q, want dark", got)
+	}
+}
+
+// TestRedesignThemeFollowSystem verifies that choosing "Follow system" clears
+// the saved choice and hands the theme back to the system setting.
+func TestRedesignThemeFollowSystem(t *testing.T) {
+	base := serveRedesignTestPage(t, nil)
+	ctx := openRedesignTestPage(t, base, "/",
+		redesignAddInitScript(redesignSeedThemeSource("light")),
+		redesignEmulateColorScheme("dark"),
+	)
+	waitRedesignThemeMounted(t, ctx)
+	waitRedesignDark(t, ctx, false)
+
+	clickRedesignTheme(t, ctx, "system")
+	waitRedesignDark(t, ctx, true)
+	if got := evalValue[string](t, ctx, redesignThemeStoredExpr); got != "null" {
+		t.Errorf("stored theme after following the system = %q, want none", got)
+	}
+	if evalValue[bool](t, ctx, `document.documentElement.hasAttribute("data-theme")`) {
+		t.Error("root element has data-theme after following the system, want none")
+	}
+	if got := evalValue[string](t, ctx, redesignThemePressedExpr); got != "system" {
+		t.Errorf("pressed theme button after following the system = %q, want system", got)
+	}
+}
+
+// TestRedesignThemeKeyboard verifies the keyboard path and the accessible
+// names of the switch in both languages.
+func TestRedesignThemeKeyboard(t *testing.T) {
+	base := serveRedesignTestPage(t, nil)
+	ctx := openRedesignTestPage(t, base, "/", redesignEmulateColorScheme("light"))
+	waitRedesignThemeMounted(t, ctx)
+
+	focusRedesignKey(t, ctx, "language:zh")
+	for _, want := range []string{"theme:system", "theme:light", "theme:dark"} {
+		pressRedesignKey(t, ctx, "\t")
+		if got := activeRedesignFocusKey(t, ctx); got != want {
+			t.Fatalf("Tab stop = %q, want %q", got, want)
+		}
+	}
+	pressRedesignKey(t, ctx, " ")
+	waitRedesignDark(t, ctx, true)
+	if got := activeRedesignFocusKey(t, ctx); got != "theme:dark" {
+		t.Errorf("focus after Space on dark = %q, want theme:dark", got)
+	}
+	focusRedesignKey(t, ctx, "theme:light")
+	pressRedesignKey(t, ctx, "\r")
+	waitRedesignDark(t, ctx, false)
+	if got := activeRedesignFocusKey(t, ctx); got != "theme:light" {
+		t.Errorf("focus after Enter on light = %q, want theme:light", got)
+	}
+	if got := evalValue[string](t, ctx, redesignThemePressedExpr); got != "light" {
+		t.Errorf("pressed theme button after Enter on light = %q, want light", got)
+	}
+
+	names := `JSON.stringify([
+		document.getElementById("theme").getAttribute("aria-label"),
+		...Array.from(document.querySelectorAll("#theme button")).map((button) => button.getAttribute("aria-label")),
+	])`
+	if got := evalValue[string](t, ctx, names); got != `["Theme","Follow system","Light","Dark"]` {
+		t.Errorf("English names = %s", got)
+	}
+	focusRedesignKey(t, ctx, "language:zh")
+	pressRedesignKey(t, ctx, "\r")
+	waitAppCondition(t, ctx, `document.getElementById("theme").getAttribute("aria-label") === "主题"`)
+	if got := evalValue[string](t, ctx, names); got != `["主题","跟随系统","浅色","深色"]` {
+		t.Errorf("Chinese names = %s", got)
+	}
+	if got := evalValue[string](t, ctx, `import("/shared/i18n.js").then((mod) => JSON.stringify(Array.from(mod.missingKeys()).filter((key) => ["Theme", "Follow system", "Light", "Dark"].includes(key))))`); got != "[]" {
+		t.Errorf("theme keys missing from the Chinese catalog: %s", got)
+	}
+}
+
+// TestRedesignThemeRestore verifies that a page restored from the back-forward
+// cache takes the saved theme again and shows it as pressed.
+func TestRedesignThemeRestore(t *testing.T) {
+	base := serveRedesignTestPage(t, nil)
+	ctx := openRedesignTestPage(t, base, "/", redesignEmulateColorScheme("light"))
+	waitRedesignThemeMounted(t, ctx)
+	waitRedesignDark(t, ctx, false)
+
+	evalValue[bool](t, ctx, `(window.localStorage.setItem("devflow.dashboard.theme", "dark"),
+		window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })), true)`)
+	waitAppCondition(t, ctx, `document.documentElement.dataset.theme === "dark" && document.querySelector('#theme [data-theme-choice="dark"]').getAttribute("aria-pressed") === "true"`)
+	if got := evalValue[string](t, ctx, redesignThemePressedExpr); got != "dark" {
+		t.Errorf("pressed theme button after restore = %q, want dark", got)
 	}
 }

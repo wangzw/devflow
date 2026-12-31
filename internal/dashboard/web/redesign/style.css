@@ -250,7 +250,8 @@ html {
   min-width: 28px;
 }
 
-.language .seg {
+.language .seg,
+.theme .seg {
   min-height: 32px;
   padding: 0 8px;
 }
