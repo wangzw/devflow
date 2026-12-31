@@ -45,7 +45,7 @@
   --radius-control: 4px;
   --ref-width: 52px;
   --page-max-width: 1600px;
-  /* The percentage resolves on the element that uses the property. */
+  /* A padding percentage resolves against the width of the containing block, not of the element itself. */
   --page-band-padding: max(24px, calc((100% - var(--page-max-width)) / 2 + 24px));
   --space-1: 4px;
   --space-2: 8px;
