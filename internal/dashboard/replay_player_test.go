@@ -634,3 +634,40 @@ func TestReplayPlayerStress(t *testing.T) {
 	p.api.Quiet(t)
 	p.assertClean(t)
 }
+
+// TestReplayPlayerFilterPlaceholderNarrow checks that at 1080 pixels, the
+// widest viewport of the narrow-window rule, the unit filter shows its whole
+// placeholder in English and in Chinese. The placeholder is measured as the
+// value of the field, because a value puts the clear button where an empty
+// field reserves room for it.
+func TestReplayPlayerFilterPlaceholderNarrow(t *testing.T) {
+	t.Parallel()
+	const width = 1080
+	const measure = `(async () => {
+  await document.fonts.ready;
+  const input = document.getElementById("rp-unit-filter");
+  input.value = input.placeholder;
+  const result = { placeholder: input.placeholder, scroll: input.scrollWidth, client: input.clientWidth };
+  input.value = "";
+  return result;
+})()`
+	for _, language := range []struct {
+		name string
+		opts []replayPageOption
+	}{
+		{"en", nil},
+		{"zh", []replayPageOption{withReplayLocale("zh")}},
+	} {
+		p := openPlayer(t, replaySampleDoc(), language.opts...)
+		playerViewport(t, p, width, 900)
+		got := replayEval[struct {
+			Placeholder string `json:"placeholder"`
+			Scroll      int    `json:"scroll"`
+			Client      int    `json:"client"`
+		}](t, p.ctx, measure)
+		if got.Scroll > got.Client {
+			t.Errorf("language %s at %dpx: placeholder %q needs %dpx but the filter shows %dpx (scrollWidth > clientWidth)", language.name, width, got.Placeholder, got.Scroll, got.Client)
+		}
+		p.assertClean(t)
+	}
+}
