@@ -576,9 +576,9 @@
   background-image: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.22) 0 2px, transparent 2px 6px);
 }
 
-/* --reach is how far a mark extends to either side of its centre. The centre
-   stays that far inside the track, so the mark never leaves the scroll
-   container. */
+/* --reach is how far a mark extends to either side of its centre (for the
+   rotated squares, half their diagonal). The centre stays that far inside the
+   track, so the mark never leaves the scroll container. */
 .rp-tick,
 .rp-work,
 .rp-marker,
