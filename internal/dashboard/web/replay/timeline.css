@@ -533,14 +533,12 @@
 }
 
 .rp-span {
-  --span-min: 3px;
-  min-width: var(--span-min);
   border-radius: 2px;
 }
 
 .rp-bars > .rp-span,
 .rp-mark-track > .rp-span {
-  left: min(calc(var(--x) * 1%), calc(100% - var(--span-min)));
+  left: min(calc(var(--x) * 1%), calc(100% - 1px));
 }
 
 .rp-span[data-kind="waiting"] {

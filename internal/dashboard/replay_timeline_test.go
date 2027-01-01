@@ -590,7 +590,8 @@ func TestReplayTimelineZoom(t *testing.T) {
 // TestReplayTimelineMarkersInside checks that at zoom 1 the timeline has no
 // horizontal overflow and that decision marks, unit markers, ticks and work
 // dots lie inside their track, also where they sit at the very start and end of
-// the time range.
+// the time range. The wait bars and the question bars that end on the range end
+// reach the track end to within half a pixel, and keep a minimum width of 1px.
 func TestReplayTimelineMarkersInside(t *testing.T) {
 	t.Parallel()
 	doc := replaySampleDoc()
@@ -625,8 +626,9 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 		doc["anomalies"] = append(doc["anomalies"].([]any), map[string]any{"id": nextID, "kind": "overdue", "item": nil, "text": "late", "recipients": []any{"architect-a"}, "raised_at": markAt, "dismissed_at": nil, "dismiss_reason": "", "dismiss_decision": nil, "cleared_at": nil})
 	}
 	doc["events"] = events
-	// A wait and a question that start ten seconds before the end of the range
-	// are narrower than the minimum width of a bar and end on the range end.
+	// A wait bar and a question bar that start ten seconds before the end of
+	// the range are narrower than the minimum width of a bar and end on the
+	// range end.
 	shortStart := replayISO(float64(replaySampleMs(18, 0, 0) - 10_000))
 	doc["waits"] = append(doc["waits"].([]any), map[string]any{"id": 901, "item": nil, "kind": "answer", "waited_session": "architect-a", "waited_item": nil, "reason": "Short wait at the range end.", "started_at": shortStart, "started_by": "engineer-1", "start_occurred_at": nil, "ended_at": to, "ended_by": "architect-a", "ended_how": "other", "end_occurred_at": nil})
 	doc["pendings"] = append(doc["pendings"].([]any), map[string]any{"id": 901, "item": itemByID[12], "kind": "decision", "question": "Short question at the range end?", "context": "", "options": []any{}, "recommendation": "", "by": "architect-a", "at": shortStart, "resolution": "Answered.", "resolved_by": "architect-a", "resolved_at": to})
@@ -644,10 +646,16 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 	state := regionRun[struct {
 		Overflow float64               `json:"overflow"`
 		Classes  map[string]classState `json:"classes"`
+		// SpanGaps holds, per container, the distance from the track end to
+		// the end of each span that ends on the range end.
+		SpanGaps map[string][]float64 `json:"spanGaps"`
+		MinWidth []string             `json:"minWidth"`
 	}](t, ctx, nil, `
 		r.view.setZoom(1);
 		const scroller = document.querySelector("#timeline .rp-scroll");
 		const classes = {};
+		const spanGaps = { bars: [], marks: [] };
+		const minWidth = [];
 		for (const name of ["rp-diamond", "rp-marker", "rp-tick", "rp-work", "rp-span"]) {
 			const entry = { count: 0, start: 0, end: 0, left: 0, right: 0 };
 			for (const node of scroller.querySelectorAll("." + name)) {
@@ -657,7 +665,12 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 				entry.count += 1;
 				const w = parseFloat(node.style.getPropertyValue("--w"));
 				if (name === "rp-span") {
-					if (Math.abs(x + w - 100) < 1e-6) entry.end += 1;
+					if (Math.abs(x + w - 100) < 1e-6) {
+						entry.end += 1;
+						const trackBox = node.closest(".rp-track").getBoundingClientRect();
+						spanGaps[node.closest(".rp-mark-track") ? "marks" : "bars"].push(trackBox.right - rect.right);
+					}
+					minWidth.push(getComputedStyle(node).minWidth);
 				} else {
 					if (x === 0) entry.start += 1;
 					if (x === 100) entry.end += 1;
@@ -667,9 +680,29 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 			}
 			classes[name] = entry;
 		}
-		return { overflow: scroller.scrollWidth - scroller.clientWidth, classes };`)
+		return { overflow: scroller.scrollWidth - scroller.clientWidth, classes, spanGaps, minWidth };`)
+	for _, container := range []string{"bars", "marks"} {
+		gaps := state.SpanGaps[container]
+		if len(gaps) == 0 {
+			t.Errorf("no wait bar or question bar in the %s container ends on the range end, want at least one", container)
+		}
+		for _, gap := range gaps {
+			if gap < 0 || gap > 0.5 {
+				t.Errorf(".rp-span in the %s container ending on the range end stops %.2fpx before the track end, want 0 to 0.5px", container, gap)
+			}
+		}
+	}
+	for _, width := range state.MinWidth {
+		if width != "1px" {
+			t.Errorf(".rp-span computed min-width = %q, want 1px", width)
+		}
+	}
 	for name, got := range state.Classes {
-		if (got.Start == 0 && name != "rp-span") || got.End == 0 {
+		if name == "rp-span" {
+			if got.Count < 2 || got.End < 2 {
+				t.Errorf(".rp-span count = %d and ending on the range end = %d, want the wait bar and the question bar, at least two of each", got.Count, got.End)
+			}
+		} else if got.Start == 0 || got.End == 0 {
 			t.Errorf(".%s marks at the range start and end = %d and %d, want at least one of each", name, got.Start, got.End)
 		}
 		if got.Left > 0.5 || got.Right > 0.5 {
