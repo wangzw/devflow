@@ -50,7 +50,7 @@ Supplements the boarding step of the `devflow-workflow` skill: these are the bas
 - Skill text changed (`skills/devflow-workflow`, except its scripts): `tools/check-skill-text.sh <checkout>/skills/devflow-workflow`.
 - Documents changed (`docs/`): `check_documents.py --root <checkout>` from the `document-standards` skill, and `env -C <checkout> python3 tools/check-coverage.py`.
 - Go code changed: `make -C <checkout> check-go-static`. Its temporary files must stay under `<checkout>/.workflow/tmp/`: when the target does not set its own temporary directory, set `TMPDIR` and `GOTMPDIR` to a new directory there, because `go build`, `go vet` and `golangci-lint` otherwise write to `/tmp`.
-- Always, when the segment carries a commit that was not in the approved change: `make -C <checkout> check-commits BASE=<base of the segment>`.
+- Always: `make -C <checkout> check-commits BASE=<base of the segment>`. It rejects every pending commit (subject starting with `fixup!`, `amend!` or `squash!`) and every merge commit, so it also shows that folding left none on the segment.
 
 Rendering Mermaid diagrams (`tools/check-mermaid.sh`) is not a basic check. Run it only when resolving a conflict changed a file that contains a diagram, on the directory that holds that file.
 
@@ -60,7 +60,9 @@ Temporary files of these checks stay under `.workflow/tmp/` of the checkout that
 
 写计划或改计划后，用 `tools/check-plan-tests.sh <计划文件>` 核对计划里的测试命令；命中整包、整片或整套件的测试入口时，改成点名具体测试的命令。
 
-已知的静态检查入口如 `check-go-static`、`check-go-groups`、`check-commits`、`check-train-contract`（只跑一个具名测试）以及 `check-skill-text*`、文档检查不在命中之内。
+计划的送审前检查清单核对提交时写 `make -C <checkout> check-commits-branch BASE=<送审的 base>`：它接受指向本单元范围内更早提交的 `fixup!` 和 `amend!`，拒收合并提交、`squash!` 和找不到唯一目标的待折叠提交。`make -C <checkout> check-commits BASE=<base>` 一个待折叠提交也不接受，只用在合并段上。
+
+已知的静态检查入口如 `check-go-static`、`check-go-groups`、`check-commits`、`check-commits-branch`、`check-train-contract`（只跑一个具名测试）以及 `check-skill-text*`、文档检查不在命中之内。
 
 ## Go Test Temporary Files
 
