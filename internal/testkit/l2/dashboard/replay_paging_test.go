@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit"
 )
 
@@ -645,7 +646,10 @@ func replayPagingSeedHugeTelemetry(t *testing.T, h *testkit.Harness, sessionID i
 		if err := tx.CreateInBatches(&events, 500).Error; err != nil {
 			return err
 		}
-		return tx.CreateInBatches(&points, 500).Error
+		if err := tx.CreateInBatches(&points, 500).Error; err != nil {
+			return err
+		}
+		return telemetry.RebuildReplayMinutes(tx)
 	}); err != nil {
 		t.Fatalf("seeding huge telemetry for session %d: %v", sessionID, err)
 	}

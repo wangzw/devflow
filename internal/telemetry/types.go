@@ -21,14 +21,17 @@ type Service interface {
 	// RawSinceTx returns the later of now minus retention and the stored cleanup
 	// watermark, reading the watermark in tx. A read failure returns an error.
 	RawSinceTx(tx *gorm.DB) (time.Time, error)
-	// Buckets returns each session's aligned activity segments in [from, to)
-	// from raw telemetry, omitting segments with no raw records. Segments start
-	// at from and advance by width; rows before RawSince are excluded.
+	// Buckets returns each session's aligned activity segments counting the
+	// records in [lower, to), where lower is the later of from and RawSince, and
+	// omits segments without records. A whole-minute width places segments from
+	// the whole minute holding lower, so the first may start before lower, and
+	// reads whole minutes from the minute summaries and the partial minutes at
+	// both ends from raw rows; other widths place segments from from and read
+	// only raw rows. Undecodable attributes of a raw row read return an error.
 	Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]Bucket, error)
-	// BucketsWithRawSince returns each session's aligned activity segments in
-	// [from, to) like Buckets, using rawSince as the raw-row cutoff instead of
-	// recomputing RawSince. Segments start at from and advance by width; rows
-	// before rawSince are excluded.
+	// BucketsWithRawSince returns each session's aligned activity segments like
+	// Buckets, using rawSince instead of recomputing RawSince both as the
+	// cutoff and, for whole-minute widths, to place the segments.
 	BucketsWithRawSince(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration, rawSince time.Time) (map[session.SessionID][]Bucket, error)
 	// Daily returns each session's daily summaries from telemetry_daily and
 	// telemetry_daily_tokens over the inclusive day range from through to.

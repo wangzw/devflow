@@ -11,7 +11,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit"
 )
 
@@ -378,6 +380,15 @@ func retentionInsertRun(t *testing.T, db *gorm.DB, sessionID int64, firstReceive
 	return id
 }
 
+// retentionRebuildMinutes rebuilds the minute summaries replay reads for whole
+// minutes from raw rows inserted without StoreBatch.
+func retentionRebuildMinutes(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	if err := dbtx.Write(t.Context(), db, telemetry.RebuildReplayMinutes); err != nil {
+		t.Fatalf("rebuilding replay minutes: %v", err)
+	}
+}
+
 func retentionInsertEvent(t *testing.T, db *gorm.DB, runID, sessionID, sequence int64, name string, at time.Time, attrs string) {
 	t.Helper()
 	if err := db.Exec(
@@ -387,6 +398,7 @@ func retentionInsertEvent(t *testing.T, db *gorm.DB, runID, sessionID, sequence 
 	).Error; err != nil {
 		t.Fatalf("inserting telemetry event %s at %s: %v", name, at, err)
 	}
+	retentionRebuildMinutes(t, db)
 }
 
 func retentionInsertPoint(t *testing.T, db *gorm.DB, runID, sessionID int64, metric string, startAt, at time.Time, value float64, attrs, hash string) {
@@ -398,6 +410,7 @@ func retentionInsertPoint(t *testing.T, db *gorm.DB, runID, sessionID int64, met
 	).Error; err != nil {
 		t.Fatalf("inserting telemetry point %s at %s: %v", metric, at, err)
 	}
+	retentionRebuildMinutes(t, db)
 }
 
 func retentionInsertActivePoint(t *testing.T, db *gorm.DB, runID, sessionID int64, at time.Time, value float64) {
@@ -661,12 +674,12 @@ func TestReplayRetentionBoundaryAndGaps(t *testing.T) {
 	}
 	session := retentionRequireSession(t, resp, retentionSessionName)
 	retentionRequireBuckets(t, "retention boundary", session.Buckets, []retentionBucket{
-		{Start: startA, ActiveSeconds: 12.5},
+		{Start: startA.Truncate(time.Minute), ActiveSeconds: 12.5},
 		{
-			Start: startB, Requests: 1, ToolCalls: 1, ToolFailures: 1,
+			Start: startB.Truncate(time.Minute), Requests: 1, ToolCalls: 1, ToolFailures: 1,
 			Tokens: retentionTokens{Input: 10, Output: 20, CacheRead: 30, CacheCreation: 40, Sum: 100},
 		},
-		{Start: startC, ActiveSeconds: 3},
+		{Start: startC.Truncate(time.Minute), ActiveSeconds: 3},
 	})
 	retentionRequireDays(t, "retention boundary", session.Days, []retentionDay{
 		retentionExpectedDay(dayFrom, fromTotals),
@@ -773,9 +786,9 @@ func TestReplayRetentionBoundarySplits(t *testing.T) {
 	retentionRequireDays(t, "all-after", sessionAfter.Days, []retentionDay{})
 }
 
-// TestReplayRetentionBucketOrigin checks that buckets passed to Buckets start
-// at max(from, raw_since) rather than at from. The watermark is offset by half
-// a minute from the from grid, so using from moves every bucket start.
+// TestReplayRetentionBucketOrigin checks that buckets start at the whole minute
+// holding raw_since rather than at from, and that records before raw_since in
+// that minute are not counted.
 func TestReplayRetentionBucketOrigin(t *testing.T) {
 	retentionPeriod := 180 * 24 * time.Hour
 	h := retentionHarness(t, retentionPeriod, nil)
@@ -789,6 +802,7 @@ func TestReplayRetentionBucketOrigin(t *testing.T) {
 	runID := retentionInsertRun(t, db, sessionID, now.Add(-time.Hour), now)
 	retentionSeedDecision(t, db, projectID, sessionID, time.Date(2025, 9, 19, 12, 0, 0, 0, time.Local))
 	retentionInsertDaily(t, db, sessionID, "2025-09-19", retentionDayTotals{ActiveUser: 9, Requests: 9})
+	retentionInsertActivePoint(t, db, runID, sessionID, rawSince.Add(-20*time.Second), 100)
 	retentionInsertActivePoint(t, db, runID, sessionID, rawSince, 1.5)
 	retentionInsertEvent(t, db, runID, sessionID, 1, "api_request", rawSince.Add(30*time.Second), `{"input_tokens":4,"output_tokens":5,"cache_read_tokens":6,"cache_creation_tokens":7}`)
 	retentionInsertActivePoint(t, db, runID, sessionID, rawSince.Add(65*time.Second), 2.5)
@@ -802,14 +816,12 @@ func TestReplayRetentionBucketOrigin(t *testing.T) {
 		t.Fatalf("bucket_seconds = %d, want 60", resp.BucketSeconds)
 	}
 	session := retentionRequireSession(t, resp, retentionSessionName)
+	origin := time.Date(2025, 9, 19, 15, 0, 0, 0, time.Local)
 	retentionRequireBuckets(t, "bucket origin", session.Buckets, []retentionBucket{
+		{Start: origin, ActiveSeconds: 1.5},
 		{
-			Start: rawSince, ActiveSeconds: 1.5, Requests: 1,
+			Start: origin.Add(time.Minute), ActiveSeconds: 2.5, Requests: 1, ToolCalls: 1, ToolFailures: 1,
 			Tokens: retentionTokens{Input: 4, Output: 5, CacheRead: 6, CacheCreation: 7, Sum: 22},
-		},
-		{
-			Start: rawSince.Add(60 * time.Second), ActiveSeconds: 2.5,
-			ToolCalls: 1, ToolFailures: 1,
 		},
 	})
 	retentionRequireDays(t, "bucket origin", session.Days, []retentionDay{})
