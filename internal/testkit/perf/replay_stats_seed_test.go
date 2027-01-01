@@ -18,7 +18,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
@@ -222,6 +224,9 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 	seedInsertReplayBaseUnits(t, h.DB(), projectID, originPlan, visibilityPlans)
 	seedInsertBugLedger(t, h.DB(), projectID, plans)
 	seedInsertTelemetry(t, h.DB(), now, days, sessions, plans, cfg)
+	if err := dbtx.Write(context.Background(), h.DB(), telemetry.RebuildReplayMinutes); err != nil {
+		t.Fatalf("perf: rebuilding replay minutes after seeding telemetry: %v", err)
+	}
 
 	sessionNames := make([]string, len(sessions))
 	sessionIDs := make([]int64, len(sessions))

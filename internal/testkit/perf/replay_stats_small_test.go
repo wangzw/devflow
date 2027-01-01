@@ -396,6 +396,7 @@ func replayStatsRequireOK(t *testing.T, what string, res testkit.Result) {
 func validateReplayStatsSmall(t *testing.T, book *Book, res *replayStatsSeedResult, cfg replayStatsSeedConfig) replayStatsSmallRun {
 	t.Helper()
 	validateReplayStatsSeedTables(t, book.H.DB(), res, cfg)
+	validateReplayStatsMinutes(t, book.H.DB(), res)
 	raw := analyzeReplayStatsRawTelemetry(t, book.H.DB(), res, cfg)
 	validateReplayStatsDailyTables(t, book.H.DB(), res, raw)
 	validateReplayStatsRuns(t, book.H.DB(), res, raw)
@@ -419,6 +420,87 @@ func validateReplayStatsSmall(t *testing.T, book *Book, res *replayStatsSeedResu
 	}
 	assertReplayStatsDashboardTelemetry(t, book, res)
 	return run
+}
+
+// validateReplayStatsMinutes checks telemetry_minutes against the raw rows for
+// the number of session-minutes and against the seed's daily tables for the
+// column totals.
+func validateReplayStatsMinutes(t *testing.T, db *gorm.DB, res *replayStatsSeedResult) {
+	t.Helper()
+	var wantRows int64
+	if err := db.Raw(`SELECT COUNT(*) FROM (
+		SELECT session_id, unixepoch(at) / 60 FROM telemetry_events
+		UNION
+		SELECT session_id, unixepoch(at) / 60 FROM telemetry_points)`).Scan(&wantRows).Error; err != nil {
+		t.Fatalf("counting raw session-minutes: %v", err)
+	}
+	var gotRows int64
+	if err := db.Raw(`SELECT COUNT(*) FROM telemetry_minutes`).Scan(&gotRows).Error; err != nil {
+		t.Fatalf("counting telemetry_minutes: %v", err)
+	}
+	if gotRows == 0 || gotRows != wantRows {
+		t.Errorf("telemetry_minutes rows = %d, want %d (distinct raw session-minutes)", gotRows, wantRows)
+	}
+
+	type totals struct {
+		Records, Requests, Errors, ToolCalls, ToolFailures, Compactions, Subagents int64
+		Input, Output, CacheRead, CacheCreation                                    int64
+		Active                                                                     float64
+	}
+	var got totals
+	if err := db.Raw(`SELECT SUM(records) AS records, SUM(requests) AS requests, SUM(errors) AS errors,
+		SUM(tool_calls) AS tool_calls, SUM(tool_failures) AS tool_failures,
+		SUM(compactions) AS compactions, SUM(subagents) AS subagents,
+		SUM(input_tokens) AS input, SUM(output_tokens) AS output,
+		SUM(cache_read_tokens) AS cache_read, SUM(cache_creation_tokens) AS cache_creation,
+		SUM(active_seconds) AS active FROM telemetry_minutes`).Scan(&got).Error; err != nil {
+		t.Fatalf("summing telemetry_minutes: %v", err)
+	}
+	var want totals
+	if err := db.Raw(`SELECT SUM(api_requests) AS requests, SUM(api_errors) AS errors,
+		SUM(tool_calls) AS tool_calls, SUM(tool_failures) AS tool_failures,
+		SUM(compactions) AS compactions, SUM(subagents) AS subagents,
+		SUM(active_user_seconds + active_cli_seconds) AS active FROM telemetry_daily`).Scan(&want).Error; err != nil {
+		t.Fatalf("summing telemetry_daily: %v", err)
+	}
+	want.Records = int64(res.TelemetryRows + res.PointRows)
+	for _, tc := range []struct {
+		column string
+		dest   *int64
+	}{
+		{"input", &want.Input},
+		{"output", &want.Output},
+		{"cache_read", &want.CacheRead},
+		{"cache_creation", &want.CacheCreation},
+	} {
+		if err := db.Raw(`SELECT COALESCE(SUM(tokens), 0) FROM telemetry_daily_tokens WHERE "type" = ?`, tc.column).
+			Scan(tc.dest).Error; err != nil {
+			t.Fatalf("summing telemetry_daily_tokens %s: %v", tc.column, err)
+		}
+	}
+	for _, c := range []struct {
+		name      string
+		got, want int64
+	}{
+		{"records", got.Records, want.Records},
+		{"requests", got.Requests, want.Requests},
+		{"errors", got.Errors, want.Errors},
+		{"tool_calls", got.ToolCalls, want.ToolCalls},
+		{"tool_failures", got.ToolFailures, want.ToolFailures},
+		{"compactions", got.Compactions, want.Compactions},
+		{"subagents", got.Subagents, want.Subagents},
+		{"input_tokens", got.Input, want.Input},
+		{"output_tokens", got.Output, want.Output},
+		{"cache_read_tokens", got.CacheRead, want.CacheRead},
+		{"cache_creation_tokens", got.CacheCreation, want.CacheCreation},
+	} {
+		if c.got != c.want {
+			t.Errorf("telemetry_minutes %s total = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+	if diff := got.Active - want.Active; diff > 1e-6 || diff < -1e-6 {
+		t.Errorf("telemetry_minutes active_seconds total = %v, want %v", got.Active, want.Active)
+	}
 }
 
 func validateReplayStatsSeedTables(t *testing.T, db *gorm.DB, res *replayStatsSeedResult, cfg replayStatsSeedConfig) {
