@@ -276,3 +276,43 @@ func TestMeasureExcludesWarmupDurations(t *testing.T) {
 		t.Fatalf("measured max = %s, includes %s warmup durations", stats.maximum, warm)
 	}
 }
+
+// TestMeasureFailFastStopsAfterWarmups checks that a median warmup over three
+// times the limit fails MeasureFailFast after the five warmups, naming that
+// median, while a median under that factor still runs the timed runs.
+func TestMeasureFailFastStopsAfterWarmups(t *testing.T) {
+	const limit = 10 * time.Millisecond
+	calls := 0
+	capture := runMeasureCapture(t, func(tb testing.TB) {
+		MeasureFailFast(tb, "slow", limit, func() error {
+			calls++
+			time.Sleep(40 * time.Millisecond)
+			return nil
+		})
+	})
+	if !capture.Failed() {
+		t.Fatal("MeasureFailFast did not fail when the warmup median exceeded three times the limit")
+	}
+	if calls != wantWarmups {
+		t.Fatalf("do called %d times, want %d warmups only", calls, wantWarmups)
+	}
+	message := capture.messageText()
+	if !strings.Contains(message, "slow") || !strings.Contains(message, "warmup median") ||
+		!strings.Contains(message, "exceeds 3 times limit 10ms") {
+		t.Fatalf("failure message = %q, want the name, the warmup median and the limit", message)
+	}
+
+	calls = 0
+	capture = runMeasureCapture(t, func(tb testing.TB) {
+		MeasureFailFast(tb, "fast", limit, func() error {
+			calls++
+			return nil
+		})
+	})
+	if capture.Failed() {
+		t.Fatalf("MeasureFailFast failed on fast calls: %s", capture.messageText())
+	}
+	if calls != wantCalls {
+		t.Fatalf("do called %d times, want %d", calls, wantCalls)
+	}
+}

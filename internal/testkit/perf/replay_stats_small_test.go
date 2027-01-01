@@ -151,6 +151,29 @@ func TestReplayStatsSeedSmall(t *testing.T) {
 	}) {
 		t.Fatalf("small seed config = %+v, want 3 sessions, 3 days, 30 events per day and 6 bug units", smallReplayStatsSeedConfig)
 	}
+	fullActiveDays := make([]int, fullReplayStatsSeedConfig.Sessions)
+	for day := 0; day < fullReplayStatsSeedConfig.TelemetryDays; day++ {
+		total, active := 0, 0
+		for session := range fullActiveDays {
+			count := seedEventCount(fullReplayStatsSeedConfig, session, day)
+			total += count
+			if count > 0 {
+				active++
+				fullActiveDays[session]++
+				if count != 10_000 {
+					t.Errorf("full seed day %d session %d events = %d, want 10000", day, session, count)
+				}
+			}
+		}
+		if total != 30_000 || active != 3 {
+			t.Errorf("full seed day %d events = %d from %d sessions, want 30000 from 3", day, total, active)
+		}
+	}
+	for session, days := range fullActiveDays {
+		if days != 3 {
+			t.Errorf("full seed session %d active days = %d, want 3", session, days)
+		}
+	}
 	if replayStatsSmallSize != (Size{Projects: 1, Items: 20, Events: 100}) {
 		t.Fatalf("small size = %+v, want Projects=1 Items=20 Events=100", replayStatsSmallSize)
 	}
@@ -409,7 +432,7 @@ func validateReplayStatsSeedTables(t *testing.T, db *gorm.DB, res *replayStatsSe
 		{"telemetry_runs", int64(cfg.Sessions)},
 		{"telemetry_events", int64(res.TelemetryRows)},
 		{"telemetry_points", int64(res.PointRows)},
-		{"telemetry_daily", int64(cfg.Sessions * cfg.TelemetryDays)},
+		{"telemetry_daily", int64(seedActiveSessionDays(cfg))},
 		{"telemetry_sessions", int64(cfg.Sessions)},
 		{"defect_origins", int64(cfg.BugUnits)},
 		{"defect_origin_units", int64(cfg.BugUnits)},
@@ -1281,17 +1304,15 @@ func analyzeReplayStatsRawTelemetry(t *testing.T, db *gorm.DB, res *replayStatsS
 			t.Errorf("expected active points for full 24h day %s = %d, want 24", day.Day, activeByDay[day.Day])
 		}
 	}
-	baseEvents := cfg.TelemetryPerDay / len(res.SessionIDs)
-	remEvents := cfg.TelemetryPerDay % len(res.SessionIDs)
 	for _, sessionID := range res.SessionIDs {
 		idx := sessionIndex[sessionID]
-		for _, day := range res.Days {
-			want := baseEvents
-			if idx < remEvents {
-				want++
-			}
+		for dayIdx, day := range res.Days {
+			want := seedEventCount(cfg, idx, dayIdx)
 			if got := raw.eventCounts[sessionID][day.Day]; got != want {
 				t.Errorf("telemetry events for session %d on %s = %d, want %d", sessionID, day.Day, got, want)
+			}
+			if want == 0 {
+				continue
 			}
 			entry := raw.day(sessionID, day.Day)
 			wantKind := func(residue int) int64 {
@@ -1382,8 +1403,12 @@ func validateReplayStatsDailyTables(t *testing.T, db *gorm.DB, res *replayStatsS
 		FROM telemetry_daily ORDER BY session_id, day`).Scan(&dailyRows).Error; err != nil {
 		t.Fatalf("loading telemetry_daily: %v", err)
 	}
-	if len(dailyRows) != len(res.SessionIDs)*len(res.Days) {
-		t.Fatalf("telemetry_daily rows = %d, want %d", len(dailyRows), len(res.SessionIDs)*len(res.Days))
+	want := 0
+	for _, days := range raw.days {
+		want += len(days)
+	}
+	if len(dailyRows) != want {
+		t.Fatalf("telemetry_daily rows = %d, want %d", len(dailyRows), want)
 	}
 	nowLocalDay := res.Now.In(time.Local).Format("2006-01-02")
 	for _, row := range dailyRows {

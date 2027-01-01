@@ -76,8 +76,8 @@ func (c replayStatsSeedConfig) validate() error {
 		return fmt.Errorf("sessions must be at least 1, got %d", c.Sessions)
 	case c.TelemetryDays < 1:
 		return fmt.Errorf("telemetry days must be at least 1, got %d", c.TelemetryDays)
-	case c.TelemetryPerDay < c.Sessions:
-		return fmt.Errorf("telemetry per day must be at least the session count %d, got %d", c.Sessions, c.TelemetryPerDay)
+	case c.TelemetryPerDay < min(seedActivePerDay, c.Sessions):
+		return fmt.Errorf("telemetry per day must be at least the active session count %d, got %d", min(seedActivePerDay, c.Sessions), c.TelemetryPerDay)
 	case c.BugUnits < 2:
 		return fmt.Errorf("bug units must be at least 2, got %d", c.BugUnits)
 	case c.BugUnits < c.Sessions:
@@ -140,12 +140,15 @@ type replayStatsSeedResult struct {
 	Sessions            []string
 	SessionIDs          []int64
 	SessionRegisteredAt []time.Time
-	Days                []replayStatsSeedDay
-	Origin              replayStatsSeedOrigin
-	VisibilityItems     []replayStatsSeedVisibility
-	BugUnits            []replayStatsSeedBug
-	TelemetryRows       int
-	PointRows           int
+	// DailySessions holds the sessions that have a daily summary before the
+	// raw-since watermark, which the replay sessions view returns as days.
+	DailySessions   map[string]bool
+	Days            []replayStatsSeedDay
+	Origin          replayStatsSeedOrigin
+	VisibilityItems []replayStatsSeedVisibility
+	BugUnits        []replayStatsSeedBug
+	TelemetryRows   int
+	PointRows       int
 }
 
 func (r *replayStatsSeedResult) DateRange() (from, to string) {
@@ -223,7 +226,9 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 	sessionNames := make([]string, len(sessions))
 	sessionIDs := make([]int64, len(sessions))
 	sessionRegisteredAt := make([]time.Time, len(sessions))
+	dailySessions := make(map[string]bool, len(sessions))
 	for i, s := range sessions {
+		dailySessions[s.Name] = seedSessionActive(cfg, i, 0)
 		sessionNames[i] = s.Name
 		sessionIDs[i] = s.ID
 		sessionRegisteredAt[i] = s.RegisteredAt
@@ -268,6 +273,7 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 		Sessions:            sessionNames,
 		SessionIDs:          sessionIDs,
 		SessionRegisteredAt: sessionRegisteredAt,
+		DailySessions:       dailySessions,
 		Days:                days,
 		Origin:              originPlan,
 		VisibilityItems:     visibilities,
@@ -848,27 +854,64 @@ func seedInsertBugEvents(tx *gorm.DB, rows []seedBugEventRow) error {
 }
 
 const (
-	seedRequestOverheadAttrs = `{"cache_creation_tokens":100,"cache_read_tokens":200,"duration_ms":150,"input_tokens":300,"model":"claude-sonnet-4","output_tokens":50}`
-	seedToolSuccessAttrs     = `{"duration_ms":20,"success":true,"tool_name":"Read"}`
-	seedToolFailureAttrs     = `{"duration_ms":30,"success":false,"tool_name":"Bash"}`
-	seedAPIErrorAttrs        = `{"duration_ms":400,"model":"claude-sonnet-4","status_code":529}`
-	seedCompactionAttrs      = `{"duration_ms":100,"pre_tokens":1000,"post_tokens":200,"success":true,"trigger":"auto"}`
-	seedSubagentAttrs        = `{"agent_type":"Explore","duration_ms":500}`
-	seedActiveUserAttrs      = `{"type":"user"}`
-	seedActiveCLIAttrs       = `{"type":"cli"}`
+	seedAPIErrorAttrs   = `{"duration_ms":400,"model":"claude-sonnet-4","status_code":529}`
+	seedCompactionAttrs = `{"duration_ms":100,"pre_tokens":1000,"post_tokens":200,"success":true,"trigger":"auto"}`
+	seedSubagentAttrs   = `{"agent_type":"Explore","duration_ms":500}`
+	seedActiveUserAttrs = `{"type":"user"}`
+	seedActiveCLIAttrs  = `{"type":"cli"}`
 )
 
-func seedRequestLinkAttrs(agentID string) string {
+func seedMix(x uint64) uint64 {
+	x += 0x9e3779b97f4a7c15
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+	return x ^ (x >> 31)
+}
+
+// seedUUID returns a UUID-shaped string that differs for every session,
+// sequence and salt, so no two seeded events share an identifier.
+func seedUUID(sessionID, sequence int64, salt uint64) string {
+	a := seedMix(seedMix(uint64(sessionID)) ^ uint64(sequence)<<20 ^ salt)
+	b := seedMix(a ^ salt)
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		a>>32, (a>>16)&0xffff, a&0xffff, b>>48, b&0xffffffffffff)
+}
+
+// seedRequestAttrs returns the attributes of a seeded api_request event: about
+// twenty keys and 500 bytes, with identifiers that are unique per event. An
+// empty agentID omits the agent_id key.
+func seedRequestAttrs(agentID string, sessionID, sequence int64) string {
+	agent := ""
+	if agentID != "" {
+		agent = `"agent_id":` + strconv.Quote(agentID) + `,`
+	}
 	return fmt.Sprintf(
-		`{"agent_id":%s,"cache_creation_tokens":100,"cache_read_tokens":200,"duration_ms":150,"input_tokens":300,"model":"claude-sonnet-4","output_tokens":50}`,
-		strconv.Quote(agentID),
+		`{%s"cache_creation_tokens":100,"cache_read_tokens":200,"duration_ms":150,"input_tokens":300,"model":"claude-sonnet-4","output_tokens":50,`+
+			`"request_id":"req_%s","client_request_id":"%s","prompt.id":"%s",`+
+			`"organization.id":"2f0c9a1e6d3b4c7e","user.id":"b7e1c4d2a9f03856",`+
+			`"terminal.type":"tmux","service.name":"claude-code","service.version":"2.1.42","os.type":"linux",`+
+			`"stop_reason":"tool_use","query_source":"repl_main_thread","ttft_ms":812,"cost_usd":0.014}`,
+		agent, strings.ReplaceAll(seedUUID(sessionID, sequence, 1), "-", ""),
+		seedUUID(sessionID, sequence, 2), seedUUID(sessionID, sequence, 3),
 	)
 }
 
-func seedRequestUnattributedAttrs(agentID string) string {
+// seedToolResultAttrs returns the attributes of a seeded tool_result event:
+// about fifteen keys and 400 bytes, with a unique tool_use_id.
+func seedToolResultAttrs(success bool, sessionID, sequence int64) string {
+	toolName, duration := "Read", 20
+	params := fmt.Sprintf(`{"file_path":"/src/m%03d/f%d.go"}`, sequence%200, sequence)
+	if !success {
+		toolName, duration = "Bash", 30
+		params = fmt.Sprintf(`{"command":"go test ./m%03d -run T%d"}`, sequence%200, sequence)
+	}
 	return fmt.Sprintf(
-		`{"agent_id":%s,"cache_creation_tokens":100,"cache_read_tokens":200,"duration_ms":150,"input_tokens":300,"model":"claude-sonnet-4","output_tokens":50}`,
-		strconv.Quote(agentID),
+		`{"duration_ms":%d,"success":%t,"tool_name":"%s","tool_use_id":"toolu_%s","tool_parameters":%s,`+
+			`"tool_result_size_bytes":%d,"decision_source":"config","decision_type":"accept","prompt.id":"%s",`+
+			`"organization.id":"2f0c9a1e6d3b4c7e","user.id":"b7e1c4d2a9f03856",`+
+			`"terminal.type":"tmux","service.name":"claude-code","service.version":"2.1.42","os.type":"linux"}`,
+		duration, success, toolName, strings.ReplaceAll(seedUUID(sessionID, sequence, 4), "-", ""),
+		strconv.Quote(params), 1200+sequence%4000, seedUUID(sessionID, sequence, 5),
 	)
 }
 
@@ -1039,14 +1082,6 @@ func seedInsertTelemetry(
 			}
 		}
 
-		baseEvents := cfg.TelemetryPerDay / len(sessions)
-		remEvents := cfg.TelemetryPerDay % len(sessions)
-		countFor := func(s int) int {
-			if s < remEvents {
-				return baseEvents + 1
-			}
-			return baseEvents
-		}
 		sequences := make([]int64, len(sessions))
 		requestOrdinals := make([]int, len(sessions))
 		toolOrdinals := make([]int, len(sessions))
@@ -1068,15 +1103,20 @@ func seedInsertTelemetry(
 
 		for dayIdx, day := range days {
 			dayEvents := make([]seedTelemetryEvent, 0, cfg.TelemetryPerDay)
-			dayPoints := make([]seedTelemetryPoint, 0, len(sessions)*(day.ActivePoints+4))
+			dayPoints := make([]seedTelemetryPoint, 0, seedActivePerDay*(day.ActivePoints+4))
 			accs := make([]*seedDayAccumulator, len(sessions))
 			for s := range sessions {
-				accs[s] = newSeedDayAccumulator()
+				if seedSessionActive(cfg, s, dayIdx) {
+					accs[s] = newSeedDayAccumulator()
+				}
 			}
 
 			for s, session := range sessions {
 				acc := accs[s]
-				k := countFor(s)
+				if acc == nil {
+					continue
+				}
+				k := seedEventCount(cfg, s, dayIdx)
 				span := day.End.Sub(day.Start)
 				linkID := int64(0)
 				if len(sessionLinks[s]) > 0 {
@@ -1103,7 +1143,7 @@ func seedInsertTelemetry(
 						order := requestOrdinals[s] % 3
 						if linkID != 0 && order == 0 {
 							event.Name = "api_request"
-							event.Attrs = seedRequestLinkAttrs(linkRef)
+							event.Attrs = seedRequestAttrs(linkRef, session.ID, event.Sequence)
 							event.AgentID = linkRef
 							event.Attributed = "link"
 							event.LinkID = linkID
@@ -1112,12 +1152,12 @@ func seedInsertTelemetry(
 							seenAgents[s][linkRef] = true
 						} else if order == 1 || linkID == 0 {
 							event.Name = "api_request"
-							event.Attrs = seedRequestOverheadAttrs
+							event.Attrs = seedRequestAttrs("", session.ID, event.Sequence)
 							event.Attributed = "overhead"
 							acc.splitTotals("overhead").add(seedRequestTokenValues, 1)
 						} else {
 							event.Name = "api_request"
-							event.Attrs = seedRequestUnattributedAttrs(unlinkedRef)
+							event.Attrs = seedRequestAttrs(unlinkedRef, session.ID, event.Sequence)
 							event.AgentID = unlinkedRef
 							event.Attributed = "unattributed"
 							acc.splitTotals("unattributed").add(seedRequestTokenValues, 1)
@@ -1129,13 +1169,13 @@ func seedInsertTelemetry(
 						toolOrdinals[s]++
 						event.Name = "tool_result"
 						if success {
-							event.Attrs = seedToolSuccessAttrs
+							event.Attrs = seedToolResultAttrs(true, session.ID, event.Sequence)
 							acc.ToolCalls++
 							tool := acc.toolTotals("Read")
 							tool.Calls++
 							tool.DurationMS += 20
 						} else {
-							event.Attrs = seedToolFailureAttrs
+							event.Attrs = seedToolResultAttrs(false, session.ID, event.Sequence)
 							acc.ToolCalls++
 							acc.ToolFailures++
 							tool := acc.toolTotals("Bash")
@@ -1356,6 +1396,9 @@ func seedInsertTelemetryPoints(tx *gorm.DB, rows []seedTelemetryPoint) error {
 func seedInsertDailyRows(tx *gorm.DB, day replayStatsSeedDay, sessions []seedSession, accs []*seedDayAccumulator) error {
 	for s, session := range sessions {
 		acc := accs[s]
+		if acc == nil {
+			continue
+		}
 		first, last := acc.FirstAt, acc.LastAt
 		if first.IsZero() {
 			first = day.Start
@@ -1563,9 +1606,12 @@ func assertReplayStatsSessionsVisible(t *testing.T, book *Book, res *replayStats
 			if lastName != "" && view.Session <= lastName {
 				t.Errorf("perf: replay %s sessions are not strictly ordered: %q after %q", label, view.Session, lastName)
 			}
-			if len(view.Buckets) == 0 || len(view.Days) == 0 {
-				t.Errorf("perf: replay %s session %q has %d buckets and %d days, want both non-empty",
+			if len(view.Buckets) == 0 || (res.DailySessions[view.Session] && len(view.Days) == 0) {
+				t.Errorf("perf: replay %s session %q has %d buckets and %d days, want buckets and, when it has a daily summary, days non-empty",
 					label, view.Session, len(view.Buckets), len(view.Days))
+			}
+			if !res.DailySessions[view.Session] && len(view.Days) != 0 {
+				t.Errorf("perf: replay %s session %q has %d days, want none", label, view.Session, len(view.Days))
 			}
 			seen[view.Session] = true
 			lastName = view.Session
@@ -1617,21 +1663,54 @@ func replayStatsValidAgentRef(kind, ref string) bool {
 }
 
 func seedPointRowCount(days []replayStatsSeedDay, sessions []seedSession, cfg replayStatsSeedConfig) int {
-	perSessionDay := 0
-	for _, day := range days {
-		perSessionDay += day.ActivePoints
-	}
-	baseEvents := cfg.TelemetryPerDay / len(sessions)
-	remEvents := cfg.TelemetryPerDay % len(sessions)
-	tokenPoints := 0
-	for s := range sessions {
-		count := baseEvents
-		if s < remEvents {
-			count++
-		}
-		if count > 0 {
-			tokenPoints += 4 * len(days)
+	total := 0
+	for dayIdx, day := range days {
+		for s := range sessions {
+			if seedEventCount(cfg, s, dayIdx) > 0 {
+				total += day.ActivePoints + 4
+			}
 		}
 	}
-	return perSessionDay*len(sessions) + tokenPoints
+	return total
+}
+
+// seedActivePerDay is the number of sessions that emit telemetry on a seeded
+// day: sessions are grouped in threes and the groups take turns day by day.
+const seedActivePerDay = 3
+
+func seedSessionActive(cfg replayStatsSeedConfig, session, dayIdx int) bool {
+	groups := (cfg.Sessions + seedActivePerDay - 1) / seedActivePerDay
+	return session/seedActivePerDay == dayIdx%groups
+}
+
+func seedActiveCount(cfg replayStatsSeedConfig, dayIdx int) int {
+	n := 0
+	for s := 0; s < cfg.Sessions; s++ {
+		if seedSessionActive(cfg, s, dayIdx) {
+			n++
+		}
+	}
+	return n
+}
+
+// seedEventCount is the number of raw telemetry events session emits on day
+// dayIdx: zero for an idle session, otherwise an even share of the day's total.
+func seedEventCount(cfg replayStatsSeedConfig, session, dayIdx int) int {
+	if !seedSessionActive(cfg, session, dayIdx) {
+		return 0
+	}
+	active := seedActiveCount(cfg, dayIdx)
+	count := cfg.TelemetryPerDay / active
+	if session%seedActivePerDay < cfg.TelemetryPerDay%active {
+		count++
+	}
+	return count
+}
+
+func seedActiveSessionDays(cfg replayStatsSeedConfig) int {
+	n := 0
+	for d := 0; d < cfg.TelemetryDays; d++ {
+		n += seedActiveCount(cfg, d)
+	}
+	return n
 }

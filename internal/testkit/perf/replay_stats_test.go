@@ -65,18 +65,27 @@ func TestReplayStats(t *testing.T) {
 	project := book.Projects[0]
 	now := res.Now
 
+	// Each seeded day has exactly three active sessions, so the one-day window
+	// is the latest complete seeded day whose active sessions are on the first
+	// page of sessions rather than the trailing 24 hours.
+	activeDay, err := res.firstPageActiveDay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayPerfCheckActiveOnFirstPage(t, client, baseURL, project, res, activeDay)
 	for _, tc := range []struct {
 		label string
-		span  time.Duration
+		from  time.Time
+		to    time.Time
 		limit time.Duration
 	}{
-		{label: "1d", span: 24 * time.Hour, limit: replayPerfOneDayLimit},
-		{label: "31d", span: 31 * 24 * time.Hour, limit: replayPerfMonthLimit},
+		{label: "1d", from: activeDay.Start, to: activeDay.End, limit: replayPerfOneDayLimit},
+		{label: "31d", from: now.Add(-31 * 24 * time.Hour), to: now, limit: replayPerfMonthLimit},
 	} {
 		t.Run("replay "+tc.label, func(t *testing.T) {
 			measureReplayWindow(
 				t, client, baseURL, project, res.ProjectID, book.H.DB(), res.Sessions,
-				now.Add(-tc.span), now, tc.label, tc.limit,
+				tc.from, tc.to, tc.label, tc.limit,
 			)
 		})
 	}
@@ -150,6 +159,28 @@ func TestReplayStats(t *testing.T) {
 	t.Logf("perf: replay stats total wall time: %s", time.Since(totalStart))
 }
 
+func replayPerfCheckActiveOnFirstPage(t *testing.T, client *http.Client, baseURL, project string, res *replayStatsSeedResult, day replayStatsSeedDay) {
+	t.Helper()
+	active := res.activeSessionNames(day.Day)
+	if len(active) != seedActivePerDay {
+		t.Fatalf("perf: seeded day %s has %d active sessions, want %d", day.Day, len(active), seedActivePerDay)
+	}
+	params := url.Values{}
+	params.Set("project", project)
+	params.Set("from", day.Start.UTC().Format(time.RFC3339Nano))
+	params.Set("to", day.End.UTC().Format(time.RFC3339Nano))
+	first := replayPerfDecodeFirstPage(t, replayPerfGet(t, client, baseURL+"/api/v1/replay?"+params.Encode()))
+	onPage := make(map[string]bool, len(first.sessions))
+	for _, view := range first.sessions {
+		onPage[view.Session] = true
+	}
+	for _, name := range active {
+		if !onPage[name] {
+			t.Fatalf("perf: replay first page of day %s lacks active session %q, it has %d sessions", day.Day, name, len(first.sessions))
+		}
+	}
+}
+
 func measureReplayWindow(t *testing.T, client *http.Client, baseURL, project string, projectID int64, db *gorm.DB, expectedSessions []string, from, to time.Time, label string, limit time.Duration) {
 	t.Helper()
 	params := url.Values{}
@@ -179,7 +210,7 @@ func measureReplayWindow(t *testing.T, client *http.Client, baseURL, project str
 	replayPerfCheckEventTieBoundary(t, client, baseURL, params, expectedEvents, label)
 	walkReplayPerfSessions(t, client, baseURL, params, first, label, expectedSessions)
 
-	Measure(t, "replay "+label+" first page", limit, func() error {
+	MeasureFailFast(t, "replay "+label+" first page", limit, func() error {
 		return replayPerfRequest(client, target)
 	})
 }
@@ -551,4 +582,61 @@ func replayPerfCloneValues(values url.Values) url.Values {
 		out[key] = append([]string(nil), list...)
 	}
 	return out
+}
+
+// replayFirstPageSessions is the number of sessions the replay first page
+// returns, internal/dashboard replayMaxSessions.
+const replayFirstPageSessions = 20
+
+// firstPageActiveDay returns the latest complete seeded day whose active
+// sessions all rank within the first replayFirstPageSessions sessions in the
+// replay order: session name, then ID. A window of that day holds a subset of
+// the seeded sessions, and a subset ranks no later than the full list.
+func (r *replayStatsSeedResult) firstPageActiveDay() (replayStatsSeedDay, error) {
+	order := make([]int, len(r.Sessions))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(a, b int) bool {
+		i, j := order[a], order[b]
+		if r.Sessions[i] != r.Sessions[j] {
+			return r.Sessions[i] < r.Sessions[j]
+		}
+		return r.SessionIDs[i] < r.SessionIDs[j]
+	})
+	rank := make([]int, len(order))
+	for pos, idx := range order {
+		rank[idx] = pos
+	}
+	for dayIdx := len(r.Days) - 2; dayIdx >= 0; dayIdx-- {
+		onFirstPage := true
+		for s := range r.Sessions {
+			if seedSessionActive(r.Config, s, dayIdx) && rank[s] >= replayFirstPageSessions {
+				onFirstPage = false
+				break
+			}
+		}
+		if onFirstPage {
+			return r.Days[dayIdx], nil
+		}
+	}
+	return replayStatsSeedDay{}, fmt.Errorf("perf: no complete seeded day has all its active sessions among the first %d of %d sessions",
+		replayFirstPageSessions, len(r.Sessions))
+}
+
+// activeSessionNames returns the names of the sessions that emit telemetry on
+// the seeded day with the given Day label.
+func (r *replayStatsSeedResult) activeSessionNames(day string) []string {
+	var names []string
+	for dayIdx, d := range r.Days {
+		if d.Day != day {
+			continue
+		}
+		for s, name := range r.Sessions {
+			if seedSessionActive(r.Config, s, dayIdx) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }

@@ -12,14 +12,43 @@ const (
 	measureRuns    = 200
 )
 
+// failFastFactor is how many times the limit the median warmup duration may
+// reach before MeasureFailFast stops without timing the measured runs.
+const failFastFactor = 3
+
 // Measure runs do five times to warm up and then two hundred timed runs. It
 // logs the P50, P95 and maximum durations under name and fails t when do
 // returns an error or when P95 exceeds limit.
 func Measure(t testing.TB, name string, limit time.Duration, do func() error) {
 	t.Helper()
-	for i := 0; i < measureWarmups; i++ {
+	measure(t, name, limit, false, do)
+}
+
+// MeasureFailFast is Measure that also fails right after the warmups, without
+// the timed runs, when their median duration exceeds three times limit. It
+// keeps a measurement whose every run takes far longer than the limit from
+// running until the test times out.
+func MeasureFailFast(t testing.TB, name string, limit time.Duration, do func() error) {
+	t.Helper()
+	measure(t, name, limit, true, do)
+}
+
+func measure(t testing.TB, name string, limit time.Duration, failFast bool, do func() error) {
+	t.Helper()
+	warmups := make([]time.Duration, measureWarmups)
+	for i := range warmups {
+		start := time.Now()
 		if err := do(); err != nil {
 			t.Fatalf("perf: %s: warmup %d: %v", name, i+1, err)
+		}
+		warmups[i] = time.Since(start)
+	}
+	if failFast {
+		sort.Slice(warmups, func(i, j int) bool { return warmups[i] < warmups[j] })
+		median := warmups[len(warmups)/2]
+		if median > failFastFactor*limit {
+			t.Fatalf("perf: %s: warmup median %s exceeds %d times limit %s; timed runs skipped",
+				name, median, failFastFactor, limit)
 		}
 	}
 	durations := make([]time.Duration, measureRuns)
