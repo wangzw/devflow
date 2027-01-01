@@ -625,6 +625,11 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 		doc["anomalies"] = append(doc["anomalies"].([]any), map[string]any{"id": nextID, "kind": "overdue", "item": nil, "text": "late", "recipients": []any{"architect-a"}, "raised_at": markAt, "dismissed_at": nil, "dismiss_reason": "", "dismiss_decision": nil, "cleared_at": nil})
 	}
 	doc["events"] = events
+	// A wait and a question that start ten seconds before the end of the range
+	// are narrower than the minimum width of a bar and end on the range end.
+	shortStart := replayISO(float64(replaySampleMs(18, 0, 0) - 10_000))
+	doc["waits"] = append(doc["waits"].([]any), map[string]any{"id": 901, "item": nil, "kind": "answer", "waited_session": "architect-a", "waited_item": nil, "reason": "Short wait at the range end.", "started_at": shortStart, "started_by": "engineer-1", "start_occurred_at": nil, "ended_at": to, "ended_by": "architect-a", "ended_how": "other", "end_occurred_at": nil})
+	doc["pendings"] = append(doc["pendings"].([]any), map[string]any{"id": 901, "item": itemByID[12], "kind": "decision", "question": "Short question at the range end?", "context": "", "options": []any{}, "recommendation": "", "by": "architect-a", "at": shortStart, "resolution": "Answered.", "resolved_by": "architect-a", "resolved_at": to})
 	ctx := openReplayRegion(t, doc, replaySampleProject)
 	regionRun[bool](t, ctx, nil, `return r.mount();`)
 	type classState struct {
@@ -643,15 +648,20 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 		r.view.setZoom(1);
 		const scroller = document.querySelector("#timeline .rp-scroll");
 		const classes = {};
-		for (const name of ["rp-diamond", "rp-marker", "rp-tick", "rp-work"]) {
+		for (const name of ["rp-diamond", "rp-marker", "rp-tick", "rp-work", "rp-span"]) {
 			const entry = { count: 0, start: 0, end: 0, left: 0, right: 0 };
 			for (const node of scroller.querySelectorAll("." + name)) {
 				const rect = node.getBoundingClientRect();
 				const track = node.closest(".rp-track").getBoundingClientRect();
 				const x = parseFloat(node.style.getPropertyValue("--x"));
 				entry.count += 1;
-				if (x === 0) entry.start += 1;
-				if (x === 100) entry.end += 1;
+				const w = parseFloat(node.style.getPropertyValue("--w"));
+				if (name === "rp-span") {
+					if (Math.abs(x + w - 100) < 1e-6) entry.end += 1;
+				} else {
+					if (x === 0) entry.start += 1;
+					if (x === 100) entry.end += 1;
+				}
 				entry.left = Math.max(entry.left, track.left - rect.left);
 				entry.right = Math.max(entry.right, rect.right - track.right);
 			}
@@ -659,7 +669,7 @@ func TestReplayTimelineMarkersInside(t *testing.T) {
 		}
 		return { overflow: scroller.scrollWidth - scroller.clientWidth, classes };`)
 	for name, got := range state.Classes {
-		if got.Start == 0 || got.End == 0 {
+		if (got.Start == 0 && name != "rp-span") || got.End == 0 {
 			t.Errorf(".%s marks at the range start and end = %d and %d, want at least one of each", name, got.Start, got.End)
 		}
 		if got.Left > 0.5 || got.Right > 0.5 {
