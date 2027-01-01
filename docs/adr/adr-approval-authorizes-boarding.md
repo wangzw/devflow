@@ -60,7 +60,7 @@ engineer 在合并段上解决冲突或加了机械修正之后，先发给 arch
 
 ## 决策
 
-1. **工作分支保持不变，合并段单独构建**：批准的提交留在工作分支作为评审记录；批准仍绑定送审提交，`approved` 的 `same-commit: true` 保留。上车时在临时 worktree 或临时分支上以最新 `train.status` 的 `next_base` 为基点重放本单元提交，推送 `train/<目标分支>/<UTC>` 合并段分支并 `train.submit`。`next_base` 已经包含车上还没落地的合并段，新合并段叠在它们后面，不等它们落地。不改写、不 rebase、不 amend 已送审的工作分支，`commits-after-submit` 继续生效。
+1. **工作分支保持不变，合并段单独构建**：批准的提交留在工作分支作为评审记录；批准仍绑定送审提交，`approved` 的 `same-commit: true` 保留。上车时在临时 worktree 或临时分支上以最新 `train.status` 的 `next_base` 为基点重放本单元提交，推送 `train/<目标分支>/<UTC>` 合并段分支并 `train.submit`。`next_base` 已经包含车上还没落地的合并段，新合并段叠在它们后面，不等它们落地。已送审的工作分支不改写，`commits-after-submit` 继续生效；批准的提交里的待折叠提交在合并段上折叠，见 [ADR-fold-rework-fixups](adr-fold-rework-fixups.md)。
 2. **批准即上车授权**：随仓库规则的 `boarded` 规则去掉 `same-change: approved`，保留 `previous: [approved, unboarded]` 和 `require: board-dependencies-met`。批准后上车不产生新的 `submitted` 或 `approved` 事件，不要求重新送审、重新评审、重新批准或重新运行本地测试；是否在合并段上改变树内容不再默认触发 `approval-content-changed`。通用的 `same-change` 解析、`event_changes` 改动身份记录和 `approval-content-changed` 能力保留为可选或审计能力，自定义规则仍可配置，不从代码中删除。
 3. **上车只做基础检查**：重放和解决冲突之后、推送和提交之前，engineer 对合并段做一次基础检查，即不运行测试的格式、lint、静态分析、编译、依赖清单、文档和提交信息这类检查，具体哪几项照项目规范，项目规范没有写明的取计划送审前检查清单里不是测试的各项；不运行测试，包括定向测试和守卫测试。每次构建和重建都做，紧急提交也做。没有通过的按第 5 条的机械问题和实质问题处理：机械问题在同一批准下作为修正提交加在合并段上，实质问题停止上车先问 architect；基点上同样不通过的不在合并段上修，检查得不出结论的原样重试一次，仍不行照常提交并写明。`train` 仍必须运行每个新合并段的全部必需检查，不能用旧检查结果替代。送审前的检查和定向测试要求不变。
 4. **上车冲突边界**：机械性冲突（相邻行、导入或格式、重命名、测试位置调整等，按双方改动即可确定，且不改变已批准的行为、公开接口、范围和验收标准）由 engineer 或上车 subagent 在合并段上用推理解决，并在登记 `boarded` 的 `note` 简要写明冲突和解决理由，直接提交。实质性冲突（行为语义、公开接口或契约、数据结构、范围、验收标准改变，或者需要设计决定、超出本单元计划）停止上车，不提交未解决或超范围的合并段，先问 architect；必要时按返工登记 `returned` 或 `started` 重新送审。已上车才发现实质问题的，先 `train.cancel` 或登记 `unboarded` 清理，再按返工处理。

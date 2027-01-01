@@ -34,6 +34,7 @@
 ## 批准与上车
 
 - [批准即上车授权](adr-approval-authorizes-boarding.md)
+- [返工修正写成待折叠提交，构建合并段时折叠](adr-fold-rework-fixups.md)
 - [内容相同的合并段沿用批准](adr-approval-reuse-by-change-identity.md)（已被取代）
 
 ## 事件交付
