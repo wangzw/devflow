@@ -887,7 +887,7 @@ Merge train 摘要和面板都不在 `/api/v1/dashboard` 的签名里：摘要�
 
 一件事和一条等待记录的显示时刻，写了发生时间的用发生时间，没有写的用登记的时刻；待定事项、决策和异常没有发生时间，用登记的时刻。筛选、排序、续取和画在哪里，都用显示时刻。
 
-1. 检查参数。没有 `project`，`to` 不晚于 `from`，或者跨度超过 31 天，返回 `invalid-argument`，最后一种写明最长 31 天（REQ-replay-003）。
+1. 检查参数。没有 `project` 时不往下读，应答 200，正文只有 `projects[]`；`to` 不晚于 `from`，或者跨度超过 31 天，返回 `invalid-argument`，最后一种写明最长 31 天（REQ-replay-003）。
 2. 按跨度定 `bucket_seconds`：一天以内 60 秒（REQ-replay-012），五天以内 300 秒，再长 3600 秒。每个会话因此最多约 1500 段。
 3. 在一个只读事务里读：`EventsBetween` 按显示时刻取事件，到上限为止，取不完的给 `next`；`StatusAt` 取 `from` 时还没有结束的条目的状态，放进 `initial`，它的次序与 `EventsBetween` 相同，所以页面从 `initial` 往后推出的状态与事件的先后一致；`Waits` 和 `Pendings` 按时间段取起止区间与它重叠的等待记录和待定事项，等待记录的区间用显示时刻，没有结束的区间算到现在；`Decisions` 取时间段里的决策，`DecisionCorrections` 按决策编号取这些决策的全部更正，不按时间段截取；`reconcile.History` 和 `Gaps`；用到的条目用 `GetMany`。事件的起因由 `EventsBetween` 连同说明文字一并给出，不另外读取。
 4. 会话取第 3 步返回的记录里出现的全部会话：`events[]` 的 `by`；`waits[]` 的 `started_by` 和 `ended_by`，服务结束的取 `started_by`；`pendings[]` 的 `raised_by` 和 `resolved_by`；`decisions[]` 的 `by`；`anomalies[]` 的提出时接收者 `recipients`；再加上有经过的条目和 `initial` 里的条目的 owner 和 assignee。去掉重复的，按名字排列，到上限为止，多的给 `sessions_next`。经过按会话筛选时每一条都归到其中一个会话，所以这些会话即使在时间段里没有登记过别的事也要列出，例如只结束过别人的、不属于任何条目的等待记录，只答复过待定事项，或者只收到过异常的会话。
