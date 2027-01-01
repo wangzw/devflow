@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -100,31 +101,21 @@ func TestReplayModuleRouteDispatch(t *testing.T) {
 	}
 
 	replayRec := replayGetWithHandler(t, replayPath, routeHandler(http.MethodGet, replayPath))
-	if replayRec.Code != http.StatusBadRequest {
-		t.Fatalf("GET %s = %d, want 400; body %s", replayPath, replayRec.Code, replayRec.Body.String())
+	if replayRec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200; body %s", replayPath, replayRec.Code, replayRec.Body.String())
 	}
 	if got := replayRec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("GET %s Cache-Control = %q, want no-store", replayPath, got)
 	}
-	if got := replayRec.Header().Get("Content-Type"); got != "application/problem+json" {
-		t.Errorf("GET %s Content-Type = %q, want application/problem+json", replayPath, got)
+	if got := replayRec.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Errorf("GET %s Content-Type = %q, want application/json", replayPath, got)
 	}
-	var replayProblemBody struct {
-		Type     string   `json:"type"`
-		Detail   string   `json:"detail"`
-		Projects []string `json:"projects"`
+	var replayProjectsBody map[string][]string
+	if err := json.Unmarshal(replayRec.Body.Bytes(), &replayProjectsBody); err != nil {
+		t.Fatalf("decode replay projects %q: %v", replayRec.Body.String(), err)
 	}
-	if err := json.Unmarshal(replayRec.Body.Bytes(), &replayProblemBody); err != nil {
-		t.Fatalf("decode replay problem %q: %v", replayRec.Body.String(), err)
-	}
-	if replayProblemBody.Type != "urn:devflow:invalid-argument" {
-		t.Errorf("replay problem type = %q, want %q", replayProblemBody.Type, "urn:devflow:invalid-argument")
-	}
-	if replayProblemBody.Detail != "project is required" {
-		t.Errorf("replay problem detail = %q, want %q", replayProblemBody.Detail, "project is required")
-	}
-	if len(replayProblemBody.Projects) != 2 || replayProblemBody.Projects[0] != "example/app" || replayProblemBody.Projects[1] != "owner/other" {
-		t.Errorf("replay problem projects = %v, want [example/app owner/other]", replayProblemBody.Projects)
+	if got := replayProjectsBody["projects"]; len(replayProjectsBody) != 1 || len(got) != 2 || got[0] != "example/app" || got[1] != "owner/other" {
+		t.Errorf("replay projects body = %v, want only projects [example/app owner/other]", replayProjectsBody)
 	}
 
 	detailsRec := replayGetWithHandler(t, replayTelemetryPath, routeHandler(http.MethodGet, replayTelemetryPath))

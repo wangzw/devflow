@@ -996,6 +996,25 @@ func replayAssertProblem(t *testing.T, rec *httptest.ResponseRecorder, status in
 	return body
 }
 
+// replayAssertProjectsOnly checks the 200 answer to a read without a project: only projects[].
+func replayAssertProjectsOnly(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	body := replayDecodeRaw(t, rec.Body.Bytes())
+	if len(body) != 1 {
+		t.Errorf("body fields = %v, want only projects", body)
+	}
+	return body
+}
+
 func replayProblemProjects(t *testing.T, body map[string]any) []string {
 	t.Helper()
 	values, ok := body["projects"]
@@ -1208,10 +1227,7 @@ func TestReplayValidationErrors(t *testing.T) {
 		}
 		f := newReplayFixture(t, projects)
 		rec := f.get(t, url.Values{})
-		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
-		if detail := replayString(t, body["detail"]); detail != "project is required" {
-			t.Errorf("detail = %q, want %q", detail, "project is required")
-		}
+		body := replayAssertProjectsOnly(t, rec)
 		got := replayProblemProjects(t, body)
 		want := []string{"alpha/repo", "alpha/repo", "zeta/repo"}
 		if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -1225,16 +1241,16 @@ func TestReplayValidationErrors(t *testing.T) {
 	t.Run("missing project with no projects", func(t *testing.T) {
 		f := newReplayFixture(t, []external.Project{})
 		rec := f.get(t, url.Values{})
-		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		body := replayAssertProjectsOnly(t, rec)
 		if values := replayProblemProjects(t, body); len(values) != 0 {
 			t.Errorf("projects = %v, want empty array", values)
 		}
 	})
 
-	t.Run("missing project wins over invalid time and cursor", func(t *testing.T) {
+	t.Run("missing project ignores invalid time and cursor", func(t *testing.T) {
 		f := replayValidFixture(t)
 		rec := f.get(t, replayQuery("from", "bad", "after", "bad"))
-		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		body := replayAssertProjectsOnly(t, rec)
 		if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
 			t.Errorf("projects = %v", got)
 		}
@@ -1327,7 +1343,7 @@ func TestReplayValidationErrors(t *testing.T) {
 			t.Errorf("success Content-Type = %q, want application/json; charset=utf-8", got)
 		}
 
-		clientRec := replayGetWithHandler(t, replayPath, handler)
+		clientRec := replayGetWithHandler(t, replayPath+"?"+replayProjectQuery("example/app", "from", "bad").Encode(), handler)
 		clientBody := replayAssertProblem(t, clientRec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
 		if got := replayProblemProjects(t, clientBody); len(got) != 1 || got[0] != "example/app" {
 			t.Errorf("client error projects = %v, want [example/app]", got)

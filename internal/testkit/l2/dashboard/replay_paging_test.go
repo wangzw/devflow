@@ -1175,6 +1175,27 @@ func replayPagingAssertProblem(t *testing.T, status int, header http.Header, bod
 	return problem
 }
 
+// replayPagingAssertProjectsOnly checks the 200 answer to a read without a project: only projects[].
+func replayPagingAssertProjectsOnly(t *testing.T, status int, header http.Header, body []byte, wantProjects string) {
+	t.Helper()
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", status, body)
+	}
+	if got := header.Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+	if got := header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	if len(raw) != 1 || string(raw["projects"]) != wantProjects {
+		t.Errorf("body = %s, want only projects %s", body, wantProjects)
+	}
+}
+
 // TestReplayErrorsProblems checks the problem documents and list of projects for
 // missing and unknown projects, the unknown-session problem without projects,
 // and Cache-Control: no-store on success and error responses.
@@ -1188,11 +1209,7 @@ func TestReplayErrorsProblems(t *testing.T) {
 
 	t.Run("missing project", func(t *testing.T) {
 		status, header, body := replayPagingGet(t, replayPagingURL(h.URL(), replayPagingReplayPath, nil))
-		problem := replayPagingAssertProblem(t, status, header, body, http.StatusBadRequest,
-			"urn:devflow:invalid-argument", "Bad Request", []string{dataApp, dataWeb}, true)
-		if !strings.Contains(problem.Detail, "project") {
-			t.Errorf("missing project detail = %q, want project name in detail", problem.Detail)
-		}
+		replayPagingAssertProjectsOnly(t, status, header, body, `["`+dataApp+`","`+dataWeb+`"]`)
 	})
 
 	t.Run("unknown project", func(t *testing.T) {
@@ -1208,11 +1225,7 @@ func TestReplayErrorsProblems(t *testing.T) {
 	t.Run("missing project with no registered projects", func(t *testing.T) {
 		empty := replayPagingHarness(t)
 		status, header, body := replayPagingGet(t, replayPagingURL(empty.URL(), replayPagingReplayPath, nil))
-		problem := replayPagingAssertProblem(t, status, header, body, http.StatusBadRequest,
-			"urn:devflow:invalid-argument", "Bad Request", []string{}, true)
-		if got := string(problem.Projects); got != "[]" {
-			t.Errorf("problem projects = %s, want []", got)
-		}
+		replayPagingAssertProjectsOnly(t, status, header, body, "[]")
 	})
 
 	t.Run("unknown session", func(t *testing.T) {

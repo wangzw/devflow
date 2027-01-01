@@ -64,6 +64,11 @@ type replayPrepared struct {
 	names      map[session.SessionID]string
 }
 
+// replayProjectsResponse answers a read without a project: the registered project names and nothing else.
+type replayProjectsResponse struct {
+	Projects wireSlice[string] `json:"projects"`
+}
+
 type replayCandidate struct {
 	id   session.SessionID
 	name string
@@ -112,7 +117,7 @@ func (m *module) readReplay(c *gin.Context, tx *gorm.DB, now time.Time) (any, []
 
 	project := c.Query("project")
 	if project == "" {
-		return nil, names, apperr.New(apperr.InvalidArgument, "project is required")
+		return replayProjectsResponse{Projects: names}, names, nil
 	}
 	from, to, err := replayParseRange(c.Query("from"), c.Query("to"), now)
 	if err != nil {
