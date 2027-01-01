@@ -1,6 +1,6 @@
 .PHONY: check check-skill check-docs check-repo check-go check-go-groups check-go-static \
 	check-go-external check-go-ledger check-go-scenarios-1 check-go-scenarios-2 check-go-scenarios-3 check-go-l1 check-go-l2 check-go-l2-dashboard-1 check-go-l2-dashboard-2 check-go-l2-train check-go-l2-rest check-go-l2-rest-2 check-go-l2-rest-3 check-go-l3 check-go-l3-1 check-go-l3-2 check-go-services check-go-observe check-go-train check-train-contract check-go-perf-notice \
-	perf check-commits release-binaries evals \
+	perf check-commits check-commits-branch release-binaries evals \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
 
@@ -42,6 +42,7 @@ check-repo:
 	actionlint -ignore 'label "ubuntu-26.04" is unknown'
 	tools/check-go-groups.sh
 	tools/with-tmpdir-test.sh
+	tools/check-commits-test.sh
 	@tracked="$$(git ls-files --cached -- .mcp.json .merge-train)" || exit 1; \
 	if [ -n "$$tracked" ]; then \
 	  printf '%s\n' "These local files must not be tracked by git:" "$$tracked" >&2; \
@@ -166,6 +167,13 @@ check-commits:
 	  exit 2; \
 	fi
 	tools/check-commits.sh '$(BASE)'
+
+check-commits-branch:
+	@if [ -z '$(BASE)' ]; then \
+	  echo "Usage: make check-commits-branch BASE=<base commit>" >&2; \
+	  exit 2; \
+	fi
+	tools/check-commits.sh --work-branch '$(BASE)'
 
 release-binaries:
 	tools/build-release.sh '$(VERSION)' '$(OUT)'
