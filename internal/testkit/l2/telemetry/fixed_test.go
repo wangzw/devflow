@@ -417,7 +417,7 @@ func TestTelemetrySavedContentExcludesSensitiveValues(t *testing.T) {
 	required := []string{
 		"telemetry_events", "telemetry_points", "telemetry_daily", "telemetry_daily_tokens",
 		"telemetry_daily_tools", "telemetry_sessions", "telemetry_drops", "telemetry_runs", "telemetry_state",
-		"telemetry_agents", "telemetry_link_tokens", "telemetry_daily_split",
+		"telemetry_agents", "telemetry_link_tokens", "telemetry_daily_split", "telemetry_minutes",
 	}
 	for _, table := range required {
 		found := false

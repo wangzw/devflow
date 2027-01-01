@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"path/filepath"
 	"reflect"
@@ -227,6 +228,7 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 		"telemetry_drops",
 		"telemetry_events",
 		"telemetry_link_tokens",
+		"telemetry_minutes",
 		"telemetry_points",
 		"telemetry_runs",
 		"telemetry_sessions",
@@ -337,6 +339,22 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 			"session_id":       "INTEGER",
 			"last_received_at": "DATETIME",
 		},
+		"telemetry_minutes": {
+			"session_id":            "INTEGER",
+			"minute":                "INTEGER",
+			"records":               "INTEGER",
+			"requests":              "INTEGER",
+			"errors":                "INTEGER",
+			"tool_calls":            "INTEGER",
+			"tool_failures":         "INTEGER",
+			"compactions":           "INTEGER",
+			"subagents":             "INTEGER",
+			"input_tokens":          "INTEGER",
+			"output_tokens":         "INTEGER",
+			"cache_read_tokens":     "INTEGER",
+			"cache_creation_tokens": "INTEGER",
+			"active_seconds":        "REAL",
+		},
 		"telemetry_drops": {
 			"day":     "TEXT",
 			"reason":  "TEXT",
@@ -375,6 +393,11 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 		},
 		"telemetry_state": {
 			"last_cleanup_at", "last_retention", "cleaned_until", "ledger_seq",
+		},
+		"telemetry_minutes": {
+			"session_id", "minute", "records", "requests", "errors", "tool_calls", "tool_failures",
+			"compactions", "subagents", "input_tokens", "output_tokens", "cache_read_tokens",
+			"cache_creation_tokens", "active_seconds",
 		},
 	}
 	for table, want := range wantOrder {
@@ -421,6 +444,22 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 		{Name: "cleaned_until"},
 		{Name: "ledger_seq"},
 	})
+	checkColumnConstraints(t, handle, "telemetry_minutes", []columnConstraint{
+		{Name: "session_id", NotNull: true, PrimaryKey: 1},
+		{Name: "minute", NotNull: true, PrimaryKey: 2},
+		{Name: "records", NotNull: true, Default: "0"},
+		{Name: "requests", NotNull: true, Default: "0"},
+		{Name: "errors", NotNull: true, Default: "0"},
+		{Name: "tool_calls", NotNull: true, Default: "0"},
+		{Name: "tool_failures", NotNull: true, Default: "0"},
+		{Name: "compactions", NotNull: true, Default: "0"},
+		{Name: "subagents", NotNull: true, Default: "0"},
+		{Name: "input_tokens", NotNull: true, Default: "0"},
+		{Name: "output_tokens", NotNull: true, Default: "0"},
+		{Name: "cache_read_tokens", NotNull: true, Default: "0"},
+		{Name: "cache_creation_tokens", NotNull: true, Default: "0"},
+		{Name: "active_seconds", NotNull: true, Default: "0"},
+	})
 
 	wantForeignKeys := map[string]map[string]string{
 		"telemetry_events":      {"run_id": "telemetry_runs.id"},
@@ -429,6 +468,7 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 		"telemetry_link_tokens": {},
 		"telemetry_daily_split": {},
 		"telemetry_state":       {},
+		"telemetry_minutes":     {},
 	}
 	for table, want := range wantForeignKeys {
 		if got := tableForeignKeys(t, handle, table); !reflect.DeepEqual(got, want) {
@@ -456,6 +496,7 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 		"idx_telemetry_events_run_agent_name_id",
 		"idx_telemetry_events_session_at",
 		"idx_telemetry_events_workflow_run_id",
+		"idx_telemetry_minutes_minute",
 		"idx_telemetry_points_at",
 		"idx_telemetry_points_session_at",
 		"idx_telemetry_runs_last_received_at",
@@ -466,6 +507,7 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 		t.Fatalf("telemetry indexes = %v, want %v", indexes, wantIndexes)
 	}
 	for index, want := range map[string][]string{
+		"idx_telemetry_minutes_minute":                    {"minute"},
 		"idx_telemetry_agents_agent_id":                   {"agent_id"},
 		"idx_telemetry_agents_run_parent":                 {"run_id", "parent_agent_id"},
 		"idx_telemetry_agents_workflow_run_id":            {"workflow_run_id"},
@@ -662,6 +704,18 @@ func TestMigrationTablesAndConstraints(t *testing.T) {
 	}
 	requireExecFail(t, handle, `INSERT INTO telemetry_drops (day, reason, records) VALUES (?, ?, ?)`, "2026-12-17", "queue-full", 1)
 
+	minuteInsert := `INSERT INTO telemetry_minutes (session_id, minute, records) VALUES (?, ?, ?)`
+	nowMinute := now.Unix() / 60
+	if err := handle.Exec(minuteInsert, 1, nowMinute, 1).Error; err != nil {
+		t.Fatalf("insert minute: %v", err)
+	}
+	requireExecFail(t, handle, minuteInsert, 1, nowMinute, 2)
+	for _, row := range [][3]any{{2, nowMinute, 1}, {1, nowMinute + 1, 1}} {
+		if err := handle.Exec(minuteInsert, row[0], row[1], row[2]).Error; err != nil {
+			t.Fatalf("insert minute variation %v: %v", row, err)
+		}
+	}
+
 	if err := handle.Exec(`DELETE FROM telemetry_runs WHERE id = ?`, int64(run1)).Error; err == nil {
 		t.Fatal("deleting a run with raw records succeeded")
 	}
@@ -848,7 +902,7 @@ func TestMigrationUpgradeFrom0001(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql", "0008_replay_minutes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -986,7 +1040,7 @@ func TestMigrationUpgradeFrom0002(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql", "0008_replay_minutes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -1198,7 +1252,7 @@ func TestMigrationUpgradeFrom0003BackfillsToolFailures(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql", "0008_replay_minutes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -1942,7 +1996,7 @@ func TestMigrationUpgradeFrom0004RecomputesNumericSummaries(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql", "0008_replay_minutes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -2710,7 +2764,7 @@ func TestMigrationUpgradeFrom0005AddsRecomputeAffectedIndexes(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql", "0008_replay_minutes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -2830,7 +2884,7 @@ func TestMigrationUpgradeFrom0006NormalizesRequestCounts(t *testing.T) {
 	).Scan(&applied).Error; err != nil {
 		t.Fatalf("read applied migrations: %v", err)
 	}
-	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql"}
+	wantApplied := []string{"0001_telemetry.sql", "0002_agent_attribution.sql", "0003_recompute_indexes.sql", "0004_backfill_tool_failures.sql", "0005_recompute_numeric_summaries.sql", "0006_recompute_affected_indexes.sql", "0007_normalize_request_counts.sql", "0008_replay_minutes.sql"}
 	if !slices.Equal(applied, wantApplied) {
 		t.Fatalf("applied migrations = %v, want %v", applied, wantApplied)
 	}
@@ -2881,4 +2935,171 @@ func TestMigrationUpgradeFrom0006NormalizesRequestCounts(t *testing.T) {
 	if tempTables != 0 {
 		t.Errorf("temporary request count tables = %d, want 0", tempTables)
 	}
+}
+
+// replayMinutesFromRaw computes the expected telemetry_minutes rows from the
+// raw events and points in handle with the per-record replay accounting:
+// requestTokens and attrSuccess on decoded attributes, attributes that do not
+// decode counting only as records and by name, and token sums saturating at the
+// int64 limits.
+func replayMinutesFromRaw(t *testing.T, handle *gorm.DB) []minuteRow {
+	t.Helper()
+	type key struct {
+		sid    session.SessionID
+		minute int64
+	}
+	rows := make(map[key]*minuteRow)
+	rowAt := func(sid session.SessionID, at time.Time) *minuteRow {
+		k := key{sid: sid, minute: at.Unix() / 60}
+		row, ok := rows[k]
+		if !ok {
+			row = &minuteRow{SessionID: sid, Minute: k.minute}
+			rows[k] = row
+		}
+		row.Records++
+		return row
+	}
+	for _, event := range readEvents(t, handle) {
+		row := rowAt(event.SessionID, event.At)
+		attrs, err := decodeAttrs(event.Attrs)
+		if err != nil {
+			attrs = nil
+		}
+		switch event.Name {
+		case "api_request":
+			row.Requests++
+			tokens := requestTokens(attrs)
+			row.InputTokens = addInt64Saturating(row.InputTokens, tokens.Input)
+			row.OutputTokens = addInt64Saturating(row.OutputTokens, tokens.Output)
+			row.CacheReadTokens = addInt64Saturating(row.CacheReadTokens, tokens.CacheRead)
+			row.CacheCreationTokens = addInt64Saturating(row.CacheCreationTokens, tokens.CacheCreation)
+		case "api_error":
+			row.Errors++
+		case "tool_result":
+			row.ToolCalls++
+			if success, ok := attrSuccess(attrs, "success"); ok && !success {
+				row.ToolFailures++
+			}
+		case "compaction":
+			row.Compactions++
+		case "subagent_completed":
+			row.Subagents++
+		}
+	}
+	for _, point := range readPoints(t, handle) {
+		row := rowAt(point.SessionID, point.At)
+		if point.Metric == "claude_code.active_time.total" {
+			row.ActiveSeconds += point.Value
+		}
+	}
+	out := make([]minuteRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, *row)
+	}
+	sortMinuteRows(out)
+	return out
+}
+
+// TestMigrationUpgradeFrom0007BackfillsReplayMinutes checks upgrading a 0007
+// database fills telemetry_minutes from the retained raw events and points with
+// the per-record replay accounting, including JSON-number-only and rounded
+// tokens, out-of-range tokens, saturated sums, success parsing and attributes
+// that are not JSON objects, and that rebuilding again leaves the rows unchanged.
+func TestMigrationUpgradeFrom0007BackfillsReplayMinutes(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, closeOld := openTelemetryMigrationsAt(t, path, telemetryMigrationsThrough(t, "0007_normalize_request_counts.sql"))
+
+	base := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	minute := base.Unix() / 60
+	at := func(d time.Duration) time.Time { return base.Add(d) }
+	run1 := seedBackfillRun(t, old, 1, base)
+	run2 := seedBackfillRun(t, old, 2, base)
+	events := []struct {
+		run, sid int64
+		name     string
+		at       time.Time
+		attrs    string
+	}{
+		{run1, 1, "api_request", at(0), `{"input_tokens":10,"output_tokens":2.5,"cache_read_tokens":"7","cache_creation_tokens":1e19}`},
+		{run1, 1, "api_request", at(10 * time.Second), `{"input_tokens":-2.5,"output_tokens":0.49999999999999994,"cache_read_tokens":9223372036854775807,"cache_creation_tokens":9007199254740993}`},
+		{run1, 1, "api_request", at(20 * time.Second), `{"input_tokens":1.5,"output_tokens":-1e19,"cache_read_tokens":true,"cache_creation_tokens":null}`},
+		{run1, 1, "api_error", at(21 * time.Second), `{"status_code":"500"}`},
+		{run1, 1, "tool_result", at(22 * time.Second), `{"tool_name":"Bash","success":false}`},
+		{run1, 1, "tool_result", at(23 * time.Second), `{"tool_name":"Bash","success":"false"}`},
+		{run1, 1, "tool_result", at(24 * time.Second), `{"tool_name":"Bash","success":0}`},
+		{run1, 1, "tool_result", at(25 * time.Second), `{"tool_name":"Bash","success":"False"}`},
+		{run1, 1, "tool_result", at(26 * time.Second), `{"tool_name":"Read"}`},
+		{run1, 1, "compaction", at(27 * time.Second), `{"trigger":"auto"}`},
+		{run1, 1, "subagent_completed", at(28 * time.Second), `{"duration_ms":5}`},
+		{run1, 1, "user_prompt", at(29 * time.Second), `{"prompt_length":3}`},
+		{run1, 1, "tool_decision", at(30 * time.Second), `{"decision":"accept"}`},
+		{run1, 1, "api_request", at(31 * time.Second), `{"input_tokens":`},
+		{run1, 1, "tool_result", at(32 * time.Second), `["success",false]`},
+		{run1, 1, "api_request", at(time.Minute - time.Millisecond), `{"input_tokens":4}`},
+		{run1, 1, "api_request", at(time.Minute), `{"input_tokens":5,"output_tokens":6,"cache_read_tokens":7,"cache_creation_tokens":8}`},
+		{run1, 1, "api_request", at(3 * time.Minute), `{"input_tokens":9223372036854774784,"output_tokens":-9223372036854775808}`},
+		{run1, 1, "api_request", at(3*time.Minute + time.Second), `{"input_tokens":9223372036854774784,"output_tokens":-9223372036854775808}`},
+		{run2, 2, "api_request", at(30 * time.Second), `{"input_tokens":100,"output_tokens":1,"cache_read_tokens":2,"cache_creation_tokens":3}`},
+		{run2, 2, "tool_result", at(31 * time.Second), `{"tool_name":"Bash","success":false}`},
+	}
+	for i, event := range events {
+		seedBackfillEvent(t, old, event.run, event.sid, int64(i+1), event.name, event.at, event.attrs)
+	}
+	points := []struct {
+		run, sid int64
+		metric   string
+		at       time.Time
+		value    float64
+		attrs    string
+	}{
+		{run1, 1, "claude_code.active_time.total", at(5 * time.Second), 1.25, `{"type":"user"}`},
+		{run1, 1, "claude_code.active_time.total", at(50 * time.Second), 2.5, `{"type":"cli"}`},
+		{run1, 1, "claude_code.token.usage", at(55 * time.Second), 100, `{"model":"m","type":"input"}`},
+		{run1, 1, "claude_code.commit.count", at(5 * time.Minute), 1, `{}`},
+		{run2, 2, "claude_code.active_time.total", at(time.Minute + 30*time.Second), 0.1, `{"type":"user"}`},
+		{run2, 2, "claude_code.active_time.total", at(time.Minute + 31*time.Second), 0.2, `{"type":"user"}`},
+	}
+	for i, point := range points {
+		if err := old.Exec(
+			`INSERT INTO telemetry_points (run_id, session_id, metric, start_at, at, value, attrs, attrs_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			point.run, point.sid, point.metric, normalizeTime(base), normalizeTime(point.at), point.value, point.attrs,
+			attrsHash(fmt.Sprintf("%s-%d", point.attrs, i)),
+		).Error; err != nil {
+			t.Fatalf("seed point %d: %v", i, err)
+		}
+	}
+	closeOld()
+
+	handle, _ := openTelemetryMigrationsAt(t, path, loadMigrationFiles(t))
+	var migrationCount int64
+	if err := handle.Raw(
+		`SELECT COUNT(*) FROM db_migrations WHERE module = ? AND file = ?`,
+		telemetryMigrationsModuleName, "0008_replay_minutes.sql",
+	).Scan(&migrationCount).Error; err != nil {
+		t.Fatalf("count 0008 migration records: %v", err)
+	}
+	if migrationCount != 1 {
+		t.Fatalf("0008 migration records = %d, want 1", migrationCount)
+	}
+
+	want := []minuteRow{
+		{
+			SessionID: 1, Minute: minute, Records: 19, Requests: 5, Errors: 1, ToolCalls: 6, ToolFailures: 2,
+			Compactions: 1, Subagents: 1, InputTokens: 13, OutputTokens: 3, CacheCreationTokens: 9007199254740992,
+			ActiveSeconds: 3.75,
+		},
+		{SessionID: 1, Minute: minute + 1, Records: 1, Requests: 1, InputTokens: 5, OutputTokens: 6, CacheReadTokens: 7, CacheCreationTokens: 8},
+		{SessionID: 1, Minute: minute + 3, Records: 2, Requests: 2, InputTokens: math.MaxInt64, OutputTokens: math.MinInt64},
+		{SessionID: 1, Minute: minute + 5, Records: 1},
+		{SessionID: 2, Minute: minute, Records: 2, Requests: 1, ToolCalls: 1, ToolFailures: 1, InputTokens: 100, OutputTokens: 1, CacheReadTokens: 2, CacheCreationTokens: 3},
+		{SessionID: 2, Minute: minute + 1, Records: 2, ActiveSeconds: 0.3},
+	}
+	requireMinuteRows(t, "per-record reference", replayMinutesFromRaw(t, handle), want)
+	requireMinuteRows(t, "upgraded", readMinutes(t, handle), want)
+
+	if err := dbtx.Write(context.Background(), handle, RebuildReplayMinutes); err != nil {
+		t.Fatalf("RebuildReplayMinutes: %v", err)
+	}
+	requireMinuteRows(t, "rebuilt", readMinutes(t, handle), want)
 }

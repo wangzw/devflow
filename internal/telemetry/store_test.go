@@ -1,11 +1,16 @@
 package telemetry
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"math"
+	"math/rand/v2"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +103,42 @@ func readDrops(t testing.TB, handle *gorm.DB) []dropRow {
 	return rows
 }
 
+func readMinutes(t testing.TB, handle *gorm.DB) []minuteRow {
+	t.Helper()
+	rows := make([]minuteRow, 0)
+	if err := handle.Table("telemetry_minutes").Order("session_id, minute").Find(&rows).Error; err != nil {
+		t.Fatalf("read minutes: %v", err)
+	}
+	return rows
+}
+
+func sortMinuteRows(rows []minuteRow) {
+	slices.SortFunc(rows, func(a, b minuteRow) int {
+		if c := cmp.Compare(a.SessionID, b.SessionID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Minute, b.Minute)
+	})
+}
+
+// requireMinuteRows compares minute rows column by column, allowing
+// active_seconds to differ by the rounding of a different summation order.
+func requireMinuteRows(t testing.TB, label string, got, want []minuteRow) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s minute rows = %d %+v, want %d %+v", label, len(got), got, len(want), want)
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		activeClose := math.Abs(g.ActiveSeconds-w.ActiveSeconds) <= 1e-12*math.Max(1, math.Abs(w.ActiveSeconds))
+		g.ActiveSeconds, w.ActiveSeconds = 0, 0
+		if g != w || !activeClose {
+			t.Errorf("%s minute row %d = %+v (active %v), want %+v (active %v)",
+				label, i, g, got[i].ActiveSeconds, w, want[i].ActiveSeconds)
+		}
+	}
+}
+
 func requireEmptyTelemetry(t testing.TB, handle *gorm.DB) {
 	t.Helper()
 	for _, table := range []string{
@@ -109,6 +150,7 @@ func requireEmptyTelemetry(t testing.TB, handle *gorm.DB) {
 		"telemetry_daily_tools",
 		"telemetry_sessions",
 		"telemetry_drops",
+		"telemetry_minutes",
 	} {
 		if count := rowCount(t, handle, table); count != 0 {
 			t.Fatalf("%s has %d rows, want 0", table, count)
@@ -1173,6 +1215,9 @@ func TestStoreBatchRollsBackOnEveryWriteFailure(t *testing.T) {
 	if drops := readDrops(t, handle); len(drops) != 1 {
 		t.Fatalf("drops = %+v, want 1", drops)
 	}
+	if minutes := readMinutes(t, handle); len(minutes) != 1 || minutes[0].Records != 3 {
+		t.Fatalf("minutes = %+v, want one minute with 3 records", minutes)
+	}
 }
 
 // TestAttrNumericValueParsing checks numeric attribute parsing accepts JSON
@@ -1521,4 +1566,240 @@ func TestStoreBatchToolSuccessParsing(t *testing.T) {
 	if got := usage[1].Tools; !reflect.DeepEqual(got, wantUsage) {
 		t.Fatalf("SessionUsage tools = %+v, want %+v", got, wantUsage)
 	}
+}
+
+// TestStoreBatchReplayMinutes checks that StoreBatch adds each inserted event
+// and finite point to its session's minute in telemetry_minutes, leaves out
+// duplicates and non-finite points, and adds a later batch to the same minute
+// with token sums saturating at the int64 limits.
+func TestStoreBatchReplayMinutes(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	base := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	minute := base.Unix() / 60
+	at := func(seconds int) time.Time { return base.Add(time.Duration(seconds) * time.Second) }
+	event := func(sequence int64, seconds int, name string, attrs map[string]AttributeValue) BatchEvent {
+		return makeBatchEvent(t, "key-1", 1, at(seconds), name, sequence, at(seconds), attrs)
+	}
+	request := func(sequence int64, seconds int, input, output, cacheRead, cacheCreation int64) BatchEvent {
+		return event(sequence, seconds, "api_request", map[string]AttributeValue{
+			"input_tokens":          IntValue(input),
+			"output_tokens":         IntValue(output),
+			"cache_read_tokens":     IntValue(cacheRead),
+			"cache_creation_tokens": IntValue(cacheCreation),
+		})
+	}
+	active := func(seconds int, value float64) BatchPoint {
+		return makeBatchPoint(t, "key-1", 1, at(seconds), "claude_code.active_time.total", base, at(seconds), value, map[string]AttributeValue{
+			"type": StringValue("user"),
+		})
+	}
+	nanActive := active(11, 1)
+	nanActive.Value = math.NaN()
+
+	first := mustStoreBatch(t, handle, Batch{
+		Events: []BatchEvent{
+			request(1, 1, 10, 20, 30, 40),
+			request(1, 1, 10, 20, 30, 40),
+			event(2, 2, "api_error", map[string]AttributeValue{"status_code": StringValue("500")}),
+			event(3, 3, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Bash"), "success": BoolValue(false)}),
+			event(4, 4, "tool_result", map[string]AttributeValue{"tool_name": StringValue("Bash"), "success": StringValue("true")}),
+			event(5, 5, "compaction", nil),
+			event(6, 6, "subagent_completed", nil),
+			event(7, 7, "user_prompt", map[string]AttributeValue{"prompt_length": IntValue(3)}),
+			request(8, 61, 1, 1, 1, 1),
+			makeBatchEvent(t, "key-2", 2, at(5), "user_prompt", 1, at(5), nil),
+		},
+		Points: []BatchPoint{
+			active(10, 1.5),
+			active(10, 1.5),
+			nanActive,
+			makeBatchPoint(t, "key-1", 1, at(12), "claude_code.token.usage", base, at(12), 100, map[string]AttributeValue{
+				"model": StringValue("claude-x"),
+				"type":  StringValue("input"),
+			}),
+			makeBatchPoint(t, "key-1", 1, at(125), "claude_code.commit.count", base, at(125), 1, nil),
+		},
+	}, nil)
+	if first.InsertedEvents != 9 || first.InsertedPoints != 3 {
+		t.Fatalf("first batch inserted %d events and %d points, want 9 and 3", first.InsertedEvents, first.InsertedPoints)
+	}
+	requireMinuteRows(t, "first batch", readMinutes(t, handle), []minuteRow{
+		{
+			SessionID: 1, Minute: minute, Records: 9, Requests: 1, Errors: 1, ToolCalls: 2, ToolFailures: 1,
+			Compactions: 1, Subagents: 1, InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30, CacheCreationTokens: 40,
+			ActiveSeconds: 1.5,
+		},
+		{SessionID: 1, Minute: minute + 1, Records: 1, Requests: 1, InputTokens: 1, OutputTokens: 1, CacheReadTokens: 1, CacheCreationTokens: 1},
+		{SessionID: 1, Minute: minute + 2, Records: 1},
+		{SessionID: 2, Minute: minute, Records: 1},
+	})
+
+	second := mustStoreBatch(t, handle, Batch{
+		Events: []BatchEvent{request(1, 1, 10, 20, 30, 40), request(9, 30, 1, 2, 3, 4)},
+		Points: []BatchPoint{active(10, 1.5), active(40, 2)},
+	}, first.NewRuns)
+	if second.InsertedEvents != 1 || second.InsertedPoints != 1 {
+		t.Fatalf("second batch inserted %d events and %d points, want 1 and 1", second.InsertedEvents, second.InsertedPoints)
+	}
+	requireMinuteRows(t, "second batch", readMinutes(t, handle), []minuteRow{
+		{
+			SessionID: 1, Minute: minute, Records: 11, Requests: 2, Errors: 1, ToolCalls: 2, ToolFailures: 1,
+			Compactions: 1, Subagents: 1, InputTokens: 11, OutputTokens: 22, CacheReadTokens: 33, CacheCreationTokens: 44,
+			ActiveSeconds: 3.5,
+		},
+		{SessionID: 1, Minute: minute + 1, Records: 1, Requests: 1, InputTokens: 1, OutputTokens: 1, CacheReadTokens: 1, CacheCreationTokens: 1},
+		{SessionID: 1, Minute: minute + 2, Records: 1},
+		{SessionID: 2, Minute: minute, Records: 1},
+	})
+
+	cached := make(map[string]RunID)
+	for sequence := int64(1); sequence <= 2; sequence++ {
+		result := mustStoreBatch(t, handle, Batch{Events: []BatchEvent{
+			makeBatchEvent(t, "key-3", 3, at(600), "api_request", sequence, at(600), map[string]AttributeValue{
+				"input_tokens":  IntValue(9223372036854774784),
+				"output_tokens": IntValue(math.MinInt64),
+			}),
+		}}, cached)
+		maps.Copy(cached, result.NewRuns)
+	}
+	minutes := readMinutes(t, handle)
+	if last := minutes[len(minutes)-1]; last.SessionID != 3 || last.Records != 2 ||
+		last.InputTokens != math.MaxInt64 || last.OutputTokens != math.MinInt64 {
+		t.Fatalf("minute after two large batches = %+v, want 2 records with saturated input and output tokens", last)
+	}
+}
+
+// TestReplayMinutesWriterMatchesBackfill checks that the minute rows StoreBatch
+// writes for seeded random telemetry, duplicates included, equal the rows
+// RebuildReplayMinutes rebuilds from the same raw rows, with active seconds
+// equal up to rounding.
+func TestReplayMinutesWriterMatchesBackfill(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	rng := rand.New(rand.NewPCG(1255, 2013))
+	base := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	names := []string{"api_request", "api_error", "tool_result", "compaction", "subagent_completed", "user_prompt", "tool_decision"}
+	tokenAttrs := []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"}
+	tokenValue := func() AttributeValue {
+		switch rng.IntN(7) {
+		case 0:
+			return IntValue(rng.Int64N(200_000))
+		case 1:
+			return DoubleValue(float64(rng.IntN(20_000)) / 4)
+		case 2:
+			return DoubleValue(float64(rng.IntN(1_000)) + 0.5)
+		case 3:
+			return IntValue(-rng.Int64N(1_000))
+		case 4:
+			return StringValue("123")
+		case 5:
+			return DoubleValue(1e19)
+		default:
+			return DoubleValue(0.49999999999999994)
+		}
+	}
+	successValue := func() (AttributeValue, bool) {
+		switch rng.IntN(6) {
+		case 0:
+			return BoolValue(false), true
+		case 1:
+			return BoolValue(true), true
+		case 2:
+			return StringValue("false"), true
+		case 3:
+			return StringValue("False"), true
+		case 4:
+			return IntValue(0), true
+		default:
+			return AttributeValue{}, false
+		}
+	}
+	randomAt := func() time.Time { return base.Add(time.Duration(rng.Int64N(int64(30 * time.Minute)))) }
+
+	cached := make(map[string]RunID)
+	sequences := make(map[string]int64)
+	sent := make([]BatchEvent, 0)
+	for range 20 {
+		var batch Batch
+		for range 40 {
+			sid := session.SessionID(1 + rng.IntN(3))
+			key := fmt.Sprintf("key-%d", sid)
+			sequences[key]++
+			name := names[rng.IntN(len(names))]
+			attrs := make(map[string]AttributeValue)
+			switch name {
+			case "api_request":
+				for _, attr := range tokenAttrs {
+					if rng.IntN(5) != 0 {
+						attrs[attr] = tokenValue()
+					}
+				}
+			case "tool_result":
+				attrs["tool_name"] = StringValue("Bash")
+				if value, ok := successValue(); ok {
+					attrs["success"] = value
+				}
+			}
+			when := randomAt()
+			event := makeBatchEvent(t, key, sid, when, name, sequences[key], when, attrs)
+			batch.Events = append(batch.Events, event)
+			sent = append(sent, event)
+		}
+		for range 5 {
+			batch.Events = append(batch.Events, sent[rng.IntN(len(sent))])
+		}
+		for range 15 {
+			sid := session.SessionID(1 + rng.IntN(3))
+			key := fmt.Sprintf("key-%d", sid)
+			when := randomAt()
+			point := makeBatchPoint(t, key, sid, when, "claude_code.active_time.total", when.Add(-time.Minute), when, rng.Float64()*30,
+				map[string]AttributeValue{"type": StringValue("user")})
+			if rng.IntN(4) == 0 {
+				point = makeBatchPoint(t, key, sid, when, "claude_code.token.usage", when.Add(-time.Minute), when, float64(rng.IntN(1_000)),
+					map[string]AttributeValue{"model": StringValue("claude-x"), "type": StringValue("input")})
+			}
+			batch.Points = append(batch.Points, point)
+		}
+		result := mustStoreBatch(t, handle, batch, cached)
+		for key, id := range result.NewRuns {
+			cached[key] = id
+		}
+	}
+
+	// A timestamp 400 microseconds before a minute boundary belongs to the
+	// earlier minute; the backfill relies on SQLite truncating the fractional
+	// second to get the same minute as the writer.
+	edge := base.Add(44*time.Minute + 59*time.Second + 999_600*time.Microsecond)
+	sequences["key-1"]++
+	edgeEvent := makeBatchEvent(t, "key-1", 1, edge, "user_prompt", sequences["key-1"], edge, nil)
+	edgePoint := makeBatchPoint(t, "key-1", 1, edge, "claude_code.active_time.total", edge.Add(-time.Minute), edge, 7,
+		map[string]AttributeValue{"type": StringValue("user")})
+	mustStoreBatch(t, handle, Batch{Events: []BatchEvent{edgeEvent}, Points: []BatchPoint{edgePoint}}, cached)
+
+	written := readMinutes(t, handle)
+	edgeMinute := base.Add(44*time.Minute).Unix() / 60
+	var edgeRecords int64
+	for _, row := range written {
+		if row.Minute == edgeMinute && row.SessionID == 1 {
+			edgeRecords = row.Records
+		}
+		if row.Minute == edgeMinute+1 && row.SessionID == 1 {
+			t.Fatalf("writer put the :59.9996 telemetry in minute %d, want %d", row.Minute, edgeMinute)
+		}
+	}
+	if edgeRecords != 2 {
+		t.Fatalf("writer minute %d of session 1 has %d records, want the :59.9996 event and point", edgeMinute, edgeRecords)
+	}
+	var records int64
+	for _, row := range written {
+		records += row.Records
+	}
+	if raw := rowCount(t, handle, "telemetry_events") + rowCount(t, handle, "telemetry_points"); len(written) == 0 || records != raw {
+		t.Fatalf("written minute rows = %d with %d records, want records equal to %d raw rows", len(written), records, raw)
+	}
+	if err := dbtx.Write(context.Background(), handle, RebuildReplayMinutes); err != nil {
+		t.Fatalf("RebuildReplayMinutes: %v", err)
+	}
+	requireMinuteRows(t, "rebuilt", readMinutes(t, handle), written)
 }

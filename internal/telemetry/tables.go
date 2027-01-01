@@ -145,6 +145,26 @@ type dailySplitRow struct {
 
 func (dailySplitRow) TableName() string { return "telemetry_daily_split" }
 
+type minuteRow struct {
+	SessionID session.SessionID `gorm:"column:session_id;primaryKey"`
+	// Minute is the UTC minute as Unix seconds divided by 60.
+	Minute              int64   `gorm:"column:minute;primaryKey"`
+	Records             int64   `gorm:"column:records"`
+	Requests            int64   `gorm:"column:requests"`
+	Errors              int64   `gorm:"column:errors"`
+	ToolCalls           int64   `gorm:"column:tool_calls"`
+	ToolFailures        int64   `gorm:"column:tool_failures"`
+	Compactions         int64   `gorm:"column:compactions"`
+	Subagents           int64   `gorm:"column:subagents"`
+	InputTokens         int64   `gorm:"column:input_tokens"`
+	OutputTokens        int64   `gorm:"column:output_tokens"`
+	CacheReadTokens     int64   `gorm:"column:cache_read_tokens"`
+	CacheCreationTokens int64   `gorm:"column:cache_creation_tokens"`
+	ActiveSeconds       float64 `gorm:"column:active_seconds"`
+}
+
+func (minuteRow) TableName() string { return "telemetry_minutes" }
+
 type stateRow struct {
 	LastCleanupAt time.Time `gorm:"column:last_cleanup_at"`
 	// LastRetention is the retention period in seconds.

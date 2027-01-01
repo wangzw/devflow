@@ -86,10 +86,11 @@ type toolDelta struct {
 // transaction. It creates a run for every session key absent from cached,
 // inserts raw events and points without counting duplicates, records known
 // agents for inserted events, resolves and aggregates request token
-// attribution, updates run and session last-received times and daily summaries
-// only for inserted records, and adds drop counts. Points whose value is NaN or
-// infinite are skipped individually. NewRuns holds runs created in tx so the
-// caller can add them to its cache after tx commits.
+// attribution, updates run and session last-received times, daily summaries and
+// the replay minute totals in telemetry_minutes only for inserted records, and
+// adds drop counts. Points whose value is NaN or infinite are skipped
+// individually. NewRuns holds runs created in tx so the caller can add them to
+// its cache after tx commits.
 func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error) {
 	if err := requireTransaction(tx); err != nil {
 		return WriteResult{}, err
@@ -211,6 +212,7 @@ func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult,
 	}
 
 	dayDeltas := make(map[dayKey]*dailyDelta)
+	minuteDeltas := make(map[minuteKey]*minuteDelta)
 	tokenDeltas := make(map[tokenKey]int64)
 	toolDeltas := make(map[toolKey]*toolDelta)
 	sessionMax := make(map[session.SessionID]time.Time)
@@ -267,6 +269,7 @@ func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult,
 		}
 		delta := dayDeltaFor(dayDeltas, dayKey{SessionID: ev.SessionID, Day: day}, at)
 		addEventSummary(delta, ev.Name, attrs, toolDeltas, ev.SessionID, day)
+		minuteDeltaFor(minuteDeltas, ev.SessionID, at).addEvent(ev.Name, attrs)
 		if ev.Name == "api_request" {
 			attr, err := resolveAttribution(batch.Links, func(runID RunID, lookupAgentID string) (agentRefs, bool, error) {
 				return lookupAgent(tx, runID, lookupAgentID)
@@ -312,6 +315,7 @@ func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult,
 		day := localDay(at)
 		delta := dayDeltaFor(dayDeltas, dayKey{SessionID: point.SessionID, Day: day}, at)
 		addPointSummary(delta, point, pointAttrs[i], tokenDeltas, point.SessionID, day)
+		minuteDeltaFor(minuteDeltas, point.SessionID, at).addPoint(point.Metric, point.Value)
 	}
 
 	for _, key := range keyOrder {
@@ -338,6 +342,9 @@ func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult,
 		return WriteResult{}, err
 	}
 	if err := storeDaily(tx, dayDeltas); err != nil {
+		return WriteResult{}, err
+	}
+	if err := storeMinutes(tx, minuteDeltas); err != nil {
 		return WriteResult{}, err
 	}
 	if err := storeTokens(tx, tokenDeltas); err != nil {

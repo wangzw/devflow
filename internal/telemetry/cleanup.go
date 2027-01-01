@@ -95,12 +95,13 @@ func NextCleanupAt(state CleanupState, retention time.Duration, now time.Time) t
 // the round deleted all expired rows and saved state. NextRoundAt is set when
 // the round reached its deadline unfinished; a new round may start then.
 type CleanupStepResult struct {
-	DeletedEvents int64
-	DeletedPoints int64
-	DeletedAgents int64
-	DeletedRuns   int64
-	Done          bool
-	NextRoundAt   time.Time
+	DeletedEvents  int64
+	DeletedPoints  int64
+	DeletedMinutes int64
+	DeletedAgents  int64
+	DeletedRuns    int64
+	Done           bool
+	NextRoundAt    time.Time
 }
 
 // CleanupRound holds one cleanup round across caller-driven steps. It starts no
@@ -140,9 +141,10 @@ func (r *CleanupRound) Deadline() time.Time { return r.deadline }
 // Done reports whether the round deleted everything expired and saved state.
 func (r *CleanupRound) Done() bool { return r.done }
 
-// Step deletes at most one batch of expired raw telemetry or empty expired
-// runs in its own write transaction. When nothing expired remains, it saves
-// last_cleanup_at and last_retention in a transaction and marks the round done.
+// Step deletes at most one batch of expired raw telemetry, telemetry_minutes
+// rows whose whole minute ends by the cutoff, or empty expired runs in its own
+// write transaction. When nothing expired remains, it saves last_cleanup_at
+// and last_retention in a transaction and marks the round done.
 // Once now reaches the round deadline it makes no database change and returns
 // NextRoundAt. Callers space successful calls by CleanupBatchInterval. It
 // returns an error and leaves state unchanged when a transaction fails.
@@ -193,7 +195,7 @@ func (r *CleanupRound) Step(ctx context.Context, db *gorm.DB, now time.Time) (Cl
 		result.Done = true
 		return result, nil
 	}
-	if result.DeletedEvents+result.DeletedPoints+result.DeletedAgents+result.DeletedRuns == 0 {
+	if result.DeletedEvents+result.DeletedPoints+result.DeletedMinutes+result.DeletedAgents+result.DeletedRuns == 0 {
 		return CleanupStepResult{}, errCleanupNoProgress
 	}
 	return result, nil
@@ -231,6 +233,24 @@ func (r *CleanupRound) deleteBatch(tx *gorm.DB, result *CleanupStepResult) (bool
 			return false, fmt.Errorf("telemetry: deleting expired points: %w", res.Error)
 		}
 		result.DeletedPoints = res.RowsAffected
+		return true, nil
+	}
+
+	cutoffMinute := unixMinute(r.cutoff)
+	exists, err = existsRows(tx, `SELECT EXISTS(SELECT 1 FROM telemetry_minutes WHERE minute < ?)`, cutoffMinute)
+	if err != nil {
+		return false, fmt.Errorf("telemetry: checking expired replay minutes: %w", err)
+	}
+	if exists {
+		res := tx.Exec(
+			`DELETE FROM telemetry_minutes WHERE (session_id, minute) IN (
+				SELECT session_id, minute FROM telemetry_minutes WHERE minute < ? ORDER BY minute LIMIT ?)`,
+			cutoffMinute, CleanupBatchSize,
+		)
+		if res.Error != nil {
+			return false, fmt.Errorf("telemetry: deleting expired replay minutes: %w", res.Error)
+		}
+		result.DeletedMinutes = res.RowsAffected
 		return true, nil
 	}
 

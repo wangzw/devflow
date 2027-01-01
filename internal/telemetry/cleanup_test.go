@@ -90,7 +90,7 @@ func driveCleanup(t testing.TB, handle *gorm.DB, round *CleanupRound, start time
 		if !res.NextRoundAt.IsZero() {
 			t.Fatalf("cleanup stopped unfinished at step %d: %+v", step, res)
 		}
-		if res.DeletedEvents+res.DeletedPoints+res.DeletedAgents+res.DeletedRuns == 0 {
+		if res.DeletedEvents+res.DeletedPoints+res.DeletedMinutes+res.DeletedAgents+res.DeletedRuns == 0 {
 			t.Fatalf("cleanup step %d deleted nothing: %+v", step, res)
 		}
 	}
@@ -419,7 +419,7 @@ func TestCleanupBatchesAtMost1000(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cleanup step %d: %v", step, err)
 		}
-		batchTotal := res.DeletedEvents + res.DeletedPoints + res.DeletedAgents + res.DeletedRuns
+		batchTotal := res.DeletedEvents + res.DeletedPoints + res.DeletedMinutes + res.DeletedAgents + res.DeletedRuns
 		if batchTotal > CleanupBatchSize {
 			t.Fatalf("step %d deleted %d rows, want at most %d", step, batchTotal, CleanupBatchSize)
 		}
@@ -466,6 +466,85 @@ func TestCleanupBatchesAtMost1000(t *testing.T) {
 	}
 	if state := readCleanupState(t, handle); !state.Found {
 		t.Fatal("cleanup state absent after the round finished")
+	}
+}
+
+// TestCleanupDeletesExpiredReplayMinutes checks that cleanup deletes
+// telemetry_minutes rows whose whole minute ends by the cutoff, at most 1000 per
+// step, and keeps the minute that holds the cutoff and later minutes.
+func TestCleanupDeletesExpiredReplayMinutes(t *testing.T) {
+	t.Parallel()
+	retention := 30 * 24 * time.Hour
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+	}{
+		{name: "cutoff inside a minute", offset: 30 * time.Second},
+		{name: "cutoff on a minute boundary", offset: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handle := openTelemetryTestDB(t)
+			cutoffMinuteStart := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+			cutoffMinute := cutoffMinuteStart.Unix() / 60
+			now := cutoffMinuteStart.Add(tc.offset).Add(retention)
+
+			const expired = 1205
+			kept := []minuteRow{
+				{SessionID: 1, Minute: cutoffMinute, Records: 1},
+				{SessionID: 1, Minute: cutoffMinute + 1, Records: 1},
+				{SessionID: 2, Minute: cutoffMinute, Records: 1},
+			}
+			if err := dbtx.Write(context.Background(), handle, func(tx *gorm.DB) error {
+				for i := int64(1); i <= expired; i++ {
+					if err := tx.Exec(
+						`INSERT INTO telemetry_minutes (session_id, minute, records) VALUES (?, ?, 1)`, 1+i%2, cutoffMinute-i,
+					).Error; err != nil {
+						return err
+					}
+				}
+				for _, row := range kept {
+					if err := tx.Exec(
+						`INSERT INTO telemetry_minutes (session_id, minute, records) VALUES (?, ?, 1)`, int64(row.SessionID), row.Minute,
+					).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("seed minutes: %v", err)
+			}
+
+			round, err := StartCleanupRound(now, retention)
+			if err != nil {
+				t.Fatalf("StartCleanupRound: %v", err)
+			}
+			var deleted int64
+			sawFullBatch := false
+			for step := 0; ; step++ {
+				if step > 10 {
+					t.Fatal("cleanup did not finish in 10 steps")
+				}
+				res, err := round.Step(context.Background(), handle, now.Add(time.Duration(step)*time.Second))
+				if err != nil {
+					t.Fatalf("cleanup step %d: %v", step, err)
+				}
+				if res.DeletedMinutes > CleanupBatchSize {
+					t.Fatalf("step %d deleted %d minutes, want at most %d", step, res.DeletedMinutes, CleanupBatchSize)
+				}
+				if res.DeletedMinutes == CleanupBatchSize {
+					sawFullBatch = true
+				}
+				deleted += res.DeletedMinutes
+				if res.Done {
+					break
+				}
+			}
+			if !sawFullBatch || deleted != expired {
+				t.Fatalf("deleted minutes = %d (full batch seen %v), want %d with a full batch", deleted, sawFullBatch, expired)
+			}
+			requireMinuteRows(t, "remaining", readMinutes(t, handle), kept)
+		})
 	}
 }
 
@@ -694,10 +773,14 @@ func TestCleanupRoundTimeLimitAndContinuation(t *testing.T) {
 		t.Fatalf("continuation first step = (%+v, %v), want 500 deleted events", res, err)
 	}
 	res, err = nextRound.Step(context.Background(), handle, nextStart.Add(time.Second))
+	if err != nil || res.DeletedMinutes != 42 || res.Done {
+		t.Fatalf("continuation minute step = (%+v, %v), want 42 deleted minutes", res, err)
+	}
+	res, err = nextRound.Step(context.Background(), handle, nextStart.Add(2*time.Second))
 	if err != nil || res.DeletedRuns != 1 || res.Done {
 		t.Fatalf("continuation run step = (%+v, %v), want 1 deleted run", res, err)
 	}
-	completedAt := normalizeTime(nextStart.Add(2 * time.Second))
+	completedAt := normalizeTime(nextStart.Add(3 * time.Second))
 	res, err = nextRound.Step(context.Background(), handle, completedAt)
 	if err != nil || !res.Done {
 		t.Fatalf("continuation final step = (%+v, %v), want Done", res, err)
@@ -823,7 +906,7 @@ func TestCleanupFailureMidRoundKeepsCommittedBatches(t *testing.T) {
 
 	fault.Arm(0)
 	var completedAt time.Time
-	for step := 2; step <= 5; step++ {
+	for step := 2; step <= 6; step++ {
 		now = normalizeTime(now.Add(time.Second))
 		res, err = round.Step(context.Background(), handle, now)
 		if err != nil {
