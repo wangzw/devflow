@@ -124,7 +124,7 @@ type Service interface {
     RawSince() time.Time
     // 与 RawSince 相同，在调用方的只读事务 tx 里读清理水位；读失败返回错误
     RawSinceTx(tx *gorm.DB) (time.Time, error)
-    // 会话在 [from, to) 里按 width 切分的各段；没有任何记录的段不在结果里
+    // 会话在 [from, to) 里的各段：width 是整分钟的倍数时，段从 from 和 RawSince 中较晚的一个所在的整分钟起，每 width 一段，第一段的 Start 可能早于它不到一分钟，各段只计 [from, to) 里不早于 RawSince 的记录；其他 width 从 from 起逐条读原始遥测。没有任何记录的段不在结果里
     Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]Bucket, error)
     // 会话在这几天的每日汇总，即 telemetry_daily 和按天的 token
     Daily(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[session.SessionID][]DaySummary, error)
@@ -145,7 +145,7 @@ type Service interface {
 
 接收时刻是请求到达服务的时刻，取自服务的时钟，先暂存、后归属的遥测也用它到达的时刻。`dashboard` 用 `LastReceived` 判断会话登记之后有没有收到遥测，用 `LinkTokensByDay` 得出统计里 Token usage 按 agent 归属的部分，用 `SessionTokensByDay` 得出项目会话的主会话和没有归属的 subagent 的 token，用 `RawSinceTx`、`Buckets`、`Daily`、`Details` 和 `Drops` 回放；`stats` 用 `LinkTokens` 和 `SessionUsage` 统计。原始遥测和汇总的表只由本模块读写。
 
-`RawSince` 和 `RawSinceTx` 取“现在减保留期”和清理水位 `cleaned_until` 中较晚的一个：`RawSinceTx` 在调用方的只读事务里读水位，读失败返回错误；`RawSince` 自己开只读事务读取，读失败时退回“现在减保留期”，只作为独立辅助。保留期改长之后，“现在减保留期”变早，而那段时间的原始遥测已经删掉，水位使它不被当成还在：例如保留期从 90 天改成 180 天并重启，100 天之前的日子仍只有每日汇总。`Buckets` 与 `Details` 只读原始遥测，所以 `from` 早于这个时刻的部分没有结果，调用方改用 `Daily`。`Details` 只查 `api_request`、`api_error` 和 `tool_result` 三种事件，也就是模型请求和工具调用，其他事件和指标的数据点都不返回。`Record` 是一条事件的名字、时刻和[保存的内容](#保存的内容)里的属性，不含任何不保存的内容（REQ-replay-018）。
+`RawSince` 和 `RawSinceTx` 取“现在减保留期”和清理水位 `cleaned_until` 中较晚的一个：`RawSinceTx` 在调用方的只读事务里读水位，读失败返回错误；`RawSince` 自己开只读事务读取，读失败时退回“现在减保留期”，只作为独立辅助。保留期改长之后，“现在减保留期”变早，而那段时间的原始遥测已经删掉，水位使它不被当成还在：例如保留期从 90 天改成 180 天并重启，100 天之前的日子仍只有每日汇总。`Buckets` 读 `telemetry_minutes` 和两头不满一分钟的原始遥测，`Details` 只读原始遥测，两者都只给不早于这个时刻的部分，`from` 早于它的部分没有结果，调用方改用 `Daily`。`Details` 只查 `api_request`、`api_error` 和 `tool_result` 三种事件，也就是模型请求和工具调用，其他事件和指标的数据点都不返回。`Record` 是一条事件的名字、时刻和[保存的内容](#保存的内容)里的属性，不含任何不保存的内容（REQ-replay-018）。
 
 ## 依赖
 
@@ -200,6 +200,7 @@ sequenceDiagram
 | `telemetry_sessions` | 一个会话最近一次收到遥测的时刻 | `session_id`、`last_received_at` |
 | `telemetry_link_tokens` | 一条 agent 归属在一个会话一天里的一类 token；请求次数只记在 `"type" = 'input'` 的行 | `link_id`、`session_id`、`day`、`type`、`tokens`、`requests` |
 | `telemetry_daily_split` | 一个会话一天里调度开销、算到归属上的、没有归属的一类 token；请求次数只记在 `"type" = 'input'` 的行 | `session_id`、`day`、`attributed`、`type`、`tokens`、`requests` |
+| `telemetry_minutes` | 一个会话一分钟里收到的原始遥测的合计，供回放按段读取 | `session_id`、`minute`（UTC 整分钟）、`records`、`requests`、`errors`、`tool_calls`、`tool_failures`、`compactions`、`subagents`、四类 token、`active_seconds`，`session_id` 和 `minute` 一起唯一 |
 | `telemetry_drops` | 一天里一种原因丢弃的条数 | `day`、`reason`、`records` |
 | `telemetry_state` | 清理的进度，读到的账的变化的位置 | `last_cleanup_at`、`last_retention`、`cleaned_until`、`ledger_seq` |
 
@@ -211,7 +212,8 @@ sequenceDiagram
 - `telemetry_events` 的 `agent_id` 和 `workflow_run_id` 从 `attrs` 抄出，供按编号查找；`attributed` 和 `link_id` 只写在 `api_request` 上，`attributed` 取 `overhead`、`link` 或 `unattributed`，是 `link` 时 `link_id` 是 agent 归属的编号。按 `(session_id, at)`、`(agent_id)`、`(workflow_run_id)` 和 `(name, id)` 建索引；归属重新计算再按 `(name, agent_id, id)`、`(name, workflow_run_id, id)`、`(run_id, agent_id, name, id)` 和 `(name, attributed, link_id, id)` 建索引，让四个过滤分支分别按索引查找。
 - `telemetry_agents` 由带 `agent_id` 的事件写入，记下它的上级和所在的 Workflow 运行，供顺着上级查找归属。按 `(agent_id)`、`(workflow_run_id)` 和 `(run_id, parent_agent_id)` 建索引。
 - `telemetry_link_tokens` 和 `telemetry_daily_split` 的 token 由 `api_request` 的四类 token 相加，与取自指标的 `telemetry_daily_tokens` 来源不同，两者可能对不上（[ADR-tokens-by-agent-link](../../adr/adr-tokens-by-agent-link.md)）。`telemetry_link_tokens` 按 `(link_id, session_id, day)` 分组，`telemetry_daily_split` 按 `(session_id, day, attributed)` 分组；每组的 `requests` 只记在 `"type" = 'input'` 的行，其他类型的行恒为 0，整组 `SUM(requests)` 就是这组的请求次数。`tokens` 和 `requests` 都为 0 的行删除。
-- `telemetry_runs`、`telemetry_events`、`telemetry_points` 和 `telemetry_agents` 按保留期删除；`telemetry_daily`、`telemetry_daily_tokens`、`telemetry_daily_tools`、`telemetry_sessions`、`telemetry_link_tokens`、`telemetry_daily_split` 和 `telemetry_drops` 长期保留，所以过了保留期，`LastReceived`、`LinkTokens` 和 `SessionUsage` 仍有结果（REQ-telemetry-025）。
+- `telemetry_minutes` 的数与回放逐条计算的口径相同：`records` 是这一分钟插入的事件（不论名字）和数据点（不论指标）的条数，有一条就有这一行；`requests`、`errors`、`tool_calls`、`compactions`、`subagents` 依次是 `api_request`、`api_error`、`tool_result`、`compaction`、`subagent_completed` 的条数，`tool_failures` 是其中按[工具调用的成败](#工具调用的成败)判为失败的 `tool_result` 条数；四类 token 由 `requestTokens` 从 `api_request` 读取；`active_seconds` 是指标 `claude_code.active_time.total` 各数据点的值之和。事件按 `at`、数据点按结束时刻 `at` 归到分钟。
+- `telemetry_runs`、`telemetry_events`、`telemetry_points`、`telemetry_agents` 和 `telemetry_minutes` 按保留期删除；`telemetry_daily`、`telemetry_daily_tokens`、`telemetry_daily_tools`、`telemetry_sessions`、`telemetry_link_tokens`、`telemetry_daily_split` 和 `telemetry_drops` 长期保留，所以过了保留期，`LastReceived`、`LinkTokens` 和 `SessionUsage` 仍有结果（REQ-telemetry-025）。
 
 ### 保存的内容
 
@@ -304,7 +306,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 1. 重查暂存，见[认出会话](#认出会话)第 4 步。
 2. 开一个只读事务，从 `ledger_seq` 之后读出 `agent-linked` 和 `agent-unlinked`，更新内存里的归属表，见 [token 的归属](#token-的归属)。
 3. 从队列取出最多 200 条、256 KiB。
-4. 开一个写事务：给这一批里写者缓存中没有的标识建 `telemetry_runs` 的行；逐条插入原始遥测，与已有的重复时不插入；带 `agent_id` 的事件写进 `telemetry_agents`；只为真正插入的记录更新汇总，`api_request` 另外按归属加进 `telemetry_link_tokens` 或 `telemetry_daily_split`；更新 run 和 `telemetry_sessions` 的最近收到时刻；把这一轮的丢弃计数加进 `telemetry_drops`。这个写事务里，四类 token 分别加到各自类型的行上，`requests` 只在 `"type" = 'input'` 的行加 1，其他类型的行恒为 0；算到归属上的请求在 `telemetry_link_tokens` 的该归属组和 `telemetry_daily_split` 的 `attributed = 'link'` 组各加一次，调度开销和没有归属的只在 `telemetry_daily_split` 的对应组加一次。加减之后 `tokens` 和 `requests` 都为 0 的行删除；没有 token 的请求只在 input 行留下 `tokens = 0`、`requests = 1`。
+4. 开一个写事务：给这一批里写者缓存中没有的标识建 `telemetry_runs` 的行；逐条插入原始遥测，与已有的重复时不插入；带 `agent_id` 的事件写进 `telemetry_agents`；只为真正插入的记录更新汇总和它所在分钟的 `telemetry_minutes`，`api_request` 另外按归属加进 `telemetry_link_tokens` 或 `telemetry_daily_split`；更新 run 和 `telemetry_sessions` 的最近收到时刻；把这一轮的丢弃计数加进 `telemetry_drops`。这个写事务里，四类 token 分别加到各自类型的行上，`requests` 只在 `"type" = 'input'` 的行加 1，其他类型的行恒为 0；算到归属上的请求在 `telemetry_link_tokens` 的该归属组和 `telemetry_daily_split` 的 `attributed = 'link'` 组各加一次，调度开销和没有归属的只在 `telemetry_daily_split` 的对应组加一次。加减之后 `tokens` 和 `requests` 都为 0 的行删除；没有 token 的请求只在 input 行留下 `tokens = 0`、`requests = 1`。
 5. 事务超过 50 毫秒的，下一轮的批量减半，不少于 20 条；连续三轮不超过的，逐步恢复到 200 条。
 6. 至少等 100 毫秒再开下一个事务，让记账的写事务先取得写锁。
 
@@ -318,7 +320,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 工具调用的成败只取自 `tool_result` 的 `success` 属性。写入汇总和按段回放使用同一口径：布尔 `true`、`false` 和恰好是小写 `"true"`、`"false"` 的字符串是有效值；属性缺失、空字符串、大小写或空白不同、其他字符串以及数字都算无效。无效值不计为失败，这次调用仍计入调用次数。回放明细里的 `toolResult` 采用同样的解析，有效值显示 success 或 failure；缺失或无效显示 unknown，带 `error_type` 时显示 failure。
 
-失败数有两条独立的计算路径。写入时，`StoreBatch` 只在事件真正插入之后，把 `tool_result` 按 `day` 加进 `telemetry_daily.tool_calls`、`tool_failures` 和 `telemetry_daily_tools` 的 `calls`、`failures`；重复送达的事件不重复计数。`Daily` 读 `telemetry_daily.tool_failures` 作为每天汇总的 `ToolFailures`，`/api/v1/replay` 在 `sessions[].days[].tool_failures` 返回；`SessionUsage` 按日期范围汇总 `telemetry_daily_tools.failures`，给 `stats` 报告的 `sessions[].tools[].failures`、表格和 CSV 使用。Dashboard 的统计只读 token，不用这个字段。查询时，`Buckets` 和 `BucketsWithRawSince` 读原始 `telemetry_events`，只统计不早于 `RawSince` 的记录，把每段的失败数放进 `Bucket.ToolFailures`，`/api/v1/replay` 在 `sessions[].buckets[].tool_failures` 返回；回放页目前只用 `tool_calls`，没有显示这两处失败数。回放明细接口 `/api/v1/replay/telemetry` 返回原始 `tool_result`，由回放页按上面的口径显示结果。
+失败数有两条独立的计算路径。写入时，`StoreBatch` 只在事件真正插入之后，把 `tool_result` 按 `day` 加进 `telemetry_daily.tool_calls`、`tool_failures` 和 `telemetry_daily_tools` 的 `calls`、`failures`；重复送达的事件不重复计数。`Daily` 读 `telemetry_daily.tool_failures` 作为每天汇总的 `ToolFailures`，`/api/v1/replay` 在 `sessions[].days[].tool_failures` 返回；`SessionUsage` 按日期范围汇总 `telemetry_daily_tools.failures`，给 `stats` 报告的 `sessions[].tools[].failures`、表格和 CSV 使用。Dashboard 的统计只读 token，不用这个字段。查询时，`Buckets` 和 `BucketsWithRawSince` 读写入时记下的 `telemetry_minutes`，两头不满一分钟的部分读原始 `telemetry_events`，只统计不早于 `RawSince` 的记录，把每段的失败数放进 `Bucket.ToolFailures`，`/api/v1/replay` 在 `sessions[].buckets[].tool_failures` 返回；回放页目前只用 `tool_calls`，没有显示这两处失败数。回放明细接口 `/api/v1/replay/telemetry` 返回原始 `tool_result`，由回放页按上面的口径显示结果。
 
 按日汇总只在写入时更新，清理不回改汇总。旧版本没有把字符串 `"false"` 计为失败，这些历史汇总由单向迁移 `0004_backfill_tool_failures.sql` 在升级时重算：它把同一会话仍保留的原始 `tool_result` 事件按 `at` 落在哪一行 `telemetry_daily` 的 `first_at` 到 `last_at` 区间归到那一行，不按当前时区重新分天，所以写入之后本机时区改变的部署仍能还原原来的日期归属。区间重叠的会话整体跳过。只有映射到的每日调用数与 `telemetry_daily.tool_calls` 一致、每工具调用数与 `telemetry_daily_tools.calls` 完全一致且双方工具行互相对应的日期，才把失败数精确重算为布尔 `false` 和字符串 `"false"` 的条数，不累加；其他日期保持原值。原始事件已过保留期、被清理或只剩部分的日期无法恢复，保留原来的汇总，不补造数据。迁移不改变表结构，新增迁移文件会改变 schema 指纹，升级前按 host 的迁移流程保存迁移安全快照。
 
@@ -331,7 +333,7 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 - `telemetry_daily.prompt_length` 由 `user_prompt.prompt_length` 相加得到，`telemetry_daily.compaction_pre_tokens` 和 `telemetry_daily.compaction_post_tokens` 由 `compaction.pre_tokens`、`compaction.post_tokens` 相加得到，`telemetry_daily.subagent_duration_ms` 由 `subagent_completed.duration_ms` 相加得到。写入时用 `attrInt` 或 `attrFloat`，数值字符串以前按 0 计。`Daily` 只返回请求数、错误数、工具调用和失败数、压缩次数、subagent 个数和 token，不返回这几列，所以回放和统计目前不显示它们。
 - `telemetry_daily_tools.duration_ms` 按工具名累加 `tool_result.duration_ms`，也受原来只认数字的影响。`SessionUsage` 只读 `telemetry_daily_tools.calls` 和 `failures`，stats 报告目前不显示工具耗时。
 - `telemetry_link_tokens.tokens` 和 `telemetry_daily_split.tokens` 来自 `api_request` 的四类 token，由 `requestTokens` 读取，只接受 JSON 数字；字符串形式的 token 属性按 0 计，不参与写入或归属重算。`LinkTokens`、`LinkTokensByDay`、`SessionUsage` 和 `SessionTokensByDay` 读这两张表，供 stats 报告的 Token usage、Dashboard 的统计和会话用量使用；它们只按 `type` 汇总 `SUM(tokens)`，不读这两列的 `requests`，`SessionUsage.Requests` 仍取 `telemetry_daily.api_requests`。`requests` 只记在 `"type" = 'input'` 的行，其他类型恒为 0，整组 `SUM(requests)` 就是请求数，按请求条数增加，不受数值解析影响。
-- 回放的 `Buckets` 和 `BucketsWithRawSince` 读原始 `api_request` 计算每段的 token，返回在回放接口的 `sessions[].buckets[].tokens`；段的 token 同样由 `requestTokens` 读取，只接受 JSON 数字，字符串形式的四类 token 属性按 0 计（回放测试验证字符串 token 属性不计入每段 token 的预期）。`Details` 原样返回保存的属性，由回放页读取。回放页的 `attrNumber` 本来就接受数字和数值字符串，耗时、token、`status_code` 和 `attempt` 的显示不受影响；`requestResult` 的布尔限制见上。
+- 回放的 `Buckets` 和 `BucketsWithRawSince` 每段的 token 来自 `api_request`，写入时加进 `telemetry_minutes`，两头不满一分钟的部分读原始事件，返回在回放接口的 `sessions[].buckets[].tokens`；段的 token 同样由 `requestTokens` 读取，只接受 JSON 数字，字符串形式的四类 token 属性按 0 计（回放测试验证字符串 token 属性不计入每段 token 的预期）。`Details` 原样返回保存的属性，由回放页读取。回放页的 `attrNumber` 本来就接受数字和数值字符串，耗时、token、`status_code` 和 `attempt` 的显示不受影响；`requestResult` 的布尔限制见上。
 - 其余数值属性只保存在原始事件里，不进入按日汇总，例如 `assistant_response.response_length`、`tool_result.tool_input_size_bytes` 和 `tool_result_size_bytes`、`api_request` 的 `duration_ms`、`ttft_ms`、`cache_creation_5m_tokens`、`cache_creation_1h_tokens`，以及 `api_error`、`api_refusal`、`api_retries_exhausted`、`subagent_completed`、`mcp_server_connection`、`hook_execution_start`、`hook_execution_complete` 里的数值。布尔属性里，只有 `tool_result.success` 进入汇总；`compaction.success` 和其他开关（如 `is_plugin`、`has_hooks`、`has_mcp`、`is_async`、`is_built_in`、`model_swapped`）只保存原始事件，目前没有解析规则。原始事件里，`tool_result.success` 和 `compaction.success` 是字符串，其余开关是 JSON 布尔值。
 
 原始事件里，`compaction`、`mcp_server_connection`、`tool_result` 和 `user_prompt` 的上述数值属性是纯十进制整数字符串，`api_request` 的四类 token 和 `subagent_completed.duration_ms` 是 JSON 数字；没有看到带小数、科学记数法或非法的数值字符串。`telemetry_daily_tokens` 的 token 来自指标数据点的值，不是属性，不受这个问题影响。
@@ -380,15 +382,23 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 单元 15 的 token 是归属 7 和归属 8 的合计 1500。
 
+### 回放的分钟汇总
+
+回放按段显示会话的忙闲，段最短一分钟。逐条读原始遥测的用时随会话的遥测条数增长，每条都要解码属性，忙的会话一天有几万条，达不到[性能目标](../architecture.md#性能与容量目标)（REQ-replay-040）。所以写者在写入原始遥测的同一个事务里，把每条真正插入的记录加进它所在分钟的 `telemetry_minutes`，`Buckets` 和 `BucketsWithRawSince` 按分钟读取。
+
+读取时下界 `lower` 取 `from` 和 `RawSince` 中较晚的一个。`width` 是整分钟的倍数时，段从 `lower` 所在的整分钟起，每 `width` 一段；`[lower, to)` 里完整的分钟读 `telemetry_minutes`，`lower` 之后和 `to` 之前不满一分钟的两头读原始事件和数据点，所以各段只计 `[lower, to)` 里的记录，第一段的 `Start` 可能比 `lower` 早不到一分钟。`width` 不是整分钟的倍数时，仍从 `from` 起逐条读原始遥测。一段里只要有一条记录，不论名字和指标，这一段就在结果里。
+
+升级时，单向迁移 `0008_replay_minutes.sql` 把已有的原始遥测一次补进 `telemetry_minutes`，口径与写入相同：token 只接受 JSON 数字，四舍五入取整，超出 int64 的按 0 计；`success` 是布尔 `false` 或字符串 `"false"` 的 `tool_result` 算失败。`active_seconds` 先按分钟相加、再按段相加，次序与逐条相加不同，末位可能不同。各类 token 之和到 int64 上下限时停在上下限，不报错，迁移的回填和写入的累加都这样处理。迁移改变 schema 指纹，升级前按 host 的迁移流程保存迁移安全快照。
+
 ### 清理
 
 每天本机时间 4 点清理一次。服务启动时，`last_cleanup_at` 早于 24 小时之前的，或者配置的保留期比 `last_retention` 短的，立即在后台补做一次，不挡启动和 `/ready`；所以保留期改短之后重启，不用等到 4 点（REQ-telemetry-015）。清理由写者在两批之间执行：
 
-1. 先把这一轮的截止时刻“现在减保留期”写进清理水位 `cleaned_until`，比已有的早时不改，所以水位只前进不后退；再按 `at` 从早到晚删除早于截止时刻的原始事件和数据点，两张表都删到同一个截止时刻，每次最多 1000 行，各用一个写事务，之间至少等 100 毫秒。水位在删除之前写入，删到一半停下时，水位之前的原始遥测已经不完整，`RawSince` 也不会早于它。清理按 `at` 从早到晚删除，所以删到一半停下时，剩下的原始遥测从最老一条起仍是连续的。升级到有水位的版本之后第一次启动时，不论保留期改没改、上次清理是什么时候，先无条件初始化一次水位，取下面三个时刻中最晚的一个：事件表最老一条剩余的时刻，数据点表最老一条剩余的时刻，以及有 `last_cleanup_at` 和 `last_retention` 时前者减后者。空的表不参与比较；但一张表空、另一张不空的，说明空的那张已经删过、删到哪里不知道，用另一张表最新一条的时刻代替它参与比较。三个都没有的，按没有清理过处理，水位留空，`RawSince` 就是“现在减保留期”。取最晚的，是因为旧版的一轮清理可能在事件表已经删到截止、数据点表还落在后面时中断，只看一张表会把已经删掉的时段当成还在。之后每轮清理都在开始删除之前记下这一轮的水位。所以旧版按 90 天清理过、升级之后保留期改为 180 天并重启，100 天之前的日子仍只有每日汇总。
+1. 先把这一轮的截止时刻“现在减保留期”写进清理水位 `cleaned_until`，比已有的早时不改，所以水位只前进不后退；再按 `at` 从早到晚删除早于截止时刻的原始事件和数据点，两张表都删到同一个截止时刻，再删除整分钟早于截止时刻的 `telemetry_minutes`，每次最多 1000 行，各用一个写事务，之间至少等 100 毫秒。水位在删除之前写入，删到一半停下时，水位之前的原始遥测已经不完整，`RawSince` 也不会早于它。清理按 `at` 从早到晚删除，所以删到一半停下时，剩下的原始遥测从最老一条起仍是连续的。升级到有水位的版本之后第一次启动时，不论保留期改没改、上次清理是什么时候，先无条件初始化一次水位，取下面三个时刻中最晚的一个：事件表最老一条剩余的时刻，数据点表最老一条剩余的时刻，以及有 `last_cleanup_at` 和 `last_retention` 时前者减后者。空的表不参与比较；但一张表空、另一张不空的，说明空的那张已经删过、删到哪里不知道，用另一张表最新一条的时刻代替它参与比较。三个都没有的，按没有清理过处理，水位留空，`RawSince` 就是“现在减保留期”。取最晚的，是因为旧版的一轮清理可能在事件表已经删到截止、数据点表还落在后面时中断，只看一张表会把已经删掉的时段当成还在。之后每轮清理都在开始删除之前记下这一轮的水位。所以旧版按 90 天清理过、升级之后保留期改为 180 天并重启，100 天之前的日子仍只有每日汇总。
 2. 删除已经没有原始遥测、最晚收到早于“现在减保留期”的 `telemetry_runs`，连同它在 `telemetry_agents` 里的行。
 3. 一轮最多 10 分钟，没有删完的，10 分钟之后再做一轮，直到删完。删完之后写 `last_cleanup_at` 和这次用的保留期 `last_retention`。
 
-汇总在写入原始遥测的同一个事务里更新，删除时不用重算，汇总因此不受删除影响（REQ-telemetry-016）。保留期是配置项 `telemetry.retention`，见 [host](design-host.md#配置)（REQ-telemetry-014、REQ-telemetry-015）。
+汇总在写入原始遥测的同一个事务里更新，删除时不用重算，汇总因此不受删除影响（REQ-telemetry-016）。保留期是配置项 `telemetry.retention`，见 [host](design-host.md#配置)（REQ-telemetry-014、REQ-telemetry-015）。截止时刻不是整分钟时，它所在的那一分钟在 `telemetry_minutes` 里保留，但这一分钟里早于截止时刻的原始遥测已经删掉，回放读到那一分钟时读原始遥测，不用它的合计；截止时刻恰好是整分钟时，那一分钟的原始遥测都还在，回放照常读它的合计。
 
 清理不整理数据库文件：删除空出的页由以后的写入使用，文件大小停在保留期内的水位。要缩小文件，先停下服务，手工整理之后再启动。
 
@@ -420,4 +430,5 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
 | `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
 | token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql`、`internal/telemetry/migrations/sqlite/0003_recompute_indexes.sql`、`internal/telemetry/migrations/sqlite/0006_recompute_affected_indexes.sql`、`internal/telemetry/migrations/sqlite/0007_normalize_request_counts.sql` |
+| 回放的分钟汇总 | 已实现 | `internal/telemetry/minutes.go`、`internal/telemetry/store.go`、`internal/telemetry/cleanup.go`、`internal/telemetry/replay.go`、`internal/telemetry/migrations/sqlite/0008_replay_minutes.sql` |
 | 回放和统计的读取 | 已实现 | `internal/telemetry/replay.go`、`internal/telemetry/watermark.go`、`internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/telemetry/module.go`、`internal/telemetry/reads.go`、`internal/telemetry/sessions.go` |
