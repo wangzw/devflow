@@ -1196,9 +1196,10 @@ func replayPagingAssertProjectsOnly(t *testing.T, status int, header http.Header
 	}
 }
 
-// TestReplayErrorsProblems checks the problem documents and list of projects for
-// missing and unknown projects, the unknown-session problem without projects,
-// and Cache-Control: no-store on success and error responses.
+// TestReplayErrorsProblems checks the 200 response with only the list of projects
+// for a missing project, the unknown-project problem document with that list, the
+// unknown-session problem without projects, and Cache-Control: no-store on success
+// and error responses.
 func TestReplayErrorsProblems(t *testing.T) {
 	h := replayPagingHarness(t, dataWeb, dataApp)
 	base := h.Clock().Now()

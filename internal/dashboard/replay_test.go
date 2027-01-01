@@ -1015,11 +1015,11 @@ func replayAssertProjectsOnly(t *testing.T, rec *httptest.ResponseRecorder) map[
 	return body
 }
 
-func replayProblemProjects(t *testing.T, body map[string]any) []string {
+func replayBodyProjects(t *testing.T, body map[string]any) []string {
 	t.Helper()
 	values, ok := body["projects"]
 	if !ok {
-		t.Fatal("problem body has no projects field")
+		t.Fatal("response body has no projects field")
 	}
 	items := replayArray(t, values)
 	out := make([]string, len(items))
@@ -1206,7 +1206,7 @@ func TestReplayTimeDefaultsAndFormatErrors(t *testing.T) {
 			if detail := replayString(t, body["detail"]); detail != tc.wantDetail {
 				t.Errorf("detail = %q, want %q", detail, tc.wantDetail)
 			}
-			projects := replayProblemProjects(t, body)
+			projects := replayBodyProjects(t, body)
 			if len(projects) != 1 || projects[0] != "example/app" {
 				t.Errorf("projects = %v, want [example/app]", projects)
 			}
@@ -1217,7 +1217,7 @@ func TestReplayTimeDefaultsAndFormatErrors(t *testing.T) {
 	}
 }
 
-// TestReplayValidationErrors checks missing and unknown projects, cursor validation and their problem documents.
+// TestReplayValidationErrors checks the missing-project response (200 with only projects), unknown projects, cursor validation and their problem documents.
 func TestReplayValidationErrors(t *testing.T) {
 	t.Run("missing project lists sorted projects", func(t *testing.T) {
 		projects := []external.Project{
@@ -1228,7 +1228,7 @@ func TestReplayValidationErrors(t *testing.T) {
 		f := newReplayFixture(t, projects)
 		rec := f.get(t, url.Values{})
 		body := replayAssertProjectsOnly(t, rec)
-		got := replayProblemProjects(t, body)
+		got := replayBodyProjects(t, body)
 		want := []string{"alpha/repo", "alpha/repo", "zeta/repo"}
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("projects = %v, want %v", got, want)
@@ -1242,7 +1242,7 @@ func TestReplayValidationErrors(t *testing.T) {
 		f := newReplayFixture(t, []external.Project{})
 		rec := f.get(t, url.Values{})
 		body := replayAssertProjectsOnly(t, rec)
-		if values := replayProblemProjects(t, body); len(values) != 0 {
+		if values := replayBodyProjects(t, body); len(values) != 0 {
 			t.Errorf("projects = %v, want empty array", values)
 		}
 	})
@@ -1251,7 +1251,7 @@ func TestReplayValidationErrors(t *testing.T) {
 		f := replayValidFixture(t)
 		rec := f.get(t, replayQuery("from", "bad", "after", "bad"))
 		body := replayAssertProjectsOnly(t, rec)
-		if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
+		if got := replayBodyProjects(t, body); len(got) != 1 || got[0] != "example/app" {
 			t.Errorf("projects = %v", got)
 		}
 	})
@@ -1263,7 +1263,7 @@ func TestReplayValidationErrors(t *testing.T) {
 		if detail := replayString(t, body["detail"]); detail != "project example/missing is not registered" {
 			t.Errorf("detail = %q, want %q", detail, "project example/missing is not registered")
 		}
-		if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
+		if got := replayBodyProjects(t, body); len(got) != 1 || got[0] != "example/app" {
 			t.Errorf("projects = %v, want [example/app]", got)
 		}
 	})
@@ -1298,7 +1298,7 @@ func TestReplayValidationErrors(t *testing.T) {
 				if detail := replayString(t, body["detail"]); detail != "invalid after cursor" {
 					t.Errorf("detail = %q, want %q", detail, "invalid after cursor")
 				}
-				if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
+				if got := replayBodyProjects(t, body); len(got) != 1 || got[0] != "example/app" {
 					t.Errorf("projects = %v", got)
 				}
 				if len(f.ext.findNames) != 0 {
@@ -1345,7 +1345,7 @@ func TestReplayValidationErrors(t *testing.T) {
 
 		clientRec := replayGetWithHandler(t, replayPath+"?"+replayProjectQuery("example/app", "from", "bad").Encode(), handler)
 		clientBody := replayAssertProblem(t, clientRec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
-		if got := replayProblemProjects(t, clientBody); len(got) != 1 || got[0] != "example/app" {
+		if got := replayBodyProjects(t, clientBody); len(got) != 1 || got[0] != "example/app" {
 			t.Errorf("client error projects = %v, want [example/app]", got)
 		}
 
