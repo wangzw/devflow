@@ -1032,6 +1032,7 @@ func replayModelBusyLevels(t *testing.T, pages replayModelPages) {
 		Runs     []string `json:"runs"`
 		Ends     []string `json:"ends"`
 		Activity float64  `json:"activity"`
+		Spans    []string `json:"spans"`
 	}
 	got := modelRun[[]lane](t, ctx, nil, `
 		const minute = (n) => new Date(Date.parse(fx.at("10:00")) + n * 60000).toISOString();
@@ -1044,18 +1045,20 @@ func replayModelBusyLevels(t *testing.T, pages replayModelPages) {
 				{ session: "steady", buckets: steady, days: [] },
 				{ session: "burst", buckets: [fx.bucket(fx.at("11:00"), 60, 1000, 1000)], days: [] },
 				{ session: "idle", buckets: [fx.bucket(fx.at("12:00"), 0, 0, 0), fx.bucket(fx.at("17:59", "30"), 0, 0, 0)], days: [] },
+				{ session: "edge", buckets: [fx.bucket(fx.at("09:59", "30"), 0, 0, 0), fx.bucket(fx.at("10:00", "30"), 0, 0, 0)], days: [] },
 			],
 		});
 		const model = m.buildReplay(doc);
 		const hm = (ms) => new Date(ms).toISOString().slice(11, 19);
 		return model.sessions.map((s) => ({
+			spans: s.buckets.map((b) => hm(b.start) + "-" + hm(b.end)),
 			name: s.name,
 			levels: s.buckets.map((b) => b.level),
 			runs: s.runs.map((r) => r.level + " " + hm(r.start) + "-" + hm(r.end)),
 			ends: s.buckets.map((b) => hm(b.end)).slice(-1),
 			activity: s.activity,
 		}));`)
-	if len(got) != 3 {
+	if len(got) != 4 {
 		t.Fatalf("lanes = %+v", got)
 	}
 	wantLevels := []int{2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5}
@@ -1073,6 +1076,23 @@ func replayModelBusyLevels(t *testing.T, pages replayModelPages) {
 	}
 	if got[0].Activity != 420 || got[1].Activity != 2000 || got[2].Activity != 0 {
 		t.Errorf("activity = %v, %v, %v, want 420, 2000, 0", got[0].Activity, got[1].Activity, got[2].Activity)
+	}
+	edge := slices.IndexFunc(got, func(l lane) bool { return l.Name == "edge" })
+	if edge < 0 {
+		t.Fatalf("no edge lane in %+v", got)
+	}
+	if want := []string{"10:00:00-10:00:30", "10:00:30-10:01:30"}; !slices.Equal(got[edge].Spans, want) {
+		t.Errorf("first segment before the range = %q, want %q", got[edge].Spans, want)
+	}
+	cut := modelRun[[]lane](t, ctx, nil, `
+		const doc = fx.doc({
+			raw_since: fx.at("10:05", "30"),
+			sessions: [{ session: "edge", buckets: [fx.bucket(fx.at("10:05"), 0, 0, 0), fx.bucket(fx.at("10:06"), 0, 0, 0)], days: [] }],
+		});
+		const hm = (ms) => new Date(ms).toISOString().slice(11, 19);
+		return m.buildReplay(doc).sessions.map((s) => ({ name: s.name, spans: s.buckets.map((b) => hm(b.start) + "-" + hm(b.end)) }));`)
+	if len(cut) != 1 || !slices.Equal(cut[0].Spans, []string{"10:05:30-10:06:00", "10:06:00-10:07:00"}) {
+		t.Errorf("first segment before raw_since = %+v", cut)
 	}
 }
 

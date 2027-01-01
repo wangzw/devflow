@@ -1426,7 +1426,8 @@ function retentionOf(range, rawSince, rawSessions, clock) {
   return { days, deleted };
 }
 
-function buildSessions(data, range, now, bucketMs) {
+function buildSessions(data, range, now, bucketMs, rawSince) {
+  const cut = Number.isFinite(rawSince) ? Math.max(range.from, rawSince) : range.from;
   const active = [];
   const requests = [];
   const tools = [];
@@ -1448,7 +1449,8 @@ function buildSessions(data, range, now, bucketMs) {
       if (values.toolCalls > 0) {
         tools.push(values.toolCalls);
       }
-      buckets.push({ start, end: Math.min(start + bucketMs, range.to), level: 0, values });
+      const end = Math.min(start + bucketMs, range.to);
+      buckets.push({ start: start < cut && end > cut ? cut : start, end, level: 0, values });
     }
     buckets.sort((a, b) => a.start - b.start);
     return { session, buckets };
@@ -1778,7 +1780,7 @@ export function buildReplay(raw) {
   const entries = buildEntries(data, range);
   // Bucket starts are offset samples too, so the lanes come before the
   // service days are worked out.
-  const lanes = buildSessions(data, range, now, bucketMs);
+  const lanes = buildSessions(data, range, now, bucketMs, rawSince);
   const retention = retentionOf(range, rawSince, rawSessions, clock);
   attachRetention(lanes, rawSessions, retention);
   rankActivity(lanes, retention);
