@@ -253,8 +253,9 @@ func replayModelLoadFailures(t *testing.T, pages replayModelPages) {
 		projects []string
 	}{
 		{"network error", "example/app", []any{map[string]any{"networkError": true}}, "error", "", []string{}},
-		{"no project", "", []any{modelProblem(400, "urn:devflow:invalid-argument", "project is required", apps)}, "no-project", "project is required", apps},
-		{"no projects", "", []any{modelProblem(400, "urn:devflow:invalid-argument", "project is required", []string{})}, "no-projects", "project is required", []string{}},
+		{"no project", "", []any{modelOK(map[string]any{"projects": apps})}, "no-project", "", apps},
+		{"no projects", "", []any{modelOK(map[string]any{"projects": []string{}})}, "no-projects", "", []string{}},
+		{"projects only with a project", "example/app", []any{modelOK(map[string]any{"projects": apps})}, "error", "", apps},
 		{"invalid range", "example/app", []any{modelProblem(400, "urn:devflow:invalid-argument", "from and to must be at most 31 days apart", apps)}, "invalid", "from and to must be at most 31 days apart", apps},
 		{"unknown project", "example/x", []any{modelProblem(404, "urn:devflow:unknown-project", "not registered", apps)}, "unknown-project", "not registered", apps},
 		{"unknown and none registered", "example/x", []any{modelProblem(404, "urn:devflow:unknown-project", "not registered", []string{})}, "no-projects", "not registered", []string{}},

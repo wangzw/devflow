@@ -336,8 +336,7 @@ func TestReplayAppProjectSwitchForms(t *testing.T) {
 		t.Parallel()
 		p := openReplayPage(t, "/replay/")
 		req := p.api.Expect(t, "/api/v1/replay")
-		req.JSON(t, http.StatusBadRequest, map[string]any{
-			"type": "urn:devflow:invalid-argument", "detail": "project is required",
+		req.JSON(t, http.StatusOK, map[string]any{
 			"projects": []any{"a/one", "a/two", "a/three", "a/four", "a/five"},
 		})
 		p.waitState(t, "no-project")
@@ -408,8 +407,8 @@ func TestReplayAppFailureStates(t *testing.T) {
 		choose      []string
 		chooseTitle string
 	}{
-		{name: "no project", location: "/replay/", status: http.StatusBadRequest, body: map[string]any{
-			"type": "urn:devflow:invalid-argument", "detail": "project is required", "projects": []any{"example/app", "example/lib"},
+		{name: "no project", location: "/replay/", status: http.StatusOK, body: map[string]any{
+			"projects": []any{"example/app", "example/lib"},
 		}, state: "no-project", text: "Choose a project", noNotice: true, choose: []string{"example/app /replay/?project=example%2Fapp", "example/lib /replay/?project=example%2Flib"}, chooseTitle: "Choose a project to replay"},
 		{name: "unknown project", location: "/replay/?project=example%2Fmissing", status: http.StatusNotFound, body: map[string]any{
 			"type": "urn:devflow:unknown-project", "detail": "project example/missing is not registered", "projects": []any{"example/app"},
@@ -469,8 +468,8 @@ func TestReplayAppSelectsTheOnlyProject(t *testing.T) {
 	p := openReplayPage(t, "/replay/")
 	before := replayEval[int](t, p.ctx, `history.length`)
 	req := p.api.Expect(t, "/api/v1/replay")
-	req.JSON(t, http.StatusBadRequest, map[string]any{
-		"type": "urn:devflow:invalid-argument", "detail": "project is required", "projects": []any{"only/app"},
+	req.JSON(t, http.StatusOK, map[string]any{
+		"projects": []any{"only/app"},
 	})
 	next := p.api.Expect(t, "/api/v1/replay")
 	if next.RawQuery != "project=only%2Fapp" {
@@ -513,8 +512,8 @@ func TestReplayAppAddressAndBack(t *testing.T) {
 	t.Parallel()
 	p := openWideReplayPage(t, "/replay/")
 	req := p.api.Expect(t, "/api/v1/replay")
-	req.JSON(t, http.StatusBadRequest, map[string]any{
-		"type": "urn:devflow:invalid-argument", "detail": "project is required", "projects": []any{"example/app", "example/lib"},
+	req.JSON(t, http.StatusOK, map[string]any{
+		"projects": []any{"example/app", "example/lib"},
 	})
 	p.waitState(t, "no-project")
 	p.click(t, `#choose a[href="/replay/?project=example%2Flib"]`)
@@ -559,8 +558,8 @@ func TestReplayAppAddressAndBack(t *testing.T) {
 	if first.RawQuery != "" {
 		t.Errorf("query after going back twice = %q, want none", first.RawQuery)
 	}
-	first.JSON(t, http.StatusBadRequest, map[string]any{
-		"type": "urn:devflow:invalid-argument", "detail": "project is required", "projects": []any{"example/app", "example/lib"},
+	first.JSON(t, http.StatusOK, map[string]any{
+		"projects": []any{"example/app", "example/lib"},
 	})
 	p.waitState(t, "no-project")
 	p.assertClean(t)
@@ -707,8 +706,8 @@ func TestReplayAppLanguageSwitch(t *testing.T) {
 	stored.assertClean(t)
 
 	choice := openWideReplayPage(t, "/replay/")
-	choice.api.Expect(t, "/api/v1/replay").JSON(t, http.StatusBadRequest, map[string]any{
-		"type": "urn:devflow:invalid-argument", "detail": "project is required", "projects": []any{"example/app", "example/lib"},
+	choice.api.Expect(t, "/api/v1/replay").JSON(t, http.StatusOK, map[string]any{
+		"projects": []any{"example/app", "example/lib"},
 	})
 	choice.waitState(t, "no-project")
 	choice.click(t, `#language button[lang="zh-CN"]`)

@@ -467,7 +467,7 @@ function failure(state, detail, projects) {
   return { ok: false, state, detail, projects };
 }
 
-function classify(query, result) {
+function classify(result) {
   if (result.networkError) {
     return failure("error", "", []);
   }
@@ -480,9 +480,6 @@ function classify(query, result) {
   const type = bodyText(result.body, "type");
   const none = listed !== null && listed.length === 0;
   if (type === INVALID_ARGUMENT) {
-    if (query.project === "") {
-      return failure(none ? "no-projects" : "no-project", detail, projects);
-    }
     return failure("invalid", detail, projects);
   }
   if (type === UNKNOWN_PROJECT) {
@@ -571,7 +568,8 @@ async function follow(fetcher, query, first, field, cursorField, afterParam, val
  * Continuation requests repeat the first page's from and to. Resolves to
  * {ok: true, raw} with every page merged into raw and both cursors null, or to
  * {ok: false, state, detail, projects}: state is "no-project" (no project
- * given), "no-projects" (none registered), "unknown-project", "invalid" (the
+ * given, the service answered with the registered projects only), "no-projects"
+ * (none registered), "unknown-project", "invalid" (the
  * range was refused; detail is the service's text) or "error" (the service
  * could not be reached, timed out, refused a page, detail then being its
  * explanation when it gave one, or answered with something unusable).
@@ -587,9 +585,15 @@ export async function loadReplay(query, options = {}) {
   const base = { project: text(source.project), from: text(source.from), to: text(source.to) };
   const first = await requestJSON(fetcher, replayURL(base), opts.signal, timeoutMs);
   if (first.networkError || !first.ok || !first.json) {
-    return classify(base, first);
+    return classify(first);
   }
   const body = first.body;
+  if (base.project === "") {
+    const listed = bodyProjects(body);
+    if (listed !== null) {
+      return failure(listed.length === 0 ? "no-projects" : "no-project", "", listed);
+    }
+  }
   if (!validFirstPage(body)) {
     return failure("error", bodyText(body, "detail"), bodyProjects(body) || []);
   }
